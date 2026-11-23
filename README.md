@@ -107,7 +107,7 @@ The client remembers your Client ID and the login; next time, F9 is all you need
 
 ## Where your data is
 
-Settings, the match history, saved accounts and the client's game login are in `%APPDATA%\Tanki HUD Client` (the folder keeps the project's old name, so nothing gets lost). Saved account logins and the Spotify login are encrypted with Windows' own protection for your user.
+Settings, the match history, saved accounts and the client's game login are in `%APPDATA%\Tanki HUD Client` (the folder keeps the project's old name, so nothing gets lost). No passwords are stored: the account switcher keeps the game's own "remember me" login, and like the Spotify login it's encrypted with Windows' own protection for your user (never saved as plain text). Only the game's own page can ask the client for them. Links the game opens (forum, payment, ...) open in your normal browser.
 
 ## If something shows "unavailable"
 

@@ -4,8 +4,9 @@
  * Spotify controls (main process). Login: Spotify's own page in your browser (OAuth with PKCE: no
  * client secret), back to http://127.0.0.1:43821/callback where a small server waits for that one
  * answer. The refresh token is kept in userData/spotify-auth.json, encrypted with Electron's
- * safeStorage (Windows' own encryption) when available. Everything Spotify is done here, never in
- * the game's page: the page asks through IPC ('tk:spotify') and only gets the player state back.
+ * safeStorage (Windows' own encryption; without it, not saved at all). Everything Spotify is done here,
+ * never in the game's page: the page asks through IPC ('tk:spotify', only answered for the game's own
+ * page) and only gets the player state back.
  *
  * The Client ID is not a secret (apps like this ship it). An app in Spotify's development mode only
  * lets in accounts its owner added (User Management on developer.spotify.com).
@@ -39,9 +40,13 @@ function loadAuth() {
   return auth;
 }
 function saveAuth() {
-  const enc = safeStorage.isEncryptionAvailable();
-  const data = { clientId: auth.clientId || null, enc, refresh: null };
-  if (auth.refresh) data.refresh = enc ? safeStorage.encryptString(auth.refresh).toString('base64') : auth.refresh;
+  // (the login is only ever written encrypted: without Windows' encryption it lasts until the client
+  // closes, and you log in again next time)
+  let enc = false;
+  try { enc = safeStorage.isEncryptionAvailable(); } catch { enc = false; }
+  const data = { clientId: auth.clientId || null, enc: true, refresh: null };
+  if (auth.refresh && enc) data.refresh = safeStorage.encryptString(auth.refresh).toString('base64');
+  else if (auth.refresh) log('spotify: Windows encryption unavailable, the login is not saved');
   try {
     const tmp = authFile() + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(data));
@@ -184,9 +189,11 @@ const ACTIONS = {
   },
 };
 
-function register(ipcMain, logger) {
+/** fromGame(event): the request came from the game's own page (main.js); nobody else gets an answer. */
+function register(ipcMain, logger, fromGame = () => false) {
   if (logger) log = logger;
-  ipcMain.handle('tk:spotify', async (_e, req) => {
+  ipcMain.handle('tk:spotify', async (ev, req) => {
+    if (!fromGame(ev)) return { error: 'not allowed' };
     const fn = req && ACTIONS[req.action];
     if (!fn) return { error: 'unknown action' };
     try { return await fn(req.value); } catch (e) { log('spotify:', req.action, e && e.message); return { error: (e && e.message) || 'failed' }; }

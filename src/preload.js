@@ -16,6 +16,13 @@
 
 const { ipcRenderer } = require('electron');
 
+// Only on the game's own pages. Elsewhere (a social login's provider page the game sends you to, the
+// login pop-up window, the "can't reach the game" note) the client does nothing at all: no other site
+// ever sees its functions. (Stopping a preload = throwing; the page itself loads on as usual.)
+if (location.protocol !== 'https:' || !/(^|\.)tankionline\.com$/.test(location.hostname) || window.opener) {
+  throw new Error(`Goku's Tanki Tweaks: not the game's page (${location.hostname || location.protocol}), client off here`);
+}
+
 // ===================================================================== 1. settings
 
 const VERSION = ipcRenderer.sendSync('tk:version') || '';

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.170
+- Security: saved account logins and the Spotify login are only ever stored encrypted (never as plain text), and only the game's own page can ask for them, or for your clipboard, settings and match history.
+- Security: the client only runs on the game's own pages (not on a login provider's page or in pop-ups). Links the game opens (forum, payment, download) open in your normal browser.
+
 ## 0.1.169
 - Garage search: turrets and hulls are searched together, in either tab. A tag shows which one it is, the open tab's come first, and picking the other kind switches the tab for you.
 - Garage search, paints: no level any more (paints can't be upgraded); instead the paint's rarity diamond in the game's colours, and the star if it's one of your favourites. A picked paint (or protection module) is scrolled to the middle of the carousel, like turrets and hulls.

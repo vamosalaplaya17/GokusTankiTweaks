@@ -5,7 +5,7 @@
  * patches the game script as it loads, and stores your HUD settings.
  */
 
-const { app, BrowserWindow, ipcMain, Menu, net, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, net, clipboard, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { applyPatches } = require('./patcher');
@@ -245,6 +245,15 @@ function createWindow() {
     }
   });
 
+  // Windows the game opens: an empty one is a social login (Google, VK ...: the game fills it in and
+  // waits for the answer), so it stays a window of the client. Links (forum, payment, download ...)
+  // open in your normal browser instead of a window that would carry the client.
+  contents.setWindowOpenHandler(({ url }) => {
+    if (!url || url === 'about:blank') return { action: 'allow' };
+    if (/^https?:/i.test(url)) shell.openExternal(url).catch(() => {});
+    return { action: 'deny' };
+  });
+
   // No internet / server down: show a note and retry.
   contents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
     if (!isMainFrame || code === -3) return; // -3 = navigation aborted, harmless
@@ -262,12 +271,23 @@ function createWindow() {
 
 // -------------------------------------------------------------------- IPC
 
+// Only the game's own page may use what's private (saved account passes, Spotify, the clipboard,
+// settings, match history). The page code doesn't even start elsewhere (preload.js); this is the
+// second lock: whatever page asks, the main process checks where the request came from.
+function isGamePage(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && /(^|\.)tankionline\.com$/.test(u.hostname);
+  } catch { return false; }
+}
+const fromGame = (event) => !!(event && event.senderFrame && isGamePage(event.senderFrame.url));
+
 ipcMain.on('tk:settings-get', (event) => {
   event.returnValue = settings;
 });
 
-ipcMain.on('tk:settings-set', (_event, next) => {
-  if (!next || typeof next !== 'object') return;
+ipcMain.on('tk:settings-set', (event, next) => {
+  if (!fromGame(event) || !next || typeof next !== 'object') return;
   settings = { ...settings, ...next, vsync: settings.vsync, version: 2 };
   if (settings.presets) { delete settings.hidden; delete settings.layout; delete settings.radar; } // old 0.1.x format
   saveSettingsSoon();
@@ -314,9 +334,9 @@ function saveHistorySoon() {
     } catch (err) { log('could not save match history:', err && err.message); }
   }, 500);
 }
-ipcMain.handle('tk:history-get', () => loadHistory());
-ipcMain.on('tk:history-put', (_e, entry) => {
-  if (!entry || typeof entry !== 'object' || typeof entry.key !== 'string') return;
+ipcMain.handle('tk:history-get', (e) => (fromGame(e) ? loadHistory() : []));
+ipcMain.on('tk:history-put', (e, entry) => {
+  if (!fromGame(e) || !entry || typeof entry !== 'object' || typeof entry.key !== 'string') return;
   const list = loadHistory();
   const i = list.findIndex((x) => x && x.key === entry.key);
   if (i >= 0) list[i] = entry; else list.push(entry);
@@ -332,15 +352,15 @@ function isSpotifyKey(input) {
   return !!k && k.code === input.code && !!k.ctrl === !!input.control && !!k.alt === !!input.alt && !!k.shift === !!input.shift
     && !(typing && !k.ctrl && !k.alt && TYPES.test(k.code));
 }
-spotify.register(ipcMain, (...parts) => log(...parts));
-accounts.register(ipcMain, (...parts) => log(...parts));
+spotify.register(ipcMain, (...parts) => log(...parts), fromGame);
+accounts.register(ipcMain, (...parts) => log(...parts), fromGame);
 
 ipcMain.handle('tk:patch-report', () => patchReport);
 ipcMain.on('tk:version', (event) => { event.returnValue = require('../package.json').version; });
 ipcMain.on('tk:log', (_event, ...parts) => log('page:', ...parts));
-ipcMain.on('tk:copy', (_event, text) => { if (typeof text === 'string') clipboard.writeText(text.slice(0, 20000)); });
+ipcMain.on('tk:copy', (event, text) => { if (fromGame(event) && typeof text === 'string') clipboard.writeText(text.slice(0, 20000)); });
 // (readText isn't a plain string in this Electron: wait for it if it's a promise, then text either way)
-ipcMain.handle('tk:paste', async () => String((await clipboard.readText()) ?? '').slice(0, 50000));
+ipcMain.handle('tk:paste', async (e) => (fromGame(e) ? String((await clipboard.readText()) ?? '').slice(0, 50000) : ''));
 
 // The game's own calls (same as the official client).
 ipcMain.on('vsync-changed', (_event, enabled) => {
