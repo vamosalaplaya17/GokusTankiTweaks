@@ -1,6 +1,6 @@
 # Goku's Tanki Tweaks
 
-An unofficial desktop client for [Tanki Online](https://tankionline.com) (EU servers) with a battle HUD you can rearrange, and a set of quality-of-life tweaks for the lobby, the battle list, the garage and more.
+An unofficial desktop client for [Tanki Online](https://tankionline.com) with a battle HUD you can rearrange, and a set of quality-of-life tweaks for the lobby, the battle list, the garage and more.
 
 It loads the official game and changes a few things on the way. The game itself, your account and the battles stay exactly as they are.
 
@@ -31,7 +31,7 @@ Everything can be switched on and off in the **F8 menu**.
 - Skips "Press any button to start".
 
 **Extras**
-- A **Spotify panel** (F9): the song playing, play / pause, next, shuffle, repeat, volume (needs Spotify Premium; see below).
+- A **Spotify panel** (F9): the song playing, play / pause, next, shuffle, repeat, volume. Needs a one-time setup, see [Spotify panel](#spotify-panel).
 
 ## Install (Windows)
 
@@ -74,7 +74,36 @@ Some options (own HP bar, nicknames, teammates' HP bars) can only *hide* things:
 
 ## Spotify panel
 
-Controls need Spotify Premium. The built-in Spotify app is in Spotify's development mode, which only lets accounts on its list log in. To use your own: create an app at https://developer.spotify.com/dashboard, add the redirect URI `http://127.0.0.1:43821/callback`, and paste its Client ID into the panel.
+The panel shows what you're playing on Spotify (on your PC, phone or any other device) and lets you control it without leaving the game. Seeing the song works with any account; play / pause, skipping, shuffle, repeat and volume need **Spotify Premium**.
+
+**Why a setup is needed:** to talk to Spotify, a program needs a registered "Spotify app". Spotify only lets a handful of hand-picked accounts use someone else's app like this, so you make your own. It's free, takes about two minutes, and you only do it once.
+
+### 1. Create your Spotify app
+
+1. Go to https://developer.spotify.com/dashboard and log in with your normal Spotify account. The first time, accept the developer terms (and confirm your email address if Spotify asks).
+2. Click **Create app** and fill in:
+   - **App name:** anything, e.g. `Tanki Tweaks`
+   - **App description:** anything, e.g. `Spotify panel in Tanki`
+   - **Website:** leave empty
+   - **Redirect URIs:** type exactly `http://127.0.0.1:43821/callback` and click **Add**
+     (it must be `127.0.0.1`, not `localhost`)
+   - **Which API/SDKs are you planning to use?** tick **Web API**
+3. Accept the terms and click **Save**.
+4. On your app's page, open **Settings**. Under **Basic Information** you see the **Client ID** (32 letters and digits): copy it. You don't need the Client secret.
+
+### 2. Connect the panel
+
+1. Start the client and press **F9**.
+2. Click **Use your own Spotify app (Client ID)** and paste your Client ID.
+3. Click **Log in with Spotify**. Your browser opens Spotify's page: log in if asked and click **Agree**. The browser then says you can close it.
+4. Back in the game, start a song in Spotify on any device: the panel shows it.
+
+The client remembers your Client ID and the login; next time, F9 is all you need. The panel can be dragged anywhere, and its key can be changed in the game's Settings → Controls.
+
+**Problems?**
+- *"INVALID_CLIENT: Invalid redirect URI"* in the browser: the redirect URI in your app's settings isn't exactly `http://127.0.0.1:43821/callback`.
+- *"Nothing is playing"*: open Spotify somewhere and play a song; the panel controls whichever device is playing.
+- *Friends want to use your app:* add them under **User Management** in your app's settings (name and the email of their Spotify account), or they make their own.
 
 ## Where your data is
 
