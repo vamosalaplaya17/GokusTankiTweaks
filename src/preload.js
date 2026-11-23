@@ -803,7 +803,12 @@ const hud = {
   battleScreen(on) {
     if (hud._blOn === !!on) return;
     hud._blOn = !!on;
-    setTimeout(backToBattleButton, 0); // not during the game's render
+    // not during the game's render; the presets button goes with the list right away (back in the battle
+    // it stayed up to the next 1 s tick)
+    setTimeout(() => {
+      backToBattleButton();
+      try { presetButton(); } catch (e) { hud.warn('battle presets', e); }
+    }, 0);
   },
   /**
    * Pause menu "Battle list". When the list is loaded it opens right away. Otherwise
@@ -2677,7 +2682,7 @@ function watchList() {
       listTickQueued = false;
       // (the account button as soon as the top bar is there, on any screen)
       try { accButton(); } catch (e) { hud.warn('account switcher', e); }
-      if (document.querySelector(`.${PB}battlesContainer, .${PB}scrollBattlePick, .${ANN}mainContainer, [data-tk-menulink], .${MS}playButtonContainer, [data-tk-playrow], .${BP}modeCards, ${FR_BOX}, ${MODE_CARD}, .GarageCommonStyle-garageContainer, [data-tk-gbar], [data-tk-paintbox], [data-tk-gsearch], .BattleOptionsComponentStyle-commonBlockCheckBoxCreateBattle`)) listTick();
+      if (document.querySelector(`.${PB}battlesContainer, .${PB}scrollBattlePick, .${ANN}mainContainer, [data-tk-menulink], .${MS}playButtonContainer, [data-tk-playrow], [data-tk-presetbtn], .${BP}modeCards, ${FR_BOX}, ${MODE_CARD}, .GarageCommonStyle-garageContainer, [data-tk-gbar], [data-tk-paintbox], [data-tk-gsearch], .BattleOptionsComponentStyle-commonBlockCheckBoxCreateBattle`)) listTick();
     });
   }).observe(document.body, { childList: true, subtree: true });
   // (the window resizing changes no element, nor do the game's slide-in animations: follow them
@@ -6117,16 +6122,17 @@ function presetButton() {
     btn.title = 'Battle presets';
     // (above the game's layers: its battle list sidebar lay over a low one and took the clicks)
     // (a calm counterpart to the green create button below: blue-grey, the icon in the middle like its +,
-    // the word under it; under the mouse brighter, the icon white and a little bigger)
+    // the word under it; under the mouse brighter and the icon white: no zoom, it made the icon hop)
     const base = 'linear-gradient(0deg, rgba(191,213,255,.14) 0%, rgba(191,213,255,.03) 100%)';
     const hover = 'linear-gradient(0deg, rgba(191,213,255,.26) 0%, rgba(191,213,255,.07) 100%)';
     btn.style.cssText = 'position:fixed;z-index:2147480000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.35em;box-sizing:border-box;cursor:pointer;'
       + `color:rgb(191,213,255);background:${base};border-top:1px solid rgba(191,213,255,.18);font-family:RubikRegular,sans-serif;transition:background .15s,color .15s`;
-    btn.innerHTML = `<span data-i style="width:1.9em;height:1.9em;margin-top:.4em;transition:transform .15s">${PRESET_ICON}</span>`
+    btn.innerHTML = `<span data-i style="width:1.9em;height:1.9em;margin-top:.4em">${PRESET_ICON}</span>`
       + '<span style="font-size:.62em;font-weight:700;letter-spacing:.1em">PRESETS</span>';
     const icon = btn.querySelector('[data-i]');
-    btn.addEventListener('mouseenter', () => { btn.style.background = hover; btn.style.color = '#fff'; icon.style.transform = 'scale(1.1)'; });
-    btn.addEventListener('mouseleave', () => { btn.style.background = base; btn.style.color = 'rgb(191,213,255)'; icon.style.transform = ''; });
+    btn._icon = icon; btn._word = icon.nextElementSibling;
+    btn.addEventListener('mouseenter', () => { btn.style.background = hover; btn.style.color = '#fff'; });
+    btn.addEventListener('mouseleave', () => { btn.style.background = base; btn.style.color = 'rgb(191,213,255)'; });
     for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup']) btn.addEventListener(t, (e) => e.stopPropagation());
     btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (hud._presetOpen) closePresets(); else openPresets(btn); });
     // its key (Alt + C) as a label like the game's "C" on the create button. The game draws that box
@@ -6147,14 +6153,17 @@ function presetButton() {
     }
     document.body.append(btn);
   }
-  // the label: the game's "C" look (box, letter, font) at the same spot as in its button
+  // the label: the game's "C" look (box, letter, font) at the same spot as in its button, a fifth smaller
+  // ("Alt + C" is much wider than "C": at full size it reached down onto the icon)
   if (btn._key && btn._gameKey && btn._gameKey.isConnected) {
     const gr = btn._gameKey.getBoundingClientRect();
     const gs = getComputedStyle(btn._gameKey);
     const ls = letter0(btn._gameKey);
-    const look = { left: `${Math.round(gr.left - r.left)}px`, top: `${Math.round(gr.top - r.top)}px`, height: `${Math.round(gr.height)}px`,
-      minWidth: `${Math.round(gr.width)}px`, padding: `0 ${Math.max(4, Math.round(gr.height * 0.22))}px`, background: gs.backgroundColor,
-      borderRadius: gs.borderRadius, color: ls.color, fontFamily: ls.fontFamily, fontSize: ls.fontSize, fontWeight: ls.fontWeight, letterSpacing: ls.letterSpacing };
+    const kh = Math.round(gr.height * 0.8);
+    const look = { left: `${Math.round(gr.left - r.left)}px`, top: `${Math.round(gr.top - r.top)}px`, height: `${kh}px`,
+      minWidth: `${kh}px`, padding: `0 ${Math.max(3, Math.round(kh * 0.22))}px`, background: gs.backgroundColor,
+      borderRadius: gs.borderRadius, color: ls.color, fontFamily: ls.fontFamily, fontSize: `${(parseFloat(ls.fontSize) * 0.8).toFixed(2)}px`,
+      fontWeight: ls.fontWeight, letterSpacing: ls.letterSpacing };
     for (const x in look) if (btn._key.style[x] !== look[x]) btn._key.style[x] = look[x];
   }
   // right above the create button, as wide and as tall as it
@@ -6162,6 +6171,20 @@ function presetButton() {
   const h = Math.round(r.height);
   const want = { left: `${Math.round(r.left)}px`, top: `${Math.round(r.top - h)}px`, width: `${Math.round(r.width)}px`, height: `${h}px`, fontSize: `${fs}px` };
   for (const k in want) if (btn.style[k] !== want[k]) btn.style[k] = want[k];
+  // icon and word clear of the label: moved down as far as needed (padding on top shifts the centred
+  // column by half of it), never past the button's bottom edge
+  if (btn._key && btn._key.isConnected && btn._icon && btn._word) {
+    const pad = parseFloat(btn.style.paddingTop) || 0;
+    const kr = btn._key.getBoundingClientRect(), br = btn.getBoundingClientRect();
+    const iconTop = btn._icon.offsetTop + br.top - pad / 2;
+    const wordBottom = btn._word.offsetTop + btn._word.offsetHeight + br.top - pad / 2;
+    // (a gap of 3px)
+    const need = kr.bottom + 3 - iconTop;
+    const room = br.bottom - 4 - wordBottom;
+    const shift = Math.max(0, Math.min(need, room));
+    const p = `${Math.round(shift * 2)}px`;
+    if (btn.style.paddingTop !== p) btn.style.paddingTop = p;
+  }
 }
 // Alt+C opens / closes the presets while the button is there (before the game: its own C would create)
 window.addEventListener('keydown', (e) => {
@@ -6563,6 +6586,25 @@ function accLockLook(btn) {
   btn.title = locked ? 'Accounts: not during a battle' : 'Accounts';
   if (locked && hud._accOpen) closeAccounts();
 }
+/** A short note right under the account button (where the eyes are when it's clicked); a toast without it. */
+function accNote(text) {
+  const btn = document.querySelector('[data-tk-accbtn]');
+  const r = btn && btn.getBoundingClientRect();
+  if (!r || !r.width) { lobbyToast(text); return; }
+  document.querySelectorAll('[data-tk-accnote]').forEach((x) => x.remove());
+  const n = document.createElement('div');
+  n.setAttribute('data-tk-accnote', '');
+  n.textContent = text;
+  n.style.cssText = `position:fixed;z-index:2147480900;top:${Math.round(r.bottom + 8)}px;left:0;padding:6px 10px;border-radius:6px;white-space:nowrap;`
+    + 'background:#0f2633;border:1px solid rgba(255,255,255,.16);color:#fff;font:13px RubikRegular,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.4);'
+    + 'transition:opacity .3s;pointer-events:none';
+  document.body.append(n);
+  // centred under the button, kept inside the window
+  const w = n.offsetWidth;
+  n.style.left = `${Math.round(Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)))}px`;
+  setTimeout(() => { n.style.opacity = '0'; }, 2200);
+  setTimeout(() => n.remove(), 2600);
+}
 function accButton() {
   let btn = document.querySelector('[data-tk-accbtn]');
   const cell = settings.accounts === false ? null : accFullscreenCell();
@@ -6589,7 +6631,7 @@ function accButton() {
   btn.addEventListener('click', (e) => {
     e.preventDefault(); e.stopPropagation();
     // (not while a battle runs: from the battle list in the pause menu the top bar is there too)
-    if (accInBattle()) { lobbyToast('Leave the battle to switch accounts'); return; }
+    if (accInBattle()) { accNote('Leave the battle to switch accounts'); return; }
     if (hud._accOpen) closeAccounts(); else openAccounts();
   });
   cell.after(btn);
@@ -6707,7 +6749,7 @@ async function renderAccounts() {
 }
 /** Another account: its login hash (and 2FA trust) into the game's storage, then the game starts again. */
 async function accSwitch(key, row) {
-  if (accInBattle()) { closeAccounts(); lobbyToast('Leave the battle to switch accounts'); return; }
+  if (accInBattle()) { closeAccounts(); accNote('Leave the battle to switch accounts'); return; }
   accCapture(); // (you're kept with your newest hash first)
   const a = await ipcRenderer.invoke('tk:acc-get', key).catch(() => null);
   if (!a || !a.hash) { if (row) row.querySelector('.tka-s').textContent = 'Not saved any more: use Add account'; return; }
@@ -6724,7 +6766,7 @@ async function accSwitch(key, row) {
 }
 /** A new account: the login hash out of the game's storage (you stay saved), then the game's login screen. */
 function accAdd() {
-  if (accInBattle()) { closeAccounts(); lobbyToast('Leave the battle to switch accounts'); return; }
+  if (accInBattle()) { closeAccounts(); accNote('Leave the battle to switch accounts'); return; }
   accCapture();
   hud._accBusy = true;
   try { localStorage.removeItem(ACC_KEYS.hash); localStorage.removeItem(ACC_KEYS.old); localStorage.removeItem(ACC_KEYS.single); } catch (e) { hud._accBusy = false; hud.warn('add account', e); return; }

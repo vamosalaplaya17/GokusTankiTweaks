@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.168
+- Battle list: the "Alt + C" label of the PRESETS button is a bit smaller and no longer touches the icon (the icon moves down if needed). The icon no longer grows under the mouse: only the highlight.
+- Battle list from the pause menu: back in the battle, the PRESETS button disappears right away (it stayed for a moment).
+- Account switcher: "Leave the battle to switch accounts" shows right under the account button instead of in the middle of the screen.
+
 ## 0.1.167
 - Main menu: the PLAY block's tiles no longer flicker when they grow under the mouse; the green frame of a hovered tile is 1px thicker.
 
