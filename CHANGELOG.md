@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.0
+- The client's data folder is now `%APPDATA%\Goku's Tanki Tweaks` (it was `Tanki HUD Client`). Your settings, profiles, accounts, match history and logins are moved over by themselves at the first start; close the old client first.
+- New window icon: the game's own icon, turned upside down (taken from the game's site, not shipped with the client).
+- With the fixes of the last code review (0.1.236).
+
+## 0.1.236
+Fixes from a code review:
+- Profiles: switching profiles or accounts could keep a game setting (battle or controls) from the profile used before, when the new profile had that setting at its default. Fixed (came in 0.1.228).
+- Pasting an older profile code (from before 0.1.228) no longer resets your sound settings to the defaults.
+- A broken or crafted profile code can no longer break the battle HUD.
+- A new account logged in without "Remember me" no longer lands on the login screen a second time.
+- A setting changed right while pasting or resetting a profile can no longer undo the paste or reset.
+- Smaller things: "HUD layouts (n)" only counts presets you made or changed; a quick double-click on share / reset opens one panel; the save note can't get stuck; an imported profile always has a name.
+
 ## 0.1.235
 - Security: profile codes from other people are checked before they go into a profile: only real settings, of the right kind, and plain data. HUD positions are only ever used as numbers, so a crafted HUD or profile code can't add its own styling to the game page. A new account window's saved login is only handed to the game's own page.
 

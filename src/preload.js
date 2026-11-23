@@ -61,11 +61,18 @@ function writeGamePrefs(game, key) {
     const groups = new Set(Object.keys(game).map(settingsGroup).filter(Boolean));
     // (groups the profile owns even without keys of them, main.js gameFor: plain and this account's own)
     for (const g of Array.isArray(game['tk:clear']) ? game['tk:clear'] : []) if (typeof g === 'string') { groups.add(g); groups.add(`own:${g}`); }
+    const ownAny = !!pre && Object.keys(game).some((k) => k.startsWith(pre));
     for (const k of Object.keys(gamePrefs())) {
       if (k in game) continue;
       const g = settingsGroup(k);
-      const mine = !/^-?\d+_/.test(k) || (pre && k.startsWith(pre)); // (plain, or this account's own)
-      if (g && mine && groups.has(g)) localStorage.removeItem(k);
+      const own = /^-?\d+_/.test(k);
+      if (!g || (own && !(pre && k.startsWith(pre)))) continue; // (other players' keys: left alone)
+      // what profiles always held goes when the profile lacks it: plain "settings." keys, and the account's own ones
+      // if the profile has any (since 0.1.183). Sound ("settings:audio", only in profiles since 0.1.228) only when the
+      // profile has or owns that group: older profiles keep the storage's sound (0.1.236: 0.1.228 had narrowed every
+      // group to that rule, so a group at its defaults in one profile kept the values of the profile used before)
+      const audio = /settings:audio$/.test(g);
+      if (groups.has(g) || (!audio && (!own || ownAny))) localStorage.removeItem(k);
     }
     for (const [k, v] of Object.entries(game)) if (typeof v === 'string') localStorage.setItem(k, v);
     localStorage.setItem('user_changed_graphics_settings', 'true');
@@ -92,43 +99,54 @@ const VANILLA = Object.freeze({ hidden: Object.freeze({}), layout: Object.freeze
 const END_HIDE = new Set(['radar', 'score', 'fund', 'overdrive', 'sideButtons', 'effects', 'supplies', 'ownBars']);
 const hidNow = (id) => !!prof().hidden[id] || (!!hud._endHide && END_HIDE.has(id) && !!document.querySelector('.BattleKillBoardComponentStyle-tableContainer'));
 
-if (!settings.presets) {
-  // Settings from 0.1.0–0.1.5: one set of hides/positions, radar per mode.
-  const hidden = settings.hidden || {};
-  const layout = settings.layout || {};
-  const radar = settings.radar || {};
-  settings.presets = {
-    normal: { hidden: { ...hidden }, layout: { ...layout }, radar: radar.normal || null },
-    centered: { hidden: { ...hidden }, layout: { ...layout }, radar: radar.centered || null },
-  };
-  settings.custom = !!(Object.keys(hidden).length || Object.keys(layout).length || radar.normal || radar.centered);
-  settings.preset = radar.centered && !radar.normal ? 'centered' : 'normal';
-}
 /*
  * 0.1.20: presets have a name and a base (which of the game's two interfaces
  * they start from). "normal" and "centered" are the two built-in ones; you can
  * add your own (ids "p<time>"), rename them and delete your own.
+ * Run at the start and whenever settings are taken over from main.js (a profile's settings may come without presets:
+ * a fresh one has none until a page made them; 0.1.236), so the HUD always finds plain objects.
  */
 const BUILTIN = { normal: 'Normal', centered: 'Centered' };
-for (const k of Object.keys(BUILTIN)) settings.presets[k] = { ...emptyPreset(), ...(settings.presets[k] || {}) };
-for (const [k, pr] of Object.entries(settings.presets)) {
-  if (!pr || typeof pr !== 'object') { delete settings.presets[k]; continue; }
-  settings.presets[k] = { ...emptyPreset(), ...pr };
-  const p = settings.presets[k];
-  if (p.base !== 'centered' && p.base !== 'normal') p.base = k === 'centered' ? 'centered' : 'normal';
-  if (typeof p.name !== 'string' || !p.name.trim()) p.name = BUILTIN[k] || 'My preset';
-  // 0.1.19: chat box / chat history visibility is the game's own "Show chat" setting
-  delete p.hidden.chat;
-  delete p.hidden.chatHistory;
+const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+function normalizePresets() {
+  if (!isObj(settings.presets)) {
+    // Settings from 0.1.0–0.1.5: one set of hides/positions, radar per mode.
+    const hidden = isObj(settings.hidden) ? settings.hidden : {};
+    const layout = isObj(settings.layout) ? settings.layout : {};
+    const radar = isObj(settings.radar) ? settings.radar : {};
+    settings.presets = {
+      normal: { hidden: { ...hidden }, layout: { ...layout }, radar: radar.normal || null },
+      centered: { hidden: { ...hidden }, layout: { ...layout }, radar: radar.centered || null },
+    };
+    settings.custom = !!(Object.keys(hidden).length || Object.keys(layout).length || radar.normal || radar.centered);
+    settings.preset = radar.centered && !radar.normal ? 'centered' : 'normal';
+  }
+  for (const k of Object.keys(BUILTIN)) settings.presets[k] = { ...emptyPreset(), ...(isObj(settings.presets[k]) ? settings.presets[k] : {}) };
+  for (const [k, pr] of Object.entries(settings.presets)) {
+    if (!isObj(pr)) { delete settings.presets[k]; continue; }
+    settings.presets[k] = { ...emptyPreset(), ...pr };
+    const p = settings.presets[k];
+    if (!isObj(p.hidden)) p.hidden = {};
+    if (!isObj(p.layout)) p.layout = {};
+    if (!isObj(p.radar)) p.radar = null;
+    if (p.base !== 'centered' && p.base !== 'normal') p.base = k === 'centered' ? 'centered' : 'normal';
+    if (typeof p.name !== 'string' || !p.name.trim()) p.name = BUILTIN[k] || 'My preset';
+    // 0.1.19: chat box / chat history visibility is the game's own "Show chat" setting
+    delete p.hidden.chat;
+    delete p.hidden.chatHistory;
+  }
+  // (an own key only: "constructor" or "toString" would be found on any object, 0.1.236)
+  if (typeof settings.preset !== 'string' || !Object.prototype.hasOwnProperty.call(settings.presets, settings.preset)) settings.preset = 'normal';
+  const ui = isObj(settings.menuUi) ? settings.menuUi : {};
+  settings.menuUi = { ...ui, collapsed: isObj(ui.collapsed) ? ui.collapsed : {}, open: isObj(ui.open) ? ui.open : {} };
+  // Tab statistics columns the player turned off ({ gs, device, defence, score, kd })
+  if (!isObj(settings.tabHide)) settings.tabHide = {};
+  if (!Array.isArray(settings.menuKeys)) settings.menuKeys = [{ code: 'F8' }, null, null];
+  settings.menuKeys = [settings.menuKeys.find(Boolean) || null, null, null]; // one key
 }
-if (!settings.presets[settings.preset]) settings.preset = 'normal';
-settings.menuUi = { collapsed: {}, open: {}, ...(settings.menuUi || {}) };
-// Tab statistics columns the player turned off ({ gs, device, defence, score, kd })
-if (!settings.tabHide || typeof settings.tabHide !== 'object') settings.tabHide = {};
+normalizePresets();
 if (settings.tabAlterations === false) { settings.tabHide.device = true; settings.tabHide.defence = true; }
 delete settings.tabAlterations;
-if (!Array.isArray(settings.menuKeys)) settings.menuKeys = [{ code: 'F8' }, null, null];
-settings.menuKeys = [settings.menuKeys.find(Boolean) || null, null, null]; // one key
 settings.custom = !!settings.custom;
 
 /** What the game should show right now (read-only): the active preset, or vanilla. */
@@ -146,6 +164,9 @@ function baseOf() {
 
 let saveTimer = null;
 function save() {
+  // (a profile switch / paste / reset is on its way: this page's settings are the OLD profile's, a save now could land
+  // after the new ones and undo them; what was pending went out with the switch's own saveNow first. 0.1.236)
+  try { if (hud._profSwitching) return; } catch (e) { /* hud not set up yet: start-up */ }
   clearTimeout(saveTimer);
   saveTimer = setTimeout(saveNow, 250);
   // (a real change, not only a learnt name or a dragged window: "Saving…" while you change things)
@@ -6813,7 +6834,7 @@ function statusLine() {
   if (!patchReport.length) {
     return h('div', { class: 'status warn' },
       'Game script not patched on this load, so radar and supplies can\'t be changed. Press F5; if this stays, ' +
-      'send hud-log.txt from %APPDATA%\\Tanki HUD Client.');
+      'send hud-log.txt from %APPDATA%\\Goku\'s Tanki Tweaks.');
   }
   const failed = patchReport.filter((p) => !p.ok);
   if (!failed.length) return h('div', { class: 'status', title: 'The client\'s changes to the game script all applied' }, `All patches active (${patchReport.length}/${patchReport.length})`);
@@ -8171,11 +8192,16 @@ function profileBind() {
     if (r && r.reload) {
       let last = 0;
       try { last = +sessionStorage.getItem('tk-prof-reload') || 0; } catch (e) { /* none */ }
-      if (r.game && Object.keys(r.game).length) writeGamePrefs(r.game, key);
+      // (the client's own write: not a change of yours for the storage watch, gamePrefTouched)
+      hud._profSwitching = true;
+      try { if (r.game && Object.keys(r.game).length) writeGamePrefs(r.game, key); } finally { hud._profSwitching = false; }
       hud._profKey = key;
       hud._profPid = r.pid;
       hud._profSent = JSON.stringify(gamePrefs());
-      if (Date.now() - last > 60000) {
+      // (only with a login the game can start again with: logged in without "remember me", a new start would show the
+      // login screen once more; then the settings are taken over here, the game's own from the next start)
+      const canRestart = !!(accStore(ACC_KEYS.hash) || accStore(ACC_KEYS.old) || accStore(ACC_KEYS.single));
+      if (canRestart && Date.now() - last > 60000) {
         try { sessionStorage.setItem('tk-prof-reload', String(Date.now())); } catch (e) { /* none */ }
         ipcRenderer.send('tk:log', 'profiles: another account than expected, its profile loaded: starting again');
         location.reload();
@@ -8183,9 +8209,9 @@ function profileBind() {
         // (no second start within a minute: this page takes the account's client settings over now, so its next save
         // doesn't put the previous account's into this profile; the game's own settings come with the next start)
         for (const k of Object.keys(r.settings)) settings[k] = r.settings[k];
-        if (!settings.presets || !settings.presets[settings.preset]) settings.preset = 'normal';
+        normalizePresets(); // (plain objects again: these settings may lack presets, or carry odd ones)
         applyCss();
-        ipcRenderer.send('tk:log', 'profiles: another account than expected, its client settings taken over (no second start within a minute)');
+        ipcRenderer.send('tk:log', `profiles: another account than expected, its client settings taken over (${canRestart ? 'no second start within a minute' : 'no saved login to start again with'})`);
       }
     }
   }).catch(() => { hud._profBinding = false; });
@@ -8264,7 +8290,8 @@ function savedShow(state, name) {
     el.classList.toggle('done', state === 'saved');
   }
   savedState = state;
-  requestAnimationFrame(() => el.classList.add('on'));
+  // (still wanted by then: a hide in between, e.g. the window minimized past the 4 s timeout, must not bring it back)
+  requestAnimationFrame(() => { if (savedState) el.classList.add('on'); });
   const tag = document.querySelector('[data-tk-profiles] .tkp-row.on .tkp-tag');
   if (tag) { tag.textContent = state === 'busy' ? 'Saving…' : '✓ Saved'; tag.classList.toggle('busy', state === 'busy'); tag.classList.toggle('saved', state === 'saved'); }
 }
@@ -8477,10 +8504,13 @@ const PM_SHARE_LS = 'tk-share-off';
 // only when ticked: presets are your own work)
 const PM_RESET_ON = ['gBattle', 'gControl', 'gAudio'];
 async function pmSharePanel(box, row, p, on, mode = 'share') {
+  if (box._tkPanelBusy) return; // (a quick second click while its parts are asked: one panel, not two)
   const open = box.querySelector('.tkp-share');
   if (open) { const same = open.previousElementSibling === row && open.dataset.mode === mode; open.remove(); if (same) return; }
   if (on) { saveNow(); profileGameSave(); } // (the newest client and game settings into it first)
+  box._tkPanelBusy = true;
   const parts = await ipcRenderer.invoke('tk:prof-parts', p.id).catch(() => null);
+  box._tkPanelBusy = false;
   if (!parts || !row.isConnected) { pmNote(box, 'Could not read that profile'); return; }
   const reset = mode === 'reset';
   let off = [];
@@ -9364,7 +9394,7 @@ ipcRenderer.on('tk:settings', (_e, next) => {
   try {
     if (!next || typeof next !== 'object') return;
     for (const k of Object.keys(next)) settings[k] = next[k];
-    if (!settings.presets || !settings.presets[settings.preset]) settings.preset = 'normal';
+    normalizePresets(); // (plain objects again: these settings may lack presets, or carry odd ones)
     applyCss();
   } catch (e) { hud.warn('settings from another window', e); }
 });

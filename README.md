@@ -118,7 +118,7 @@ The client remembers your Client ID and the login; next time, F9 is all you need
 
 ## Security and your data
 
-**What is stored, and where.** Everything stays on your PC, in `%APPDATA%\Tanki HUD Client` (the folder keeps the project's old name, so nothing gets lost). Nothing is sent anywhere except to Tanki Online itself and, if you use the Spotify panel, to Spotify.
+**What is stored, and where.** Everything stays on your PC, in `%APPDATA%\Goku's Tanki Tweaks` (versions before 0.2.0 used `Tanki HUD Client`: that folder is moved over once, so nothing gets lost). Nothing is sent anywhere except to Tanki Online itself and, if you use the Spotify panel, to Spotify.
 
 | What | File | How it's kept |
 |---|---|---|
@@ -145,7 +145,7 @@ The client remembers your Client ID and the login; next time, F9 is all you need
 Each game update ships a new game script. The client finds its places in it by code shape, not by names, so most updates change nothing. If a place can't be found, only that feature stops working (the F8 menu says which), and the game itself runs normally.
 
 1. Press F5 once.
-2. If it stays, open an issue and attach `%APPDATA%\Tanki HUD Client\hud-log.txt`: it records whether the game script was caught and patched.
+2. If it stays, open an issue and attach `%APPDATA%\Goku's Tanki Tweaks\hud-log.txt`: it records whether the game script was caught and patched.
 
 ## How it works
 
@@ -161,7 +161,7 @@ Each game update ships a new game script. The client finds its places in it by c
 - Canvas parts (radar, supplies) are drawn by the game itself: the patches swap a few fixed numbers in the game script for calls into the client, which answers with your settings.
 - The game's service worker (a background cache) is removed at startup, as a cached script would skip the patches. The game runs fine without it.
 
-No game files are included in this repository: the client patches the game's script in memory each time it loads.
+No game files are included in this repository: the client patches the game's script in memory each time it loads. Its window icon (the game's own icon, turned upside down) is likewise taken from the game's site when it starts.
 
 ## License
 

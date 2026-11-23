@@ -5,7 +5,7 @@
  * patches the game script as it loads, and stores your HUD settings.
  */
 
-const { app, BrowserWindow, ipcMain, Menu, net, clipboard, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, net, clipboard, shell, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const zlib = require('zlib');
@@ -114,12 +114,13 @@ function saveSettingsSoon() {
  * Every account has profiles of its own (profiles.json in userData), one of them selected. A profile = the
  * client's settings (HUD, presets, F8 switches, keys ...) and the game's own settings (graphics, controls, mouse,
  * sound: the game keeps them in its page's storage as settings.*). A window works on its account's selected profile
- * (winKey); whatever is changed goes into that profile. The first time an account comes up, its profile is a copy
- * of the window it came from. hud-settings.json stays for windows whose account isn't known yet, and for what
- * belongs to the PC (vsync: a start-up switch).
+ * (winKey); whatever is changed goes into that profile. The first time an account comes up, it gets a fresh profile
+ * (defaults, the PC's graphics kept: freshProfile; only the very first profile ever took over the settings you had).
+ * hud-settings.json stays for windows whose account isn't known yet, and for what belongs to the PC (vsync).
  * Format: { v: 2, last: <the main window's last account>, accounts: { <key>: { name, active: <id>,
- *   list: [{ id, name, client, game, saved }] } } }   (0.1.181 had one { name, client, game } per account)
- * Share codes: "TKPROF1." + base64url(deflate(JSON { v: 1, name, client, game })) (exportCode / importCode).
+ *   list: [{ id, name, client, game, saved, own }] } } }   (0.1.181 had one { name, client, game } per account)
+ * Share codes: "TKPROF1." + base64url(deflate(JSON { v: 1, name, parts, client, game })) (exportCode / importCode;
+ * `parts` since 0.1.231, see SHARE_PARTS).
  */
 const profilesFile = () => path.join(app.getPath('userData'), 'profiles.json');
 const DEVICE_KEYS = ['vsync', 'version'];
@@ -279,9 +280,12 @@ const gamePart = (k) => (SHARE_PARTS.find((x) => x.game && x.game.test(k.replace
 /** What a profile has of each part (the export dialog: HUD layouts / battle presets counted). */
 function partsOf(p) {
   const c = p.client || {}, g = Object.keys(p.game || {});
+  // (HUD layouts: your own presets, and Normal / Centered only once changed: they're always there)
+  const used = (id, x) => !['normal', 'centered'].includes(id)
+    || !!(x && ((x.hidden && Object.values(x.hidden).some(Boolean)) || (x.layout && Object.keys(x.layout).length) || x.radar));
   return SHARE_PARTS.map((x) => ({
     id: x.id, label: x.label,
-    n: x.id === 'hud' ? Object.keys(c.presets || {}).length : x.id === 'battlePresets' ? (c.battlePresets || []).length
+    n: x.id === 'hud' ? Object.entries(c.presets || {}).filter(([id, v]) => used(id, v)).length : x.id === 'battlePresets' ? (c.battlePresets || []).length
       : x.game ? g.filter((k) => gamePart(k) === x.id).length : null,
   }));
 }
@@ -303,9 +307,14 @@ function importCode(code) {
   let d;
   try { d = JSON.parse(zlib.inflateRawSync(Buffer.from(m[1], 'base64url'), { maxOutputLength: 2e6 }).toString('utf8')); } catch { return 'That profile code is broken'; }
   if (!d || typeof d !== 'object' || d.v !== 1 || typeof d.client !== 'object' || !d.client) return 'That profile code is broken';
-  const parts = Array.isArray(d.parts) ? d.parts.filter((x) => PART_IDS.includes(x)) : PART_IDS;
+  const game = shareGame(cleanGame(d.game));
+  // (a code from before 0.1.231 has no list: all client parts, and the game parts it has keys of: codes before 0.1.228
+  // held no sound, and an empty part would be taken as "the game's defaults" and clear yours)
+  const parts = Array.isArray(d.parts) ? d.parts.filter((x) => PART_IDS.includes(x))
+    : PART_IDS.filter((x) => !(x in GAME_GROUPS) || Object.keys(game).some((k) => gamePart(k) === x));
   if (!parts.length) return 'That profile code is empty';
-  return { name: String(d.name || 'Imported').replace(/[\u0000-\u001f]/g, '').slice(0, 40), parts, client: cleanCodeClient(d.client), game: shareGame(cleanGame(d.game)) };
+  const name = String(d.name || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40) || 'Imported';
+  return { name, parts, client: cleanCodeClient(d.client), game };
 }
 /*
  * A code's client settings (codes come from other people; 0.1.235): only settings the client has (DEFAULT_SETTINGS,
@@ -342,6 +351,9 @@ function cleanCodeClient(c) {
     const x = cleanData(v, 8, budget);
     if (x !== undefined) out[k] = x;
   }
+  // (the selected HUD preset must be one of the code's own presets; the page checks it once more)
+  const own = out.presets && typeof out.presets === 'object' && !Array.isArray(out.presets) ? out.presets : null;
+  if ('preset' in out && !(own && Object.prototype.hasOwnProperty.call(own, out.preset))) delete out.preset;
   return out;
 }
 /**
@@ -354,8 +366,8 @@ function withCode(base, d) {
   for (const k of Object.keys(client)) {
     if (LEARNT_KEYS.includes(k) || DEVICE_KEYS.includes(k) || !want.has(clientPart(k))) continue;
     // (a feature switch the code doesn't know yet (made by an older version) keeps its default, not yours)
-    client[k] = k in DEFAULT_SETTINGS ? structuredClone(DEFAULT_SETTINGS[k]) : undefined;
-    if (client[k] === undefined) delete client[k];
+    if (Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, k)) client[k] = structuredClone(DEFAULT_SETTINGS[k]);
+    else delete client[k];
   }
   for (const [k, v] of Object.entries(d.client)) {
     if (LEARNT_KEYS.includes(k) || DEVICE_KEYS.includes(k) || !want.has(clientPart(k))) continue;
@@ -370,9 +382,32 @@ const partNames = (parts) => SHARE_PARTS.filter((x) => parts.includes(x.id)).map
 
 // --------------------------------------------------- startup switches (pre-ready)
 
-// userData must be known before reading settings. The client was called "Tanki HUD Client"
-// before: its folder (settings, game login) stays, whatever the app is called now.
-app.setPath('userData', path.join(app.getPath('appData'), 'Tanki HUD Client'));
+/*
+ * userData must be known before reading settings: %APPDATA%\Goku's Tanki Tweaks (the app's name). Up to 0.1.236 it was
+ * "Tanki HUD Client" (the project's old name): that folder (settings, profiles, accounts, the game's logins) is moved
+ * over once, at a start. If it can't be moved (the old version still running: files in use), this start keeps using
+ * it and the next one tries again. An empty new folder in the way (none of our files) is removed first.
+ */
+const DATA_DIR = path.join(app.getPath('appData'), "Goku's Tanki Tweaks");
+const OLD_DATA_DIR = path.join(app.getPath('appData'), 'Tanki HUD Client');
+const OUR_FILES = ['hud-settings.json', 'profiles.json', 'accounts.json', 'match-history.json', 'Local Storage', 'Partitions'];
+let dataMoved = null; // (for the log: 'moved' | an error text)
+function dataDir() {
+  if (!fs.existsSync(OLD_DATA_DIR)) return DATA_DIR;
+  try {
+    if (fs.existsSync(DATA_DIR)) {
+      if (OUR_FILES.some((f) => fs.existsSync(path.join(DATA_DIR, f)))) return DATA_DIR; // (already in use: the old one stays as it is)
+      fs.rmSync(DATA_DIR, { recursive: true, force: true });
+    }
+    fs.renameSync(OLD_DATA_DIR, DATA_DIR);
+    dataMoved = 'moved';
+    return DATA_DIR;
+  } catch (err) {
+    dataMoved = String(err && err.code || err);
+    return OLD_DATA_DIR;
+  }
+}
+app.setPath('userData', dataDir());
 // A window minimized or behind another one keeps running as a game client should (Chromium slows such windows
 // down a lot: with two account windows side by side, the one behind fell behind: the end screen came too late,
 // white, and the game took it as away). With backgroundThrottling off in the windows (createWindow).
@@ -501,7 +536,6 @@ function openAccountWindow(acc, focusId, opener = null) {
     return null;
   }
   if (!acc || !/^[0-9a-z]+$/i.test(acc.key)) return null;
-  // (the account's first time: its profile = a copy of the opening window's, game settings included)
   // (the account's first time: a fresh profile, the graphics taken over from the opening window)
   if (!profileOf(acc.key)) freshProfile(acc.key, acc.name, settingsFor(opener), cleanGame(acc.prefs, keyOfWin(opener)));
   const win = createWindow(acc);
@@ -532,7 +566,7 @@ ipcMain.on('tk:open-profile', (event, url) => {
   const w = Math.min(1200, Math.round(fb.width * 0.8)), h = Math.min(900, Math.round(fb.height * 0.85));
   profileWin = new BrowserWindow({
     width: w, height: h, x: Math.round(fb.x + (fb.width - w) / 2), y: Math.round(fb.y + (fb.height - h) / 2),
-    title: 'Profile', backgroundColor: '#001926', autoHideMenuBar: true, show: false,
+    title: 'Profile', backgroundColor: '#001926', autoHideMenuBar: true, show: false, ...(keptIcon() ? { icon: keptIcon() } : {}),
     webPreferences: { partition: 'persist:tkprofile', sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
   const pc = profileWin.webContents;
@@ -557,6 +591,7 @@ function createWindow(acc = null) {
     show: false,
     backgroundColor: '#001926',
     title: acc ? `Tanki Online – ${acc.name}` : 'Tanki Online',
+    ...(keptIcon() ? { icon: keptIcon() } : {}), // (the game's icon turned 180°, refreshIcon)
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       ...(acc ? { partition: `persist:tkacc-${acc.key}` } : {}),
@@ -697,8 +732,8 @@ ipcMain.on('tk:settings-get', (event, info) => {
 /*
  * The page knows who is logged in (key = the account's id): normally the account it started with. If not (a new
  * login, or the saved login pass had changed): that account's profile from now on. It has one: its game settings
- * go back to the page, which writes them and starts once more ({ reload, game }); none yet: it's made from this
- * window's settings. -> 'ok' | { reload, game }
+ * go back to the page, which writes them and starts once more ({ reload, game }); none yet: a fresh one (freshProfile;
+ * the very first profile ever: this window's settings). -> 'ok' | { reload, game, settings }
  */
 ipcMain.handle('tk:profile-bind', (event, key, name, game) => {
   if (!fromGame(event) || typeof key !== 'string' || !/^[0-9a-z]{1,32}$/i.test(key)) return null;
@@ -1015,11 +1050,75 @@ ipcMain.on('restart', () => {
   app.exit();
 });
 
+// --------------------------------------------------------------------- icon
+/*
+ * The window / taskbar icon (0.2.0, his wish): the game's own icon turned 180°. It's Tanki Online's artwork, so it is
+ * NOT in this project (no game files here): taken from the game's site at each start (its favicon.ico, the biggest
+ * picture in it, 48 px), turned in memory and kept in userData (window-icon.png) for the next start's windows. No
+ * internet / another format: the kept one, else Electron's own.
+ */
+const ICON_URL = 'https://tankionline.com/favicon.ico';
+const iconFile = () => path.join(app.getPath('userData'), 'window-icon.png');
+let windowIcon = null;
+function keptIcon() {
+  if (windowIcon) return windowIcon;
+  try { const img = nativeImage.createFromPath(iconFile()); if (!img.isEmpty()) windowIcon = img; } catch { /* none yet */ }
+  return windowIcon;
+}
+/** An .ico's biggest picture as top-down BGRA pixels { w, h, px }, or null. Entries: PNG or 32-bit BMP. */
+function icoPicture(buf) {
+  if (buf.length < 6 || buf.readUInt16LE(0) !== 0 || buf.readUInt16LE(2) !== 1) return null;
+  let best = null;
+  for (let i = 0, n = Math.min(buf.readUInt16LE(4), 32); i < n; i++) {
+    const o = 6 + 16 * i;
+    if (o + 16 > buf.length) break;
+    const e = { w: buf[o] || 256, size: buf.readUInt32LE(o + 8), off: buf.readUInt32LE(o + 12) };
+    if (e.off + e.size <= buf.length && (!best || e.w > best.w)) best = e;
+  }
+  if (!best) return null;
+  const d = buf.subarray(best.off, best.off + best.size);
+  if (d.subarray(0, 4).toString('hex') === '89504e47') {
+    const img = nativeImage.createFromBuffer(d);
+    if (img.isEmpty()) return null;
+    const { width: w, height: h } = img.getSize();
+    return { w, h, px: img.toBitmap() };
+  }
+  // (BMP: header, then rows bottom-up, BGRA; the height counts the transparency mask too)
+  const hdr = d.readUInt32LE(0), w = d.readInt32LE(4), h = d.readInt32LE(8) / 2;
+  if (d.readUInt16LE(14) !== 32 || w <= 0 || h <= 0 || w > 512 || hdr + w * h * 4 > d.length) return null;
+  const px = Buffer.alloc(w * h * 4);
+  for (let y = 0; y < h; y++) d.copy(px, y * w * 4, hdr + (h - 1 - y) * w * 4, hdr + (h - y) * w * 4);
+  return { w, h, px };
+}
+async function refreshIcon() {
+  try {
+    const res = await net.fetch(ICON_URL);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const pic = icoPicture(Buffer.from(await res.arrayBuffer()));
+    if (!pic) throw new Error('unknown icon format');
+    // (turned 180°: top-down pixels in reverse order)
+    const out = Buffer.alloc(pic.px.length);
+    for (let i = 0, n = pic.w * pic.h; i < n; i++) pic.px.copy(out, (n - 1 - i) * 4, i * 4, i * 4 + 4);
+    const img = nativeImage.createFromBitmap(out, { width: pic.w, height: pic.h });
+    if (img.isEmpty()) throw new Error('empty');
+    const png = img.toPNG();
+    let old = null;
+    try { old = fs.readFileSync(iconFile()); } catch { /* first time */ }
+    if (!old || !old.equals(png)) fs.writeFileSync(iconFile(), png);
+    windowIcon = img;
+    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.setIcon(img);
+  } catch (err) {
+    log('window icon: not taken from the game\'s site:', String(err && err.message || err));
+  }
+}
+
 // --------------------------------------------------------------- lifecycle
 
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   createWindow();
+  refreshIcon();
+  if (dataMoved) log(dataMoved === 'moved' ? `data folder moved: ${OLD_DATA_DIR} -> ${DATA_DIR}` : `data folder: could not move the old one (${dataMoved}), using it for now`);
 });
 
 app.on('window-all-closed', () => app.quit());
