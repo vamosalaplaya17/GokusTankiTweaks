@@ -36,12 +36,12 @@ function load() {
   list = [];
   try {
     const raw = JSON.parse(fs.readFileSync(file(), 'utf8'));
-    if (Array.isArray(raw)) list = raw.map((a) => ({ key: a.key, name: a.name, clan: a.clan || '', rank: a.rank || null, saved: a.saved || 0, hash: dec(a.hash), twofa: dec(a.twofa) }));
+    if (Array.isArray(raw)) list = raw.map((a) => ({ key: a.key, name: a.name, clan: a.clan || '', rank: a.rank || null, saved: a.saved || 0, used: a.used || 0, hash: dec(a.hash), twofa: dec(a.twofa) }));
   } catch { /* none yet */ }
   return list;
 }
 function store() {
-  const out = list.map((a) => ({ key: a.key, name: a.name, clan: a.clan, rank: a.rank, saved: a.saved, hash: enc(a.hash), twofa: enc(a.twofa) }));
+  const out = list.map((a) => ({ key: a.key, name: a.name, clan: a.clan, rank: a.rank, saved: a.saved, used: a.used || 0, hash: enc(a.hash), twofa: enc(a.twofa) }));
   try {
     const tmp = file() + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(out));
@@ -57,6 +57,16 @@ function store() {
 const live = new Map();
 const liveElsewhere = (sender, key) => [...live.entries()].some(([id, k]) => k === key && id !== sender.id);
 const liveWindowOf = (key) => [...live.entries()].find(([, k]) => k === key);
+/*
+ * "Last used" (the switcher's list): stamped when a window starts running an account (a switch, a new window, a
+ * login) and when it stops (switched away, its window closed). Older entries without it fall back to `saved`.
+ */
+function touch(key) {
+  const a = key && load().find((x) => x.key === key);
+  if (!a) return false;
+  a.used = Date.now();
+  return true;
+}
 
 /**
  * fromGame(event): the request came from the game's own page (main.js); nobody else gets an answer.
@@ -69,17 +79,26 @@ function register(ipcMain, logger, fromGame = () => false, openWindow = null) {
   const track = (sender) => {
     if (live.has(sender.id) || sender.__tkAccTracked) return;
     sender.__tkAccTracked = true;
-    sender.once('destroyed', () => live.delete(sender.id));
+    sender.once('destroyed', () => {
+      const k = live.get(sender.id);
+      live.delete(sender.id);
+      if (touch(k) && canEncrypt()) store();
+    });
   };
   ipcMain.handle('tk:acc-list', (e) => (fromGame(e) ? load().map((a) => ({ key: a.key, name: a.name, clan: a.clan, rank: a.rank, saved: !!a.hash,
-    elsewhere: liveElsewhere(e.sender, a.key) })) : []));
+    used: a.used || a.saved || 0, elsewhere: liveElsewhere(e.sender, a.key) })) : []));
   ipcMain.handle('tk:acc-save', (e, a) => {
     if (!fromGame(e)) return false;
     if (!a || typeof a.key !== 'string' || typeof a.name !== 'string' || typeof a.hash !== 'string' || !a.hash) return false;
     track(e.sender);
+    // (this window ran another account until now: that one was last used just now; this one starts being used)
+    const was = live.get(e.sender.id);
     live.set(e.sender.id, a.key);
     if (!canEncrypt()) { if (!warned) { warned = true; log('accounts: Windows encryption unavailable, logins are not saved'); } return false; }
     load();
+    let used = false;
+    if (was && was !== a.key) used = touch(was);
+    if (was !== a.key) used = touch(a.key) || used;
     // a pass belongs to one account: the one the game is logged in with right now (the page only saves
     // then). Another saved account with the same pass got it by the switching race of 0.1.128-0.1.132:
     // its pass is cleared (it needs "Add account" once more).
@@ -90,7 +109,8 @@ function register(ipcMain, logger, fromGame = () => false, openWindow = null) {
     const cur = list.find((x) => x.key === a.key);
     const next = { key: a.key, name: a.name.slice(0, 64), clan: typeof a.clan === 'string' ? a.clan.slice(0, 16) : '', rank: a.rank || null,
       hash: a.hash, twofa: typeof a.twofa === 'string' && a.twofa ? a.twofa : (cur && cur.twofa) || null, saved: Date.now() };
-    if (!fixed && cur && cur.hash === next.hash && cur.twofa === next.twofa && cur.name === next.name && cur.clan === next.clan && cur.rank === next.rank) return true;
+    if (!cur) next.used = Date.now();
+    if (!fixed && !used && cur && cur.hash === next.hash && cur.twofa === next.twofa && cur.name === next.name && cur.clan === next.clan && cur.rank === next.rank) return true;
     if (cur) Object.assign(cur, next); else list.push(next);
     store();
     return true;
@@ -117,6 +137,7 @@ function register(ipcMain, logger, fromGame = () => false, openWindow = null) {
     if (w) { openWindow(null, w[0]); return 'focused'; }
     const a = load().find((x) => x.key === key);
     if (!a || !a.hash) return 'not saved';
+    if (touch(a.key) && canEncrypt()) store(); // (never written without encryption: the passes would be lost)
     // (counted as that window's account right away, before its page has even logged in; the opening window's
     // game settings go along: main.js makes the account's profile from them the first time)
     const wc = openWindow({ key: a.key, name: a.name, hash: a.hash, twofa: a.twofa || null, prefs }, null, e.sender);

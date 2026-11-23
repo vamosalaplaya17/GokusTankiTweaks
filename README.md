@@ -30,8 +30,8 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD, Lobby HUD,
 - Garage: an item search (turrets and hulls together; paints with their rarity and your favourites), a tab bar under the items, a Paints card.
 - Augments, skins and shot colours: a search with suggestions (picture, equipped / price / owned), and one "n more to unlock" card instead of rows of locked "?" cards.
 - **Match history**: your battles with result, scoreboard, ranks and win rate, your own stats per battle; delete all or one category.
-- **Account switcher**: switch between your accounts from the top bar, or open another account in a window of its own and play both side by side. Uses the game's own "remember me" login: no passwords are stored. Windows in the background keep running at full speed (so a minimized window doesn't get the game's AFK pause). Every account keeps its own settings (HUD, controls, graphics ...); a new one starts with the default settings (your graphics taken over).
-- **Profiles** (top of the game's Settings → GAME): several sets of all your settings per account (controls, mouse, graphics, sound, HUD and the client's), saved as you change them. Switch with a click, and share one as a code: import it as a new profile, or paste it into an existing one (also how you bring your setup to another account). A code carries the client's settings and the game's battle, sound and control settings, not the graphics (they belong to each PC).
+- **Account switcher**: switch between your accounts from the top bar, or open another account in a window of its own and play both side by side. Uses the game's own "remember me" login: no passwords are stored (see [Security and your data](#security-and-your-data)). The list shows when you last used each account. Windows in the background keep running at full speed (so a minimized window doesn't get the game's AFK pause). Every account keeps its own settings (HUD, controls, graphics ...); a new one starts with the default settings (your graphics taken over).
+- **Profiles** (top of the game's Settings → GAME): several sets of all your settings per account (controls, mouse, graphics, sound, HUD and the client's), saved as you change them. Switch with a click, and share one as a code: pick what goes in (HUD layouts, the client's switches and keys, battle presets, the game's battle / controls / sound settings), then import it as a new profile or paste it into an existing one (also how you bring your setup to another account). Graphics are never in a code (they belong to each PC). A reset button puts the parts you pick back to the defaults. A small note confirms each change was saved.
 - Click your name in the top bar (or top left in a battle) to open your profile; profiles open in a window of the client, in front of the game.
 - The time and date in the top bar.
 - Skips "Press any button to start".
@@ -116,9 +116,29 @@ The client remembers your Client ID and the login; next time, F9 is all you need
 - *"Nothing is playing"*: open Spotify somewhere and play a song; the panel controls whichever device is playing.
 - *Friends want to use your app:* add them under **User Management** in your app's settings (name and the email of their Spotify account), or they make their own.
 
-## Where your data is
+## Security and your data
 
-Settings, the match history, saved accounts and the client's game login are in `%APPDATA%\Tanki HUD Client` (each account's own settings, the client's and the game's, in `profiles.json`) (the folder keeps the project's old name, so nothing gets lost). No passwords are stored: the account switcher keeps the game's own "remember me" login, and like the Spotify login it's encrypted with Windows' own protection for your user (never saved as plain text). Only the game's own page can ask the client for them. Links the game opens (forum, payment, ...) open in your normal browser; only players' profiles open in a window of the client (Esc closes it).
+**What is stored, and where.** Everything stays on your PC, in `%APPDATA%\Tanki HUD Client` (the folder keeps the project's old name, so nothing gets lost). Nothing is sent anywhere except to Tanki Online itself and, if you use the Spotify panel, to Spotify.
+
+| What | File | How it's kept |
+|---|---|---|
+| Saved accounts (account switcher) | `accounts.json` | The game's own "remember me" login per account, **encrypted** with Windows' own protection for your Windows user. Names, clan and rank are plain. |
+| Spotify login | `spotify-auth.json` | **Encrypted** the same way |
+| Profiles (your settings per account) | `profiles.json` | Plain: only settings, no logins |
+| Client settings, match history, log | `hud-settings.json`, `match-history.json`, `hud-log.txt` | Plain: no logins |
+| The game's own login and settings | the client's browser storage | Exactly as the game keeps them in any browser |
+
+- **No passwords are ever stored.** You type them only into the game's own login screen. The account switcher keeps the same "remember me" login the game itself saves when you tick that box, and the game's "trusted device" mark for two-factor login (2FA codes themselves are never stored).
+- The encrypted files can only be read by your Windows user on your PC: copied to another PC or another user, they're useless. A program already running as you on your PC could read them, as it could read the logins in any browser.
+- Only the game's own page (`https://*.tankionline.com`) can ask the client for saved logins, Spotify or the clipboard. On any other page the client doesn't run at all.
+- Links the game opens (forum, payment ...) go to your normal browser. Players' profiles open in a separate window of the client with no access to anything of it (Esc closes it).
+
+**Sharing codes.** HUD codes (`TKHUD1.…`) and profile codes (`TKPROF1.…`) are safe to post:
+- A HUD code holds one HUD preset: its name, which elements are hidden, and their positions and sizes.
+- A profile code holds only the parts you tick when you copy it: HUD layouts, the client's switches and keys, battle presets, and the game's battle, controls and sound settings. Never a login, an account name, your graphics or anything of Spotify.
+- Codes from other people are checked before they're used: only known settings of the right kind (on/off, numbers, short texts) are taken over, the rest is dropped. Pasting a code can change your settings, and nothing else.
+
+**Text fields and names.** Everything the client shows from settings, codes, chat or player names (preset and profile names, the match history, the account list ...) is shown as plain text, never as HTML. So a name or a code can't run anything in the game page.
 
 ## If something shows "unavailable"
 

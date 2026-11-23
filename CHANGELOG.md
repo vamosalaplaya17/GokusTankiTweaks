@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.1.235
+- Security: profile codes from other people are checked before they go into a profile: only real settings, of the right kind, and plain data. HUD positions are only ever used as numbers, so a crafted HUD or profile code can't add its own styling to the game page. A new account window's saved login is only handed to the game's own page.
+
+## 0.1.234
+- Tanki Tweaks menu: the four tiles are always the same width again (a long summary under Battle HUD squeezed Lobby HUD).
+
+## 0.1.233
+- Profiles: a reset button (the round arrow) puts the parts you tick back to the defaults. The game's battle, controls and sound settings are ticked to begin with; HUD layouts, Tanki Tweaks switches, keys and battle presets only if you tick them. Graphics are never reset (they belong to your PC). It asks once more before resetting.
+- Profiles: a profile at the game's default settings (after a reset, a new account, or a code carrying defaults) now really gets them, instead of keeping whatever the window had before.
+
+## 0.1.232
+- Profile sharing: "All on" and "All off" buttons for the parts to share.
+
+## 0.1.231
+- Profiles: the save note is calm now when you change things quickly: "Saving…" while you click, then "Saved to <profile>" once, after your last change. Game settings are saved right after you change them.
+- Profiles: sharing lets you pick what goes into the code: HUD layouts (all of them), Tanki Tweaks switches, Tanki Tweaks keys, battle presets, and the game's battle, controls and sound settings. Pasting or importing a code only changes the parts it carries; the rest of the profile stays as it is.
+
+## 0.1.230
+- Account switcher: each account shows when you last used it ("Used 2 h ago"; hover for the exact time). Switching to an account, opening it in a new window and closing or leaving it all count.
+- Profiles: while you change settings (the game's settings, the Tanki Tweaks menu or the layout editor), a small "Saved to <profile>" note confirms the change went into the selected profile; on the GAME tab its "In use" tag flashes "Saved" too. Game settings now reach the profile within a second instead of three.
+
+## 0.1.229
+- Fixed: a window that starts with another account (an account opened in a new window, or a switch in the account switcher) now loads that account's game settings again (controls, sound, graphics); since 0.1.228 it kept the ones already in the window.
+
 ## 0.1.228
 - Profiles now hold the sound settings too (the game stores them under another name, they were missing). Share codes carry battle, sound and controls only: no graphics (they belong to your PC), so pasting or importing a code keeps your own graphics.
 

@@ -52,11 +52,15 @@ function userPrefix(key) {
  * the account's own "<n>_" ones): a profile saved before its group was known (controls before 0.1.183, sound before
  * 0.1.228) leaves that group as it is, the next save takes it in. Other players' keys are left alone.
  */
-const settingsGroup = (k) => { const m = /^(-?\d+_)?(settings[.:][a-z]+)/i.exec(k); return m ? `${m[1] ? 'own:' : ''}${m[2]}` : null; };
+// (a function declaration, not a const: PROFILE above calls writeGamePrefs before this line runs; as a const it threw
+// there, caught silently, and a window that started with another account kept the storage's game settings, 0.1.228)
+function settingsGroup(k) { const m = /^(-?\d+_)?(settings[.:][a-z]+)/i.exec(k); return m ? `${m[1] ? 'own:' : ''}${m[2]}` : null; }
 function writeGamePrefs(game, key) {
   try {
     const pre = key ? `${userPrefix(key)}_` : null;
     const groups = new Set(Object.keys(game).map(settingsGroup).filter(Boolean));
+    // (groups the profile owns even without keys of them, main.js gameFor: plain and this account's own)
+    for (const g of Array.isArray(game['tk:clear']) ? game['tk:clear'] : []) if (typeof g === 'string') { groups.add(g); groups.add(`own:${g}`); }
     for (const k of Object.keys(gamePrefs())) {
       if (k in game) continue;
       const g = settingsGroup(k);
@@ -144,13 +148,29 @@ let saveTimer = null;
 function save() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(saveNow, 250);
+  // (a real change, not only a learnt name or a dragged window: "Saving…" while you change things)
+  // (try: a save while the page's script is still being set up, before what this uses exists, must not throw)
+  try { if (clientDirty()) savedBusy(); } catch (e) { /* only the note */ }
 }
 /** The settings out to main.js now (also before a profile switch: a pending save must not land in the next one). */
 function saveNow() {
   clearTimeout(saveTimer);
   saveTimer = null;
+  const p = savePayload();
+  sentClient = Object.fromEntries(Object.entries(p).map(([k, v]) => [k, JSON.stringify(v)]));
+  ipcRenderer.send('tk:settings-set', p);
+}
+// (what was sent last, per setting as JSON; clientDirty: something else than SAVE_QUIET differs from it)
+var sentClient = null; // (var: save() may run before this line)
+var SAVE_QUIET = new Set(['menu', 'toolbar', 'menuUi', 'spotifyPos', 'playTiles', 'listTabs', 'modeNames', 'garageTabNames']);
+function clientDirty() {
+  const p = savePayload();
+  if (!sentClient) { sentClient = Object.fromEntries(Object.entries(p).map(([k, v]) => [k, JSON.stringify(v)])); return true; }
+  return Object.keys(p).some((k) => !SAVE_QUIET.has(k) && JSON.stringify(p[k]) !== sentClient[k]);
+}
+function savePayload() {
   {
-    ipcRenderer.send('tk:settings-set', {
+    return ({
       custom: settings.custom,
       preset: settings.preset,
       presets: settings.presets,
@@ -203,6 +223,8 @@ function saveNow() {
     });
   }
 }
+// (the baseline once the page's settings are set up: the first change of the session is told apart, too)
+setTimeout(() => { try { if (!sentClient) clientDirty(); } catch (e) { /* first save sets it */ } }, 0);
 
 // ================================================================ 2. official API
 
@@ -1183,9 +1205,13 @@ const htmlTrim = {}; // id -> { x, y, size }: measured correction for the curren
 const sizeKey = () => innerWidth + 'x' + innerHeight;
 
 function htmlLayout(id) {
-  const l = prof().layout[id];
-  if (!l) return null;
-  const s = l.s || 1;
+  const l0 = prof().layout[id];
+  if (!l0) return null;
+  // (numbers only: these go into the page's stylesheet, and layouts come in shared codes: a text there could add CSS of
+  // its own, 0.1.235)
+  const l = {};
+  for (const [k, v] of Object.entries(l0)) l[k] = typeof v === 'number' ? (Number.isFinite(v) ? v : 0) : typeof v === 'boolean' ? v : undefined;
+  const s = l.s > 0 && l.s < 20 ? l.s : 1;
   if (l.home) return { dx: 0, dy: 0, s, css: '0px 0px' }; // at its own place (flag timers: beside the score)
   if (!l.W) {
     const dx = l.dx || 0;
@@ -1585,11 +1611,11 @@ const UI_CSS = `
   /* (no footer: the body keeps the panel's bottom spacing itself) */
   .panel.nofoot .body { padding-bottom: 14px; }
   /* the home page: a grid of areas, two per row */
-  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } /* (minmax 0: a long summary can't widen its column) */
   .tiles .tile { margin: 0; padding: 10px 8px 10px 10px; gap: 9px; }
   .tiles .tile .tico { width: 30px; height: 30px; border-radius: 8px; }
   .tiles .tile .tico svg { width: 16px; height: 16px; }
-  .tiles .tile .tt b { font-size: 12.5px; }
+  .tiles .tile .tt b { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tiles .tile .tt small { font-size: 11px; }
   .tiles .tile .tarrow svg { width: 13px; height: 13px; }
   .tile.warn .tt small { color: #ffcf70; }
@@ -2157,7 +2183,7 @@ async function openMenu(page) {
     foot = [na.length ? h('div', { class: 'status warn' }, `A game update changed some code: ${na.map((it) => it.label).join(', ')} not working right now.`) : statusLine()];
   } else {
     body = [h('div', { class: 'tiles' },
-      tile('hud', 'hud', 'Battle HUD', on ? `Custom · ${cur().name || BASE_LABEL[baseOf()]}` : 'Game\'s own · Tab columns'),
+      tile('hud', 'hud', 'Battle HUD', on ? `Custom · ${cur().name || BASE_LABEL[baseOf()]}` : 'Game\'s own'),
       ...MENU_AREAS.map(areaTile))];
     foot = [statusLine()];
   }
@@ -8171,7 +8197,105 @@ function profileGameSave() {
   hud._profSent = s;
   ipcRenderer.send('tk:profile-game', hud._profKey, hud._profPid, g);
 }
-setInterval(() => { try { profileBind(); profileGameSave(); } catch (e) { /* next time */ } }, 3000);
+setInterval(() => { try { profileBind(); } catch (e) { /* next time */ } }, 3000);
+// (the game's settings: saved 0.3 s after the game writes one (storage watch below); this check catches anything missed)
+setInterval(() => { try { if (!gameSaveTimer) profileGameSave(); } catch (e) { /* next time */ } }, 2000);
+
+/*
+ * The game writing one of its settings (you changed it on its settings screen): into the profile 0.3 s after the last
+ * write, so a quick series of changes is one save. Watched on the storage itself (Storage.prototype: the game's own
+ * localStorage calls; installed after the start-up write of the profile's settings).
+ */
+let gameSaveTimer = null;
+const GAME_PREF_KEY = /^(-?\d+_)?settings[.:]|^(user_changed_graphics_settings|display_battles_as_cards|display_mission_as_cards)$/;
+function gamePrefTouched(k) {
+  if (!GAME_PREF_KEY.test(String(k)) || hud._profSwitching || hud._accBusy) return;
+  savedBusy();
+  clearTimeout(gameSaveTimer);
+  gameSaveTimer = setTimeout(() => {
+    gameSaveTimer = null;
+    // (nothing new for the profile, e.g. set back to what it was: main.js isn't asked, the note settles by itself)
+    if (JSON.stringify(gamePrefs()) === hud._profSent) savedAck({ pid: hud._profPid, name: hud._profName, changed: false });
+    else profileGameSave();
+  }, 300);
+}
+try {
+  const SP = Storage.prototype, set = SP.setItem, rem = SP.removeItem;
+  SP.setItem = function (k, v) { const r = set.call(this, k, v); try { if (this === window.localStorage) gamePrefTouched(k); } catch (e) { /* */ } return r; };
+  SP.removeItem = function (k) { const r = rem.call(this, k); try { if (this === window.localStorage) gamePrefTouched(k); } catch (e) { /* */ } return r; };
+} catch (e) { /* the 2 s check still saves them */ }
+
+/*
+ * "Saving… / Saved to <profile>" (his wish: see that a change went into the profile; 0.1.231: calm when changing
+ * things quickly). Shown only while you're changing settings (the game's settings screen, the client menu, its layout
+ * editor). A change -> "Saving…" at once; main.js answers every save (tk:prof-saved); once nothing more is waiting
+ * (client save 0.25 s, game save 0.3 s after the last change) -> "Saved to <profile>" once, then it fades. On the
+ * GAME tab the profile's "In use" tag says the same.
+ */
+const SAVED_CSS = `
+[data-tk-saved] { position: fixed; left: 50%; bottom: 3.2vh; z-index: 2147483000; pointer-events: none; display: flex; align-items: center; gap: 8px;
+  padding: 7px 14px 7px 11px; border-radius: 6px; background: rgba(0,25,38,.92); border: 1px solid rgba(255,255,255,.22); color: #fff;
+  font: 13px RubikRegular, sans-serif; box-shadow: 0 4px 18px rgba(0,0,0,.45); opacity: 0; transform: translate(-50%, 6px);
+  transition: opacity .18s, transform .18s, border-color .18s; white-space: nowrap; }
+[data-tk-saved].on { opacity: 1; transform: translate(-50%, 0); }
+[data-tk-saved].done { border-color: rgba(118,255,51,.5); }
+[data-tk-saved] .ic { width: 15px; height: 15px; flex: none; display: grid; place-items: center; }
+[data-tk-saved] .ic svg { width: 15px; height: 15px; color: rgb(118,255,51); }
+[data-tk-saved] .spin { width: 11px; height: 11px; border-radius: 50%; border: 2px solid rgba(191,213,255,.3); border-top-color: rgb(191,213,255);
+  animation: tk-saved-spin .7s linear infinite; }
+@keyframes tk-saved-spin { to { transform: rotate(360deg); } }
+[data-tk-saved] b { font-weight: 400; color: rgb(118,255,51); }
+[data-tk-profiles] .tkp-tag { min-width: 5.2em; text-align: right; }
+[data-tk-profiles] .tkp-tag.busy { color: rgb(191,213,255); }
+[data-tk-profiles] .tkp-tag.saved { color: #fff; }`;
+const SAVED_TICK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+let savedState = null, savedTimer = null;
+const savedContext = () => !!(document.querySelector('.SettingsComponentStyle-scrollingMenu') || panel || editLayer);
+const savesWaiting = () => saveTimer != null || gameSaveTimer != null;
+function savedShow(state, name) {
+  if (!document.getElementById('tk-saved-css')) {
+    const st = document.createElement('style'); st.id = 'tk-saved-css'; st.textContent = SAVED_CSS; document.head.append(st);
+  }
+  let el = document.querySelector('[data-tk-saved]');
+  if (!el) { el = document.createElement('div'); el.setAttribute('data-tk-saved', ''); document.body.append(el); }
+  if (savedState !== state) {
+    el.innerHTML = state === 'busy' ? '<span class="ic"><span class="spin"></span></span><span>Saving…</span>'
+      : `<span class="ic">${SAVED_TICK}</span><span>Saved to <b>${histEsc(name || 'your profile')}</b></span>`;
+    el.classList.toggle('done', state === 'saved');
+  }
+  savedState = state;
+  requestAnimationFrame(() => el.classList.add('on'));
+  const tag = document.querySelector('[data-tk-profiles] .tkp-row.on .tkp-tag');
+  if (tag) { tag.textContent = state === 'busy' ? 'Saving…' : '✓ Saved'; tag.classList.toggle('busy', state === 'busy'); tag.classList.toggle('saved', state === 'saved'); }
+}
+function savedHide() {
+  savedState = null;
+  clearTimeout(savedTimer);
+  const el = document.querySelector('[data-tk-saved]');
+  if (el) el.classList.remove('on');
+  const tag = document.querySelector('[data-tk-profiles] .tkp-row.on .tkp-tag');
+  if (tag) { tag.textContent = 'In use'; tag.classList.remove('busy', 'saved'); }
+}
+/** A change is on its way into the profile. */
+function savedBusy() {
+  if (!hud._profPid || !savedContext()) return;
+  clearTimeout(savedTimer);
+  savedShow('busy');
+  savedTimer = setTimeout(savedHide, 4000); // (no answer: not left spinning)
+}
+/** main.js: a save of the profile is done (changed: it really changed something). */
+function savedAck(info) {
+  if (!info || info.pid !== hud._profPid) return;
+  if (info.name) hud._profName = info.name;
+  // (an answer with nothing new while nothing was shown: a window dragged, a name learnt ...)
+  if (!info.changed && savedState !== 'busy') return;
+  if (!savedContext()) { if (savedState) savedHide(); return; }
+  if (savesWaiting()) return; // (more changes are on the way: their answer settles it)
+  clearTimeout(savedTimer);
+  savedShow('saved', hud._profName);
+  savedTimer = setTimeout(savedHide, 1800);
+}
+ipcRenderer.on('tk:prof-saved', (_e, info) => { try { savedAck(info); } catch (e) { /* only a note */ } });
 
 /*
  * The profile manager: at the top of the game's settings, GAME tab (its content has GameSettingsStyle-
@@ -8202,10 +8326,25 @@ const PM_CSS = `
   border-radius: .3em; padding: .55em 1.1em; cursor: pointer; text-transform: uppercase; letter-spacing: .03em; }
 [data-tk-profiles] .tkp-big:hover { border-color: #fff; background: rgba(255,255,255,.12); }
 [data-tk-profiles] .tkp-note { font-size: .78em; color: rgb(255,188,9); min-height: 1.3em; margin-top: .45em; }
+[data-tk-profiles] .tkp-share { margin: 0 0 .2em; padding: .75em .9em .8em; border-radius: .35em; background: rgba(0,0,0,.22); border: 1px solid rgba(191,213,255,.25); }
+[data-tk-profiles] .tkp-sh-head { font-size: .78em; color: rgba(191,213,255,.85); margin-bottom: .6em; }
+[data-tk-profiles] .tkp-sh-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .45em 1em; }
+[data-tk-profiles] .tkp-sh-part { display: flex; align-items: center; gap: .5em; font-size: .82em; cursor: pointer; user-select: none; }
+[data-tk-profiles] .tkp-sh-part input { appearance: none; flex: none; width: 1.1em; height: 1.1em; margin: 0; border-radius: .2em; cursor: pointer;
+  border: 1px solid rgba(255,255,255,.45); background: rgba(255,255,255,.06); display: grid; place-items: center; }
+[data-tk-profiles] .tkp-sh-part input:checked { background: rgb(118,255,51); border-color: rgb(118,255,51); }
+[data-tk-profiles] .tkp-sh-part input:checked::after { content: ''; width: .3em; height: .55em; border: solid #0b1a22; border-width: 0 .14em .14em 0;
+  transform: translateY(-.06em) rotate(45deg); }
+[data-tk-profiles] .tkp-sh-part:hover input:not(:checked) { border-color: #fff; }
+[data-tk-profiles] .tkp-sh-bar { display: flex; align-items: center; gap: .6em; margin-top: .8em; }
+[data-tk-profiles] .tkp-share.reset { border-color: rgba(255,102,102,.35); }
+[data-tk-profiles] .tkp-big.danger:hover, [data-tk-profiles] .tkp-big.danger.sure { border-color: rgb(255,102,102); color: rgb(255,140,140); background: rgba(255,102,102,.1); }
+[data-tk-profiles] .tkp-big:disabled { opacity: .4; cursor: default; border-color: rgba(255,255,255,.35); background: rgba(255,255,255,.06); }
 [data-tk-profiles] .tkp-edit { flex: 1; min-width: 0; font: inherit; color: #fff; background: rgba(0,0,0,.35); border: 1px solid rgba(191,213,255,.6);
   border-radius: .25em; padding: .05em .35em; outline: none; }`;
 const PM_SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>';
 const PM_PASTE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4V3h6v1"/><path d="M12 9v7M9 13l3 3 3-3"/></svg>';
+const PM_RESET = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 2.6-6.4"/><path d="M3 4v5h5"/></svg>';
 const PM_BIN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
 function profileManager() {
   const scroll = document.querySelector('.SettingsComponentStyle-scrollingMenu');
@@ -8243,6 +8382,7 @@ async function pmRender(box, note = '') {
   list.className = 'tkp-list';
   for (const p of v.list) {
     const on = p.id === v.active;
+    if (on) hud._profName = p.name;
     const row = document.createElement('div');
     row.className = `tkp-row${on ? ' on' : ''}`;
     const dot = document.createElement('span'); dot.className = 'tkp-dot';
@@ -8251,13 +8391,12 @@ async function pmRender(box, note = '') {
     if (on) { const tag = document.createElement('span'); tag.className = 'tkp-tag'; tag.textContent = 'In use'; row.append(tag); }
     const share = document.createElement('button');
     share.className = 'tkp-btn'; share.title = 'Copy its share code'; share.innerHTML = PM_SHARE;
-    share.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      if (on) { saveNow(); profileGameSave(); } // (the newest client and game settings into it first: the game's go every 3 s)
-      const n = await ipcRenderer.invoke('tk:prof-export', p.id).catch(() => null);
-      pmNote(box, n ? `Share code of "${p.name}" copied: paste it with Import (a new profile) or into a profile (its paste button)` : 'Could not make its code');
-    });
+    share.addEventListener('click', (e) => { e.stopPropagation(); pmSharePanel(box, row, p, on, 'share'); });
     row.append(share);
+    const reset = document.createElement('button');
+    reset.className = 'tkp-btn'; reset.title = 'Reset parts of it to the defaults'; reset.innerHTML = PM_RESET;
+    reset.addEventListener('click', (e) => { e.stopPropagation(); pmSharePanel(box, row, p, on, 'reset'); });
+    row.append(reset);
     // (a share code from the clipboard INTO this profile: replaces its settings, keeps its name; asks first, as delete)
     const paste = document.createElement('button');
     paste.className = 'tkp-btn del'; paste.title = 'Paste a share code into this profile (replaces its settings)'; paste.innerHTML = PM_PASTE;
@@ -8273,7 +8412,7 @@ async function pmRender(box, note = '') {
       const r = await ipcRenderer.invoke('tk:prof-paste', p.id, on ? gamePrefs() : null).catch(() => null);
       if (!r || r.error) { hud._profSwitching = false; pmNote(box, (r && r.error) || 'Could not paste it'); return; }
       if (r.reload) { pmSwitchTo(r); return; }
-      pmRender(box, `"${p.name}" now has the code's settings`);
+      pmRender(box, `"${p.name}" now has the code's ${r.parts || 'settings'}`);
     });
     row.append(paste);
     if (v.list.length > 1) {
@@ -8328,6 +8467,88 @@ async function pmRender(box, note = '') {
   line.className = 'SettingsComponentStyle-borderLineOption';
   line.style.marginTop = '1em';
   box.append(list, bar, nt, line);
+}
+/*
+ * Share: pick the parts the code carries (0.1.231, his wish). Opens under the profile's row; the choice is
+ * remembered (this PC's browser storage). Pasting / importing such a code changes only those parts.
+ */
+const PM_SHARE_LS = 'tk-share-off';
+// (reset, 0.1.233: the game's battle / controls / sound picked to begin with; HUD, switches, keys and battle presets
+// only when ticked: presets are your own work)
+const PM_RESET_ON = ['gBattle', 'gControl', 'gAudio'];
+async function pmSharePanel(box, row, p, on, mode = 'share') {
+  const open = box.querySelector('.tkp-share');
+  if (open) { const same = open.previousElementSibling === row && open.dataset.mode === mode; open.remove(); if (same) return; }
+  if (on) { saveNow(); profileGameSave(); } // (the newest client and game settings into it first)
+  const parts = await ipcRenderer.invoke('tk:prof-parts', p.id).catch(() => null);
+  if (!parts || !row.isConnected) { pmNote(box, 'Could not read that profile'); return; }
+  const reset = mode === 'reset';
+  let off = [];
+  if (reset) off = parts.map((x) => x.id).filter((x) => !PM_RESET_ON.includes(x));
+  else try { off = JSON.parse(localStorage.getItem(PM_SHARE_LS) || '[]'); } catch (e) { /* all on */ }
+  const el = document.createElement('div');
+  el.className = `tkp-share${reset ? ' reset' : ''}`;
+  el.dataset.mode = mode;
+  const head = document.createElement('div');
+  head.className = 'tkp-sh-head';
+  head.textContent = reset ? `Reset "${p.name}": back to the defaults (graphics stay)` : `Share "${p.name}": what goes into the code`;
+  const grid = document.createElement('div');
+  grid.className = 'tkp-sh-grid';
+  for (const x of parts) {
+    const lab = document.createElement('label');
+    lab.className = 'tkp-sh-part';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox'; cb.value = x.id; cb.checked = !off.includes(x.id);
+    const extra = x.n == null ? '' : x.id === 'hud' || x.id === 'battlePresets' ? ` (${x.n})` : x.n ? '' : ' (defaults)';
+    const t = document.createElement('span');
+    t.textContent = x.label + extra;
+    lab.append(cb, t);
+    grid.append(lab);
+  }
+  const bar = document.createElement('div');
+  bar.className = 'tkp-sh-bar';
+  const copy = document.createElement('button');
+  copy.className = `tkp-big${reset ? ' danger' : ''}`; copy.textContent = reset ? 'Reset' : 'Copy code';
+  const chosen = () => [...grid.querySelectorAll('input')].filter((c) => c.checked).map((c) => c.value);
+  grid.addEventListener('change', () => {
+    copy.disabled = !chosen().length;
+    if (reset) { copy.classList.remove('sure'); copy.textContent = 'Reset'; return; } // (the reset's ticks aren't kept)
+    try { localStorage.setItem(PM_SHARE_LS, JSON.stringify([...grid.querySelectorAll('input')].filter((c) => !c.checked).map((c) => c.value))); } catch (e) { /* not kept */ }
+  });
+  copy.disabled = !chosen().length;
+  copy.addEventListener('click', async () => {
+    const want = chosen();
+    if (reset) {
+      // (asks once more, as delete: "Sure? Reset")
+      if (!copy.classList.contains('sure')) {
+        copy.classList.add('sure'); copy.textContent = 'Sure? Reset';
+        setTimeout(() => { if (copy.isConnected) { copy.classList.remove('sure'); copy.textContent = 'Reset'; } }, 3000);
+        return;
+      }
+      if (on && accInBattle()) { pmNote(box, 'Leave the battle to reset the profile in use'); return; }
+      if (on) { hud._profSwitching = true; saveNow(); }
+      const r = await ipcRenderer.invoke('tk:prof-reset', p.id, want, on ? gamePrefs() : null).catch(() => null);
+      if (!r || r.error) { hud._profSwitching = false; pmNote(box, (r && r.error) || 'Could not reset it'); return; }
+      if (r.reload) { pmSwitchTo(r); return; }
+      pmRender(box, `"${p.name}": ${r.reset} back to the defaults`);
+      return;
+    }
+    const n = await ipcRenderer.invoke('tk:prof-export', p.id, want).catch(() => null);
+    el.remove();
+    const names = parts.filter((x) => want.includes(x.id)).map((x) => x.label).join(', ');
+    pmNote(box, n ? `Code of "${p.name}" copied (${names}): paste it with Import (a new profile) or into a profile (its paste button)` : 'Could not make its code');
+  });
+  // (All on / All off, as in battle creation)
+  const setAll = (v) => { grid.querySelectorAll('input').forEach((c) => { c.checked = v; }); grid.dispatchEvent(new Event('change')); };
+  const allOn = document.createElement('button');
+  allOn.className = 'tkp-btn'; allOn.textContent = 'All on';
+  allOn.addEventListener('click', () => setAll(true));
+  const allOff = document.createElement('button');
+  allOff.className = 'tkp-btn'; allOff.textContent = 'All off';
+  allOff.addEventListener('click', () => setAll(false));
+  bar.append(copy, allOn, allOff);
+  el.append(head, grid, bar);
+  row.after(el);
 }
 function pmNote(box, text) {
   const n = box.querySelector('.tkp-note');
@@ -8685,6 +8906,21 @@ const ACC_CSS = `
 .tka-note { padding: 4px 8px 8px; font-size: 11px; line-height: 1.4; color: rgba(255,255,255,.5); }
 .tka-note.tka-warn { color: rgb(255,200,90); }
 `;
+/** "just now", "5 min ago", "3 h ago", "yesterday", "4 days ago", else the date ("Nov. 12", the top clock's form). */
+function accAgo(t) {
+  const s = Math.max(0, (Date.now() - t) / 1000);
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  const day = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day(new Date()) - day(new Date(t))) / 864e5);
+  if (days === 0) return `${Math.floor(s / 3600)} h ago`;
+  if (days === 1) return 'yesterday';
+  if (days < 7) return `${days} days ago`;
+  const d = new Date(t);
+  const mon = d.toLocaleDateString(undefined, { month: 'short' }).replace(/\.$/, '');
+  const full = mon.toLowerCase() === d.toLocaleDateString(undefined, { month: 'long' }).toLowerCase();
+  return `${mon}${full ? '' : '.'} ${d.getDate()}${d.getFullYear() !== new Date().getFullYear() ? `, ${d.getFullYear()}` : ''}`;
+}
 const accColor = (s) => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return `hsl(${h % 360},65%,68%)`; };
 function openAccounts() {
   if (hud._accOpen) return;
@@ -8735,10 +8971,11 @@ async function renderAccounts() {
   for (const a of accs) {
     const cur = !!me && a.key === me.key;
     const canSwitch = !cur && a.saved && !a.elsewhere && !inBattle;
+    const used = a.used ? `Used ${accAgo(a.used)} · ` : '';
     const status = cur ? (a.saved ? 'Logged in' : 'Logged in, not saved')
       : a.elsewhere ? 'Open in another window'
         : !a.saved ? 'Needs a new login: + Add account'
-          : inBattle ? 'Leave the battle to switch' : 'Click to switch';
+          : inBattle ? `${used}leave the battle to switch` : `${used}click to switch`;
     const row = document.createElement('div');
     row.className = `tka-row${cur ? ' tka-cur' : ''}${!cur && !canSwitch ? ' tka-nosw' : ''}`;
     const rk = cur && me && me.rank != null ? me.rank : a.rank;
@@ -8747,7 +8984,7 @@ async function renderAccounts() {
     row.innerHTML = (pic ? `<div class="tka-av tka-rank"${rkName ? ` title="${rkName}"` : ''}><img src="${pic}" alt=""></div>`
       : `<div class="tka-av" style="background:${accColor(a.name)}">${histEsc(String(a.name || '?').charAt(0).toUpperCase())}</div>`)
       + `<div class="tka-nm"><div class="tka-n">${a.clan ? `<i>[${histEsc(a.clan)}]</i> ` : ''}${histEsc(a.name)}</div>`
-      + `<div class="tka-s">${status}</div></div>`
+      + `<div class="tka-s"${a.used && !cur && !a.elsewhere ? ` title="Last used ${histEsc(new Date(a.used).toLocaleString())}"` : ''}>${status.charAt(0).toUpperCase()}${status.slice(1)}</div></div>`
       + (cur ? '<span class="tka-tag">ACTIVE</span>'
         : `<button type="button" class="tka-w" title="${a.elsewhere ? 'Show its window' : 'Open in a new window'}"${a.saved || a.elsewhere ? '' : ' disabled'}>${WIN_ICON}</button>`
           + `<button type="button" class="tka-x${hud._accSure === a.key ? ' tka-sure' : ''}" title="Remove from the list">${hud._accSure === a.key ? 'Remove?' : '✕'}</button>`);

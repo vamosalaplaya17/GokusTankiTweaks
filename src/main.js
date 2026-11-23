@@ -144,7 +144,8 @@ function loadProfiles() {
         const list = (Array.isArray(a.list) ? a.list : [{ id: '1', name: 'Profile 1', client: a.client, game: a.game, saved: a.saved }])
           .filter((x) => x && typeof x === 'object' && typeof x.id === 'string')
           // (new features' defaults for profiles saved by older versions)
-          .map((x) => ({ id: x.id, name: String(x.name || 'Profile').slice(0, 40), client: freshClient(x.client), game: cleanGame(x.game), saved: x.saved || 0 }));
+          .map((x) => ({ id: x.id, name: String(x.name || 'Profile').slice(0, 40), client: freshClient(x.client), game: cleanGame(x.game), saved: x.saved || 0,
+            own: ownParts(x.own) }));
         if (!list.length) continue;
         profiles.accounts[k] = { name: String(a.name || '').slice(0, 64), active: list.some((x) => x.id === a.active) ? a.active : list[0].id, list };
       }
@@ -201,6 +202,20 @@ function gameOut(game, key) {
   }
   return out;
 }
+/*
+ * Game groups a profile OWNS (p.own, part ids gBattle / gControl / gAudio; 0.1.233): written to the page, the
+ * storage's keys of those groups go first even when the profile has none of them (a profile at the game's defaults:
+ * reset, a fresh account, a code with "(defaults)"). Without it a group only went when the profile had keys of it, so
+ * an empty group kept the storage's (= the profile or account used before). Handed to the page inside the game object
+ * as the array "tk:clear" (writeGamePrefs; never a stored setting: those are strings).
+ */
+const GAME_GROUPS = { gBattle: 'settings.battle', gControl: 'settings.control', gAudio: 'settings:audio' };
+const ownParts = (list) => [...new Set((Array.isArray(list) ? list : []).filter((x) => x in GAME_GROUPS))];
+function gameFor(p, key) {
+  const out = gameOut(p.game, key);
+  if (p.own && p.own.length) out['tk:clear'] = p.own.map((x) => GAME_GROUPS[x]);
+  return out;
+}
 const winKey = new Map(); // webContents id -> the account whose profile that window works on
 const accWin = new Map(); // webContents id -> the account an account window was opened for
 const acctOf = (key) => (key ? loadProfiles().accounts[key] || null : null);
@@ -239,23 +254,119 @@ function freshProfile(key, name, from, game) {
   for (const k of LEARNT_KEYS) if (from && from[k] != null) base[k] = structuredClone(from[k]);
   const gfx = {};
   for (const [k, v] of Object.entries(game || {})) if (/^settings\.graphics\./.test(k) || k === 'user_changed_graphics_settings') gfx[k] = v;
-  return newProfile(key, name, base, gfx);
+  const p = newProfile(key, name, base, gfx);
+  p.own = Object.keys(GAME_GROUPS); // (the game's defaults: the window's battle / controls / sound keys go)
+  return p;
 }
-function exportCode(p) {
-  const client = structuredClone(p.client);
-  for (const k of LEARNT_KEYS) delete client[k];
-  const json = JSON.stringify({ v: 1, name: p.name, client, game: shareGame(p.game) });
+/*
+ * The parts of a profile a share code can carry (0.1.231, his wish: pick what to share). Client parts by their
+ * settings keys (`features` = every other client setting), game parts by their storage keys. A code lists its parts;
+ * pasting / importing replaces only those (a part the code has is taken over whole: its keys the code lacks go).
+ * Codes made before 0.1.231 have no list: all parts.
+ */
+const SHARE_PARTS = [
+  { id: 'hud', label: 'HUD layouts', keys: ['custom', 'preset', 'presets', 'odFormat', 'toolbar'] },
+  { id: 'features', label: 'Tanki Tweaks switches' },
+  { id: 'keys', label: 'Tanki Tweaks keys', keys: ['menuKeys', 'spotifyKey', 'spotifyPrevKey', 'spotifyToggleKey', 'spotifyNextKey', 'searchKey', 'presetsKey'] },
+  { id: 'battlePresets', label: 'Battle presets', keys: ['battlePresets'] },
+  { id: 'gBattle', label: 'Game: battle', game: /^settings\.battle\./ },
+  { id: 'gControl', label: 'Game: controls', game: /^settings\.control\./ },
+  { id: 'gAudio', label: 'Game: sound', game: /^settings:audio\./ },
+];
+const PART_IDS = SHARE_PARTS.map((x) => x.id);
+const clientPart = (k) => (SHARE_PARTS.find((x) => x.keys && x.keys.includes(k)) || { id: 'features' }).id;
+const gamePart = (k) => (SHARE_PARTS.find((x) => x.game && x.game.test(k.replace(/^@/, ''))) || {}).id || null;
+/** What a profile has of each part (the export dialog: HUD layouts / battle presets counted). */
+function partsOf(p) {
+  const c = p.client || {}, g = Object.keys(p.game || {});
+  return SHARE_PARTS.map((x) => ({
+    id: x.id, label: x.label,
+    n: x.id === 'hud' ? Object.keys(c.presets || {}).length : x.id === 'battlePresets' ? (c.battlePresets || []).length
+      : x.game ? g.filter((k) => gamePart(k) === x.id).length : null,
+  }));
+}
+function exportCode(p, parts = PART_IDS) {
+  const want = new Set(parts.filter((x) => PART_IDS.includes(x)));
+  const client = {};
+  for (const [k, v] of Object.entries(p.client || {})) {
+    if (LEARNT_KEYS.includes(k) || DEVICE_KEYS.includes(k)) continue;
+    if (want.has(clientPart(k))) client[k] = structuredClone(v);
+  }
+  const game = Object.fromEntries(Object.entries(shareGame(p.game)).filter(([k]) => want.has(gamePart(k))));
+  const json = JSON.stringify({ v: 1, name: p.name, parts: [...want], client, game });
   return 'TKPROF1.' + zlib.deflateRawSync(Buffer.from(json, 'utf8'), { level: 9 }).toString('base64url');
 }
-/** A share code -> { name, client, game } or an error text. */
+/** A share code -> { name, parts, client, game } or an error text. */
 function importCode(code) {
   const m = /TKPROF1\.([A-Za-z0-9_-]{8,})/.exec(String(code || ''));
   if (!m) return 'No profile code in the clipboard';
   let d;
   try { d = JSON.parse(zlib.inflateRawSync(Buffer.from(m[1], 'base64url'), { maxOutputLength: 2e6 }).toString('utf8')); } catch { return 'That profile code is broken'; }
   if (!d || typeof d !== 'object' || d.v !== 1 || typeof d.client !== 'object' || !d.client) return 'That profile code is broken';
-  return { name: String(d.name || 'Imported').slice(0, 40), client: d.client, game: shareGame(cleanGame(d.game)) };
+  const parts = Array.isArray(d.parts) ? d.parts.filter((x) => PART_IDS.includes(x)) : PART_IDS;
+  if (!parts.length) return 'That profile code is empty';
+  return { name: String(d.name || 'Imported').replace(/[\u0000-\u001f]/g, '').slice(0, 40), parts, client: cleanCodeClient(d.client), game: shareGame(cleanGame(d.game)) };
 }
+/*
+ * A code's client settings (codes come from other people; 0.1.235): only settings the client has (DEFAULT_SETTINGS,
+ * not learnt / device ones), each of its default's kind (on/off stays on/off, text stays short text); the rest
+ * (presets, keys, battle presets, positions ...) plain data only: no odd keys (__proto__ ...), finite numbers, short
+ * texts, limited depth and size.
+ */
+const CODE_KEY = /^[A-Za-z0-9_$-]{1,48}$/;
+const BAD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+function cleanData(v, depth, budget) {
+  if (budget.n-- <= 0) return undefined;
+  if (v === null || typeof v === 'boolean') return v;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+  if (typeof v === 'string') return v.length <= 200 ? v : undefined;
+  if (depth <= 0 || typeof v !== 'object') return undefined;
+  if (Array.isArray(v)) return v.slice(0, 200).map((x) => cleanData(x, depth - 1, budget)).filter((x) => x !== undefined);
+  const o = {};
+  for (const [k, x] of Object.entries(v).slice(0, 300)) {
+    if (!CODE_KEY.test(k) || BAD_KEYS.has(k)) continue;
+    const c = cleanData(x, depth - 1, budget);
+    if (c !== undefined) o[k] = c;
+  }
+  return o;
+}
+function cleanCodeClient(c) {
+  const out = {};
+  const budget = { n: 50000 };
+  for (const [k, v] of Object.entries(c && typeof c === 'object' && !Array.isArray(c) ? c : {})) {
+    if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, k) || LEARNT_KEYS.includes(k) || DEVICE_KEYS.includes(k)) continue;
+    const def = DEFAULT_SETTINGS[k];
+    if (typeof def === 'boolean') { if (typeof v === 'boolean') out[k] = v; continue; }
+    if (typeof def === 'string') { if (typeof v === 'string' && v.length <= 64) out[k] = v; continue; }
+    if (typeof def === 'number') { if (Number.isFinite(v)) out[k] = v; continue; }
+    const x = cleanData(v, 8, budget);
+    if (x !== undefined) out[k] = x;
+  }
+  return out;
+}
+/**
+ * A profile's settings with a code's parts taken over (base = the profile pasted into, or the one in use for an
+ * import). Each part the code carries replaces the base's part whole; the rest stays as it was.
+ */
+function withCode(base, d) {
+  const want = new Set(d.parts);
+  const client = structuredClone(base.client || {});
+  for (const k of Object.keys(client)) {
+    if (LEARNT_KEYS.includes(k) || DEVICE_KEYS.includes(k) || !want.has(clientPart(k))) continue;
+    // (a feature switch the code doesn't know yet (made by an older version) keeps its default, not yours)
+    client[k] = k in DEFAULT_SETTINGS ? structuredClone(DEFAULT_SETTINGS[k]) : undefined;
+    if (client[k] === undefined) delete client[k];
+  }
+  for (const [k, v] of Object.entries(d.client)) {
+    if (LEARNT_KEYS.includes(k) || DEVICE_KEYS.includes(k) || !want.has(clientPart(k))) continue;
+    client[k] = structuredClone(v);
+  }
+  const game = Object.fromEntries(Object.entries(base.game || {}).filter(([k]) => !want.has(gamePart(k))));
+  for (const [k, v] of Object.entries(d.game)) if (want.has(gamePart(k))) game[k] = v;
+  // (the code's game parts are this profile's now, keys or not: see GAME_GROUPS)
+  return { client: freshClient(client), game, own: ownParts([...(base.own || []), ...d.parts]) };
+}
+const partNames = (parts) => SHARE_PARTS.filter((x) => parts.includes(x.id)).map((x) => x.label.replace(/^Game: /, 'game ').replace(/^Tanki Tweaks /, '')).join(', ');
 
 // --------------------------------------------------- startup switches (pre-ready)
 
@@ -378,6 +489,7 @@ async function interceptGameScript(contents) {
  */
 const bootFor = new Map(); // webContents id -> { hash, twofa }
 ipcMain.on('tk:acc-boot', (event) => {
+  if (!fromGame(event)) { event.returnValue = null; return; } // (a saved login: only for the game's own page)
   const b = bootFor.get(event.sender.id) || null;
   bootFor.delete(event.sender.id);
   event.returnValue = b;
@@ -575,8 +687,8 @@ ipcMain.on('tk:settings-get', (event, info) => {
     if (!accWin.has(wc.id) && loadProfiles().last !== key) { profiles.last = key; saveProfilesSoon(); }
     const p = profileOf(key);
     if (!p && firstProfileEver()) newProfile(key, accounts.nameOf(key), from, storeOf(prev || key)); // (your settings so far)
-    else if (!p) game = gameOut(freshProfile(key, accounts.nameOf(key), from, storeOf(prev || key)).game, key); // (a new account: fresh)
-    else if (key !== prev) game = gameOut(p.game, key);
+    else if (!p) game = gameFor(freshProfile(key, accounts.nameOf(key), from, storeOf(prev || key)), key); // (a new account: fresh)
+    else if (key !== prev) game = gameFor(p, key);
   }
   // (vsync belongs to the PC: the game asks for it)
   event.returnValue = { settings: { ...settingsFor(wc), vsync: settings.vsync }, game, key, pid: key && profileOf(key) ? profileOf(key).id : null };
@@ -606,13 +718,13 @@ ipcMain.handle('tk:profile-bind', (event, key, name, game) => {
   if (!a) {
     const np = freshProfile(key, name, from, cleanGame(game, key));
     log(`profiles: ${name || key} is new here: a fresh profile, starting again`);
-    return { reload: true, game: gameOut(np.game, key), pid: np.id, settings: { ...np.client, vsync: settings.vsync } };
+    return { reload: true, game: gameFor(np, key), pid: np.id, settings: { ...np.client, vsync: settings.vsync } };
   }
   const p = profileOf(key);
   log(`profiles: this window is ${a.name || key} (started as ${cur ? (acctOf(cur) || {}).name || cur : 'unknown'}): its profile`);
   // (its client settings too: if the page can't start again right now it takes them over, so its next save doesn't put
   // the other account's settings into this profile)
-  return { reload: true, game: gameOut(p.game, key), pid: p.id, settings: { ...p.client, vsync: settings.vsync } };
+  return { reload: true, game: gameFor(p, key), pid: p.id, settings: { ...p.client, vsync: settings.vsync } };
 });
 /** An account window now runs another account (switched inside it): its account, name and title follow. */
 function moveAccWin(wc, key, name) {
@@ -628,10 +740,20 @@ ipcMain.on('tk:profile-game', (event, key, pid, game) => {
   const p = profileOf(key);
   if (!p || p.id !== pid) return; // (a page still on the profile it switched away from)
   const g = cleanGame(game, key);
-  if (JSON.stringify(g) === JSON.stringify(p.game)) return;
+  if (JSON.stringify(g) === JSON.stringify(p.game)) { profSaved(event.sender, p, []); return; }
   p.game = g; p.saved = Date.now();
   saveProfilesSoon();
+  profSaved(event.sender, p);
 });
+/*
+ * Each save of the selected profile is answered (tk:prof-saved): the page's "Saving… / Saved to <profile>" note.
+ * changed = a setting really changed (not only what the client learns or where its windows were dragged).
+ */
+const QUIET_KEYS = new Set([...LEARNT_KEYS, 'menu', 'toolbar']);
+function profSaved(wc, p, changed = null) {
+  const real = !changed || changed.some((k) => !QUIET_KEYS.has(k));
+  if (!wc.isDestroyed()) wc.send('tk:prof-saved', { pid: p.id, name: p.name, changed: real });
+}
 
 ipcMain.on('tk:settings-set', (event, next) => {
   if (!fromGame(event) || !next || typeof next !== 'object') return;
@@ -642,8 +764,8 @@ ipcMain.on('tk:settings-set', (event, next) => {
   if (p) { for (const k of DEVICE_KEYS) delete after[k]; } else after.vsync = settings.vsync;
   if (after.presets) { delete after.hidden; delete after.layout; delete after.radar; } // old 0.1.x format
   const changed = Object.keys(after).filter((k) => JSON.stringify(after[k]) !== JSON.stringify(before[k]));
-  if (!changed.length) return;
-  if (p) { p.client = after; p.saved = Date.now(); saveProfilesSoon(); } else { settings = after; saveSettingsSoon(); }
+  if (!changed.length) { if (p) profSaved(event.sender, p, []); return; }
+  if (p) { p.client = after; p.saved = Date.now(); saveProfilesSoon(); profSaved(event.sender, p, changed); } else { settings = after; saveSettingsSoon(); }
   // (other windows on the same settings take them over: each keeps a copy and saves it whole, an old copy would
   // undo this change)
   for (const w of BrowserWindow.getAllWindows()) {
@@ -673,7 +795,7 @@ ipcMain.handle('tk:prof-select', (e, id, game) => {
   a.active = id;
   saveProfilesSoon();
   log(`profiles: ${a.name || 'account'} uses "${p.name}"`);
-  return { game: gameOut(p.game, keyOfWin(e.sender)), pid: p.id };
+  return { game: gameFor(p, keyOfWin(e.sender)), pid: p.id };
 });
 // (a new profile: a copy of the one in use, and selected: nothing changes until you change something)
 ipcMain.handle('tk:prof-new', (e, game) => {
@@ -681,7 +803,7 @@ ipcMain.handle('tk:prof-new', (e, game) => {
   if (!a || a.list.length >= 30) return null;
   profLeave(a, game, keyOfWin(e.sender));
   const cur = profileOf(keyOfWin(e.sender));
-  const p = { id: nextId(a), name: uniqueName(a, `Profile ${a.list.length + 1}`), client: freshClient(cur.client), game: structuredClone(cur.game), saved: Date.now() };
+  const p = { id: nextId(a), name: uniqueName(a, `Profile ${a.list.length + 1}`), client: freshClient(cur.client), game: structuredClone(cur.game), own: [...(cur.own || [])], saved: Date.now() };
   a.list.push(p);
   a.active = p.id;
   saveProfilesSoon();
@@ -704,13 +826,21 @@ ipcMain.handle('tk:prof-delete', (e, id) => {
   a.list = a.list.filter((x) => x.id !== id);
   if (was) a.active = a.list[0].id;
   saveProfilesSoon();
-  return was ? { ...profView(a), game: gameOut(a.list[0].game, keyOfWin(e.sender)), pid: a.active, reload: true } : profView(a);
+  return was ? { ...profView(a), game: gameFor(a.list[0], keyOfWin(e.sender)), pid: a.active, reload: true } : profView(a);
 });
-ipcMain.handle('tk:prof-export', (e, id) => {
+// (the share dialog: which parts the profile has)
+ipcMain.handle('tk:prof-parts', (e, id) => {
+  const a = profAcct(e);
+  const p = a && a.list.find((x) => x.id === id);
+  return p ? partsOf(p) : null;
+});
+ipcMain.handle('tk:prof-export', (e, id, parts) => {
   const a = profAcct(e);
   const p = a && a.list.find((x) => x.id === id);
   if (!p) return null;
-  const code = exportCode(p);
+  const want = Array.isArray(parts) ? parts : PART_IDS;
+  if (!want.some((x) => PART_IDS.includes(x))) return null;
+  const code = exportCode(p, want);
   clipboard.writeText(code);
   return code.length;
 });
@@ -728,15 +858,31 @@ ipcMain.handle('tk:prof-paste', async (e, id, game) => {
   const key = keyOfWin(e.sender);
   const active = a.active === id;
   if (active) profLeave(a, game, key);
-  const client = { ...structuredClone(d.client) };
-  for (const k of [...LEARNT_KEYS, ...DEVICE_KEYS]) delete client[k];
-  for (const k of LEARNT_KEYS) if (k in p.client) client[k] = structuredClone(p.client[k]);
-  p.client = freshClient(client);
-  p.game = { ...p.game, ...d.game };
+  Object.assign(p, withCode(p, d));
   p.saved = Date.now();
   saveProfilesSoon();
-  log(`profiles: a code pasted into "${p.name}" of ${a.name || 'account'}`);
-  return active ? { ...profView(a), game: gameOut(p.game, key), pid: p.id, reload: true } : { ...profView(a), pasted: p.name };
+  log(`profiles: a code pasted into "${p.name}" of ${a.name || 'account'} (${d.parts.join(' ')})`);
+  return active ? { ...profView(a), game: gameFor(p, key), pid: p.id, reload: true } : { ...profView(a), pasted: p.name, parts: partNames(d.parts) };
+});
+/*
+ * Reset (0.1.233, his wish): the picked parts of a profile back to the defaults (the client's DEFAULT_SETTINGS, the
+ * game's own defaults = none of its keys, the group owned so the page's storage drops them). Graphics never (the PC's).
+ * The one in use: the page starts again with it, as after a paste.
+ */
+ipcMain.handle('tk:prof-reset', (e, id, parts, game) => {
+  const a = profAcct(e);
+  const p = a && a.list.find((x) => x.id === id);
+  if (!p) return { error: 'Not ready yet' };
+  const want = (Array.isArray(parts) ? parts : []).filter((x) => PART_IDS.includes(x));
+  if (!want.length) return { error: 'Nothing picked' };
+  const key = keyOfWin(e.sender);
+  const active = a.active === id;
+  if (active) profLeave(a, game, key);
+  Object.assign(p, withCode(p, { parts: want, client: {}, game: {} }));
+  p.saved = Date.now();
+  saveProfilesSoon();
+  log(`profiles: "${p.name}" of ${a.name || 'account'} reset (${want.join(' ')})`);
+  return active ? { ...profView(a), game: gameFor(p, key), pid: p.id, reload: true } : { ...profView(a), reset: partNames(want) };
 });
 // (from the clipboard: a new profile of this account, selected; what a code doesn't carry stays as in yours)
 ipcMain.handle('tk:prof-import', async (e, game) => {
@@ -747,15 +893,12 @@ ipcMain.handle('tk:prof-import', async (e, game) => {
   if (typeof d === 'string') return { error: d };
   profLeave(a, game, keyOfWin(e.sender));
   const cur = profileOf(keyOfWin(e.sender));
-  const client = { ...structuredClone(d.client) };
-  for (const k of [...LEARNT_KEYS, ...DEVICE_KEYS]) delete client[k];
-  for (const k of LEARNT_KEYS) if (k in cur.client) client[k] = structuredClone(cur.client[k]);
-  const p = { id: nextId(a), name: uniqueName(a, d.name), client: freshClient(client), game: { ...cur.game, ...d.game }, saved: Date.now() };
+  const p = { id: nextId(a), name: uniqueName(a, d.name), ...withCode(cur, d), saved: Date.now() };
   a.list.push(p);
   a.active = p.id;
   saveProfilesSoon();
   log(`profiles: "${p.name}" imported for ${a.name || 'account'}`);
-  return { ...profView(a), game: gameOut(p.game, keyOfWin(e.sender)), pid: p.id, reload: true };
+  return { ...profView(a), game: gameFor(p, keyOfWin(e.sender)), pid: p.id, reload: true };
 });
 
 // The menu key(s), set in the game's Controls settings (default F8). A key that
