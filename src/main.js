@@ -541,7 +541,11 @@ ipcMain.on('tk:settings-get', (event, info) => {
   if (!fromGame(event)) { event.returnValue = { settings, game: null, key: null }; return; }
   const hash = info && typeof info.hash === 'string' ? info.hash : null;
   const prev = winKey.get(wc.id) || null;
-  const key = accWin.get(wc.id) || (hash && accounts.keyOfHash(hash)) || prev || loadProfiles().last || null;
+  // (a saved login of a known account first: an account window can be switched to another account inside it; then it
+  // is that account's window from now on)
+  const hashKey = hash ? accounts.keyOfHash(hash) : null;
+  if (hashKey && accWin.has(wc.id) && accWin.get(wc.id) !== hashKey) moveAccWin(wc, hashKey);
+  const key = hashKey || accWin.get(wc.id) || prev || loadProfiles().last || null;
   const storeOf = (k) => (info && info.game ? cleanGame(info.game, k) : null);
   if (prev && info && info.game && profileOf(prev)) { profileOf(prev).game = storeOf(prev); saveProfilesSoon(); }
   const from = settingsFor(wc); // (before the window moves to `key`: what it had)
@@ -575,11 +579,21 @@ ipcMain.handle('tk:profile-bind', (event, key, name, game) => {
   }
   const from = settingsFor(wc);
   winKey.set(wc.id, key);
+  if (accWin.has(wc.id) && accWin.get(wc.id) !== key) moveAccWin(wc, key, name);
   if (!a) return { ok: true, pid: newProfile(key, name, from, cleanGame(game, key)).id };
   const p = profileOf(key);
   log(`profiles: this window is ${a.name || key} (started as ${cur ? (acctOf(cur) || {}).name || cur : 'unknown'}): its profile`);
-  return { reload: true, game: gameOut(p.game, key), pid: p.id };
+  // (its client settings too: if the page can't start again right now it takes them over, so its next save doesn't put
+  // the other account's settings into this profile)
+  return { reload: true, game: gameOut(p.game, key), pid: p.id, settings: { ...p.client, vsync: settings.vsync } };
 });
+/** An account window now runs another account (switched inside it): its account, name and title follow. */
+function moveAccWin(wc, key, name) {
+  accWin.set(wc.id, key);
+  const w = BrowserWindow.fromWebContents(wc);
+  const nm = String(name || accounts.nameOf(key) || '').slice(0, 40);
+  if (w && !w.isDestroyed() && nm) { w.__tkAcc = nm; w.setTitle(`Tanki Online – ${nm}`); }
+}
 
 // The game's settings of a page (sent when they change, and when the page closes): into its account's profile.
 ipcMain.on('tk:profile-game', (event, key, pid, game) => {
@@ -700,8 +714,11 @@ let typing = false;
 let keyListening = false;
 ipcMain.on('tk:typing', (_e, v) => { typing = !!v; });
 ipcMain.on('tk:keys-listening', (_e, v) => { keyListening = !!v; });
-ipcMain.on('tk:menu-keys', (e, keys) => { if (Array.isArray(keys)) settingsFor(e.sender).menuKeys = keys.slice(0, 3); });
-ipcMain.on('tk:spotify-key', (e, key) => { settingsFor(e.sender).spotifyKey = key && typeof key.code === 'string' ? key : null; });
+// (set here at once for the hotkeys, and saved here too: the page's settings-set that follows then sees no change and
+// saved nothing, so a key changed on its own came back after a restart)
+const saveFor = (wc) => { if (profileOf(keyOfWin(wc))) saveProfilesSoon(); else saveSettingsSoon(); };
+ipcMain.on('tk:menu-keys', (e, keys) => { if (fromGame(e) && Array.isArray(keys)) { settingsFor(e.sender).menuKeys = keys.slice(0, 3); saveFor(e.sender); } });
+ipcMain.on('tk:spotify-key', (e, key) => { if (fromGame(e)) { settingsFor(e.sender).spotifyKey = key && typeof key.code === 'string' ? key : null; saveFor(e.sender); } });
 const TYPES = /^(Key|Digit|Numpad|Backquote|Minus|Equal|Bracket|Backslash|Semicolon|Quote|Comma|Period|Slash|Space|IntlBackslash)/;
 function isMenuKey(input, s = settings) {
   if (keyListening) return false;

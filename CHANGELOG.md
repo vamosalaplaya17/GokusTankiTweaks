@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.226
+- Top bar clock: the date in the US form, "Nov. 23".
+
+## 0.1.225
+- Fixes from a code check: a menu or Spotify panel key changed on its own in Controls is now really saved (it came back after a restart). An account window switched to another account inside it now loads that account's settings. Match history: a battle is always kept under the right account (it could show in both account windows), and the bin only deletes once your account is known (it could delete the other window's battles). A profile's share code has your newest game settings. "Invite friends" in a battle no longer asks for the battle list on the results screen.
+
 ## 0.1.224
 - Top bar clock: a square as wide as the other cells of the bar.
 
@@ -23,6 +29,9 @@
 
 ## 0.1.217
 - Tab: the battle's option icons in their blue-grey again (white only under the mouse).
+
+## 0.1.215 – 0.1.216
+- (Tries at the Tab title on hover; what stayed is in 0.1.214 and 0.1.217.)
 
 ## 0.1.214
 - Tab: the title shows the battle's mode and type together, e.g. "Scope CTF (PRO battles)". (With the mouse on that line the game still shows its own second title; keeping the full one there didn't work out.)

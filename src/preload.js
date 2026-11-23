@@ -3188,6 +3188,9 @@ function matchTick() {
   }
   if (cur.result) return; // ended: until you leave or the next round starts
   if (!s.done) cur._staleDone = false;
+  // (your own row may come a moment after the battle's: the account filled in then; without it the battle showed in
+  // every account window's history)
+  if (!cur.acc) { const meP = s.players.find((p) => p.me); if (meP) cur.acc = longHex(meP.id) || String(meP.id); }
   matchFill(cur, s);
   // your own stats of this round (damage dealt, distance), see battleTimer
   const my = hud._my;
@@ -3575,10 +3578,12 @@ function renderHistory() {
     const line = (l, v, c) => `<div class="tkh-line"${c ? ` style="color:${c}"` : ''}>${l}<b>${v}</b></div>`;
     // (the bin: all battles of the category shown, the left ones too)
     const catName = hud._histCat || 'All battles';
-    hud._histDelKeys = all.map((e) => e.key);
-    const nDel = all.length;
+    // (only once this window's account is known: before that the list holds every account's battles, and the bin
+    // would have deleted the other window's too)
+    hud._histDelKeys = mine ? all.map((e) => e.key) : [];
+    const nDel = hud._histDelKeys.length;
     hud._histPopHtml = {
-      clear: nDel
+      clear: !mine ? '<div class="tkh-confirm">Your account isn’t known yet: try again in a moment.</div>' : nDel
         ? `<div class="tkh-line h">${histEsc(catName).toUpperCase()}</div><div class="tkh-confirm">Delete ${nDel === 1 ? 'this battle' : `these ${nDel} battles`}${hud._histCat ? ` in ${histEsc(catName)}` : ''} from your match history? This can't be undone.</div>`
           + '<div class="tkh-btns"><button type="button" class="tkh-btn cancel" data-act="cancel">Cancel</button><button type="button" class="tkh-btn del" data-act="del">Delete</button></div>'
         : '<div class="tkh-confirm">Nothing to delete here.</div>',
@@ -4056,11 +4061,16 @@ function askList(nav, store) {
 function askListInvite(nav, store) {
   if (settings.friendBattles === false || !nav.inBattle(store)) return;
   if (nav.loaded(store)) { hud._invTries = 0; return; }
+  // (not on the results screen: it is an auto-pause too, its AFK countdown runs; not in a battle's first 15 s: the
+  // server drops the list as a battle starts, asks then were answered into the battle, see askList)
+  if (document.querySelector('.BattleKillBoardComponentStyle-tableContainer')) return;
+  if (!hud._bt || Date.now() - hud._bt.start < 15000) return;
   const box = document.querySelector(FR_INVITE);
   const br = box && box.getBoundingClientRect();
   const onScreen = !!(br && br.width && freeAt(box, br));
-  // (paused = the pause menu is up: its AFK countdown runs)
-  if (!onScreen && !((afkLeft(store) || 0) > 0)) return;
+  // (paused = the pause menu itself is on screen and its AFK countdown runs)
+  const pause = [...document.querySelectorAll('[class*="BattlePauseMenuComponentStyle-"]')].some((x) => { const r = x.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+  if (!onScreen && !(pause && (afkLeft(store) || 0) > 0)) return;
   if (hud._chatTabOk == null) {
     if (!hud._reportAsking) {
       hud._reportAsking = true;
@@ -8138,6 +8148,13 @@ function profileBind() {
         try { sessionStorage.setItem('tk-prof-reload', String(Date.now())); } catch (e) { /* none */ }
         ipcRenderer.send('tk:log', 'profiles: another account than expected, its profile loaded: starting again');
         location.reload();
+      } else if (r.settings && typeof r.settings === 'object') {
+        // (no second start within a minute: this page takes the account's client settings over now, so its next save
+        // doesn't put the previous account's into this profile; the game's own settings come with the next start)
+        for (const k of Object.keys(r.settings)) settings[k] = r.settings[k];
+        if (!settings.presets || !settings.presets[settings.preset]) settings.preset = 'normal';
+        applyCss();
+        ipcRenderer.send('tk:log', 'profiles: another account than expected, its client settings taken over (no second start within a minute)');
       }
     }
   }).catch(() => { hud._profBinding = false; });
@@ -8230,7 +8247,7 @@ async function pmRender(box, note = '') {
     share.className = 'tkp-btn'; share.title = 'Copy its share code'; share.innerHTML = PM_SHARE;
     share.addEventListener('click', async (e) => {
       e.stopPropagation();
-      if (on) saveNow();
+      if (on) { saveNow(); profileGameSave(); } // (the newest client and game settings into it first: the game's go every 3 s)
       const n = await ipcRenderer.invoke('tk:prof-export', p.id).catch(() => null);
       pmNote(box, n ? `Share code of "${p.name}" copied: whoever pastes it into Import gets this profile` : 'Could not make its code');
     });
@@ -8550,8 +8567,11 @@ function topClock() {
   const now = new Date();
   const time = now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
   // (his layout: the time, under it "23. Nov", under that the day written out: "Monday"; names in the system's language)
-  // (German short months end in a dot, "Nov.": not twice)
-  const date = `${now.getDate()}. ${now.toLocaleDateString(undefined, { month: 'short' }).replace(/\.$/, '')}`;
+  // (his choice, the US form: "Nov. 23"; the dot only after a shortened name: "May 23"; German short months already end
+  // in one, "Nov.": not twice)
+  const mShort = now.toLocaleDateString(undefined, { month: 'short' }).replace(/\.$/, '');
+  const mLong = now.toLocaleDateString(undefined, { month: 'long' });
+  const date = `${mShort}${mShort.toLowerCase() === mLong.toLowerCase() ? '' : '.'} ${now.getDate()}`;
   const day = now.toLocaleDateString(undefined, { weekday: 'long' });
   const t = clk.querySelector('[data-t]'), d = clk.querySelector('[data-d]'), w = clk.querySelector('[data-w]');
   if (t && t.textContent !== time) t.textContent = time;
