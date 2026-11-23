@@ -54,6 +54,7 @@ const DEFAULT_SETTINGS = {
   matchHistory: true,    // main menu: Match history button; battles are recorded (match-history.json)
   histShowLeft: true,    // match history: battles you left are listed too
   accounts: true,        // account switcher button in the top bar (accounts.json)
+  topClock: true,        // time and date in the top bar, left of the fullscreen cell
   selfMenu: true,        // your own name: the players' menu in Tab / end screen, top bar name opens your profile
   profileWindow: true,   // players' profiles open in a window of the client (not the browser)
   createInline: true,    // battle creation: option switches toggle in the list (no "Custom options" view)
@@ -61,11 +62,12 @@ const DEFAULT_SETTINGS = {
   battlePresets: [],     // the saved presets (format, mode, map, name, limits, ranks, options)
   spotify: true,         // Spotify panel (its key: spotifyKey)
   spotifyKey: { code: 'F9' }, // opens / closes the Spotify panel
-  spotifyHotkeys: true,  // Shift+F10 / F11 / F12: Spotify previous / play-pause / next
-  spotifyPrevKey: { code: 'F10', shift: true },   // (keys of the client: game's Controls settings, Tanki Tweaks)
-  spotifyToggleKey: { code: 'F11', shift: true },
-  spotifyNextKey: { code: 'F12', shift: true },
+  spotifyHotkeys: true,  // Alt+F10 / F11 / F12: Spotify previous / play-pause / next
+  spotifyPrevKey: { code: 'F10', alt: true },   // (keys of the client: game's Controls settings, Tanki Tweaks)
+  spotifyToggleKey: { code: 'F11', alt: true },
+  spotifyNextKey: { code: 'F12', alt: true },
   searchKey: { code: 'KeyF', ctrl: true },          // into the screen's search / link field
+  presetsKey: { code: 'KeyC', alt: true },          // battle presets open / close (Shift+C 0.1.202-0.1.211)
   spotifyPos: null,      // where the Spotify panel was dragged to ({ x, y })
   skipStart: true,       // skip the "press any button to start" screen (next start)
   tabHide: {},            // Tab statistics columns turned off: { gs, device, defence, score, kd }
@@ -466,7 +468,7 @@ function createWindow(acc = null) {
     if (input.type !== 'keyDown') return;
     const key = input.key.toLowerCase();
     const ws = settingsFor(contents);
-    // Shift+F10 / F11 / F12: Spotify previous / play-pause / next (before F11's fullscreen and F12's console)
+    // Alt+F10 / F11 / F12 (default): Spotify previous / play-pause / next (before F11's fullscreen and F12's console)
     const sk = spotifyHotkey(input, ws);
     if (sk) {
       event.preventDefault();
@@ -752,10 +754,10 @@ ipcMain.on('tk:history-put', (e, entry) => {
   saveHistorySoon();
 });
 
-// The client's Spotify keys (set in the game's Controls settings, Tanki Tweaks; default Shift+F10 previous, Shift+F11
-// play / pause, Shift+F12 next; null = no key; all off with setting spotifyHotkeys).
-const SPOTIFY_KEYS = [['spotifyPrevKey', 'prev', { code: 'F10', shift: true }], ['spotifyToggleKey', 'toggle', { code: 'F11', shift: true }],
-  ['spotifyNextKey', 'next', { code: 'F12', shift: true }]];
+// The client's Spotify keys (set in the game's Controls settings, Tanki Tweaks; default Alt+F10 previous, Alt+F11
+// play / pause, Alt+F12 next (Shift was the game's alteration key, 0.1.211); null = no key; all off with setting spotifyHotkeys).
+const SPOTIFY_KEYS = [['spotifyPrevKey', 'prev', { code: 'F10', alt: true }], ['spotifyToggleKey', 'toggle', { code: 'F11', alt: true }],
+  ['spotifyNextKey', 'next', { code: 'F12', alt: true }]];
 function spotifyHotkey(input, s = settings) {
   if (keyListening || s.spotify === false || s.spotifyHotkeys === false || input.meta) return null;
   for (const [name, action, def] of SPOTIFY_KEYS) {

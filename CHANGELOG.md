@@ -1,5 +1,73 @@
 # Changelog
 
+## 0.1.224
+- Top bar clock: a square as wide as the other cells of the bar.
+
+## 0.1.223
+- Top bar clock: all three lines a bit bigger, the date lighter than the day so they read apart.
+
+## 0.1.222
+- Top bar clock in three lines: the time, the date ("23. Nov") and the day written out ("Monday").
+
+## 0.1.221
+- Top bar clock: the time a bit bigger, the date shorter and easier to read ("Mon, 23 Nov"), a little more room on the sides.
+
+## 0.1.220
+- Top bar: the time and date, between the crystals and the fullscreen button (in your system's format). Switch: F8 › Lobby HUD › Main menu.
+
+## 0.1.219
+- F8 menu: "Copy buttons in chat log" moved to Battle HUD › Chat (next to the chat log button); the other tile is just "Music" now.
+
+## 0.1.218
+- HUD editor: "Done" takes you back to the Battle HUD page of the F8 menu instead of closing everything.
+
+## 0.1.217
+- Tab: the battle's option icons in their blue-grey again (white only under the mouse).
+
+## 0.1.214
+- Tab: the title shows the battle's mode and type together, e.g. "Scope CTF (PRO battles)". (With the mouse on that line the game still shows its own second title; keeping the full one there didn't work out.)
+
+## 0.1.213
+- Battle presets: ↑ / ↓ move through the list (also while typing in its search), Enter creates the marked one.
+- Battle timer in Tab: now right of the battle's option icons (they move left to make room) and lined up with them.
+
+## 0.1.212
+- Battle presets key back to Alt+C (Shift+click joins a battle in the list). A saved Shift+C is switched over.
+- Score box blinking disappears at once when you leave a battle.
+- Battle timer in Tab: now really placed left of the battle's option icons.
+
+## 0.1.211
+- Spotify keys are now Alt+F10 / F11 / F12 (Shift set off your alteration in battle). If you still had the old Shift keys they are switched over; keys you chose yourself stay.
+- Flag return timer: only in CTF (rugby's dropped ball started it), and it goes away at once when you leave the battle.
+- Battle timer in Tab: placed left of the battle's option icons instead of over them.
+
+## 0.1.210
+- Flag message icons really fade with their message now (the game rewrote the message just before fading and the icon got lost). "Captured" shows the flag at your own team's base, so it no longer looks like "taken".
+
+## 0.1.209
+- Flag message icons now fade out together with their message.
+
+## 0.1.208
+- Flag messages get the battle log's flag icon in front: flag carried (taken), flag dropped, flag at its base (returned, captured), in the colour of the flag concerned.
+
+## 0.1.207
+- End screen, nicer: your stats are now the results panel's footer (one piece with it) in one row: stats with small icons on the left, "Supplies used" on the right. Zeros are dimmed. The score on top is bigger and in team colours (ALFA red, BRAVO blue), your team's number bright.
+
+## 0.1.206
+- End screen supplies: the game's own supply icons (as in the garage's supplies bar) instead of the names; nuclear energy shows too when used.
+
+## 0.1.205
+- End screen supplies: drones that use several supplies at once (several of one kind, or several kinds together) are now counted in full.
+
+## 0.1.204
+- End screen supplies: they are now counted from the battle's own supply buttons (the count the client read before was never filled by the game).
+
+## 0.1.203
+- End screen: "Health restored" only shows once you actually got health back. New: as soon as you used a supply in the round, a row with all five (repair kit, double armor, double damage, speed boost, mine; gold box and grenade when used) and how many of each you used, with their garage pictures. The match history notes them too.
+
+## 0.1.202
+- Battle presets open with Shift+C now (was Alt+C); the label on the PRESETS button shows the key. It can be changed in the game's Settings › Controls, Tanki Tweaks ("Battle presets", greyed out while battle presets are off in F8).
+
 ## 0.1.201
 - Garage: hovering the paint box no longer lights up the whole Hulls card; the box still flies in with the card.
 

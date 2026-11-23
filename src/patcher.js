@@ -811,8 +811,10 @@ function garageApi(code, { N, esc, all, one, keyNear, iter, hasNext, next, enumN
   }
   // (a paint marked with the star in the garage: GarageItem's "favorite"; optional)
   const fav = f.favorite ? `,favorite:!!x.${f.favorite}` : '';
+  // (its place in the garage's order: the supplies' pictures for the end screen by order if names don't match)
+  const pos = f.position ? `,position:x.${f.position}` : '';
   const item = `{item:x,id:x.${f.id},name:x.${f.name},category:${en(`x.${f.category}`)},owned:!!x.${f.owned},mounted:!!x.${f.mounted},`
-    + `preview:x.${f.preview},description:x.${f.description},properties:x.${f.properties},rarity:${en(`x.${f.rarity}`)},visible:x.${f.visible},secret:!!x.${f.secret},types:${types}${lvl}${fav}}`;
+    + `preview:x.${f.preview},description:x.${f.description},properties:x.${f.properties},rarity:${en(`x.${f.rarity}`)},visible:x.${f.visible},secret:!!x.${f.secret},types:${types}${lvl}${fav}${pos}}`;
   // itemsByBase: base -> a GarageItem or a list of them (modifications)
   return `garageItems:function(s){var G=s.faq_1.${slot},S=G&&G.${g[3]},M=S&&S.${gs[1]};if(!M)return null;var out=[],add=function(x){if(x&&x.${f.id}!==undefined)out.push(${item})};`
     + `for(var it=M.${entries}().${iter}();it.${hasNext}();){var v=it.${next}().${value}(),l=v&&v.${grp[1]};if(l&&typeof l.${iter}==="function"){for(var j=l.${iter}();j.${hasNext}();)add(j.${next}())}else add(v)}return out},`
@@ -1215,6 +1217,72 @@ const FRIEND_MENU_PATCHES = [{
    * knows "that's you" and then only shows Copy name and Profile. Switched on while window.__tkHud.selfMenu().
    * Also window.__tkProfile(store, name): the Profile item's address (the game's profile link + the name).
    */
+  /*
+   * Supplies you use (end screen): the battle's supply buttons get their count through a setter (the one the
+   * UpdateSupplyCountMessage(supplyType, count) handler calls; "count 0 = empty" state 8). Before it stores the new
+   * count: window.__tkHud.supCount(type name, old count, new count). (The store's SuppliesState is never filled.)
+   */
+  id: 'mySupplies',
+  label: 'Supplies you used (end screen)',
+  apply(code) {
+    const N = '[\\w$]+';
+    if (code.includes('window.__tkHud.supCount')) return { matches: 0 };
+    // (two button classes have it, one per kind of supply button; each type has one button: both hooked)
+    const set = [...code.matchAll(new RegExp(`(${N}\\(${N}\\)\\.(${N})=function\\(t\\)\\{)this\\.(${N})=t,this\\.${N}\\(8,t<=0\\),this\\.${N}\\.${N}\\(this\\.(${N}),t\\)\\}`, 'g'))];
+    if (!set.length || set.length > 3 || new Set(set.map((m) => m[2])).size !== 1) return { matches: set.length };
+    const method = set[0][2];
+    // (it must be what UpdateSupplyCountMessage's handler calls: its count into this method)
+    const msg = /return"UpdateSupplyCountMessage\(supplyType="\+this\.([\w$]+)\.toString\(\)\+", count="\+this\.([\w$]+)\+/.exec(code);
+    if (!msg) return { matches: 0 };
+    const esc = (s) => s.replace(/\$/g, '\\$');
+    if (!new RegExp(`\\.${esc(method)}\\(n\\.${esc(msg[2])}\\)`).test(code)) return { matches: 0 };
+    let out = code;
+    for (const m of [...set].reverse()) {
+      const [, head, , countF, typeF] = m;
+      const text = `${head}window.__tkHud&&window.__tkHud.supCount&&window.__tkHud.supCount(String(this.${typeF}),this.${countF},t),this.${countF}=t,`;
+      out = out.slice(0, m.index) + text + out.slice(m.index + head.length + `this.${countF}=t,`.length);
+    }
+    return { matches: 1, code: out };
+  },
+}, {
+  /*
+   * The supplies' small icons (the garage's supplies bar: Repair, Shield, DoubleDamage, Speed, Mine, GoldBox, Nuclear;
+   * static/images/<Name>.<hash>.svg, each a webpack module of its own). Some names exist in several versions: the ones
+   * loaded right next to the (only) Speed icon are that set. -> window.__tkSupplyPics = { FIRST_AID: path, ... } (the
+   * page puts the game's static host in front). For the end screen's supplies row.
+   */
+  id: 'supplyPics',
+  label: 'Supply icons (end screen)',
+  apply(code) {
+    if (code.includes('window.__tkSupplyPics=')) return { matches: 0 };
+    const NAMES = { Repair: 'FIRST_AID', Shield: 'DOUBLE_ARMOR', DoubleDamage: 'DOUBLE_DAMAGE', Speed: 'NITRO', Mine: 'MINE', GoldBox: 'GOLD_BOX', Nuclear: 'NUCLEAR' };
+    const mods = {}; // name -> [{ id, path }]
+    for (const m of code.matchAll(/[,{](\d{2,6}):\(t,n,i\)=>\{"use strict";t\.exports=i\.p\+"(static\/images\/(Repair|Shield|DoubleDamage|Speed|Mine|GoldBox|Nuclear)\.[0-9a-f]{6,}\.svg)"\}/g)) {
+      (mods[m[3]] = mods[m[3]] || []).push({ id: m[1], path: m[2] });
+    }
+    if (!mods.Speed || mods.Speed.length !== 1) return { matches: mods.Speed ? mods.Speed.length : 0 };
+    // (the list of modules a component loads, with Speed in it)
+    const near = [...code.matchAll(new RegExp(`(?:i\\(\\d+\\),){0,12}i\\(${mods.Speed[0].id}\\)(?:,i\\(\\d+\\)){0,12}`, 'g'))];
+    if (near.length !== 1) return { matches: near.length };
+    const ids = new Set([...near[0][0].matchAll(/i\((\d+)\)/g)].map((m) => m[1]));
+    const out = {};
+    for (const [name, type] of Object.entries(NAMES)) {
+      const list = mods[name] || [];
+      const pick = list.length === 1 ? list[0] : list.find((x) => ids.has(x.id));
+      if (pick) out[type] = pick.path;
+    }
+    if (Object.keys(out).length < 5) return { matches: 0 };
+    // (and the CTF flag icons, for the flag messages: ctf_<red|blue>_<base|base_no_flag|delivering|delivering_down>;
+    // optional)
+    const flags = {};
+    for (const m of code.matchAll(/[,{]\d{2,6}:\(t,n,i\)=>\{"use strict";t\.exports=i\.p\+"(static\/images\/ctf_(red|blue)_(base|base_no_flag|delivering|delivering_down)\.[0-9a-f]{6,}\.svg)"\}/g)) {
+      const k = `${m[2]}_${m[3]}`;
+      flags[k] = flags[k] === undefined ? m[1] : null; // (twice: not sure which one)
+    }
+    for (const k of Object.keys(flags)) if (!flags[k]) delete flags[k];
+    return { matches: 1, code: `${code}\n;window.__tkSupplyPics=${JSON.stringify(out)};window.__tkFlagPics=${JSON.stringify(flags)};` };
+  },
+}, {
   id: 'selfMenu',
   label: 'Your own name: menu in Tab, profile from the top bar',
   apply(code) {

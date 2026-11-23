@@ -164,6 +164,7 @@ function saveNow() {
       matchHistory: settings.matchHistory !== false,
       histShowLeft: settings.histShowLeft !== false,
       accounts: settings.accounts !== false,
+      topClock: settings.topClock !== false,
       createInline: settings.createInline !== false,
       selfMenu: settings.selfMenu !== false,
       profileWindow: settings.profileWindow !== false,
@@ -174,9 +175,10 @@ function saveNow() {
       spotifyKey: ownKey('spotifyKey', { code: 'F9' }),
       spotifyHotkeys: settings.spotifyHotkeys !== false,
       searchKey: ownKey('searchKey', { code: 'KeyF', ctrl: true }),
-      spotifyPrevKey: ownKey('spotifyPrevKey', { code: 'F10', shift: true }),
-      spotifyToggleKey: ownKey('spotifyToggleKey', { code: 'F11', shift: true }),
-      spotifyNextKey: ownKey('spotifyNextKey', { code: 'F12', shift: true }),
+      presetsKey: ownKey('presetsKey', PRESETS_KEY),
+      spotifyPrevKey: ownKey('spotifyPrevKey', { code: 'F10', alt: true }),
+      spotifyToggleKey: ownKey('spotifyToggleKey', { code: 'F11', alt: true }),
+      spotifyNextKey: ownKey('spotifyNextKey', { code: 'F12', alt: true }),
       spotifyPos: settings.spotifyPos || null,
       playButtons: settings.playButtons !== false,
       playTiles: settings.playTiles || null,
@@ -318,7 +320,8 @@ function flagSec(kind) {
 }
 const MENU_SECTIONS = [
   { title: 'Battle', icon: 'battle', items: ['score', 'radar', 'fund', 'overdrive', 'messages'] },
-  { title: 'Chat', icon: 'chat', always: true, items: [{ game: 'showChat', label: 'Show chat', hint: 'same as the game setting' }, 'chatLogBtn'] },
+  { title: 'Chat', icon: 'chat', always: true, items: [{ game: 'showChat', label: 'Show chat', hint: 'same as the game setting' }, 'chatLogBtn',
+    { feature: 'copyButtons', label: 'Copy buttons in chat log', hint: 'e.g. to translate' }] },
   { title: 'Your tank', icon: 'tank', items: ['ownBars', 'effects', 'supplies', 'sideButtons'] },
   { title: 'Other tanks', icon: 'tanks', items: ['titleNames', 'titleHp'] },
   { title: 'Screen', icon: 'screen', items: ['playerInfo', 'fps', 'clientInfo', { group: 'Info buttons', items: ['btnFullscreen', 'btnPause', 'btnTab'] }] },
@@ -331,7 +334,7 @@ const MENU_SECTIONS = [
  */
 // (works with or without the custom interface: a section of the Battle HUD page that never dims)
 const IN_BATTLE = { title: 'In battle', icon: 'battle', always: true, items: [
-  { feature: 'endScreen', label: 'See-through end screen', hint: 'the battlefield stays visible behind the results, the battle chat stays usable; your damage, health and distance under the table', patches: ['myStats', 'endChat'] },
+  { feature: 'endScreen', label: 'See-through end screen', hint: 'the battlefield stays visible behind the results, the battle chat stays usable; your damage, health, distance and supplies used under the table', patches: ['myStats', 'endChat', 'mySupplies'] },
   { feature: 'battleList', label: 'Battle list in the pause menu', hint: 'browse & join battles during a battle', patches: ['battleList'] },
   { feature: 'battleTimer', label: 'Battle timer', hint: 'in the Tab statistics, right of the battle’s name: counts up from when you join, starts again with the next round', patches: ['battleList'] },
 ] };
@@ -342,6 +345,7 @@ const MENU_AREAS = [
       { feature: 'battleLink', label: 'Battle link field', hint: 'paste a battle link (main menu or battle list), Enter opens it; private battles too', patches: ['battleList', 'gameStore', 'battleLink'] },
       { feature: 'matchHistory', label: 'Match history', hint: 'records your battles; entry in the main menu', patches: ['battleList', 'gameStore'] },
       { feature: 'skipStart', label: 'Skip "press any button to start"', hint: 'from the next start of the client' },
+      { feature: 'topClock', label: 'Clock in the top bar', hint: 'the time and date, left of the fullscreen button' },
     ] },
     { title: 'Battle list', icon: 'lobby', items: [
       { feature: 'listColumns', label: 'Battle list columns', hint: 'map column, fund at the end, even widths, sorting', patches: ['battleList', 'gameStore'] },
@@ -365,13 +369,10 @@ const MENU_AREAS = [
       { note: 'Profiles: every account keeps its own settings (controls, mouse, graphics, sound, HUD). Manage them at the top of the game’s Settings › GAME: several per account, share codes.' },
     ] },
   ] },
-  { id: 'music', title: 'Music & chat', icon: 'note', sections: [
+  { id: 'music', title: 'Music', icon: 'note', sections: [
     { title: 'Music', icon: 'note', items: [
       { feature: 'spotify', label: 'Spotify panel', hint: 'its key (F9) in the game\'s Controls settings: the song playing, play / pause, next, shuffle, repeat, volume (Premium)' },
-      { feature: 'spotifyHotkeys', label: 'Spotify keys', hint: 'Shift+F10 previous, Shift+F11 play / pause, Shift+F12 next (through the panel\'s Spotify login, Premium); a short note shows the song' },
-    ] },
-    { title: 'Chat', icon: 'chat', items: [
-      { feature: 'copyButtons', label: 'Copy buttons in chat log', hint: 'e.g. to translate' },
+      { feature: 'spotifyHotkeys', label: 'Spotify keys', hint: 'Alt+F10 previous, Alt+F11 play / pause, Alt+F12 next (keys: game Settings › Controls) (through the panel\'s Spotify login, Premium); a short note shows the song' },
     ] },
   ] },
 ];
@@ -934,6 +935,8 @@ const hud = {
   /** Battle creation: the option switches toggle right in the list (no "Custom options" view)? */
   createInline() { return settings.createInline !== false; },
   selfMenu() { return settings.selfMenu !== false; },
+  /** A supply button's new count (patch mySupplies): your supplies used, for the end screen. */
+  supCount(type, before, after) { try { mySupplyCount(String(type), before, after); } catch (e) { /* stats only */ } },
   /** The players' menu: is it you? (the game's answer, and the client's from your id: patch selfMenu) */
   isMe(userId, game) {
     try {
@@ -2878,6 +2881,7 @@ function listTick() {
   try { menuLinkBox(); } catch (e) { hud.warn('menu link box', e); }
   try { historyButton(); } catch (e) { hud.warn('match history button', e); }
   try { accCapture(); accButton(); } catch (e) { hud.warn('account switcher', e); }
+  try { topClock(); } catch (e) { hud.warn('top bar clock', e); }
   try { profileName(); } catch (e) { hud.warn('profile name', e); }
   try { profileManager(); } catch (e) { hud.warn('profile manager', e); }
   try { optionsAllLinks(); } catch (e) { hud.warn('battle creation all on/off', e); }
@@ -2902,6 +2906,7 @@ function watchList() {
       listTickQueued = false;
       // (the account button as soon as the top bar is there, on any screen)
       try { accButton(); } catch (e) { hud.warn('account switcher', e); }
+      try { topClock(); } catch (e) { hud.warn('top bar clock', e); }
       try { profileName(); } catch (e) { hud.warn('profile name', e); }
       if (document.querySelector(`.${PB}battlesContainer, .${PB}scrollBattlePick, .${ANN}mainContainer, [data-tk-menulink], .${MS}playButtonContainer, [data-tk-playrow], [data-tk-presetbtn], .${BP}modeCards, ${FR_BOX}, ${MODE_CARD}, .GarageCommonStyle-garageContainer, [data-tk-gbar], [data-tk-paintbox], [data-tk-gsearch], .BattleOptionsComponentStyle-commonBlockCheckBoxCreateBattle, .SettingsComponentStyle-scrollingMenu, [data-tk-profiles]`)) listTick();
     });
@@ -3186,7 +3191,10 @@ function matchTick() {
   matchFill(cur, s);
   // your own stats of this round (damage dealt, distance), see battleTimer
   const my = hud._my;
-  if (my && my.id === id) cur.my = { dealt: Math.round(my.dealt), hits: my.hits, crits: my.crits, taken: Math.round(my.taken), healed: Math.round(my.healed), dist: Math.round(my.dist) };
+  if (my && my.id === id) {
+    cur.my = { dealt: Math.round(my.dealt), hits: my.hits, crits: my.crits, taken: Math.round(my.taken), healed: Math.round(my.healed), dist: Math.round(my.dist) };
+    if (my.sup && Object.values(my.sup).some((n) => n > 0)) cur.my.sup = { ...my.sup };
+  }
   cur.end = Date.now();
   if (s.done && !cur._staleDone) {
     cur.result = matchResult(cur); histPut(cur);
@@ -3681,7 +3689,8 @@ function historyBoard(e) {
     n.className = 'tkh-note';
     n.style.color = 'rgba(255,255,255,.7)';
     n.textContent = `You: damage dealt ${fmtNum(e.my.dealt)}${e.my.hits ? ` (${e.my.hits} hits${e.my.crits ? `, ${e.my.crits} crits` : ''})` : ''}`
-      + `${e.my.taken != null ? ` · damage taken ${fmtNum(e.my.taken)}` : ''}${e.my.healed ? ` · health restored ${fmtNum(e.my.healed)}` : ''} · distance ${fmtDist(e.my.dist)}`;
+      + `${e.my.taken != null ? ` · damage taken ${fmtNum(e.my.taken)}` : ''}${e.my.healed ? ` · health restored ${fmtNum(e.my.healed)}` : ''} · distance ${fmtDist(e.my.dist)}`
+      + (e.my.sup ? ` · supplies: ${Object.entries(e.my.sup).filter(([, n]) => n > 0).map(([t, n]) => `${(SUP_LABEL[t] || t).toLowerCase()} ${n}`).join(', ')}` : '');
     box.append(n);
   }
   if (e.result === 'left') {
@@ -5686,6 +5695,52 @@ function toast(text, ms) {
   hud._toastTimer = setTimeout(() => t.remove(), ms || 4000);
 }
 
+/*
+ * Flag messages with the battle log's icon (it is drawn on the 3D canvas; its pictures are the game's CTF flag icons,
+ * window.__tkFlagPics from patch supplyPics): taken -> the other team's flag carried, dropped -> it dropped,
+ * returned -> the player's own flag at its base, captured -> the player's own base (where it was delivered; the
+ * other team's "at base" looked just like "carried", 0.1.209). The player's team: the message's colour (the game
+ * paints it in the team's colour: blue rgb(80, 182, 255)). The messages are BattleMessagesComponentStyle-message
+ * spans in reused rows; the game rewrites a span's innerHTML on every update (also right before the fade: the icon
+ * was thrown out) and fades the ROW (opacity transition, 1 s): the icon is put back whenever it's missing (its own
+ * observer) and fades with the row.
+ */
+const FLAG_KIND = [[/ has taken the flag$/, 'taken'], [/ has dropped the flag$/, 'dropped'], [/(^The flag has been returned$| has returned the flag$)/, 'returned'],
+  [/ (captured|delivered) the flag/i, 'captured']];
+function flagIcons() {
+  const pics = window.__tkFlagPics;
+  if (!pics || settings.flagMessages === false) return;
+  for (const span of document.querySelectorAll('.BattleMessagesComponentStyle-message')) {
+    const text = span.textContent.trim();
+    const kind = text && (FLAG_KIND.find(([re]) => re.test(text)) || [])[1];
+    let pic = null;
+    if (kind) {
+      // (the player's team by the message's colour: more blue than red = blue)
+      const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(getComputedStyle(span).color);
+      if (m && Math.abs(+m[1] - +m[3]) >= 40) { // (white / grey: no team to tell)
+        const team = +m[3] > +m[1] ? 'blue' : 'red', other = team === 'blue' ? 'red' : 'blue';
+        pic = pics[kind === 'taken' ? `${other}_delivering` : kind === 'dropped' ? `${other}_delivering_down` : `${team}_base`];
+      }
+    }
+    const want = pic ? `https://s.eu.tankionline.com/${pic}` : null;
+    const icon = span.querySelector(':scope > [data-tk-flagicon]');
+    if (icon && icon.getAttribute('src') === want) continue;
+    if (icon) icon.remove();
+    if (!want) continue;
+    const img = document.createElement('img');
+    img.setAttribute('data-tk-flagicon', '');
+    img.src = want;
+    img.style.cssText = 'height:1.25em;width:auto;vertical-align:-.28em;margin-right:.4em;pointer-events:none';
+    span.prepend(img);
+  }
+}
+function flagIconsWatch() {
+  const box = document.querySelector('.BattleMessagesComponentStyle-container');
+  if (!box || box._tkFlagWatch) return;
+  box._tkFlagWatch = new MutationObserver(() => { try { flagIcons(); } catch (e) { /* the messages go on */ } });
+  box._tkFlagWatch.observe(box, { subtree: true, childList: true, characterData: true });
+  flagIcons();
+}
 /** A plain white battle message (the game's own when available). */
 function battleMessage(store, text) {
   if (window.__tkMsg && window.__tkMsg(store, text)) return;
@@ -5816,10 +5871,28 @@ function homeCenter(el) {
   return { x: parseFloat(node.style.left) + node.offsetWidth / 2, y: parseFloat(node.style.top) + node.offsetHeight / 2 };
 }
 
+/*
+ * A CTF battle running and on screen? (the flag timer only there: rugby's ball blinks the score box the same way, and
+ * after leaving the timer stayed on the loading screen until the blink layers were cleared). Asked at most twice a
+ * second.
+ */
+function ctfNow() {
+  const t = performance.now();
+  if (hud._ctfAt && t - hud._ctfAt < 500) return hud._ctf;
+  hud._ctfAt = t;
+  let ok = false;
+  try {
+    const nav = window.__tkNav, store = lobbyStore();
+    const s = nav && nav.inBattle && store && nav.inBattle(store) && nav.matchSnap ? nav.matchSnap(store) : null;
+    ok = !!s && String(s.mode || '') === 'CTF' && !!document.querySelector('.BattleComponentStyle-canvasContainer');
+  } catch (e) { ok = false; }
+  hud._ctf = ok;
+  return ok;
+}
 function flagTimers() {
   const now = performance.now();
   const editing = !!editLayer;
-  const on = settings.flagTimer !== false;
+  const on = settings.flagTimer !== false && (editing || ctfNow());
   for (const side of ['blue', 'red']) {
     let st = null;
     for (const s of hud._blink.values()) if (s.blue === (side === 'blue') && now - s.at < 1000) st = s;
@@ -5888,17 +5961,29 @@ function battleTimer() {
   let t = hud._bt;
   // (your stats go with the timer's round: new with it, stopped at its end; kept after the battle for the
   // end screen until the next one)
-  const fresh = () => { hud._my = { id, dealt: 0, hits: 0, crits: 0, taken: 0, healed: 0, hp: null, dist: 0, last: null, done: false, diag: false }; };
+  const fresh = () => { hud._my = { id, dealt: 0, hits: 0, crits: 0, taken: 0, healed: 0, hp: null, dist: 0, last: null, done: false, diag: false, sup: {} }; };
   if (!id) t = hud._bt = null;
   else if (!t || t.id !== id) { t = hud._bt = { id, start: now, done: !!s.done, end: s.done ? now : null }; fresh(); if (s.done) hud._my.done = true; } // joined (or another battle)
   else if (t.done && !s.done) { t.start = now; t.done = false; t.end = null; fresh(); } // the next round: from 0:00
   else if (!t.done && s.done) { t.done = true; t.end = now; if (hud._my) { hud._my.done = true; myStatsLog(); } } // the round is over: stands still
   if (t && !t.done) myDistance();
+  // (the flag timers also from here: they were only updated when the game drew its score box; and the score boxes'
+  // blink layers go at once when the battle is gone: they stayed until their own clean-up, up to a second)
+  try { flagTimers(); } catch (e) { hud.warn('flag timers', e); }
+  if (hud._blink.size && (!id || !document.querySelector('.BattleComponentStyle-canvasContainer'))) {
+    for (const st of hud._blink.values()) st.el.remove();
+    hud._blink.clear();
+  }
+  if (t) { try { flagIconsWatch(); } catch (e) { hud.warn('flag icons', e); } }
   try { myStatsPanel(); } catch (e) { hud.warn('end screen stats', e); }
   // shown in the Tab statistics: right on the line of the battle's name, in that title's look
   let el = document.getElementById('tk-battletimer');
-  const tab = on && t ? tabTitle() : null;
-  if (!tab) { if (el) el.classList.remove('on'); return; }
+  const tt = t ? tabTitle() : null;
+  try { if (tt) tabTitleFull(tt, s); } catch (e) { hud.warn('tab title', e); }
+  const tab = on ? tt : null;
+  // (no Tab / timer off: the option icons the client moved aside get their place back)
+  const unshift = (x) => { if (x && x._icons && x._icons.style.translate) x._icons.style.translate = ''; };
+  if (!tab) { if (el) { el.classList.remove('on'); unshift(el); } return; }
   el = battleTimerEl();
   const text = fmtDur((t.done ? t.end : now) - t.start);
   const num = el.lastChild;
@@ -5908,12 +5993,80 @@ function battleTimer() {
   const look = { fontSize: cs.fontSize, fontFamily: cs.fontFamily, fontWeight: cs.fontWeight, letterSpacing: cs.letterSpacing, textShadow: cs.textShadow };
   for (const k in look) if (el.style[k] !== look[k]) el.style[k] = look[k];
   el.classList.add('on');
-  // (the title's row: right edge as far in as the title is from the row's left; centred on the title)
+  // The title's row: the game shows the battle's option icons at its right end (not inside the row: found by probing the
+  // screen along the title's line from the name to the right; their block = the topmost element there that doesn't hold
+  // the title). His choice: the timer RIGHT of them: the block is moved left by the timer's width and a gap, the timer
+  // takes the end where they stopped, centred on them. Without icons: the row's end, centred on the title. Probed again
+  // only when the title moves (once per Tab opening).
   const lr = tab.leaf.getBoundingClientRect(), rr = tab.row.getBoundingClientRect();
-  const left = `${Math.round(rr.right - (lr.left - rr.left) - el.offsetWidth)}px`;
-  const top = `${Math.round(lr.top + lr.height / 2 - el.offsetHeight / 2)}px`;
+  const pad = lr.left - rr.left;
+  const probeKey = `${Math.round(lr.right)}|${Math.round(lr.top)}|${Math.round(rr.right)}`;
+  if (el._probeKey !== probeKey || (el._icons && !el._icons.isConnected)) {
+    el._probeKey = probeKey;
+    unshift(el);
+    el._icons = null;
+    const y = lr.top + lr.height / 2;
+    for (let x = Math.round(lr.right + 8); x < rr.right; x += 3) {
+      const hit = document.elementFromPoint(x, y);
+      if (!hit || el.contains(hit) || hit.contains(tab.leaf)) continue; // (the panel / row behind the title)
+      let blk = hit;
+      while (blk.parentElement && !blk.parentElement.contains(tab.leaf)) blk = blk.parentElement;
+      el._icons = blk;
+      el._iconHit = hit; // (an icon itself: its middle is the line's)
+      break;
+    }
+  }
+  const gap = Math.max(10, Math.round(pad * 0.6));
+  let right = rr.right - pad, mid = lr.top + lr.height / 2;
+  if (el._icons) {
+    const shift = Math.round(el.offsetWidth + gap);
+    const tr = `-${shift}px 0`;
+    const was = parseFloat(el._icons.style.translate) || 0;
+    const ir = el._icons.getBoundingClientRect();
+    right = ir.right - was; // (where the icons ended before being moved)
+    const hr = el._iconHit && el._iconHit.isConnected ? el._iconHit.getBoundingClientRect() : ir;
+    mid = hr.top + hr.height / 2;
+    if (el._icons.style.translate !== tr) el._icons.style.translate = tr;
+  }
+  const left = `${Math.round(right - el.offsetWidth)}px`;
+  const top = `${Math.round(mid - el.offsetHeight / 2)}px`;
   if (el.style.left !== left) el.style.left = left;
   if (el.style.top !== top) el.style.top = top;
+}
+/*
+ * The Tab title in full: "Scope CTF (PRO battles)" (the game's own text, so custom names and its language stay, plus
+ * the battle's type from the battle's data, as the end screen). With the mouse on that line the game crossfades to a
+ * second title of its own ("Scope (PRO battles)", span -mapName; the full one, span -customBattleName, fades out):
+ * left as the game has it. Pinning the crossfade (CSS, inline styles, event blocking, 0.1.217-0.1.221) never held:
+ * dropped (his OK). A watcher on the title's row puts the full text back when the game rewrites it.
+ */
+function tabTitleFull(tab, s) {
+  const type = s && !s.mm && s.formatName && s.formatId !== 'NO_FORMAT' ? String(s.formatName) : '';
+  const row = tab.row;
+  const fix = () => {
+    const leaf = tab.leaf.isConnected ? tab.leaf : (tabTitle() || {}).leaf;
+    if (!leaf) return;
+    if (leaf.textContent !== row._tkFull && !/\(.*\)\s*$/.test(leaf.textContent)) row._tkBase = leaf.textContent.trim();
+    const base = row._tkBase;
+    if (!base || !type) return;
+    row._tkFull = `${base} (${type})`;
+    if (leaf.textContent !== row._tkFull) leaf.textContent = row._tkFull;
+  };
+  // (the battle's option icons: the game's own style gives them its blue-grey, white under the mouse; something of
+  // the game's icon classes painted them white all the time: his choice, the blue-grey)
+  if (!document.getElementById('tk-tabicons-css')) {
+    const st = document.createElement('style');
+    st.id = 'tk-tabicons-css';
+    st.textContent = '.BattleTabStatisticComponentStyle-colorIconBattleOptions { background-color: rgb(191, 213, 255) !important; }'
+      + ' .BattleTabStatisticComponentStyle-colorIconBattleOptions:hover { background-color: #fff !important; }';
+    document.head.appendChild(st);
+  }
+  row._tkTitleFix = fix;
+  fix();
+  if (!row._tkTitleWatch) {
+    row._tkTitleWatch = new MutationObserver(() => { try { if (row._tkTitleFix) row._tkTitleFix(); } catch (e) { /* the game's title stays */ } });
+    row._tkTitleWatch.observe(row, { subtree: true, childList: true, characterData: true });
+  }
 }
 /**
  * The Tab statistics' title (the battle's name above the table): { leaf, row }, null while Tab isn't open.
@@ -5968,6 +6121,53 @@ function myDistance() {
   }
   s.last = p;
 }
+/*
+ * Supplies you used in the round (patch mySupplies): the battle's supply buttons report each new count with the old
+ * one (__tkHud.supCount). Lower = used, the whole difference (drones that use several at once, of one type or of
+ * several types together, are counted in full); higher (start of the battle, a supply box picked up) isn't counted.
+ * A drop of more than 20 in one go is the game resetting a count, not use: ignored. Types: FIRST_AID, DOUBLE_ARMOR,
+ * DOUBLE_DAMAGE, NITRO, MINE, GOLD_BOX, GRENADE ... (the game's supply type names).
+ */
+const SUP_MAX_DROP = 20;
+const SUP_TYPES = ['FIRST_AID', 'DOUBLE_ARMOR', 'DOUBLE_DAMAGE', 'NITRO', 'MINE'];
+const SUP_EXTRA = ['GOLD_BOX', 'NUCLEAR', 'GRENADE']; // (shown only when used)
+function mySupplyCount(type, before, after) {
+  if ((hud._supLog = (hud._supLog || 0) + 1) <= 4) ipcRenderer.send('tk:log', `my stats: supply ${type} ${before} -> ${after}`);
+  const s = hud._my;
+  if (!s || s.done || typeof before !== 'number' || typeof after !== 'number' || after < 0 || after >= before) return;
+  const n = before - after;
+  if (n > SUP_MAX_DROP) return;
+  s.sup[type] = (s.sup[type] || 0) + n;
+}
+/** The supplies' pictures: the garage's supply items (by English name, else by their order), the equipped grenade. */
+const SUP_NAME = { FIRST_AID: /repair|first.?aid/i, DOUBLE_ARMOR: /armou?r/i, DOUBLE_DAMAGE: /damage/i, NITRO: /speed|nitro/i, MINE: /\bmines?\b/i, GOLD_BOX: /gold/i };
+function supplyPics() {
+  if (hud._supPics && Object.keys(hud._supPics).length >= SUP_TYPES.length) return hud._supPics;
+  // the game's own small supply icons (the garage's supplies bar; patch supplyPics); the grenade: your equipped one
+  const own = window.__tkSupplyPics;
+  if (own && typeof own === 'object' && SUP_TYPES.every((t) => own[t])) {
+    const pics = {};
+    for (const [t, p] of Object.entries(own)) pics[t] = `https://s.eu.tankionline.com/${p}`;
+    const gr = (garageData() || []).find((i) => i.category === 'GRENADE' && i.mounted);
+    if (gr) pics.GRENADE = itemPic(gr);
+    hud._supPics = pics;
+    return pics;
+  }
+  const items = garageData();
+  if (!items) return hud._supPics || {};
+  const inv = items.filter((i) => i.category === 'INVENTORY');
+  const pics = {};
+  for (const [t, re] of Object.entries(SUP_NAME)) { const i = inv.find((x) => re.test(String(x.name || ''))); if (i) pics[t] = itemPic(i); }
+  if (SUP_TYPES.some((t) => !pics[t])) { // (another language: the garage's order, repair kit first)
+    const byPos = inv.filter((i) => typeof i.position === 'number').sort((a, b) => a.position - b.position);
+    SUP_TYPES.forEach((t, n) => { if (!pics[t] && byPos[n]) pics[t] = itemPic(byPos[n]); });
+  }
+  const gr = items.find((i) => i.category === 'GRENADE' && i.mounted);
+  if (gr) pics.GRENADE = itemPic(gr);
+  hud._supPics = pics;
+  return pics;
+}
+const SUP_LABEL = { FIRST_AID: 'Repair kit', DOUBLE_ARMOR: 'Double armor', DOUBLE_DAMAGE: 'Double damage', NITRO: 'Speed boost', MINE: 'Mine', GOLD_BOX: 'Gold box', NUCLEAR: 'Nuclear energy', GRENADE: 'Grenade' };
 function myStatsLog() {
   const s = hud._my;
   if (s) ipcRenderer.send('tk:log', `my stats: round over: dealt ${Math.round(s.dealt)} (${s.hits} hits, ${s.crits} crits), taken ${Math.round(s.taken)}, restored ${Math.round(s.healed)}, distance ${Math.round(s.dist)} units`);
@@ -6057,27 +6257,69 @@ html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKi
   try { endScroll(table || null); } catch (e) { hud.warn('end screen scroll bar', e); }
   const s = hud._my;
   const r = table && table.getBoundingClientRect();
-  if (!table || !s || !r.width) { if (box) box.remove(); return; }
+  const docEl2 = document.documentElement;
+  if (!table || !s || !r.width) { if (box) box.remove(); docEl2.removeAttribute('data-tk-mystatson'); return; }
   if (!box) {
     box = document.createElement('div');
     box.setAttribute('data-tk-mystats', '');
-    box.style.cssText = 'position:fixed;z-index:2147480000;display:flex;gap:1.6em;align-items:center;justify-content:center;box-sizing:border-box;padding:.55em 1.4em;'
-      + 'border-radius:.6em;background:rgba(3,14,22,.8);box-shadow:0 .6em 2em rgba(0,0,0,.45);color:#fff;pointer-events:none;'
+    // (the results panel's footer: right under it, as wide, the same glass, a thin line between; the panel's bottom
+    // corners square while it's there: html[data-tk-mystatson])
+    box.style.cssText = 'position:fixed;z-index:2147480000;display:flex;align-items:center;justify-content:center;gap:2.2em;box-sizing:border-box;padding:.75em 1.6em;'
+      + 'border-radius:0 0 .6em .6em;background:rgba(3,14,22,.8);border-top:1px solid rgba(191,213,255,.14);box-shadow:0 .9em 2em rgba(0,0,0,.45);color:#fff;pointer-events:none;'
       + 'font-family:BaseFontMedium,FallbackFontMedium,RubikRegular,sans-serif;white-space:nowrap';
     document.body.append(box);
   }
-  const item = (label, value, sub) => `<span style="display:flex;flex-direction:column;align-items:center;gap:.15em"><span style="font-size:.7em;letter-spacing:.08em;color:rgba(191,213,255,.75)">${label}</span>`
-    + `<span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.15em">${value}${sub ? `<small style="font-size:.7em;color:rgba(255,255,255,.55);margin-left:.4em">${sub}</small>` : ''}</span></span>`;
-  const html = item('DAMAGE DEALT', fmtNum(s.dealt), s.hits ? `${s.hits} hits${s.crits ? ` · ${s.crits} crits` : ''}` : '')
-    + item('DAMAGE TAKEN', fmtNum(s.taken)) + item('HEALTH RESTORED', fmtNum(s.healed)) + item('DISTANCE', fmtDist(s.dist));
+  if (!document.getElementById('tk-mystats-css')) {
+    const st = document.createElement('style');
+    st.id = 'tk-mystats-css';
+    st.textContent = 'html[data-tk-mystatson]:not([data-tk-endsolid]) .BattleKillBoardComponentStyle-tableContainer { border-bottom-left-radius: 0 !important; border-bottom-right-radius: 0 !important; }';
+    document.head.appendChild(st);
+  }
+  if (!docEl2.hasAttribute('data-tk-mystatson')) docEl2.setAttribute('data-tk-mystatson', '');
+  // a stat: its small title, under it an icon (the supplies' style) and the number; a 0 dimmed (it says nothing)
+  const DIM = 'rgba(255,255,255,.4)';
+  const item = (label, icon, value, zero, sub) => `<span style="display:flex;flex-direction:column;align-items:center;gap:.25em">`
+    + `<span style="font-size:.68em;letter-spacing:.08em;color:rgba(191,213,255,.75)">${label}</span>`
+    + `<span style="display:flex;align-items:center;gap:.4em"><span style="display:flex;width:1.05em;height:1.05em;color:${zero ? 'rgba(191,213,255,.35)' : 'rgba(191,213,255,.85)'}">${icon}</span>`
+    + `<span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.15em;${zero ? `color:${DIM}` : ''}">${value}</span>`
+    + `${sub ? `<small style="font-size:.7em;color:rgba(255,255,255,.55)">${sub}</small>` : ''}</span></span>`;
+  // (health restored only once you got some back; the supplies once one was used: then all five, 0s too, and gold
+  // box, nuclear energy, grenade if they were used)
+  const dealt = Math.round(s.dealt || 0), taken = Math.round(s.taken || 0), healed = Math.round(s.healed || 0);
+  const stats = item('DAMAGE DEALT', END_ICON.dealt, fmtNum(dealt), !dealt, s.hits ? `${s.hits} hits${s.crits ? ` · ${s.crits} crits` : ''}` : '')
+    + item('DAMAGE TAKEN', END_ICON.taken, fmtNum(taken), !taken)
+    + (healed > 0 ? item('HEALTH RESTORED', END_ICON.healed, fmtNum(healed), false) : '')
+    + item('DISTANCE', END_ICON.dist, fmtDist(s.dist), Math.round((s.dist || 0) / UNITS_PER_M) === 0);
+  const sup = s.sup || {};
+  let supGroup = '';
+  if (Object.values(sup).some((n) => n > 0)) {
+    const pics = supplyPics();
+    const one = (t) => {
+      const n = sup[t] || 0;
+      const pic = pics[t] ? `<span style="width:1.55em;height:1.55em;background:url(&quot;${pics[t]}&quot;) center/contain no-repeat;${n ? '' : 'opacity:.4'}"></span>`
+        : `<span style="font-size:.7em;letter-spacing:.06em;color:rgba(191,213,255,.75)">${SUP_LABEL[t].toUpperCase()}</span>`;
+      return `<span title="${SUP_LABEL[t]}: ${n}" style="display:flex;align-items:center;gap:.35em">${pic}`
+        + `<span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.1em;${n ? '' : `color:${DIM}`}">${n}</span></span>`;
+    };
+    // (a thin upright line between the stats and the supplies)
+    supGroup = '<span style="align-self:stretch;width:1px;background:rgba(191,213,255,.16)"></span>'
+      + `<span style="display:flex;flex-direction:column;align-items:center;gap:.3em"><span style="font-size:.68em;letter-spacing:.08em;color:rgba(191,213,255,.75)">SUPPLIES USED</span>`
+      + `<span style="display:flex;gap:1.1em;align-items:center">${[...SUP_TYPES, ...SUP_EXTRA.filter((t) => sup[t] > 0)].map(one).join('')}</span></span>`;
+  }
+  const html = `<span style="display:flex;gap:1.8em;align-items:center">${stats}</span>${supGroup}`;
   if (box._html !== html) { box._html = html; box.innerHTML = html; }
-  // under the table, centred, in the table's text size
+  // right under the panel, as wide as it, in the table's text size
   const fs = `${parseFloat(getComputedStyle(table).fontSize) || 16}px`;
-  if (box.style.fontSize !== fs) box.style.fontSize = fs;
-  const left = `${Math.round(r.left + r.width / 2 - box.offsetWidth / 2)}px`, top = `${Math.round(r.bottom + 12)}px`;
-  if (box.style.left !== left) box.style.left = left;
-  if (box.style.top !== top) box.style.top = top;
+  const want = { fontSize: fs, left: `${Math.round(r.left)}px`, top: `${Math.round(r.bottom)}px`, width: `${Math.round(r.width)}px` };
+  for (const k in want) if (box.style[k] !== want[k]) box.style[k] = want[k];
 }
+// the stats' icons (line drawings in currentColor, the size of the text)
+const END_ICON = {
+  dealt: '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>',
+  taken: '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.6-3.3 7.8-8 9-4.7-1.2-8-4.4-8-9V6z"/></svg>',
+  healed: '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v9M7.5 12h9"/></svg>',
+  dist: '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="18" r="2.2"/><path d="M8 17.2c4-1 2-5.2 6-6.4s3.6-4 3.6-4"/><path d="M15.2 4.6 18 3.8l.6 2.9"/></svg>',
+};
 /*
  * The battle chat on the end screen (patch endChat): when its input opens, the game adds a window click
  * listener that closes it for any click outside the input, during the very click that opened it (so it
@@ -6153,8 +6395,9 @@ function endBar(show) {
     const mine = me.team === 'TEAM_A' ? a : b, other = me.team === 'TEAM_A' ? b : a;
     res = mine > other ? 'VICTORY' : mine < other ? 'DEFEAT' : 'DRAW';
     col = mine > other ? 'rgb(118,255,51)' : mine < other ? 'rgb(255,102,102)' : '#fff';
-    const n = (v, own) => `<span style="color:${own ? '#fff' : 'rgba(255,255,255,.5)'}">${v}</span>`;
-    score = `${n(a, me.team === 'TEAM_A')}<span style="color:rgba(255,255,255,.35);padding:0 .35em">:</span>${n(b, me.team === 'TEAM_B')}`;
+    // (ALFA red, BRAVO blue as in the match history; your team's number bright, the other's dimmed)
+    const n = (v, tm) => `<span style="color:${tm === 'TEAM_A' ? 'rgb(255,112,92)' : 'rgb(96,164,255)'};opacity:${me.team === tm ? 1 : 0.55}">${v}</span>`;
+    score = `${n(a, 'TEAM_A')}<span style="color:rgba(255,255,255,.35);padding:0 .3em">:</span>${n(b, 'TEAM_B')}`;
   } else if (me) {
     const place = 1 + (s.players || []).filter((p) => !p.me && p.score > me.score).length;
     res = `#${place}`;
@@ -6166,7 +6409,7 @@ function endBar(show) {
   const html = `<span style="display:flex;flex-direction:column;gap:.15em;min-width:0"><span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.15em;overflow:hidden;text-overflow:ellipsis">${histEsc(name)}</span>`
     + `<span style="${small}">${histEsc(sub)}</span></span>`
     + `<span style="display:flex;flex-direction:column;align-items:center;gap:.1em"><span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.25em;letter-spacing:.06em;color:${col}">${res}</span>`
-    + `${score ? `<span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.05em">${score}</span>` : ''}</span>`
+    + `${score ? `<span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.45em;line-height:1.1;font-variant-numeric:tabular-nums">${score}</span>` : ''}</span>`
     + `<span style="display:flex;flex-direction:column;align-items:flex-end;gap:.15em"><span style="${small}">Duration</span>`
     + `<span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.15em;font-variant-numeric:tabular-nums">${dur}</span></span>`;
   if (bar._html !== html) { bar._html = html; bar.innerHTML = html; }
@@ -6253,19 +6496,34 @@ for (const type of ['keydown', 'keyup']) {
  */
 // (a key setting of its own: its default until set, null = no key)
 function ownKey(name, def) { return settings[name] === undefined ? def : settings[name]; }
+// (was Alt+C up to 0.1.201)
+var PRESETS_KEY = { code: 'KeyC', alt: true }; // (Shift+C 0.1.202-0.1.211: Shift+click joins a battle in the list)
+// The Spotify keys' first defaults (Shift+F10 / F11 / F12, 0.1.195-0.1.210) set off the game's alteration (its Shift):
+// still on those, they become Alt+F10 / F11 / F12. Keys someone chose stay.
+(() => {
+  let moved = false;
+  for (const [name, code] of [['spotifyPrevKey', 'F10'], ['spotifyToggleKey', 'F11'], ['spotifyNextKey', 'F12']]) {
+    if (sameKeys([settings[name]], [{ code, shift: true }])) { settings[name] = { code, alt: true }; moved = true; }
+  }
+  // (and the presets' Shift+C of 0.1.202-0.1.211: Shift+click joins a battle in the battle list)
+  if (sameKeys([settings.presetsKey], [{ code: 'KeyC', shift: true }])) { settings.presetsKey = { ...PRESETS_KEY }; moved = true; }
+  if (moved) setTimeout(save, 0);
+})();
 const spotifyKeysOff = () => settings.spotify === false || settings.spotifyHotkeys === false;
 const TWEAK_KEYS = [
   { id: 'hudMenu', label: 'Tanki Tweaks menu', tip: 'Opens the Goku’s Tanki Tweaks menu', def: { code: 'F8' },
     get: () => settings.menuKeys[0], off: () => false },
   { id: 'searchKey', setting: 'searchKey', label: 'Search field', tip: 'Into the search / battle link field of the screen you’re on (main menu, battle list, garage, augments, presets)', def: { code: 'KeyF', ctrl: true },
     off: () => false },
+  { id: 'presetsKey', setting: 'presetsKey', label: 'Battle presets', tip: 'Opens / closes your battle presets (in the battle list, where its PRESETS button shows)', def: PRESETS_KEY,
+    off: () => settings.battlePresetsOn === false },
   { id: 'spotifyKey', setting: 'spotifyKey', label: 'Spotify panel', tip: 'Opens the Spotify panel', def: { code: 'F9' },
     off: () => settings.spotify === false },
-  { id: 'spotifyPrevKey', setting: 'spotifyPrevKey', label: 'Previous song', tip: 'Spotify: back to the previous song (Premium)', def: { code: 'F10', shift: true },
+  { id: 'spotifyPrevKey', setting: 'spotifyPrevKey', label: 'Previous song', tip: 'Spotify: back to the previous song (Premium)', def: { code: 'F10', alt: true },
     off: spotifyKeysOff },
-  { id: 'spotifyToggleKey', setting: 'spotifyToggleKey', label: 'Play / pause', tip: 'Spotify: play or pause (Premium)', def: { code: 'F11', shift: true },
+  { id: 'spotifyToggleKey', setting: 'spotifyToggleKey', label: 'Play / pause', tip: 'Spotify: play or pause (Premium)', def: { code: 'F11', alt: true },
     off: spotifyKeysOff },
-  { id: 'spotifyNextKey', setting: 'spotifyNextKey', label: 'Next song', tip: 'Spotify: skip to the next song (Premium)', def: { code: 'F12', shift: true },
+  { id: 'spotifyNextKey', setting: 'spotifyNextKey', label: 'Next song', tip: 'Spotify: skip to the next song (Premium)', def: { code: 'F12', alt: true },
     off: spotifyKeysOff },
 ];
 for (const d of TWEAK_KEYS) if (d.setting && !d.get) d.get = () => ownKey(d.setting, d.def);
@@ -6441,7 +6699,7 @@ function paintKeyRow(row) {
   const info = row.querySelector('[data-tk-keyinfo]');
   if (info) {
     const tip = [def.tip,
-      off ? 'Switched off at the moment (F8 › Music & chat).' : 'Click the key, then press a new one (Esc cancels, Backspace clears).',
+      off ? 'Switched off at the moment (F8 › Music).' : 'Click the key, then press a new one (Esc cancels, Backspace clears).',
       clash ? `The game also uses this key for "${clash}"; the client gets it first.` : ''].filter(Boolean).join('\n');
     if (info.title !== tip) info.title = tip;
   }
@@ -6536,7 +6794,8 @@ function openEditor() {
   if (editLayer || !settings.custom) return;
   selected = null;
 
-  const doneBtn = h('button', { class: 'primary', onclick: closeEditor }, 'Done');
+  // (Done: back to the Battle HUD page of the menu it was opened from, as F8 does)
+  const doneBtn = h('button', { class: 'primary', onclick: () => { closeEditor(); openMenu('hud'); } }, 'Done');
   const resetSel = h('button', { onclick: resetSelected }, 'Reset selected');
   const note = h('span', { class: 'note' });
   const grip = h('span', { class: 'grip', title: 'Drag to move this bar, double-click to put it back' }, '⠿');
@@ -7346,8 +7605,8 @@ function presetButton() {
     btn.addEventListener('mouseleave', () => { btn.style.background = base; btn.style.color = 'rgb(191,213,255)'; });
     for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup']) btn.addEventListener(t, (e) => e.stopPropagation());
     btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (hud._presetOpen) closePresets(); else openPresets(btn); });
-    // its key (Alt + C) as a label like the game's "C" on the create button. The game draws that box
-    // through its surroundings (a copy loses it), so the label takes over the C's computed look.
+    // its key (default Alt+C, Controls › Tanki Tweaks) as a label like the game's "C" on the create button. The game
+    // draws that box through its surroundings (a copy loses it), so the label takes over the C's computed look.
     const letter = [...cell.querySelectorAll('*')].find((x) => !x.children.length && x.textContent.trim() === 'C');
     let gameKey = letter;
     for (let el = letter; el && el !== cell; el = el.parentElement) {
@@ -7356,7 +7615,7 @@ function presetButton() {
     }
     if (gameKey) {
       const k = document.createElement('span');
-      k.textContent = 'Alt + C';
+      k.textContent = keyText(ownKey('presetsKey', PRESETS_KEY));
       k.style.cssText = 'position:absolute;margin:0;white-space:nowrap;box-sizing:border-box;display:flex;align-items:center;justify-content:center';
       btn.append(k);
       btn._key = k;
@@ -7365,7 +7624,14 @@ function presetButton() {
     document.body.append(btn);
   }
   // the label: the game's "C" look (box, letter, font) at the same spot as in its button, a fifth smaller
-  // ("Alt + C" is much wider than "C": at full size it reached down onto the icon)
+  // ("Alt+C" is much wider than "C": at full size it reached down onto the icon). Its text follows the key setting
+  // (no key: no label).
+  if (btn._key) {
+    const kt = keyText(ownKey('presetsKey', PRESETS_KEY));
+    if (btn._key.textContent !== kt) btn._key.textContent = kt;
+    const d = kt ? 'flex' : 'none';
+    if (btn._key.style.display !== d) btn._key.style.display = d;
+  }
   if (btn._key && btn._gameKey && btn._gameKey.isConnected) {
     const gr = btn._gameKey.getBoundingClientRect();
     const gs = getComputedStyle(btn._gameKey);
@@ -7429,11 +7695,15 @@ window.addEventListener('keydown', (e) => {
   input.focus();
   input.select();
 }, true);
-// Alt+C opens / closes the presets while the button is there (before the game: its own C would create)
+// The presets key (default Alt+C; Controls › Tanki Tweaks) opens / closes the presets while the button is there
+// (before the game: its own C would create). Not while typing in a field (Shift+C types a "C" there).
 window.addEventListener('keydown', (e) => {
-  if (e.code !== 'KeyC' || !e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
+  const k = ownKey('presetsKey', PRESETS_KEY);
+  if (!k || keyWait || e.repeat || e.code !== k.code || e.ctrlKey !== !!k.ctrl || e.altKey !== !!k.alt || e.shiftKey !== !!k.shift || e.metaKey) return;
+  const a = document.activeElement;
+  if (a && (a.isContentEditable || /^(INPUT|TEXTAREA)$/.test(a.tagName)) && !k.ctrl && !k.alt) return;
   const btn = document.querySelector('[data-tk-presetbtn]');
-  if (!btn) return;
+  if (!btn || settings.battlePresetsOn === false) return;
   e.preventDefault(); e.stopImmediatePropagation();
   if (hud._presetOpen) closePresets(); else openPresets(btn);
 }, true);
@@ -7467,7 +7737,7 @@ const PRESET_CSS = `
 .tkp-empty { grid-column: 1 / -1; padding: 50px 20px; text-align: center; color: rgba(255,255,255,.5); line-height: 1.5; }
 .tkp-card { position: relative; display: flex; align-items: stretch; gap: 14px; padding: 8px; border-radius: 8px; cursor: pointer;
   background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.08); transition: border-color .12s, background .12s, box-shadow .12s; }
-.tkp-card:hover { background: rgba(255,255,255,.06); border-color: rgba(118,255,51,.85); box-shadow: 0 0 0 1px rgba(118,255,51,.3); }
+.tkp-card:hover, .tkp-card.tkp-sel { background: rgba(255,255,255,.06); border-color: rgba(118,255,51,.85); box-shadow: 0 0 0 1px rgba(118,255,51,.3); }
 .tkp-pic { flex: none; width: 136px; height: 77px; border-radius: 5px; background: #12293a center / cover no-repeat; border: 1px solid rgba(255,255,255,.08); }
 .tkp-info { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 4px; }
 .tkp-top { display: flex; align-items: center; gap: 8px; padding-right: 2.2em; }
@@ -7532,6 +7802,7 @@ function openPresets() {
   hud._presetSure = null;
   hud._presetQuery = '';
   hud._presetEdit = null;
+  hud._presetSel = 0; // (the card the arrow keys are on: Enter creates it)
   // (in battle with mouse controls there'd be no pointer; the presets are a lobby thing anyway)
   const el = document.createElement('div');
   el.setAttribute('data-tk-presets', '');
@@ -7542,13 +7813,22 @@ function openPresets() {
   el.addEventListener('mousedown', (e) => { if (e.target === el) closePresets(); });
   el.querySelector('.tkp-close').addEventListener('click', closePresets);
   const input = el.querySelector('.tkp-search input');
-  input.addEventListener('input', () => { hud._presetQuery = input.value; renderPresets(); });
-  // Enter: the first one found; Esc: clear the search, then close
-  input._onEnter = () => { const first = presetFiltered()[0]; if (first) presetCreate(first.p); };
+  input.addEventListener('input', () => { hud._presetQuery = input.value; hud._presetSel = 0; renderPresets(); });
+  // Enter: the selected one (arrow keys; the first found); Esc: clear the search, then close
+  input._onEnter = () => { const list = presetFiltered(), it = list[Math.min(hud._presetSel || 0, list.length - 1)]; if (it) presetCreate(it.p); };
   input._onEscape = () => { if (input.value) { input.value = ''; hud._presetQuery = ''; renderPresets(); } else closePresets(); };
   hud._presetKeys = (e) => {
     if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); if (input.value) input._onEscape(); else closePresets(); }
-    else if (e.key === 'Enter' && document.activeElement === input) { e.stopPropagation(); e.preventDefault(); input._onEnter(); }
+    else if (e.key === 'Enter' && (document.activeElement === input || !/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test((document.activeElement || {}).tagName || ''))) { e.stopPropagation(); e.preventDefault(); input._onEnter(); }
+    // (up / down through the cards, not while a preset is being edited: its fields)
+    else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && hud._presetEdit == null) {
+      e.stopPropagation(); e.preventDefault();
+      presetSelMove(e.key === 'ArrowDown' ? 1 : -1);
+    }
+  };
+  // (in the search field the client's text-field handler takes the keys first: arrows from there too)
+  input._onKey = (e) => {
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && hud._presetEdit == null) { e.preventDefault(); presetSelMove(e.key === 'ArrowDown' ? 1 : -1); }
   };
   window.addEventListener('keydown', hud._presetKeys, true);
   document.body.append(el);
@@ -7621,6 +7901,21 @@ function renderPresets(msg) {
     if (hud._presetEdit === i) grid.append(presetEditor(p, i, api));
   }
   el.querySelector('.tkp-msg').textContent = msg || '';
+  presetSelShow(true);
+}
+function presetSelMove(d) {
+  const n = presetFiltered().length;
+  if (!n) return;
+  hud._presetSel = ((hud._presetSel || 0) + d + n) % n;
+  presetSelShow();
+}
+/** The arrow keys' card marked (the hover look) and scrolled into view. */
+function presetSelShow(quiet) {
+  const cards = [...document.querySelectorAll('[data-tk-presets] .tkp-grid > .tkp-card')];
+  if (!cards.length) return;
+  hud._presetSel = Math.max(0, Math.min(hud._presetSel || 0, cards.length - 1));
+  cards.forEach((c, n) => c.classList.toggle('tkp-sel', n === hud._presetSel));
+  if (!quiet) cards[hud._presetSel].scrollIntoView({ block: 'nearest' });
 }
 /** A message in the presets panel's bottom line (without redrawing: an open editor keeps its entries). */
 function presetMsg(text) {
@@ -8215,6 +8510,55 @@ html[data-tk-profcursor], html[data-tk-profcursor] * { cursor: pointer !importan
     if (hit && !hit.querySelector('img')) hit.setAttribute('data-tk-selfname', '');
   }
 }
+/*
+ * The time and date in the top bar (setting topClock): a copy of the game's fullscreen cell (the bar's height, lines,
+ * spacing), emptied, right BEFORE it (between the crystals and fullscreen). The time big, the date small under it, in
+ * the system's own format; the numbers in the look of the crystals' count. Updated every second.
+ */
+function topClock() {
+  let clk = document.querySelector('[data-tk-clock]');
+  const cell = settings.topClock === false ? null : accFullscreenCell();
+  if (!cell) { if (clk) clk.remove(); return; }
+  if (!clk || !clk.isConnected || clk.nextElementSibling !== cell) {
+    if (clk) clk.remove();
+    clk = cell.cloneNode(false); // (the cell itself, without its icon and "F11")
+    clk.setAttribute('data-tk-clock', '');
+    clk.removeAttribute('title');
+    const cs = getComputedStyle(cell);
+    // (its right line would double the fullscreen cell's left one)
+    if (parseFloat(cs.borderLeftWidth) > 0 && parseFloat(cs.borderRightWidth) > 0) clk.style.borderRight = 'none';
+    const num = document.querySelector('.HeaderCommonStyle-icons span');
+    const ns = num ? getComputedStyle(num) : null;
+    clk.style.cssText += ';width:' + cs.width + ';min-width:' + cs.width + ';max-width:' + cs.width + ';padding:0;box-sizing:' + cs.boxSizing + ';display:flex;flex-direction:column;'
+      + 'align-items:center;justify-content:center;gap:.1em;cursor:default;pointer-events:none;white-space:nowrap';
+    const t = document.createElement('span');
+    t.setAttribute('data-t', '');
+    t.style.cssText = `color:#fff;font-family:${ns ? ns.fontFamily : 'inherit'};font-weight:${ns ? ns.fontWeight : 700};font-size:${ns ? `${parseFloat(ns.fontSize) * 1.27}px` : '1.5em'};line-height:1.1;font-variant-numeric:tabular-nums`;
+    const d = document.createElement('span');
+    d.setAttribute('data-d', '');
+    d.style.cssText = `color:rgb(226,235,255);font-family:${ns ? ns.fontFamily : 'inherit'};font-size:${ns ? `${parseFloat(ns.fontSize) * 0.8}px` : '.95em'};line-height:1.1;letter-spacing:.02em`;
+    // (the day written out under the date, a touch smaller)
+    const w = d.cloneNode(false);
+    w.removeAttribute('data-d');
+    w.setAttribute('data-w', '');
+    w.style.fontSize = ns ? `${parseFloat(ns.fontSize) * 0.7}px` : '.85em';
+    w.style.opacity = '.8';
+    w.style.color = 'rgb(191,213,255)'; // (the date lighter, the day the bar's blue: the two lines apart)
+    clk.append(t, d, w);
+    cell.before(clk);
+  }
+  const now = new Date();
+  const time = now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  // (his layout: the time, under it "23. Nov", under that the day written out: "Monday"; names in the system's language)
+  // (German short months end in a dot, "Nov.": not twice)
+  const date = `${now.getDate()}. ${now.toLocaleDateString(undefined, { month: 'short' }).replace(/\.$/, '')}`;
+  const day = now.toLocaleDateString(undefined, { weekday: 'long' });
+  const t = clk.querySelector('[data-t]'), d = clk.querySelector('[data-d]'), w = clk.querySelector('[data-w]');
+  if (t && t.textContent !== time) t.textContent = time;
+  if (d && d.textContent !== date) d.textContent = date;
+  if (w && w.textContent !== day) w.textContent = day;
+}
+setInterval(() => { try { if (document.querySelector('[data-tk-clock]')) topClock(); } catch (e) { /* next second */ } }, 1000);
 function accButton() {
   let btn = document.querySelector('[data-tk-accbtn]');
   const cell = settings.accounts === false ? null : accFullscreenCell();
@@ -8709,7 +9053,7 @@ function spRender() {
 }
 ipcRenderer.on('tk:toggle-spotify', () => { try { toggleSpotify(); } catch (e) { hud.warn('spotify panel', e); } });
 /*
- * After a Spotify key (Shift+F10 / F11 / F12, main.js): a small note at the top centre for 2.5 s: what happened and
+ * After a Spotify key (default Alt+F10 / F11 / F12, main.js): a small note at the top centre for 2.5 s: what happened and
  * the song ("⏭ Song – Artist"), or why it didn't work. Out of the way of the battle (not the big toast).
  */
 ipcRenderer.on('tk:spotify-hotkey', (_e, action, r) => {

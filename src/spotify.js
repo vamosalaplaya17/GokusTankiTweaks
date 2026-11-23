@@ -190,7 +190,7 @@ const ACTIONS = {
 };
 
 /*
- * The client's Spotify keys (main.js: Shift+F10 / F11 / F12): 'prev' | 'toggle' (play / pause) | 'next'. -> { ok,
+ * The client's Spotify keys (main.js: default Alt+F10 / F11 / F12): 'prev' | 'toggle' (play / pause) | 'next'. -> { ok,
  * playing, state (the song afterwards, for the note the page shows) } or { error }.
  */
 const NOT_IN = 'Log in to Spotify in the Spotify panel (F9) first';
