@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.228
+- Profiles now hold the sound settings too (the game stores them under another name, they were missing). Share codes carry battle, sound and controls only: no graphics (they belong to your PC), so pasting or importing a code keeps your own graphics.
+
+## 0.1.227
+- A new account (its own window, a switch, a new login) now starts with the default settings instead of a copy of the window it came from; only your graphics settings are taken over (they belong to the PC). To bring your setup along, use a profile code.
+- Profiles: a code can now be pasted INTO a profile (the new paste button next to copy; it asks first): it gets the code's settings and keeps its name. "Import code" still adds it as a new profile.
+
 ## 0.1.226
 - Top bar clock: the date in the US form, "Nov. 23".
 

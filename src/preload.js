@@ -47,17 +47,21 @@ function userPrefix(key) {
   } catch (e) { return null; }
 }
 /*
- * A profile's game settings into the storage (key: whose they are). Plain settings.* not in it go; the account's
- * own "<n>_settings..." too, but only if the profile has any (profiles saved before 0.1.183 have none: the controls
- * there stay as they are, the next save takes them in). Other players' keys are left alone.
+ * A profile's game settings into the storage (key: whose they are). A setting of the storage that the profile doesn't
+ * have goes, but only from a GROUP the profile has (settings.control, settings:audio, settings.graphics ..., plain or
+ * the account's own "<n>_" ones): a profile saved before its group was known (controls before 0.1.183, sound before
+ * 0.1.228) leaves that group as it is, the next save takes it in. Other players' keys are left alone.
  */
+const settingsGroup = (k) => { const m = /^(-?\d+_)?(settings[.:][a-z]+)/i.exec(k); return m ? `${m[1] ? 'own:' : ''}${m[2]}` : null; };
 function writeGamePrefs(game, key) {
   try {
     const pre = key ? `${userPrefix(key)}_` : null;
-    const own = !!pre && Object.keys(game).some((k) => k.startsWith(pre));
+    const groups = new Set(Object.keys(game).map(settingsGroup).filter(Boolean));
     for (const k of Object.keys(gamePrefs())) {
       if (k in game) continue;
-      if (/^settings\./.test(k) || (own && k.startsWith(pre))) localStorage.removeItem(k);
+      const g = settingsGroup(k);
+      const mine = !/^-?\d+_/.test(k) || (pre && k.startsWith(pre)); // (plain, or this account's own)
+      if (g && mine && groups.has(g)) localStorage.removeItem(k);
     }
     for (const [k, v] of Object.entries(game)) if (typeof v === 'string') localStorage.setItem(k, v);
     localStorage.setItem('user_changed_graphics_settings', 'true');
@@ -8094,7 +8098,8 @@ function gamePrefs() {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
       // (also the per-player ones, "<n>_settings.control...": main.js keeps the account's own)
-      if (/^(-?\d+_)?settings\./.test(k) || /^(user_changed_graphics_settings|display_battles_as_cards|display_mission_as_cards)$/.test(k)) out[k] = localStorage.getItem(k);
+      // (sound: "settings:audio.*", with a colon)
+      if (/^(-?\d+_)?settings[.:]/.test(k) || /^(user_changed_graphics_settings|display_battles_as_cards|display_mission_as_cards)$/.test(k)) out[k] = localStorage.getItem(k);
     }
   } catch (e) { /* none */ }
   return out;
@@ -8200,6 +8205,7 @@ const PM_CSS = `
 [data-tk-profiles] .tkp-edit { flex: 1; min-width: 0; font: inherit; color: #fff; background: rgba(0,0,0,.35); border: 1px solid rgba(191,213,255,.6);
   border-radius: .25em; padding: .05em .35em; outline: none; }`;
 const PM_SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>';
+const PM_PASTE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4V3h6v1"/><path d="M12 9v7M9 13l3 3 3-3"/></svg>';
 const PM_BIN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
 function profileManager() {
   const scroll = document.querySelector('.SettingsComponentStyle-scrollingMenu');
@@ -8249,9 +8255,27 @@ async function pmRender(box, note = '') {
       e.stopPropagation();
       if (on) { saveNow(); profileGameSave(); } // (the newest client and game settings into it first: the game's go every 3 s)
       const n = await ipcRenderer.invoke('tk:prof-export', p.id).catch(() => null);
-      pmNote(box, n ? `Share code of "${p.name}" copied: whoever pastes it into Import gets this profile` : 'Could not make its code');
+      pmNote(box, n ? `Share code of "${p.name}" copied: paste it with Import (a new profile) or into a profile (its paste button)` : 'Could not make its code');
     });
     row.append(share);
+    // (a share code from the clipboard INTO this profile: replaces its settings, keeps its name; asks first, as delete)
+    const paste = document.createElement('button');
+    paste.className = 'tkp-btn del'; paste.title = 'Paste a share code into this profile (replaces its settings)'; paste.innerHTML = PM_PASTE;
+    paste.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (!paste.classList.contains('sure')) {
+        paste.classList.add('sure'); paste.innerHTML = `${PM_PASTE}<span>Replace?</span>`;
+        setTimeout(() => { if (paste.isConnected) { paste.classList.remove('sure'); paste.innerHTML = PM_PASTE; } }, 3000);
+        return;
+      }
+      if (on && accInBattle()) { pmNote(box, 'Leave the battle to change the profile in use'); return; }
+      if (on) { hud._profSwitching = true; saveNow(); }
+      const r = await ipcRenderer.invoke('tk:prof-paste', p.id, on ? gamePrefs() : null).catch(() => null);
+      if (!r || r.error) { hud._profSwitching = false; pmNote(box, (r && r.error) || 'Could not paste it'); return; }
+      if (r.reload) { pmSwitchTo(r); return; }
+      pmRender(box, `"${p.name}" now has the code's settings`);
+    });
+    row.append(paste);
     if (v.list.length > 1) {
       const del = document.createElement('button');
       del.className = 'tkp-btn del'; del.title = 'Delete'; del.innerHTML = PM_BIN;

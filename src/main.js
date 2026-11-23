@@ -170,7 +170,11 @@ function saveProfilesSoon() {
  * (`key`) are kept as "@settings..." (so a profile fits any account: copies, share codes); other players' are left
  * out. gameOut puts the account's own number back for the page.
  */
-const GAME_KEY = /^(settings\.[\w. -]{1,120}|user_changed_graphics_settings|display_battles_as_cards|display_mission_as_cards)$/;
+// (sound is "settings:audio.*", with a colon, per player like the controls: it was missing from profiles up to 0.1.227)
+const GAME_KEY = /^(settings[.:][\w. -]{1,120}|user_changed_graphics_settings|display_battles_as_cards|display_mission_as_cards)$/;
+// (what a share code carries of the game's settings: battle, sound, controls; not the graphics (the PC's) nor the rest)
+const SHARE_GAME = /^@?settings(\.(battle|control)\.|:audio\.)/;
+const shareGame = (g) => Object.fromEntries(Object.entries(g || {}).filter(([k]) => SHARE_GAME.test(k)));
 function userPrefix(key) {
   try {
     const id = BigInt('0x' + key);
@@ -222,10 +226,25 @@ function newProfile(key, name, client, game) {
   log(`profiles: new profile for ${a.name || key}`);
   return a.list[0];
 }
+/*
+ * A NEW account's first profile (his choice, 0.1.227: no copy of the window it came from any more; profiles are shared
+ * by code instead): the client's defaults (what it learnt from this PC's game kept: tab names, pictures ...) and of the
+ * game's settings only the graphics (the PC's, not the account's: without them the game's speed test ran in a new
+ * window and turned the graphics down, 0.1.175). The very first profile ever (no profiles yet: the main account when
+ * profiles came) still takes everything: it's the settings you had.
+ */
+const firstProfileEver = () => Object.keys(loadProfiles().accounts).length === 0;
+function freshProfile(key, name, from, game) {
+  const base = structuredClone(DEFAULT_SETTINGS);
+  for (const k of LEARNT_KEYS) if (from && from[k] != null) base[k] = structuredClone(from[k]);
+  const gfx = {};
+  for (const [k, v] of Object.entries(game || {})) if (/^settings\.graphics\./.test(k) || k === 'user_changed_graphics_settings') gfx[k] = v;
+  return newProfile(key, name, base, gfx);
+}
 function exportCode(p) {
   const client = structuredClone(p.client);
   for (const k of LEARNT_KEYS) delete client[k];
-  const json = JSON.stringify({ v: 1, name: p.name, client, game: p.game });
+  const json = JSON.stringify({ v: 1, name: p.name, client, game: shareGame(p.game) });
   return 'TKPROF1.' + zlib.deflateRawSync(Buffer.from(json, 'utf8'), { level: 9 }).toString('base64url');
 }
 /** A share code -> { name, client, game } or an error text. */
@@ -235,7 +254,7 @@ function importCode(code) {
   let d;
   try { d = JSON.parse(zlib.inflateRawSync(Buffer.from(m[1], 'base64url'), { maxOutputLength: 2e6 }).toString('utf8')); } catch { return 'That profile code is broken'; }
   if (!d || typeof d !== 'object' || d.v !== 1 || typeof d.client !== 'object' || !d.client) return 'That profile code is broken';
-  return { name: String(d.name || 'Imported').slice(0, 40), client: d.client, game: cleanGame(d.game) };
+  return { name: String(d.name || 'Imported').slice(0, 40), client: d.client, game: shareGame(cleanGame(d.game)) };
 }
 
 // --------------------------------------------------- startup switches (pre-ready)
@@ -371,7 +390,8 @@ function openAccountWindow(acc, focusId, opener = null) {
   }
   if (!acc || !/^[0-9a-z]+$/i.test(acc.key)) return null;
   // (the account's first time: its profile = a copy of the opening window's, game settings included)
-  if (!profileOf(acc.key)) newProfile(acc.key, acc.name, settingsFor(opener), cleanGame(acc.prefs, keyOfWin(opener)));
+  // (the account's first time: a fresh profile, the graphics taken over from the opening window)
+  if (!profileOf(acc.key)) freshProfile(acc.key, acc.name, settingsFor(opener), cleanGame(acc.prefs, keyOfWin(opener)));
   const win = createWindow(acc);
   return win.webContents;
 }
@@ -554,7 +574,8 @@ ipcMain.on('tk:settings-get', (event, info) => {
     winKey.set(wc.id, key);
     if (!accWin.has(wc.id) && loadProfiles().last !== key) { profiles.last = key; saveProfilesSoon(); }
     const p = profileOf(key);
-    if (!p) newProfile(key, accounts.nameOf(key), from, storeOf(prev || key));
+    if (!p && firstProfileEver()) newProfile(key, accounts.nameOf(key), from, storeOf(prev || key)); // (your settings so far)
+    else if (!p) game = gameOut(freshProfile(key, accounts.nameOf(key), from, storeOf(prev || key)).game, key); // (a new account: fresh)
     else if (key !== prev) game = gameOut(p.game, key);
   }
   // (vsync belongs to the PC: the game asks for it)
@@ -580,7 +601,13 @@ ipcMain.handle('tk:profile-bind', (event, key, name, game) => {
   const from = settingsFor(wc);
   winKey.set(wc.id, key);
   if (accWin.has(wc.id) && accWin.get(wc.id) !== key) moveAccWin(wc, key, name);
-  if (!a) return { ok: true, pid: newProfile(key, name, from, cleanGame(game, key)).id };
+  if (!a && firstProfileEver()) return { ok: true, pid: newProfile(key, name, from, cleanGame(game, key)).id };
+  // (a new account logged in here: its fresh profile, and the page starts again with it)
+  if (!a) {
+    const np = freshProfile(key, name, from, cleanGame(game, key));
+    log(`profiles: ${name || key} is new here: a fresh profile, starting again`);
+    return { reload: true, game: gameOut(np.game, key), pid: np.id, settings: { ...np.client, vsync: settings.vsync } };
+  }
   const p = profileOf(key);
   log(`profiles: this window is ${a.name || key} (started as ${cur ? (acctOf(cur) || {}).name || cur : 'unknown'}): its profile`);
   // (its client settings too: if the page can't start again right now it takes them over, so its next save doesn't put
@@ -686,6 +713,30 @@ ipcMain.handle('tk:prof-export', (e, id) => {
   const code = exportCode(p);
   clipboard.writeText(code);
   return code.length;
+});
+/*
+ * A share code (clipboard) INTO an existing profile: its settings replaced by the code's, its name kept (0.1.227: so a
+ * new account's "Profile 1" can get your setup without an extra profile). The one in use: the page starts again with
+ * it (`game` = the page's game settings now, saved into it first like any change of profile).
+ */
+ipcMain.handle('tk:prof-paste', async (e, id, game) => {
+  const a = profAcct(e);
+  const p = a && a.list.find((x) => x.id === id);
+  if (!p) return { error: 'Not ready yet' };
+  const d = importCode(String((await clipboard.readText()) ?? ''));
+  if (typeof d === 'string') return { error: d };
+  const key = keyOfWin(e.sender);
+  const active = a.active === id;
+  if (active) profLeave(a, game, key);
+  const client = { ...structuredClone(d.client) };
+  for (const k of [...LEARNT_KEYS, ...DEVICE_KEYS]) delete client[k];
+  for (const k of LEARNT_KEYS) if (k in p.client) client[k] = structuredClone(p.client[k]);
+  p.client = freshClient(client);
+  p.game = { ...p.game, ...d.game };
+  p.saved = Date.now();
+  saveProfilesSoon();
+  log(`profiles: a code pasted into "${p.name}" of ${a.name || 'account'}`);
+  return active ? { ...profView(a), game: gameOut(p.game, key), pid: p.id, reload: true } : { ...profView(a), pasted: p.name };
 });
 // (from the clipboard: a new profile of this account, selected; what a code doesn't carry stays as in yours)
 ipcMain.handle('tk:prof-import', async (e, game) => {
