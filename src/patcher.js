@@ -880,6 +880,122 @@ function matchApi(code, { N, esc, all, one, iter, hasNext, next, enumName, entri
  */
 const FRIEND_MENU_PATCHES = [{
   /*
+   * Your own battle stats (end screen, match history), two hooks:
+   * 1) damage dealt: the server tells the shooter every hit it lands (DamageIndicator model,
+   *    showDamageForShooter(damages: List<TargetTankDamage [critical, damageAmount, fatal ...]>)): the list goes
+   *    to __tkHud.dmgOut with the field names read from TargetTankDamage's toString.
+   * 2) distance: the game's debug console command "position" ("Local tank position: ...", group CTest) shows
+   *    how to read your tank's position (that command is only registered in test builds). Its reading is set
+   *    up where the battle takes your tank ("onTankPossessed", every spawn; same module): window.__tkPos()
+   *    (a vector, game units) for that tank.
+   */
+  id: 'myStats',
+  label: 'Your battle stats (damage dealt, distance)',
+  apply(code) {
+    if (code.includes('window.__tkPos=') || code.includes('__tkHud.dmgOut(')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const all = (re) => [...code.matchAll(new RegExp(re, 'g'))];
+    const one = (re) => { const m = all(re); return m.length === 1 ? m[0] : null; };
+    const dmg = one(`var (${N})=function\\(t\\)\\{var n=t\\.${N};if\\(null!=n\\)return n;${N}\\("_showDamageForShooter_damagesCodec"\\)\\}\\(this\\)\\.${N}\\(n\\);(?=this\\.${N}\\()`);
+    const td = one(`"TargetTankDamage \\[";return[^;]*?"critical = "\\+this\\.(${N})\\+[^;]*?"damageAmount = "\\+this\\.(${N})\\+[^;]*?"fatal = "\\+this\\.(${N})\\+`);
+    const pos = one(`(?<=[,;])(${N}\\(${N}\\(\\)\\)\\.${N}\\("position","CTest","",\\(t=this,n=function\\(n\\)\\{return function\\(t,n\\)\\{var i,r=(${N})\\(t\\)\\.(${N}),e=null==\\(i=null==r\\?null:(${N})\\(new (${N}),r\\)\\.(${N})\\)\\?null:i\\.${N}\\(0\\);n\\.${N}\\("Local tank position: "\\+e\\))`);
+    if (!dmg || !td || !pos) return { matches: 0 };
+    const [, list] = dmg;
+    const [, crit, amount, fatal] = td;
+    const [, , , tank, comp, Cls, vec] = pos;
+    // where the battle takes your tank: "(i=t).<tank>=r.<entity>,..." in the onTankPossessed handler
+    const esc = (x) => x.replace(/\$/g, '\\$');
+    const own = one(`\\(i=t\\)\\.${esc(tank)}=r\\.(${N}),(?=[^;]{0,80}?\\};return n\\.callableName="onTankPossessed")`);
+    if (!own) return { matches: 0 };
+    // (the same module: the command's names are valid there)
+    const modOf = (at) => { const m = [...code.slice(0, at).matchAll(/[,{](\d+):\((?:t,n,i|t,n|t)\)=>\{/g)].pop(); return m ? m[1] : null; };
+    if (modOf(own.index) !== modOf(pos.index)) return { matches: 0 };
+    // 3) your HP (damage taken, health restored; optional): the own HP bar follows a health event,
+    //    "function(n){var i=t.<bar>;return null==i||i.<set>(n.<health>/<hc>(t).<max>),<Unit>}"
+    const hp = one(`function\\(n\\)\\{var i=t\\.${N};return (?=null==i\\|\\|i\\.${N}\\(n\\.(${N})\\/(${N})\\(t\\)\\.(${N})\\),${N}\\})`);
+    // (a killing hit counts in full, as the server reports it: what the target had left isn't known to your
+    // client: the health setter runs for your own tank only (tested 0.1.174), enemy health is never sent)
+    const edits = [
+      { at: dmg.index + dmg[0].length,
+        text: `window.__tkHud&&window.__tkHud.dmgOut&&window.__tkHud.dmgOut(${list},{amount:${JSON.stringify(amount)},crit:${JSON.stringify(crit)},fatal:${JSON.stringify(fatal)}});` },
+      ...(hp ? [{ at: hp.index + hp[0].length, text: `window.__tkHud&&window.__tkHud.myHp&&window.__tkHud.myHp(n.${hp[1]},${hp[2]}(t).${hp[3]}),` }] : []),
+      { at: own.index + own[0].length,
+        text: `(window.__tkPos=function(e){return function(){return null==e?null:${comp}(new ${Cls},e).${vec}}}(r.${own[1]})),`
+          + '(window.__tkHud&&window.__tkHud.mySpawn&&window.__tkHud.mySpawn()),' },
+    ];
+    for (const e of edits.sort((x, y) => y.at - x.at)) code = code.slice(0, e.at) + e.text + code.slice(e.at);
+    return { matches: 1, code };
+  },
+}, {
+  /*
+   * The battle chat on the end screen. The battle's own screen router (State(currentScreen, ...)) shows the
+   * HUD (with the chat) for the battle screen and only the results component for the "BattleResult" screen:
+   * the chat went away with the HUD. Its results branch now renders the HUD as well, exactly as the battle
+   * screen does (before the results: they lie on top and keep their keys), while __tkHud.endChat() says so
+   * (setting endScreen): the chat with its layout, the chat log. The client's CSS shows only the chat parts
+   * of it while the results are up (preload.js myStatsPanel).
+   */
+  id: 'endChat',
+  label: 'Battle chat on the end screen',
+  apply(code) {
+    if (code.includes('__tkHud.endChat()')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const esc = (x) => x.replace(/\$/g, '\\$');
+    const all = (re) => [...code.matchAll(new RegExp(re, 'g'))];
+    const one = (re) => { const m = all(re); return m.length === 1 ? m[0] : null; };
+    // the router's branches: ... else if(i instanceof <BattleResult>){var h=Ln(<results>);t.yao(h,<props>)}
+    // ... else{var a=Ln(<HUD>);t.yao(a,<props>)}}
+    // the "BattleResult" screen class and its export key; the router's module imports it as its branch's class
+    // (patch battleList adds a branch after that one)
+    const br = one(`function (${N})\\(\\)\\{${N}=this,${N}\\.call\\(this\\),this\\.${N}="BattleResult"\\}`);
+    const key = br && one(`t\\.\\$_\\$\\.(${N})=${esc(br[1])}[,;}]`);
+    if (!key) return { matches: 0 };
+    const isResult = (m) => new RegExp(`[,{ (]${esc(m[1])}=${N}\\.\\$_\\$\\.${esc(key[1])}[,;)]`).test(code.slice(Math.max(0, m.index - 400000), m.index));
+    const cands = all(`\\}else if\\(i instanceof (${N})\\)\\{var h=(${N})\\(${N}\\);t\\.(${N})\\(h,${N}\\)\\}(?=else)`).filter(isResult);
+    if (cands.length !== 1) return { matches: cands.length };
+    const rt = cands[0];
+    // the HUD: the router's last (default) branch, right after
+    const hb = new RegExp(`\\}else\\{var a=${esc(rt[2])}\\((${N})\\);t\\.${esc(rt[3])}\\(a,(${N})\\)\\}\\}`).exec(code.slice(rt.index, rt.index + 3000));
+    if (!hb) return { matches: 0 };
+    const [, hudCls, hudProps] = hb;
+    // The chat's store connection keeps "input active" only while the battle isn't in auto-pause
+    // ("isInputActive = isInputActive && !BattlePauseState.inAutoPauseMode && ..."): on the results screen the
+    // battle is in auto-pause, so the chat closed again on the next store update (the one its own opening
+    // causes). While the results are up (BattleResult.hasBattleResult) and the end screen's chat is on, auto-pause
+    // doesn't close it. (Fields checked against their classes' toStrings.)
+    const pz = one(`i\\.isInputActive=!0===i\\.isInputActive&&!t\\.faq_1\\.(${N})\\.(${N})&&\\(`);
+    const pzName = one(`return"BattlePauseState\\(inAutoPauseMode="\\+this\\.(${N})`);
+    const brName = one(`return"BattleResult\\(hasBattleResult="\\+this\\.(${N})`);
+    const brSlots = new Set(all(`\\.hasBattleResult=t\\.faq_1\\.(${N})\\.(${N})[,;]`).map((m) => `${m[1]}.${m[2]}`));
+    if (!pz || !pzName || !brName || pz[2] !== pzName[1] || brSlots.size !== 1) return { matches: 0 };
+    const brSlot = [...brSlots][0];
+    if (brSlot.split('.')[1] !== brName[1]) return { matches: 0 };
+    // The battle view keeps being drawn behind the results (the chat's lines are drawn on it too): the game
+    // stops drawing when a store watcher ("hidden or not in the foreground" -> inBackgroundState) says so; on the
+    // results screen it did. While the results are up (and the end screen is on) that watcher sees the battle
+    // as shown and in the foreground. (Fields checked: BattleViewState isHidden, Screen foreground.)
+    const gt = one(`function ${N}\\(t,n\\)\\{return new ${N}\\(t\\.faq_1\\.(${N})\\.(${N}),!t\\.faq_1\\.(${N})\\.(${N})\\)\\}`);
+    const hiddenName = one(`return"BattleViewState\\(inBackgroundState="\\+this\\.${N}\\+", isHidden="\\+this\\.(${N})\\+`);
+    const fgName = one(`return"Screen\\(current="\\+${N}\\(this\\.${N}\\)\\+", loaderBackgroundImage="\\+this\\.${N}\\+", foreground="\\+this\\.(${N})`);
+    if (!gt || !hiddenName || !fgName || gt[2] !== hiddenName[1] || gt[4] !== fgName[1]) return { matches: 0 };
+    // (the HUD first, inside the results branch: the results are rendered after it, on top)
+    const ins = `if(window.__tkHud&&window.__tkHud.endChat&&window.__tkHud.endChat()){var tkH=${rt[2]}(${hudCls});t.${rt[3]}(tkH,${hudProps})}`;
+    const at = rt.index + rt[0].indexOf('{var h=') + 1;
+    const pause = `t.faq_1.${pz[1]}.${pz[2]}`;
+    const keep = `!(${pause}&&!(window.__tkHud&&window.__tkHud.endChat&&window.__tkHud.endChat()&&t.faq_1.${brSlot}))&&(`;
+    const pzAt = pz.index + pz[0].length - `!${pause}&&(`.length;
+    const live = `(window.__tkHud&&window.__tkHud.endChat&&window.__tkHud.endChat()&&t.faq_1.${brSlot})`;
+    const gtOld = `t.faq_1.${gt[1]}.${gt[2]},!t.faq_1.${gt[3]}.${gt[4]})`;
+    const gtAt = gt.index + gt[0].length - 1 - gtOld.length;
+    const gtNew = `!${live}&&t.faq_1.${gt[1]}.${gt[2]},!${live}&&!t.faq_1.${gt[3]}.${gt[4]})`;
+    // (all edits, the later ones first)
+    const edits = [{ at, len: 0, text: ins }, { at: pzAt, len: `!${pause}&&(`.length, text: keep }, { at: gtAt, len: gtOld.length, text: gtNew }]
+      .sort((a, b) => b.at - a.at);
+    for (const e of edits) code = code.slice(0, e.at) + e.text + code.slice(e.at + e.len);
+    return { matches: 1, code };
+  },
+}, {
+  /*
    * The rank pictures for the client (match history): the game's own list of them, 6 sets of 31 ranks
    * (Recruit .. Legend; set 1 = the normal small ones, as the rank dropdowns use). The pictures are
    * modules "static/images/NN.<hash>.webp" (hashes change with game updates), handed to one module as
@@ -1093,6 +1209,51 @@ const FRIEND_MENU_PATCHES = [{
     return { matches: 1, code: code.slice(0, at) + add + code.slice(at) };
   },
 }, {
+  /*
+   * Your own name in Tab (UserBattleStatistic rows) and in the end screen's table (UserBattleStat rows): the
+   * game switches the players' menu off for your own row (enabled = !(row's userId == yours)). The menu itself
+   * knows "that's you" and then only shows Copy name and Profile. Switched on while window.__tkHud.selfMenu().
+   * Also window.__tkProfile(store, name): the Profile item's address (the game's profile link + the name).
+   */
+  id: 'selfMenu',
+  label: 'Your own name: menu in Tab, profile from the top bar',
+  apply(code) {
+    const N = '[\\w$]+';
+    if (code.includes('window.__tkHud.selfMenu') || code.includes('window.__tkProfile=')) return { matches: 0 };
+    const rows = [...code.matchAll(new RegExp(`(?<=n\\.disableClanProfileItem=!0,${N}\\}\\}\\(t\\),n\\.enabled=)(!${N}\\(t\\.props\\.itemKey\\.(${N}),${N}\\(t\\)(?:\\.aar\\(\\))?\\.faq_1\\.${N}\\.${N}\\))(?=&&!${N}\\(t\\.props\\.itemKey\\.${N}," "\\))`, 'g'))];
+    if (rows.length !== 2) return { matches: rows.length };
+    // (the rows must be the Tab's and the end screen's players: their item keys' classes by toString)
+    const esc = (s) => s.replace(/\$/g, '\\$');
+    const ok = rows.every(([, , f]) => new RegExp(`return"(?:UserBattleStatistic\\(userId|UserBattleStat\\(id)="\\+this\\.${esc(f)}\\b`).test(code));
+    if (!ok) return { matches: 0 };
+    const prof = [...code.matchAll(new RegExp(`var n=t\\.aar\\(\\)\\.faq_1\\.(${N})\\.(${N})\\+t\\.pas_1\\.${N};return window\\.open\\(n,"_blank"\\)`, 'g'))];
+    if (prof.length !== 1) return { matches: 0 };
+    const [, slot, field] = prof[0];
+    // the menu's own "that's you" (its state builder, from the menu's props: userId, clanId, isOnline,
+    // hasPremium): window.__tkHud.isMe(userId, the game's answer) decides, so the menu (Report, ...) and
+    // Tab agree on it
+    const local = [...code.matchAll(new RegExp(`(?<=,${N}=)(${N}\\(${N}\\.${N}\\.${N},n\\.userId\\))(?=,${N}=${N}\\.${N}\\.${N}>=${N}&&${N}>=${N}&&!${N}\\.${N}\\.${N}\\(n\\.userId\\))`, 'g'))];
+    if (local.length !== 1) return { matches: 0 };
+    const near = code.slice(local[0].index - 1500, local[0].index + 1500);
+    if (!['n.clanId', 'n.isOnline', 'n.hasPremium', 'n.uid'].every((p) => near.includes(p))) return { matches: 0 };
+    // "Report the gameplay (n)" = the menu's VOTE_FOR_USER item (in a battle, n = your votes left): the game adds it
+    // without asking whether it's you: left out for you (window.__tkHud.selfExtras(isLocalUser) says so)
+    const lu = [...code.matchAll(new RegExp(`n\\.isLocalUser=t\\.pas_1\\.(${N}),n\\.colorScheme=`, 'g'))];
+    const vfs = [...code.matchAll(new RegExp(`${N}\\((${N})\\)\\.(${N})=function\\(\\)\\{var t=${N};return this\\.${N}\\.${N}\\(this,${N}\\("VOTE_FOR_USER"`, 'g'))];
+    const vf = vfs.length === 1 ? vfs[0] : null;
+    if (lu.length !== 1 || !vf) return { matches: 0 };
+    const isLocal = lu[0][1];
+    const vote = [...code.matchAll(new RegExp(`(?<=this\\.pas_1\\.${N}\\|\\|this\\.pas_1\\.${N}\\|\\|)(?=!n\\|\\|function\\(t,n\\)\\{var i,r=${N}\\(${N}\\);n\\.yao\\(r,\\(i=t,function\\(t\\)\\{return t\\.bap\\(function\\(t\\)\\{return function\\(n\\)\\{var i;return n\\.content=t\\.nat\\(${N}\\(\\)\\.${esc(vf[2])}\\(\\))`, 'g'))];
+    if (vote.length !== 1 || Math.abs(lu[0].index - vote[0].index) > 20000) return { matches: 0 };
+    const edits = [...rows.map((m) => ({ at: m.index, len: m[1].length, text: `(window.__tkHud&&window.__tkHud.selfMenu&&window.__tkHud.selfMenu()||${m[1]})` })),
+      { at: local[0].index, len: local[0][1].length, text: `(window.__tkHud&&window.__tkHud.isMe?window.__tkHud.isMe(n.userId,${local[0][1]}):${local[0][1]})` },
+      { at: vote[0].index, len: 0, text: `window.__tkHud&&window.__tkHud.selfExtras&&window.__tkHud.selfExtras(this.pas_1.${isLocal})||` }];
+    let out = code;
+    for (const e of edits.sort((a, b) => b.at - a.at)) out = out.slice(0, e.at) + e.text + out.slice(e.at + e.len);
+    out += `\n;window.__tkProfile=function(s,u){var b=s&&s.faq_1&&s.faq_1.${slot}&&s.faq_1.${slot}.${field};return b&&u?b+u:null};`;
+    return { matches: 1, code: out };
+  },
+}, {
   // Battle links (#/battle=<hex id>): the game reads the address only when the page loads; its
   // handler parses the id with its own hex-to-Long and sends GoToBattleInfoByBattleId (the server
   // answers; that's how private battles open). window.__tkLink(store, hex) does the same.
@@ -1128,11 +1289,14 @@ const FRIEND_MENU_PATCHES = [{
  * Applies all patches. Returns the new code and a report like
  * [{ id, label, ok: true|false, matches: 1 }].
  */
-function applyPatches(code) {
+/** skip: patch ids left out (testing: which patch causes something; main.js reads TK_SKIP_PATCHES). */
+function applyPatches(code, skip = []) {
   const report = [];
+  const off = new Set(skip);
   const vis = visibilityMethod(code); // read before anything changes
   const names = layoutNames(code);
   for (const p of PATCHES) {
+    if (off.has(p.id)) { report.push({ id: p.id, label: p.label, ok: false, matches: 0, skipped: true }); continue; }
     const find = p.prepare ? p.prepare(code) : p.find;
     const matches = find ? (code.match(find) || []).length : 0;
     const ok = matches === 1;
@@ -1140,18 +1304,21 @@ function applyPatches(code) {
     report.push({ id: p.id, label: p.label, ok, matches });
   }
   for (const p of VISIBILITY_PATCHES) {
+    if (off.has(p.id)) { report.push({ id: p.id, label: p.label, ok: false, matches: 0, skipped: true }); continue; }
     const r = vis ? p.apply(code, vis) : { matches: 0 };
     const ok = !!(r && r.code);
     if (ok) code = r.code;
     report.push({ id: p.id, label: p.label, ok, matches: r ? r.matches : 0 });
   }
   for (const p of FRIEND_MENU_PATCHES) {
+    if (off.has(p.id)) { report.push({ id: p.id, label: p.label, ok: false, matches: 0, skipped: true }); continue; }
     const r = p.apply(code);
     const ok = !!(r && r.code);
     if (ok) code = r.code;
     report.push({ id: p.id, label: p.label, ok, matches: r ? r.matches : 0 });
   }
   for (const p of SCORE_PATCHES) {
+    if (off.has(p.id)) { report.push({ id: p.id, label: p.label, ok: false, matches: 0, skipped: true }); continue; }
     const r = names ? p.apply(code, names) : { matches: 0 };
     const ok = !!(r && r.code);
     if (ok) code = r.code;

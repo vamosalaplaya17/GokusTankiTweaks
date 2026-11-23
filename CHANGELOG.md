@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.1.180
+- Players' profiles (the menu's Profile, your name top left) open in a window of the client instead of your browser, always in front. Esc closes it. Links to other sites still go to the browser. Switch: F8 > Extras > Lobby, "Profiles in a client window".
+
+## 0.1.179
+- Tab: "Report the gameplay" is gone from your own name's menu (it was the game's vote item, which never checked whether it's you). Other players keep it.
+
+## 0.1.178
+- In a battle: your name top left lights up on hover and opens your profile on click (the game's invisible Tab layer used to catch the mouse there).
+
+## 0.1.177
+- Tab: the menu on your own name no longer offers "Report the gameplay"; only Copy name and Profile.
+- Tab and end screen: your own name lights up yellow with the hand pointer on hover, like the others.
+- Your name top left (lobby top bar and in a battle) lights up on hover; a click opens your profile.
+
+## 0.1.176
+- Tab: your own name can be clicked like everyone else's; its menu has Copy name and Profile (also in the end screen's table).
+- Tab and battle chat: "Go to battle" is no longer offered for players who are in your battle.
+- Top bar: click your name (top left) to open your profile.
+- F8 > Extras > Lobby: "Your own name clickable" switches these off.
+
+## 0.1.175
+- Account windows: a new window now takes over the game settings of the window it was opened from (graphics, controls, sound...). Before, it started with the game's defaults and the game's own speed test turned the graphics down (both windows share the graphics card).
+- Main menu: MATCH HISTORY no longer copies the game's yellow "new" dot from SETTINGS, which also made it show the settings icon and a broken picture.
+
+## 0.1.174
+- Account switcher: three actions per account: switch to it (click it), open it in a new window (the window button: its own window, logged in, side by side with this one) and remove it from the list. Your current account has neither. An account that's already open in another window brings that window to the front instead of opening twice.
+- Account switcher: each account shows its rank picture instead of its first letter (Legends with the Legend picture; hover for the Legend level). The match history shows Legend players' rank pictures too.
+- Account switcher in a battle: the menu opens now; you can open accounts in a new window and remove them. Switching (and adding an account) waits until the battle is over.
+- End screen: the players' rows are centred in the panel; with many players a slim scroll bar runs right next to the panel (drag it or use the mouse wheel). A battle with a name of its own shows that name on top, with the map, mode and type under it.
+- Match history: your own name in the scoreboard in a muted yellow.
+- Two account windows: each window's match history shows only its own account's battles (a battle played with both accounts was in there twice). Settings changed in one window reach the other right away (an older copy there could undo them). The patch status in F8 is per window.
+- Match history: a red bin in its header deletes battles, after a short "are you sure": all of them, or with a category chosen only that category's.
+- End screen: Continue glows softly in its green while it can be pressed.
+- Battle timer in Tab: a clock icon in front of the time.
+- Windows minimized or behind another window keep running normally (the browser slowed them down a lot): with two accounts side by side, the one in the background no longer gets a white end screen. Note: the game then no longer takes a minimized window as away (no AFK pause): your tank just stands in the battle.
+
+## 0.1.173
+- See-through end screen: when a battle ends, the results table sits on a dark glass panel and the battlefield keeps going around it (the game used to stop drawing it). The battle chat stays too, in your own chat layout: Enter opens it, messages and the chat log work as in the battle. In the countdown's last second the game's own results screen comes back (F8 > Extras, In battle).
+- End screen: your player info (rank, name, XP) and FPS & ping stay, as set up in your custom HUD; the radar, scoreboard, supplies and other HUD parts go. The VICTORY header at the top is replaced by a strip above the players: the map with its mode and the battle's type (Railgun Master, Matchmaking ...) on the left, the result with the score in the middle, the battle's duration on the right.
+- Your battle stats under that table: damage dealt (with hits and crits, exactly as the server reports your hits), damage taken, health restored (healing turrets, repair kits) and distance driven. They are saved in the match history too (open a battle there).
+
+## 0.1.172
+- Battle timer: in the Tab statistics, right on the line with the battle's name: how long you've been in the battle. It starts the moment you join, stands still when the round ends and starts again from 0:00 with the next round. On / off in F8 > Battle.
+
+## 0.1.171
+- Main menu: opening the match history (or the battle presets) no longer fades the PLAY block, Quick access and the link field more than the rest of the menu.
+- Match history: the category menu and the win rate box float above the window (a small window cut them off), and the chip no longer blinks when you close its box.
+- Match history: the window shrinks with the game window, like the game's own interface (full size from about 1600 x 900, down to under half). Only a very narrow window still puts each battle on two lines.
+- Quick access: the favourite list fades and slides in and out quickly.
+- Pause menu > Invite friends (in a battle): your friends' battles show there too, like in the friends list (the battle type instead of PRO, map, mode and score; a click opens that battle in the battle list). They show right away: the client asks for the battle list as soon as the pause menu opens, and meanwhile shows the last known lines (up to 3 minutes old).
+- Battle list: going through the list with the arrow keys no longer shifts it sideways, so the selected row's green frame stays whole.
+
 ## 0.1.170
 - Security: saved account logins and the Spotify login are only ever stored encrypted (never as plain text), and only the game's own page can ask for them, or for your clipboard, settings and match history.
 - Security: the client only runs on the game's own pages (not on a login provider's page or in pop-ups). Links the game opens (forum, payment, download) open in your normal browser.

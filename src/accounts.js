@@ -49,14 +49,35 @@ function store() {
   } catch (err) { log('accounts: could not save:', err && err.message); }
 }
 
-/** fromGame(event): the request came from the game's own page (main.js); nobody else gets an answer. */
-function register(ipcMain, logger, fromGame = () => false) {
+/*
+ * Which window runs which account right now (webContents id -> account key): learnt from each window's own
+ * saves (the page saves whoever is logged in there). With it the list says "open in another window", and
+ * such an account is neither switched to nor opened a second time (the server would throw one out).
+ */
+const live = new Map();
+const liveElsewhere = (sender, key) => [...live.entries()].some(([id, k]) => k === key && id !== sender.id);
+const liveWindowOf = (key) => [...live.entries()].find(([, k]) => k === key);
+
+/**
+ * fromGame(event): the request came from the game's own page (main.js); nobody else gets an answer.
+ * openWindow(account, focusId): main.js opens an account in a window of its own (or brings the window with
+ * that webContents id to the front).
+ */
+function register(ipcMain, logger, fromGame = () => false, openWindow = null) {
   if (logger) log = logger;
   let warned = false;
-  ipcMain.handle('tk:acc-list', (e) => (fromGame(e) ? load().map((a) => ({ key: a.key, name: a.name, clan: a.clan, rank: a.rank, saved: !!a.hash })) : []));
+  const track = (sender) => {
+    if (live.has(sender.id) || sender.__tkAccTracked) return;
+    sender.__tkAccTracked = true;
+    sender.once('destroyed', () => live.delete(sender.id));
+  };
+  ipcMain.handle('tk:acc-list', (e) => (fromGame(e) ? load().map((a) => ({ key: a.key, name: a.name, clan: a.clan, rank: a.rank, saved: !!a.hash,
+    elsewhere: liveElsewhere(e.sender, a.key) })) : []));
   ipcMain.handle('tk:acc-save', (e, a) => {
     if (!fromGame(e)) return false;
     if (!a || typeof a.key !== 'string' || typeof a.name !== 'string' || typeof a.hash !== 'string' || !a.hash) return false;
+    track(e.sender);
+    live.set(e.sender.id, a.key);
     if (!canEncrypt()) { if (!warned) { warned = true; log('accounts: Windows encryption unavailable, logins are not saved'); } return false; }
     load();
     // a pass belongs to one account: the one the game is logged in with right now (the page only saves
@@ -86,6 +107,29 @@ function register(ipcMain, logger, fromGame = () => false) {
     list = list.filter((x) => x.key !== key);
     if (list.length !== n) store();
     return true;
+  });
+  // an account in a window of its own: not the asking window's own one; already open somewhere: that window
+  // to the front. -> 'opened' | 'focused' | an error text
+  ipcMain.handle('tk:acc-open', (e, key, prefs) => {
+    if (!fromGame(e) || typeof key !== 'string' || !openWindow) return 'not available';
+    if (live.get(e.sender.id) === key) return 'that is this window';
+    const w = liveWindowOf(key);
+    if (w) { openWindow(null, w[0]); return 'focused'; }
+    const a = load().find((x) => x.key === key);
+    if (!a || !a.hash) return 'not saved';
+    // (counted as that window's account right away, before its page has even logged in)
+    // (the opening window's game settings: only the game's settings keys, plain strings)
+    const clean = {};
+    if (prefs && typeof prefs === 'object') {
+      for (const [k, v] of Object.entries(prefs).slice(0, 500)) {
+        if (/^(settings\.[\w. -]{1,120}|user_changed_graphics_settings|display_battles_as_cards|display_mission_as_cards)$/.test(k)
+          && typeof v === 'string' && v.length < 20000) clean[k] = v;
+      }
+    }
+    const wc = openWindow({ key: a.key, name: a.name, hash: a.hash, twofa: a.twofa || null, prefs: clean }, null);
+    if (wc) { track(wc); live.set(wc.id, a.key); }
+    log(`accounts: opened ${a.name} in a new window`);
+    return 'opened';
   });
 }
 

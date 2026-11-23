@@ -14,9 +14,11 @@ Everything can be switched on and off in the **F8 menu**.
 - Hide, move and resize HUD elements: radar, team score, battle fund, overdrive, supplies, nuclear / alteration buttons, chat and more, with snapping to the screen's centre lines.
 - Start from the game's *Normal* or *Centered* layout, save your own presets and share them as a code.
 - Overdrive time left as `1:23` or `83s` instead of %.
-- Choose the Tab statistics columns.
+- Choose the Tab statistics columns; the battle's time left at the top of Tab.
 - CTF: flag taken / dropped / returned messages, a stronger flag blink, flag return timers.
 - Copy buttons in the chat log (e.g. to paste into a translator).
+- A **see-through end screen**: the battlefield stays visible behind the results and the battle chat stays usable, with a strip on top (map, mode, result, duration) and your own stats under the table: damage dealt, damage taken, health restored, distance driven.
+- Your own name in Tab can be clicked like everyone else's (Copy name, Profile).
 
 **Lobby**
 - Quick buttons in place of PLAY (Quick battle, Pro battles, Modes, event) and a favourite in one click.
@@ -26,8 +28,9 @@ Everything can be switched on and off in the **F8 menu**.
 - Friends list: which map your friends play and the score (in Pro and custom battles: the server doesn't tell for matchmaking ones).
 - Battle creation: option switches right in the list, all on / all off, and **battle presets** that create a battle in one click.
 - Garage: an item search (turrets and hulls together; paints with their rarity and your favourites), a tab bar under the items, a Paints card.
-- **Match history**: your battles with result, scoreboard, ranks and win rate.
-- **Account switcher**: switch between your accounts from the top bar. Uses the game's own "remember me" login: no passwords are stored.
+- **Match history**: your battles with result, scoreboard, ranks and win rate, your own stats per battle; delete all or one category.
+- **Account switcher**: switch between your accounts from the top bar, or open another account in a window of its own and play both side by side. Uses the game's own "remember me" login: no passwords are stored. Windows in the background keep running at full speed (so a minimized window doesn't get the game's AFK pause).
+- Click your name in the top bar (or top left in a battle) to open your profile; profiles open in a window of the client, in front of the game.
 - Skips "Press any button to start".
 
 **Extras**
@@ -59,7 +62,7 @@ To update later: `git pull` (or download the ZIP again), then `npm install` and 
 |---|---|
 | **F8** | Open / close the menu (can be changed in the game's Settings → Controls) |
 | **F9** | Spotify panel (can be changed there too) |
-| Esc | Leave the HUD editor |
+| Esc | Leave the HUD editor; close a profile window |
 | F5 / Ctrl+R | Reload the game |
 | F12 | Developer tools |
 
@@ -107,7 +110,7 @@ The client remembers your Client ID and the login; next time, F9 is all you need
 
 ## Where your data is
 
-Settings, the match history, saved accounts and the client's game login are in `%APPDATA%\Tanki HUD Client` (the folder keeps the project's old name, so nothing gets lost). No passwords are stored: the account switcher keeps the game's own "remember me" login, and like the Spotify login it's encrypted with Windows' own protection for your user (never saved as plain text). Only the game's own page can ask the client for them. Links the game opens (forum, payment, ...) open in your normal browser.
+Settings, the match history, saved accounts and the client's game login are in `%APPDATA%\Tanki HUD Client` (the folder keeps the project's old name, so nothing gets lost). No passwords are stored: the account switcher keeps the game's own "remember me" login, and like the Spotify login it's encrypted with Windows' own protection for your user (never saved as plain text). Only the game's own page can ask the client for them. Links the game opens (forum, payment, ...) open in your normal browser; only players' profiles open in a window of the client (Esc closes it).
 
 ## If something shows "unavailable"
 
