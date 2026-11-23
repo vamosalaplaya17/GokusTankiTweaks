@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.1.201
+- Garage: hovering the paint box no longer lights up the whole Hulls card; the box still flies in with the card.
+
+## 0.1.200
+- Fixes from a code check: the Spotify panel key no longer comes back as F9 after you cleared it or gave F9 to another client key. Picking the same augment twice quickly in the search can no longer count as a double-click (which equips). The first section on the Lobby HUD / Players / Music pages sits flush at the top like on Battle HUD. Small clean-ups.
+
+## 0.1.199
+- Garage: the paint box in the Hulls card now flies in together with the card when you come back to the garage (it used to appear on the right and jump into place).
+
+## 0.1.198
+- Augment search: picking a suggestion (Enter or click) now really selects that augment, as a click on it would (not equipped).
+
+## 0.1.197
+- The client's keys read "Shift+F10", "Ctrl+F" (in Controls and the F8 menu). Key combinations with Ctrl / Alt / Shift can be set on all of them.
+
+## 0.1.196
+- Game Settings > Controls, Tanki Tweaks: new rows for the search field key (Ctrl+F) above the Spotify panel, and Previous song / Play / pause / Next song (Shift+F10 / F11 / F12) below it. All can be changed like the game's own keys; the Spotify ones are greyed out while Spotify (or its keys) is switched off in F8.
+
+## 0.1.195
+- Spotify keys: Shift+F10 previous song, Shift+F11 play / pause, Shift+F12 next (through the Spotify panel's login; needs Premium). A small note at the top shows the song. Switch: F8 > Music & chat.
+- Your keyboard's own media keys (play / pause, next ...) now reach Spotify while the client is in front; the client's browser engine used to take them.
+
+## 0.1.194
+- F8 menu stays inside the window: a taller page (or an unfolded section) moves it up as far as needed, and it goes back to your spot when there is room again. It can also use nearly the whole window height before it scrolls.
+
+## 0.1.193
+- F8 menu: even spacing above and below the home page tiles, and around the status line.
+
+## 0.1.192
+- F8 menu: the status line at the bottom is back: "All patches active (n/n)" with a green dot, or in yellow what a game update broke.
+
+## 0.1.191
+- F8 menu: the home page has its bottom spacing back (it went with the patch status line).
+
+## 0.1.190
+- F8 home page down to four tiles: Battle HUD (now with an "In battle" section on top: end screen, pause-menu battle list, battle timer), Lobby HUD (main menu, battle list, garage), Players & accounts, Music & chat. Each page has foldable sections.
+
+## 0.1.189
+- F8 menu reworked: the home page is a grid of areas (Battle HUD, In battle, Main menu, Battle list, Garage, Players, Accounts, Music & chat), each with a short page of its own and a summary on its tile ("2 of 3 on"). The long Extras list is gone.
+- The "Game patches active" line is gone; a yellow warning shows only when a game update broke something (on the home page and on the page of the affected feature, whose tile turns yellow too).
+- The battle timer switch moved from Battle HUD to In battle.
+
 ## 0.1.188
 - Ctrl+F jumps into the search field of the screen you're on: battle link field (main menu, battle list), garage search (turrets, hulls, protection, paints), augment / skin / shot colour search, battle presets search.
 

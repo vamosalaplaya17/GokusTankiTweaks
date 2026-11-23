@@ -8,7 +8,7 @@ It loads the official game and changes a few things on the way. The game itself,
 
 ## Features
 
-Everything can be switched on and off in the **F8 menu**.
+Everything can be switched on and off in the **F8 menu**: Battle HUD, Lobby HUD, Players & accounts, Music & chat.
 
 **Battle HUD**
 - Hide, move and resize HUD elements: radar, team score, battle fund, overdrive, supplies, nuclear / alteration buttons, chat and more, with snapping to the screen's centre lines.
@@ -35,8 +35,8 @@ Everything can be switched on and off in the **F8 menu**.
 - Click your name in the top bar (or top left in a battle) to open your profile; profiles open in a window of the client, in front of the game.
 - Skips "Press any button to start".
 
-**Extras**
-- A **Spotify panel** (F9): the song playing, play / pause, next, shuffle, repeat, volume. Needs a one-time setup, see [Spotify panel](#spotify-panel).
+**Music**
+- A **Spotify panel** (F9): the song playing, play / pause, next, shuffle, repeat, volume, plus keys for previous / play-pause / next. Needs a one-time setup, see [Spotify panel](#spotify-panel).
 
 ## Install (Windows)
 
@@ -62,12 +62,15 @@ To update later: `git pull` (or download the ZIP again), then `npm install` and 
 
 | Key | What it does |
 |---|---|
-| **F8** | Open / close the menu (can be changed in the game's Settings → Controls) |
-| **F9** | Spotify panel (can be changed there too) |
+| **F8** | Open / close the menu |
+| **F9** | Spotify panel |
+| Shift+F10 / F11 / F12 | Spotify: previous / play-pause / next (needs Premium; your keyboard's media keys work too) |
 | Ctrl+F | Into the search / battle link field of the screen you're on |
 | Esc | Leave the HUD editor; close a profile window |
 | F5 / Ctrl+R | Reload the game |
 | F12 | Developer tools |
+
+The client's keys (the first four rows) can be changed in the game's Settings → Controls, group "Tanki Tweaks", key combinations with Ctrl / Alt / Shift included.
 
 ## Editing the HUD
 

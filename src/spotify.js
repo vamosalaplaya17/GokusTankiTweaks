@@ -189,6 +189,36 @@ const ACTIONS = {
   },
 };
 
+/*
+ * The client's Spotify keys (main.js: Shift+F10 / F11 / F12): 'prev' | 'toggle' (play / pause) | 'next'. -> { ok,
+ * playing, state (the song afterwards, for the note the page shows) } or { error }.
+ */
+const NOT_IN = 'Log in to Spotify in the Spotify panel (F9) first';
+async function hotkey(action) {
+  try {
+    if (action === 'toggle') {
+      const st = await playerState();
+      if (!st.loggedIn) return { error: NOT_IN };
+      if (st.error) return { error: st.error };
+      const r = await (st.playing ? ACTIONS.pause() : ACTIONS.play());
+      if (r.loggedOut) return { error: NOT_IN };
+      if (r.error) return { error: r.error };
+      return { ok: true, playing: !st.playing, state: st };
+    }
+    if (action !== 'prev' && action !== 'next') return { error: 'unknown action' };
+    const r = await ACTIONS[action]();
+    if (r.loggedOut) return { error: NOT_IN };
+    if (r.error) return { error: r.error };
+    // (Spotify needs a moment before it reports the new song)
+    await new Promise((res) => setTimeout(res, 500));
+    const st = await playerState();
+    return { ok: true, playing: !!st.playing, state: st };
+  } catch (e) {
+    log('spotify key:', action, e && e.message);
+    return { error: (e && e.message) || 'failed' };
+  }
+}
+
 /** fromGame(event): the request came from the game's own page (main.js); nobody else gets an answer. */
 function register(ipcMain, logger, fromGame = () => false) {
   if (logger) log = logger;
@@ -200,4 +230,4 @@ function register(ipcMain, logger, fromGame = () => false) {
   });
 }
 
-module.exports = { register, DEFAULT_CLIENT_ID };
+module.exports = { register, hotkey, DEFAULT_CLIENT_ID };

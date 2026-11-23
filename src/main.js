@@ -61,6 +61,11 @@ const DEFAULT_SETTINGS = {
   battlePresets: [],     // the saved presets (format, mode, map, name, limits, ranks, options)
   spotify: true,         // Spotify panel (its key: spotifyKey)
   spotifyKey: { code: 'F9' }, // opens / closes the Spotify panel
+  spotifyHotkeys: true,  // Shift+F10 / F11 / F12: Spotify previous / play-pause / next
+  spotifyPrevKey: { code: 'F10', shift: true },   // (keys of the client: game's Controls settings, Tanki Tweaks)
+  spotifyToggleKey: { code: 'F11', shift: true },
+  spotifyNextKey: { code: 'F12', shift: true },
+  searchKey: { code: 'KeyF', ctrl: true },          // into the screen's search / link field
   spotifyPos: null,      // where the Spotify panel was dragged to ({ x, y })
   skipStart: true,       // skip the "press any button to start" screen (next start)
   tabHide: {},            // Tab statistics columns turned off: { gs, device, defence, score, kd }
@@ -244,6 +249,9 @@ app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 settings = loadSettings();
 
+// The keyboard's media keys (play / pause, next ...) left to Windows, so Spotify gets them: Chromium otherwise takes
+// them while the client has focus, for media playing in its own pages.
+app.commandLine.appendSwitch('disable-features', 'HardwareMediaKeyHandling');
 app.commandLine.appendSwitch('ignore-gpu-blacklist');
 app.commandLine.appendSwitch('force_high_performance_gpu');
 if (!settings.vsync) app.commandLine.appendSwitch('disable-frame-rate-limit');
@@ -458,6 +466,13 @@ function createWindow(acc = null) {
     if (input.type !== 'keyDown') return;
     const key = input.key.toLowerCase();
     const ws = settingsFor(contents);
+    // Shift+F10 / F11 / F12: Spotify previous / play-pause / next (before F11's fullscreen and F12's console)
+    const sk = spotifyHotkey(input, ws);
+    if (sk) {
+      event.preventDefault();
+      if (!input.isAutoRepeat) spotify.hotkey(sk).then((r) => { if (!contents.isDestroyed()) contents.send('tk:spotify-hotkey', sk, r); }).catch(() => {});
+      return;
+    }
     if (isMenuKey(input, ws)) {
       event.preventDefault();
       contents.send('tk:toggle-menu');
@@ -736,6 +751,20 @@ ipcMain.on('tk:history-put', (e, entry) => {
   if (list.length > HISTORY_MAX) list.length = HISTORY_MAX;
   saveHistorySoon();
 });
+
+// The client's Spotify keys (set in the game's Controls settings, Tanki Tweaks; default Shift+F10 previous, Shift+F11
+// play / pause, Shift+F12 next; null = no key; all off with setting spotifyHotkeys).
+const SPOTIFY_KEYS = [['spotifyPrevKey', 'prev', { code: 'F10', shift: true }], ['spotifyToggleKey', 'toggle', { code: 'F11', shift: true }],
+  ['spotifyNextKey', 'next', { code: 'F12', shift: true }]];
+function spotifyHotkey(input, s = settings) {
+  if (keyListening || s.spotify === false || s.spotifyHotkeys === false || input.meta) return null;
+  for (const [name, action, def] of SPOTIFY_KEYS) {
+    const k = s[name] === undefined ? def : s[name];
+    if (k && k.code === input.code && !!k.ctrl === !!input.control && !!k.alt === !!input.alt && !!k.shift === !!input.shift
+      && !(typing && !k.ctrl && !k.alt && TYPES.test(k.code))) return action;
+  }
+  return null;
+}
 
 // The Spotify panel's key (default F9; not while a text field has focus if it types something).
 function isSpotifyKey(input, s = settings) {

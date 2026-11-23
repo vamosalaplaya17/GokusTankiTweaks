@@ -170,7 +170,13 @@ function saveNow() {
       battlePresetsOn: settings.battlePresetsOn !== false,
       battlePresets: Array.isArray(settings.battlePresets) ? settings.battlePresets : [],
       spotify: settings.spotify !== false,
-      spotifyKey: settings.spotifyKey || { code: 'F9' },
+      // (null = cleared / given to another row: stays null, not F9 again)
+      spotifyKey: ownKey('spotifyKey', { code: 'F9' }),
+      spotifyHotkeys: settings.spotifyHotkeys !== false,
+      searchKey: ownKey('searchKey', { code: 'KeyF', ctrl: true }),
+      spotifyPrevKey: ownKey('spotifyPrevKey', { code: 'F10', shift: true }),
+      spotifyToggleKey: ownKey('spotifyToggleKey', { code: 'F11', shift: true }),
+      spotifyNextKey: ownKey('spotifyNextKey', { code: 'F12', shift: true }),
       spotifyPos: settings.spotifyPos || null,
       playButtons: settings.playButtons !== false,
       playTiles: settings.playTiles || null,
@@ -286,6 +292,10 @@ const ICONS = {
   screen: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>',
   hud: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="7.5" cy="15.5" r="2"/><path d="M13 16h5M14 8h4M6 8h4"/>',
   lobby: '<path d="M4 6h16M4 12h16M4 18h10"/>',
+  home: '<path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v10h13V10"/><path d="M10 20v-5h4v5"/>',
+  garage: '<path d="M14.7 6.3a4 4 0 0 0-5.3 5.3L3.5 17.5l3 3 5.9-5.9a4 4 0 0 0 5.3-5.3l-2.5 2.5-2.6-.4-.4-2.6z"/>',
+  accounts: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6"/><path d="M16 6.5h5M19 4.5l2 2-2 2M21 13h-5M18 11l-2 2 2 2"/>',
+  note: '<path d="M9 18V5.5l11-2V16"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/>',
 };
 /*
  * Columns of the Tab statistics table (after the nickname): header cell by
@@ -307,47 +317,67 @@ function flagSec(kind) {
   return set && v >= 0 && v <= 5 ? Math.round(v * 2) / 2 : (FLAG_SEC_DEFAULT[kind] || 4);
 }
 const MENU_SECTIONS = [
-  { title: 'Battle', icon: 'battle', items: ['score', 'radar', 'fund', 'overdrive', 'messages',
-    { feature: 'battleTimer', label: 'Battle timer', hint: 'in the Tab statistics, right of the battle’s name: counts up from when you join, starts again with the next round', patches: ['battleList'], always: true }] },
+  { title: 'Battle', icon: 'battle', items: ['score', 'radar', 'fund', 'overdrive', 'messages'] },
   { title: 'Chat', icon: 'chat', always: true, items: [{ game: 'showChat', label: 'Show chat', hint: 'same as the game setting' }, 'chatLogBtn'] },
   { title: 'Your tank', icon: 'tank', items: ['ownBars', 'effects', 'supplies', 'sideButtons'] },
   { title: 'Other tanks', icon: 'tanks', items: ['titleNames', 'titleHp'] },
   { title: 'Screen', icon: 'screen', items: ['playerInfo', 'fps', 'clientInfo', { group: 'Info buttons', items: ['btnFullscreen', 'btnPause', 'btnTab'] }] },
   { title: 'Tab statistics', icon: 'tab', always: true, items: TAB_COLS.map((c) => ({ tab: c.id, label: c.label, hint: c.hint })) },
 ];
-// the F8 menu's second page: client features outside the battle interface
-const MENU_EXTRAS = [
-  { title: 'Lobby', icon: 'lobby', items: [
-    { feature: 'skipStart', label: 'Skip "press any button to start"', hint: 'from the next start of the client' },
-    { feature: 'battleListKeys', label: 'Arrow keys in the battle list', hint: 'up/down in the list, all four in tiles' },
-    { feature: 'garageTools', label: 'Garage tools', hint: 'Paints card, tab bar under the items, item search', patches: ['battleList', 'gameStore'] },
-    { feature: 'playButtons', label: 'Quick buttons under PLAY', hint: 'Quick battle, Pro battles, Modes, event: one click less' },
-    { feature: 'battleLink', label: 'Battle link field', hint: 'paste a battle link in the battle list, Enter opens it (private battles too)', patches: ['battleList', 'gameStore', 'battleLink'] },
-    { feature: 'listColumns', label: 'Battle list columns', hint: 'map column, fund at the end, even widths', patches: ['battleList', 'gameStore'] },
-    { feature: 'matchHistory', label: 'Match history', hint: 'records your battles; entry in the main menu', patches: ['battleList', 'gameStore'] },
-    { feature: 'battlePresetsOn', label: 'Battle presets', hint: '"Save preset" in battle creation; the presets button above + in the battle list creates one in a click', patches: ['battlePresets'] },
-    { feature: 'createInline', label: 'Battle creation: switches in the list', hint: 'private, bonus boxes ... toggle right where they are, no "Custom options" view', patches: ['createInline'] },
-    { feature: 'accounts', label: 'Account switcher', hint: 'button in the top bar: switch between your accounts (no passwords stored)', patches: ['battleList', 'gameStore'] },
-    { feature: 'selfMenu', label: 'Your own name clickable', hint: 'in Tab and the end screen: Copy name / Profile; your name top left opens your profile', patches: ['selfMenu', 'battleList', 'gameStore'] },
-    { feature: 'profileWindow', label: 'Profiles in a client window', hint: 'a player’s Profile opens in a window of its own (Esc closes it), not in your browser', patches: ['selfMenu'] },
+/*
+ * The F8 menu: the home page is a 2x2 grid of tiles: the Battle HUD (MENU_SECTIONS, with IN_BATTLE on top) and these
+ * areas, each a page of its own (menuPage = the area's id) with foldable sections. Items are feature rows
+ * (settings[feature], unavailable when none of its patches applied) or { note } lines.
+ */
+// (works with or without the custom interface: a section of the Battle HUD page that never dims)
+const IN_BATTLE = { title: 'In battle', icon: 'battle', always: true, items: [
+  { feature: 'endScreen', label: 'See-through end screen', hint: 'the battlefield stays visible behind the results, the battle chat stays usable; your damage, health and distance under the table', patches: ['myStats', 'endChat'] },
+  { feature: 'battleList', label: 'Battle list in the pause menu', hint: 'browse & join battles during a battle', patches: ['battleList'] },
+  { feature: 'battleTimer', label: 'Battle timer', hint: 'in the Tab statistics, right of the battle’s name: counts up from when you join, starts again with the next round', patches: ['battleList'] },
+] };
+const MENU_AREAS = [
+  { id: 'lobby', title: 'Lobby HUD', icon: 'home', sections: [
+    { title: 'Main menu', icon: 'home', items: [
+      { feature: 'playButtons', label: 'Quick buttons under PLAY', hint: 'Quick battle, Pro battles, Modes, event: one click less; a favourite in Quick access' },
+      { feature: 'battleLink', label: 'Battle link field', hint: 'paste a battle link (main menu or battle list), Enter opens it; private battles too', patches: ['battleList', 'gameStore', 'battleLink'] },
+      { feature: 'matchHistory', label: 'Match history', hint: 'records your battles; entry in the main menu', patches: ['battleList', 'gameStore'] },
+      { feature: 'skipStart', label: 'Skip "press any button to start"', hint: 'from the next start of the client' },
+    ] },
+    { title: 'Battle list', icon: 'lobby', items: [
+      { feature: 'listColumns', label: 'Battle list columns', hint: 'map column, fund at the end, even widths, sorting', patches: ['battleList', 'gameStore'] },
+      { feature: 'battleListKeys', label: 'Arrow keys in the battle list', hint: 'up/down in the list, all four in tiles' },
+      { feature: 'listFriends', label: 'Friends in the battle list', hint: 'friends per team beside "4 VS 4"', patches: ['battleList', 'gameStore'] },
+      { feature: 'battlePresetsOn', label: 'Battle presets', hint: '"Save preset" in battle creation; the presets button above + in the battle list creates one in a click', patches: ['battlePresets'] },
+      { feature: 'createInline', label: 'Battle creation: switches in the list', hint: 'private, bonus boxes ... toggle right where they are, no "Custom options" view', patches: ['createInline'] },
+    ] },
+    { title: 'Garage', icon: 'garage', items: [
+      { feature: 'garageTools', label: 'Garage tools', hint: 'item search, tab bar under the items, Paints card; augment / skin / shot colour search, one "n more to unlock" card', patches: ['battleList', 'gameStore'] },
+    ] },
   ] },
-  { title: 'In battle', icon: 'battle', items: [
-    { feature: 'battleList', label: 'Battle list in the pause menu', hint: 'browse & join battles during a battle', patches: ['battleList'] },
-    { feature: 'endScreen', label: 'See-through end screen', hint: 'the battlefield stays visible, the battle chat stays usable; your damage dealt and distance under the table', patches: ['myStats', 'endChat'] },
+  { id: 'players', title: 'Players & accounts', icon: 'tanks', sections: [
+    { title: 'Players', icon: 'tanks', items: [
+      { feature: 'friendBattles', label: 'Friends’ battles', hint: 'map & score under PRO, "Go to battle" in the friend’s menu', patches: ['battleList', 'friendMenu', 'gameStore'] },
+      { feature: 'selfMenu', label: 'Your own name clickable', hint: 'in Tab and the end screen: Copy name / Profile; your name top left opens your profile', patches: ['selfMenu', 'battleList', 'gameStore'] },
+      { feature: 'profileWindow', label: 'Profiles in a client window', hint: 'a player’s Profile opens in a window of its own (Esc closes it), not in your browser', patches: ['selfMenu'] },
+    ] },
+    { title: 'Accounts', icon: 'accounts', items: [
+      { feature: 'accounts', label: 'Account switcher', hint: 'button in the top bar: switch accounts or open one in a window of its own (no passwords stored)', patches: ['battleList', 'gameStore'] },
+      { note: 'Profiles: every account keeps its own settings (controls, mouse, graphics, sound, HUD). Manage them at the top of the game’s Settings › GAME: several per account, share codes.' },
+    ] },
   ] },
-  { title: 'Friends', icon: 'tanks', items: [
-    { feature: 'listFriends', label: 'Friends in the battle list', hint: 'friends per team beside "4 VS 4"', patches: ['battleList', 'gameStore'] },
-    { feature: 'friendBattles', label: 'Friends’ battles', hint: 'map & score under PRO, "Go to battle" in the friend’s menu', patches: ['battleList', 'friendMenu', 'gameStore'] },
-  ] },
-  { title: 'Chat', icon: 'chat', items: [
-    { feature: 'copyButtons', label: 'Copy buttons in chat log', hint: 'e.g. to translate' },
-  ] },
-  { title: 'Music', icon: 'screen', items: [
-    { feature: 'spotify', label: 'Spotify panel', hint: 'its key (F9) in the game\'s Controls settings: the song playing, play / pause, next, shuffle, repeat, volume (Premium)' },
+  { id: 'music', title: 'Music & chat', icon: 'note', sections: [
+    { title: 'Music', icon: 'note', items: [
+      { feature: 'spotify', label: 'Spotify panel', hint: 'its key (F9) in the game\'s Controls settings: the song playing, play / pause, next, shuffle, repeat, volume (Premium)' },
+      { feature: 'spotifyHotkeys', label: 'Spotify keys', hint: 'Shift+F10 previous, Shift+F11 play / pause, Shift+F12 next (through the panel\'s Spotify login, Premium); a short note shows the song' },
+    ] },
+    { title: 'Chat', icon: 'chat', items: [
+      { feature: 'copyButtons', label: 'Copy buttons in chat log', hint: 'e.g. to translate' },
+    ] },
   ] },
 ];
+const areaItems = (a) => a.sections.flatMap((sec) => sec.items);
 const APP_NAME = 'Goku’s Tanki Tweaks';
-let menuPage = 'home'; // 'home' | 'hud' | 'extras'
+let menuPage = 'home'; // 'home' | 'hud' | an area's id (MENU_AREAS)
 // unfolded groups / collapsed sections are remembered in settings.menuUi
 
 // ================================================================= 4. HUD runtime
@@ -1501,7 +1531,7 @@ const UI_CSS = `
   .panel {
     --accent: #2ea8ff; --accent2: #1c7fd0; --line: rgba(140, 200, 240, .12); --muted: #86a6b9; --text: #dcebf4;
     position: fixed; top: 64px; left: 50%; transform: translateX(-50%);
-    width: 372px; max-height: calc(100vh - 80px); display: flex; flex-direction: column;
+    width: 372px; max-height: calc(100vh - 16px); display: flex; flex-direction: column;
     pointer-events: auto; color: var(--text); font-size: 13px; line-height: 1.35;
     background: linear-gradient(180deg, rgba(20, 38, 54, .94), rgba(9, 19, 29, .96));
     backdrop-filter: blur(14px) saturate(140%);
@@ -1544,8 +1574,22 @@ const UI_CSS = `
   .tile .tt b { display: block; font-size: 13.5px; color: #fff; font-weight: 650; }
   .tile .tt small { display: block; color: var(--muted); font-size: 11.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tile .tarrow svg { width: 16px; height: 16px; stroke: #8fb2c6; stroke-width: 2.4; }
-  .page-home .body { padding-bottom: 2px; }
-  .page-extras .sec:first-child, .page-home .tile:first-child { margin-top: 0; }
+  .page-home .body { padding-bottom: 12px; } /* (as much as above the tiles) */
+  /* (no footer: the body keeps the panel's bottom spacing itself) */
+  .panel.nofoot .body { padding-bottom: 14px; }
+  /* the home page: a grid of areas, two per row */
+  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .tiles .tile { margin: 0; padding: 10px 8px 10px 10px; gap: 9px; }
+  .tiles .tile .tico { width: 30px; height: 30px; border-radius: 8px; }
+  .tiles .tile .tico svg { width: 16px; height: 16px; }
+  .tiles .tile .tt b { font-size: 12.5px; }
+  .tiles .tile .tt small { font-size: 11px; }
+  .tiles .tile .tarrow svg { width: 13px; height: 13px; }
+  .tile.warn .tt small { color: #ffcf70; }
+  .areacard { margin-top: 0; }
+  .areanote { padding: 10px 12px; color: var(--muted); font-size: 11.5px; line-height: 1.45; border-top: 1px solid var(--line); }
+  .areanote:first-child { border-top: 0; }
+  .panel:not(.page-home):not(.page-hud) .sec:first-child, .page-home .tile:first-child { margin-top: 0; }
   kbd { font: 600 10.5px system-ui, sans-serif; color: #a9c6d8; background: rgba(255,255,255,.06); border: 1px solid rgba(160,210,240,.2); border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; }
   .x { flex: none; width: 26px; height: 26px; padding: 0; display: grid; place-items: center; border-radius: 7px; background: transparent; border: 0; color: #8fb2c6; font-size: 17px; cursor: pointer; }
   .x:hover { background: rgba(255,255,255,.08); color: #fff; }
@@ -1704,6 +1748,7 @@ const UI_CSS = `
   button:disabled { opacity: .4; cursor: default; }
   .status { display: flex; align-items: center; gap: 7px; margin-top: 10px; font-size: 11.5px; color: var(--muted); }
   .status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #3ddc84; box-shadow: 0 0 8px rgba(61,220,132,.7); flex: none; }
+  .foot > .status:first-child { margin-top: 0; } /* (its gap is for buttons above it) */
   .status.warn { color: #ffcf70; align-items: flex-start; }
   .status.warn::before { background: #ffb020; box-shadow: 0 0 8px rgba(255,176,32,.6); margin-top: 4px; }
 
@@ -2052,7 +2097,7 @@ async function openMenu(page) {
     const arrow = h('span', { class: 'secchev' });
     arrow.append(svg('<path d="M6 9l6 6 6-6"/>'));
     head.append(svg(ICONS[sec.icon]), h('span', { class: 'sectitle' }, sec.title), h('span', { class: 'spacer' }), arrow);
-    const items = sec.items.map((it) => (typeof it === 'string' ? row(byId[it]) : it.feature ? featureRow(it) : it.tab ? tabRow(it) : it.choice ? choiceRow(it) : it.game ? gameRow(it) : group(it)));
+    const items = sec.items.map((it) => (typeof it === 'string' ? row(byId[it]) : it.note ? h('div', { class: 'areanote' }, it.note) : it.feature ? featureRow(it) : it.tab ? tabRow(it) : it.choice ? choiceRow(it) : it.game ? gameRow(it) : group(it)));
     const el = h('div', { class: 'sec' + (on || sec.always ? '' : ' off') + (collapsed ? ' collapsed' : '') },
       head, h('div', { class: 'seckids' }, h('div', {}, h('div', { class: 'card' }, ...items))));
     head.addEventListener('click', () => {
@@ -2063,14 +2108,15 @@ async function openMenu(page) {
     return el;
   };
 
-  // pages: the overview, the battle interface, the extras
+  // pages: the overview (a grid of areas), the battle interface, one page per area (MENU_AREAS)
   const go = (p) => { panel.querySelector('.body').scrollTop = 0; openMenu(p); };
-  const PAGES = { hud: 'Battle HUD', extras: 'Extras' };
+  const PAGES = { hud: 'Battle HUD' };
+  for (const a of MENU_AREAS) PAGES[a.id] = a.title;
   if (!PAGES[menuPage]) menuPage = 'home';
-  const extrasItems = MENU_EXTRAS.flatMap((s) => s.items);
-  const extrasOn = extrasItems.filter((it) => settings[it.feature] !== false).length;
-  const tile = (p, icon, title, sub) => {
-    const b = h('button', { class: 'tile' });
+  const area = MENU_AREAS.find((a) => a.id === menuPage);
+  const usable = (it) => !it.patches || patchReport.some((p) => it.patches.includes(p.id) && p.ok);
+  const tile = (p, icon, title, sub, warn = false) => {
+    const b = h('button', { class: 'tile' + (warn ? ' warn' : '') });
     const ic = h('span', { class: 'tico' });
     ic.append(svg(ICONS[icon]));
     const arrow = h('span', { class: 'tarrow' });
@@ -2078,6 +2124,13 @@ async function openMenu(page) {
     b.append(ic, h('span', { class: 'tt' }, h('b', {}, title), h('small', {}, sub)), arrow);
     b.addEventListener('click', (e) => { e.preventDefault(); go(p); });
     return b;
+  };
+  const areaTile = (a) => {
+    const feats = areaItems(a).filter((it) => it.feature);
+    const na = feats.filter((it) => !usable(it)).length;
+    const onN = feats.filter((it) => usable(it) && settings[it.feature] !== false).length;
+    const sub = feats.length === 1 ? (na ? 'unavailable' : onN ? 'On' : 'Off') : `${onN} of ${feats.length} on${na ? ` · ${na} unavailable` : ''}`;
+    return tile(a.id, a.icon, a.title, sub, !!na);
   };
   let body, foot;
   if (menuPage === 'hud') {
@@ -2087,18 +2140,21 @@ async function openMenu(page) {
         h('small', {}, on ? 'Your own layout is active' : 'Off – the game\'s own interface'),
         on ? h('small', { class: 'lock' }, 'The game\'s own "center of the screen" and "interface size" options are locked while this is on.') : ''), sw),
       on ? h('div', { class: 'pwrap' }, presetPicker) : '',
+      section(IN_BATTLE, IN_BATTLE.title),
       ...MENU_SECTIONS.map((sec) => section(sec, sec.title))];
     foot = [h('div', { class: 'buttons' }, editBtn, resetBtn), statusLine()];
-  } else if (menuPage === 'extras') {
-    body = MENU_EXTRAS.map((sec) => section({ ...sec, always: true }, 'extras:' + sec.title));
-    foot = [statusLine()];
+  } else if (area) {
+    // (patches of this page's features that failed: said here, on its own page)
+    const na = areaItems(area).filter((it) => it.feature && !usable(it));
+    body = area.sections.map((sec) => section({ ...sec, always: true }, `${area.id}:${sec.title}`));
+    foot = [na.length ? h('div', { class: 'status warn' }, `A game update changed some code: ${na.map((it) => it.label).join(', ')} not working right now.`) : statusLine()];
   } else {
-    body = [
-      tile('hud', 'hud', 'Battle HUD', on ? `Custom interface on · ${cur().name || BASE_LABEL[baseOf()]}` : 'Custom interface off · Tab statistics'),
-      tile('extras', 'extras', 'Extras', `${extrasOn} of ${extrasItems.length} on · lobby, battle list, chat`),
-    ];
+    body = [h('div', { class: 'tiles' },
+      tile('hud', 'hud', 'Battle HUD', on ? `Custom · ${cur().name || BASE_LABEL[baseOf()]}` : 'Game\'s own · Tab columns'),
+      ...MENU_AREAS.map(areaTile))];
     foot = [statusLine()];
   }
+  foot = foot.filter(Boolean);
   const back = h('button', { class: 'x back', title: 'Back to the overview' });
   back.append(svg('<path d="M15 6l-6 6 6 6"/>'));
   back.addEventListener('click', (e) => { e.preventDefault(); go('home'); });
@@ -2106,12 +2162,12 @@ async function openMenu(page) {
     ? [logo, h('span', { class: 'name' }, APP_NAME), h('span', { class: 'ver' }, VERSION ? 'v' + VERSION : '')]
     : [back, h('span', { class: 'name' }, PAGES[menuPage])];
 
-  panel = h('div', { class: 'panel page-' + menuPage },
+  panel = h('div', { class: 'panel page-' + menuPage + (foot.length ? '' : ' nofoot') },
     h('h1', { title: 'Drag to move · double-click to put back' },
       h('span', { class: 'grip' }, '⠿'), ...head,
       h('span', { class: 'spacer' }), h('kbd', { title: 'Change it in the game\'s settings › Controls' }, menuKeyText()), closeX),
     h('div', { class: 'body' }, ...body),
-    h('div', { class: 'foot' }, ...foot));
+    foot.length ? h('div', { class: 'foot' }, ...foot) : '');
   if (again) panel.classList.add('again'); // redrawn after a click: no pop-in
   root.append(panel);
   panel.querySelector('.body').scrollTop = scroll;
@@ -2465,6 +2521,11 @@ function makeMenuDraggable(p) {
     return { x: Math.round(x), y: Math.round(y) };
   };
   if (settings.menu) place(settings.menu.x, settings.menu.y);
+  fitMenu(p);
+  // (a page / section of another height, the window resized: fitted again)
+  // (each redraw builds a new panel: the old one's watcher goes with it)
+  const ro = new ResizeObserver(() => { if (p.isConnected) fitMenu(p); else ro.disconnect(); });
+  ro.observe(p);
   title.addEventListener('pointerdown', (e) => {
     if (e.target.closest('button')) return;
     e.preventDefault();
@@ -2474,7 +2535,7 @@ function makeMenuDraggable(p) {
     const dy = e.clientY - r.top;
     title.setPointerCapture(e.pointerId);
     const move = (ev) => { settings.menu = place(ev.clientX - dx, ev.clientY - dy); };
-    const up = () => { p.classList.remove('dragging'); title.removeEventListener('pointermove', move); title.removeEventListener('pointerup', up); save(); };
+    const up = () => { p.classList.remove('dragging'); title.removeEventListener('pointermove', move); title.removeEventListener('pointerup', up); fitMenu(p); save(); };
     title.addEventListener('pointermove', move);
     title.addEventListener('pointerup', up);
   });
@@ -2482,9 +2543,26 @@ function makeMenuDraggable(p) {
     if (e.target.closest('button')) return;
     settings.menu = null;
     Object.assign(p.style, { left: '', top: '', transform: '' });
+    fitMenu(p);
     save();
   });
 }
+/*
+ * The menu kept inside the window: your spot (settings.menu, or the default 64px from the top), moved up / left only
+ * as far as a taller page needs (never above 8px); back at your spot once there's room. Not while being dragged.
+ */
+const MENU_TOP = 64;
+function fitMenu(p) {
+  if (!p || !p.isConnected || p.classList.contains('dragging')) return;
+  const r = p.getBoundingClientRect();
+  const top = Math.round(Math.max(8, Math.min(settings.menu ? settings.menu.y : MENU_TOP, innerHeight - r.height - 8)));
+  if (p.style.top !== `${top}px`) p.style.top = `${top}px`;
+  if (settings.menu) {
+    const left = Math.round(Math.max(0, Math.min(settings.menu.x, innerWidth - r.width)));
+    if (p.style.left !== `${left}px`) p.style.left = `${left}px`;
+  }
+}
+window.addEventListener('resize', () => { if (panel) fitMenu(panel); });
 
 /** After switching custom on/off or changing preset: apply everything now. */
 function applyAll() {
@@ -2543,7 +2621,8 @@ const KEY_NAMES = { ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', Arrow
 function keyText(k) {
   if (!k) return '';
   let c = KEY_NAMES[k.code] || k.code.replace(/^Key/, '').replace(/^Digit/, '').replace(/^Numpad/, 'Num');
-  return [k.ctrl && 'CTRL', k.alt && 'ALT', k.shift && 'SHIFT', c].filter(Boolean).join(' ');
+  // ("Shift+F10", "Ctrl+F": his choice over the game's "CTRL Backslash")
+  return [k.ctrl && 'Ctrl', k.alt && 'Alt', k.shift && 'Shift', c].filter(Boolean).join('+');
 }
 function menuKeyText() {
   return keyText(settings.menuKeys.find(Boolean)) || 'no key';
@@ -4379,7 +4458,8 @@ function paintsCard() {
   if (!pb) {
     pb = document.createElement('div');
     pb.setAttribute('data-tk-paintbox', '');
-    // (the picture fills the box; a light frame like the device icons at the bottom of the card)
+    // (the picture fills the box; a light frame like the device icons at the bottom of the card. A box of its own,
+    // not inside the card: inside, hovering it lit the whole Hulls card up (0.1.199))
     pb.style.cssText = 'position:fixed;z-index:6;box-sizing:border-box;border-radius:.3em;overflow:hidden;cursor:pointer;'
       + 'background:rgba(191,213,255,.12) center/cover no-repeat;border:.125em solid rgba(191,213,255,.45);'
       + 'box-shadow:inset 0 0 0 1px rgba(0,0,0,.35);transition:border-color .12s, scale .18s ease-in-out;transform-origin:center';
@@ -4390,17 +4470,34 @@ function paintsCard() {
     pb.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); openPaints(); });
     document.body.append(pb);
   }
+  pb._host = hulls;
+  paintBoxFollow();
   const paint = (garageData() || []).find((i) => i.category === 'PAINT' && i.mounted);
   const src = paint && itemPic(paint);
   const bg = src ? `url("${src}")` : 'none';
   if (pb._bg !== bg) { pb._bg = bg; pb.style.backgroundImage = bg; }
   const tip = `${(settings.garageTabNames && settings.garageTabNames[6]) || 'Paints'}${paint ? `: ${paint.name}` : ''}`;
   if (pb.title !== tip) pb.title = tip;
-  // top right inside the card, its size in em of the card's text (the game scales by font size)
-  const fs = parseFloat(getComputedStyle(hulls).fontSize) || 16;
-  const inset = Math.round(0.6 * fs), w = Math.round(4.2 * fs), h = Math.round(2.8 * fs);
-  const want = { left: `${Math.round(r.right - inset - w)}px`, top: `${Math.round(r.top + inset)}px`, width: `${w}px`, height: `${h}px` };
-  for (const k in want) if (pb.style[k] !== want[k]) pb.style[k] = want[k];
+}
+/*
+ * The paint box on its card every frame while the card is there: top right inside it, its size in em of the card's
+ * text (the game scales by font size). So it flies in with the card when the game slides the cards in (it used to be
+ * placed once a pass: left behind, then jumping). One getBoundingClientRect a frame, only on that screen.
+ */
+function paintBoxFollow() {
+  if (hud._pbFollow) return;
+  const step = () => {
+    const pb = document.querySelector('[data-tk-paintbox]');
+    const card = pb && pb._host;
+    if (!pb || !card || !card.isConnected) { hud._pbFollow = 0; return; }
+    const r = card.getBoundingClientRect();
+    const fs = parseFloat(getComputedStyle(card).fontSize) || 16;
+    const inset = Math.round(0.6 * fs), w = Math.round(4.2 * fs), h = Math.round(2.8 * fs);
+    const want = { left: `${Math.round(r.right - inset - w)}px`, top: `${Math.round(r.top + inset)}px`, width: `${w}px`, height: `${h}px` };
+    for (const k in want) if (pb.style[k] !== want[k]) pb.style[k] = want[k];
+    hud._pbFollow = requestAnimationFrame(step);
+  };
+  step(); // (placed at once: a new box doesn't show in the corner for a frame)
 }
 /** Opens the Paints view: with the equipped paint (the game's GoToGarageAndSelectItem), else via the tabs. */
 function openPaints() {
@@ -4661,7 +4758,7 @@ function altSuggest(box) {
     grid.scrollTop = 0;
     altFilter(grid, h.name);
     const card = altCardNamed(h.name);
-    if (card) card.click();
+    if (card) pressCard(card);
   };
   hits.slice(0, 80).forEach((h, n) => {
     const row = document.createElement('div');
@@ -4890,6 +4987,31 @@ function centreCard(name) {
       setTimeout(() => { const again = find(); if (again) again.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'auto' }); }, 300);
     } else if (Date.now() - started > 2500) clearInterval(hud._centreWait);
   }, 50);
+}
+/*
+ * A card pressed like by the mouse, once: pointer / mouse down and up, then the click, on what lies under its middle
+ * (one frame later: the grid has just been filtered). The augment grid ignored a bare click(). Selects only: equipping
+ * is the game's Space / button. The game takes two presses within 0.5 s as a double-click (= equip): the same card
+ * isn't pressed again within 0.7 s (e.g. Enter and then a click on the same suggestion).
+ */
+function pressCard(card) {
+  const name = (card.querySelector('.SkinCellStyle-nameDevices') || card).textContent.trim();
+  if (hud._pressed && hud._pressed.name === name && Date.now() - hud._pressed.at < 700) return;
+  hud._pressed = { name, at: Date.now() };
+  requestAnimationFrame(() => {
+    if (!card.isConnected) return;
+    const r = card.getBoundingClientRect();
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    const hit = document.elementFromPoint(x, y);
+    const target = hit && card.contains(hit) ? hit : card;
+    const o = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, button: 0, view: window };
+    const p = { ...o, pointerId: 1, pointerType: 'mouse', isPrimary: true };
+    target.dispatchEvent(new PointerEvent('pointerdown', { ...p, buttons: 1 }));
+    target.dispatchEvent(new MouseEvent('mousedown', { ...o, buttons: 1 }));
+    target.dispatchEvent(new PointerEvent('pointerup', { ...p, buttons: 0 }));
+    target.dispatchEvent(new MouseEvent('mouseup', { ...o, buttons: 0 }));
+    target.dispatchEvent(new MouseEvent('click', { ...o, buttons: 0, detail: 1 }));
+  });
 }
 /**
  * A tap on a garage carousel card as by hand. The card doesn't use click: it counts its own
@@ -6129,12 +6251,24 @@ for (const type of ['keydown', 'keyup']) {
  * game's last row, one key each. The menu (settings.menuKeys[0], default F8) and the Spotify panel
  * (settings.spotifyKey, default F9; greyed out while the panel is switched off in F8, Extras).
  */
+// (a key setting of its own: its default until set, null = no key)
+function ownKey(name, def) { return settings[name] === undefined ? def : settings[name]; }
+const spotifyKeysOff = () => settings.spotify === false || settings.spotifyHotkeys === false;
 const TWEAK_KEYS = [
   { id: 'hudMenu', label: 'Tanki Tweaks menu', tip: 'Opens the Goku’s Tanki Tweaks menu', def: { code: 'F8' },
     get: () => settings.menuKeys[0], off: () => false },
-  { id: 'spotifyKey', label: 'Spotify panel', tip: 'Opens the Spotify panel', def: { code: 'F9' },
-    get: () => settings.spotifyKey || null, off: () => settings.spotify === false },
+  { id: 'searchKey', setting: 'searchKey', label: 'Search field', tip: 'Into the search / battle link field of the screen you’re on (main menu, battle list, garage, augments, presets)', def: { code: 'KeyF', ctrl: true },
+    off: () => false },
+  { id: 'spotifyKey', setting: 'spotifyKey', label: 'Spotify panel', tip: 'Opens the Spotify panel', def: { code: 'F9' },
+    off: () => settings.spotify === false },
+  { id: 'spotifyPrevKey', setting: 'spotifyPrevKey', label: 'Previous song', tip: 'Spotify: back to the previous song (Premium)', def: { code: 'F10', shift: true },
+    off: spotifyKeysOff },
+  { id: 'spotifyToggleKey', setting: 'spotifyToggleKey', label: 'Play / pause', tip: 'Spotify: play or pause (Premium)', def: { code: 'F11', shift: true },
+    off: spotifyKeysOff },
+  { id: 'spotifyNextKey', setting: 'spotifyNextKey', label: 'Next song', tip: 'Spotify: skip to the next song (Premium)', def: { code: 'F12', shift: true },
+    off: spotifyKeysOff },
 ];
+for (const d of TWEAK_KEYS) if (d.setting && !d.get) d.get = () => ownKey(d.setting, d.def);
 let keyWait = null; // { id, cell } while a row waits for a key
 function controlsTick() {
   try { controlsRow(); } catch (e) { hud.warn('controls row', e); }
@@ -6210,7 +6344,7 @@ const CONTROL_GROUPS = [
   { title: 'Battle', ids: ['dropFlag', 'grenade', 'selfDestruct'] },
   { title: 'Camera', ids: ['cameraUp', 'cameraDown'] },
   { title: 'Interface', ids: ['statistics', 'garage', 'pause'] },
-  { title: 'Tanki Tweaks', ids: ['hudMenu', 'spotifyKey'] },
+  { title: 'Tanki Tweaks', ids: TWEAK_KEYS.map((d) => d.id) },
 ];
 // the game's order (after the overdrive & supplies block)
 const CONTROL_ORDER = ['turretLeft', 'turretRight', 'turretCenter', 'turnLeft', 'turnRight', 'forward', 'backward', 'shoot',
@@ -6283,7 +6417,8 @@ function paintKeyRow(row) {
   const used = new Map();
   for (const c of document.querySelectorAll(`.${K}keyInput`)) {
     if (c.closest('[data-tk-keyrow]')) continue;
-    const t = c.textContent.trim().toUpperCase();
+    // ("CTRL Backslash" there, "Ctrl+Backslash" here: compared without spaces and +)
+    const t = c.textContent.trim().toUpperCase().replace(/[\s+]+/g, '');
     if (!t) continue;
     let r = c; while (r.parentElement && !r.querySelector(`.${K}label`)) r = r.parentElement;
     const l = r.querySelector(`.${K}label`);
@@ -6293,7 +6428,7 @@ function paintKeyRow(row) {
   const waiting = keyWait && keyWait.id === def.id;
   const k = def.get();
   const text = waiting ? '…' : keyText(k);
-  const clash = !waiting && !off && k && used.get(text.toUpperCase());
+  const clash = !waiting && !off && k && used.get(text.toUpperCase().replace(/[\s+]+/g, ''));
   setCellText(cell, text);
   cell.style.outline = waiting ? '2px solid #ffcc33' : clash ? '2px solid #ff6b6b' : '';
   cell.style.outlineOffset = '-2px';
@@ -6306,7 +6441,7 @@ function paintKeyRow(row) {
   const info = row.querySelector('[data-tk-keyinfo]');
   if (info) {
     const tip = [def.tip,
-      off ? 'Switched off at the moment (F8, Extras, Music).' : 'Click the key, then press a new one (Esc cancels, Backspace clears).',
+      off ? 'Switched off at the moment (F8 › Music & chat).' : 'Click the key, then press a new one (Esc cancels, Backspace clears).',
       clash ? `The game also uses this key for "${clash}"; the client gets it first.` : ''].filter(Boolean).join('\n');
     if (info.title !== tip) info.title = tip;
   }
@@ -6327,13 +6462,15 @@ function setCellText(cell, text) {
 }
 /** A client key: set (the other client key with the same key loses it), told to main.js at once. */
 function setTweakKey(id, key) {
-  if (id === 'hudMenu') {
-    settings.menuKeys = [key, null, null];
-    if (key && sameKeys([settings.spotifyKey], [key])) settings.spotifyKey = null;
-  } else {
-    settings.spotifyKey = key;
-    if (key && sameKeys([settings.menuKeys[0]], [key])) settings.menuKeys = [null, null, null];
+  // (the same key on another client row: taken off there)
+  if (key) {
+    for (const d of TWEAK_KEYS) {
+      if (d.id === id || !sameKeys([d.get()], [key])) continue;
+      if (d.id === 'hudMenu') settings.menuKeys = [null, null, null]; else settings[d.setting] = null;
+    }
   }
+  if (id === 'hudMenu') settings.menuKeys = [key, null, null];
+  else { const d = TWEAK_KEYS.find((x) => x.id === id); if (d) settings[d.setting] = key; }
   ipcRenderer.send('tk:menu-keys', settings.menuKeys);
   ipcRenderer.send('tk:spotify-key', settings.spotifyKey || null);
   save();
@@ -6381,7 +6518,7 @@ function statusLine() {
       'send hud-log.txt from %APPDATA%\\Tanki HUD Client.');
   }
   const failed = patchReport.filter((p) => !p.ok);
-  if (!failed.length) return h('div', { class: 'status', title: 'The client\'s changes to the game script all applied' }, `Game patches active (${patchReport.length}/${patchReport.length})`);
+  if (!failed.length) return h('div', { class: 'status', title: 'The client\'s changes to the game script all applied' }, `All patches active (${patchReport.length}/${patchReport.length})`);
   return h('div', { class: 'status warn' },
     'A game update changed some code. Not working right now: ' + failed.map((p) => p.label).join(', '));
 }
@@ -7279,9 +7416,13 @@ function searchFieldOnScreen() {
   return null;
 }
 window.addEventListener('keydown', (e) => {
-  if (e.code !== 'KeyF' || !e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
+  // (the key from the game's Controls settings, Tanki Tweaks: default Ctrl+F)
+  const k = ownKey('searchKey', { code: 'KeyF', ctrl: true });
+  if (!k || keyWait || e.code !== k.code || e.ctrlKey !== !!k.ctrl || e.altKey !== !!k.alt || e.shiftKey !== !!k.shift || e.metaKey) return;
   const a = document.activeElement;
   if (a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && !a.hasAttribute('data-tk-input')) return;
+  // (a plain key, e.g. "/", still types in a field)
+  if (a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && !k.ctrl && !k.alt) return;
   const input = searchFieldOnScreen();
   if (!input) return;
   e.preventDefault(); e.stopImmediatePropagation();
@@ -8567,6 +8708,31 @@ function spRender() {
   spProgress();
 }
 ipcRenderer.on('tk:toggle-spotify', () => { try { toggleSpotify(); } catch (e) { hud.warn('spotify panel', e); } });
+/*
+ * After a Spotify key (Shift+F10 / F11 / F12, main.js): a small note at the top centre for 2.5 s: what happened and
+ * the song ("⏭ Song – Artist"), or why it didn't work. Out of the way of the battle (not the big toast).
+ */
+ipcRenderer.on('tk:spotify-hotkey', (_e, action, r) => {
+  try {
+    ensureHost();
+    let n = root.querySelector('.tk-spnote');
+    if (!n) {
+      n = h('div', { class: 'tk-spnote' });
+      n.style.cssText = 'position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483000;max-width:min(560px,80vw);'
+        + 'padding:8px 14px;border-radius:999px;background:rgba(9,19,29,.9);border:1px solid rgba(120,190,240,.22);box-shadow:0 8px 24px rgba(0,0,0,.45);'
+        + 'color:#dcebf4;font:600 13px/1.3 system-ui,sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;transition:opacity .25s';
+      root.append(n);
+    }
+    const st = r && r.state;
+    const song = st && st.title ? `${st.title}${st.artists ? ` – ${st.artists}` : ''}` : '';
+    const sign = action === 'prev' ? '⏮' : action === 'next' ? '⏭' : r && r.playing ? '▶' : '⏸';
+    n.textContent = !r || r.error ? `Spotify: ${(r && r.error) || 'didn’t work'}`
+      : `${sign}  ${song || (action === 'toggle' ? (r.playing ? 'Playing' : 'Paused') : 'Spotify')}`;
+    n.style.opacity = '1';
+    clearTimeout(hud._spNoteTimer);
+    hud._spNoteTimer = setTimeout(() => { n.style.opacity = '0'; }, 2500);
+  } catch (e) { hud.warn('spotify key note', e); }
+});
 // Another window (a second account) saved settings: taken over here, so this window's next save doesn't put its
 // old copy back. (The F8 menu, if open, shows them from its next opening; the HUD's look right away.)
 ipcRenderer.on('tk:settings', (_e, next) => {
