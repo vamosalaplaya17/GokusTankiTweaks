@@ -1,0 +1,20 @@
+{
+  "name": "gokus-tanki-tweaks",
+  "productName": "Goku's Tanki Tweaks",
+  "version": "0.1.167",
+  "description": "Goku's Tanki Tweaks: a Tanki Online desktop client with a customisable battle HUD and quality-of-life tweaks.",
+  "main": "src/main.js",
+  "private": true,
+  "author": "vamosalaplaya17",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vamosalaplaya17/GokusTankiTweaks.git"
+  },
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^45.4.1"
+  }
+}

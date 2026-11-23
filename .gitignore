@@ -1,0 +1,11 @@
+node_modules/
+dist/
+out/
+*.log
+.env
+.env.*
+Thumbs.db
+desktop.ini
+
+# notes for Claude Code (kept locally, not published)
+CLAUDE.md

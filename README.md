@@ -1,0 +1,108 @@
+# Goku's Tanki Tweaks
+
+An unofficial desktop client for [Tanki Online](https://tankionline.com) (EU servers) with a battle HUD you can rearrange, and a set of quality-of-life tweaks for the lobby, the battle list, the garage and more.
+
+It loads the official game and changes a few things on the way. The game itself, your account and the battles stay exactly as they are.
+
+> **Read this first.** This is a fan project, not made or supported by Tanki Online. Modifying the game client is against the game's license agreement (EULA §7.2), even though nothing here changes gameplay or gives an advantage. Use it at your own risk. Please don't post links to it in the game chat (game rule 3.7).
+
+## Features
+
+Everything can be switched on and off in the **F8 menu**.
+
+**Battle HUD**
+- Hide, move and resize HUD elements: radar, team score, battle fund, overdrive, supplies, nuclear / alteration buttons, chat and more, with snapping to the screen's centre lines.
+- Start from the game's *Normal* or *Centered* layout, save your own presets and share them as a code.
+- Overdrive time left as `1:23` or `83s` instead of %.
+- Choose the Tab statistics columns.
+- CTF: flag taken / dropped / returned messages, a stronger flag blink, flag return timers.
+- Copy buttons in the chat log (e.g. to paste into a translator).
+
+**Lobby**
+- Quick buttons in place of PLAY (Quick battle, Pro battles, Modes, event) and a favourite in one click.
+- Battle list: a map column, the fund at the end, sorting, arrow-key navigation, friends shown per team.
+- A battle link field: paste a link, press Enter, and the battle opens (private ones too).
+- The battle list from the pause menu, to switch battles without going back to the lobby first.
+- Friends list: which map your friends play and the score (in Pro and custom battles: the server doesn't tell for matchmaking ones).
+- Battle creation: option switches right in the list, all on / all off, and **battle presets** that create a battle in one click.
+- Garage: an item search, a tab bar under the items, a Paints card.
+- **Match history**: your battles with result, scoreboard, ranks and win rate.
+- **Account switcher**: switch between your accounts from the top bar. Uses the game's own "remember me" login: no passwords are stored.
+- Skips "Press any button to start".
+
+**Extras**
+- A **Spotify panel** (F9): the song playing, play / pause, next, shuffle, repeat, volume (needs Spotify Premium; see below).
+
+## Install (Windows)
+
+1. Install **Node.js LTS** from https://nodejs.org (the default options are fine).
+2. Get this repository: either `git clone https://github.com/vamosalaplaya17/GokusTankiTweaks.git`, or on GitHub **Code → Download ZIP** and unzip it.
+3. Open a terminal in that folder and run:
+   ```
+   npm install
+   ```
+   This downloads Electron (about 100 MB) into `node_modules`.
+
+## Start
+
+```
+npm start
+```
+
+The first time, log in to the game as usual. The client keeps its own login, separate from the official client.
+
+To update later: `git pull` (or download the ZIP again), then `npm install` and `npm start`.
+
+## Keys
+
+| Key | What it does |
+|---|---|
+| **F8** | Open / close the menu (can be changed in the game's Settings → Controls) |
+| **F9** | Spotify panel (can be changed there too) |
+| Esc | Leave the HUD editor |
+| F5 / Ctrl+R | Reload the game |
+| F12 | Developer tools |
+
+## Editing the HUD
+
+1. Press F8 and switch on **Custom battle interface**, then pick a preset (*Normal* or *Centered*).
+2. Click **Edit layout** (best during a battle).
+3. Click an element to select it, drag it to move it, drag a corner square to resize it. Near the screen's centre lines it snaps.
+4. *Reset selected* puts one element back, *Reset preset* the whole layout.
+
+Some options (own HP bar, nicknames, teammates' HP bars) can only *hide* things: the client never shows anything the game itself hides. Enemy HP bars stay hidden.
+
+## Spotify panel
+
+Controls need Spotify Premium. The built-in Spotify app is in Spotify's development mode, which only lets accounts on its list log in. To use your own: create an app at https://developer.spotify.com/dashboard, add the redirect URI `http://127.0.0.1:43821/callback`, and paste its Client ID into the panel.
+
+## Where your data is
+
+Settings, the match history, saved accounts and the client's game login are in `%APPDATA%\Tanki HUD Client` (the folder keeps the project's old name, so nothing gets lost). Saved account logins and the Spotify login are encrypted with Windows' own protection for your user.
+
+## If something shows "unavailable"
+
+Each game update ships a new game script. The client finds its places in it by code shape, not by names, so most updates change nothing. If a place can't be found, only that feature stops working (the F8 menu says which), and the game itself runs normally.
+
+1. Press F5 once.
+2. If it stays, open an issue and attach `%APPDATA%\Tanki HUD Client\hud-log.txt`: it records whether the game script was caught and patched.
+
+## How it works
+
+| File | Role |
+|---|---|
+| `src/main.js` | Opens the game window, catches the game's main script while it loads and patches it, saves settings, the menu key, the match history |
+| `src/patcher.js` | The patches: each one finds its spot in the game script by a pattern that must match exactly once, and hooks it up to the client |
+| `src/preload.js` | Runs inside the game page: the F8 menu, the HUD editor, and all the lobby features |
+| `src/spotify.js` | Spotify login (OAuth with PKCE, in your browser) and player controls |
+| `src/accounts.js` | Saved accounts for the account switcher |
+
+- HTML parts of the HUD are moved with CSS, so changes show live.
+- Canvas parts (radar, supplies) are drawn by the game itself: the patches swap a few fixed numbers in the game script for calls into the client, which answers with your settings.
+- The game's service worker (a background cache) is removed at startup, as a cached script would skip the patches. The game runs fine without it.
+
+No game files are included in this repository: the client patches the game's script in memory each time it loads.
+
+## License
+
+[MIT](LICENSE). Tanki Online and its content belong to their owners; this project isn't affiliated with them.

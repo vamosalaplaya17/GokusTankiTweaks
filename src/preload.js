@@ -1,0 +1,7102 @@
+'use strict';
+
+/**
+ * Runs inside the game window before the game's own scripts.
+ *
+ *  1. Settings          – loaded from the main process
+ *  2. Official API      – window.electronAPI, as the official client provides
+ *  3. HUD elements      – the list of everything the menu can toggle/move
+ *  4. HUD runtime       – window.__tkHud, called by the patched game script
+ *  5. CSS for HTML parts
+ *  6. Radar geometry    – game units <-> screen pixels
+ *  7. UI: menu + layout editor (in a shadow DOM, isolated from game CSS)
+ *
+ * Hotkey: F8 by default (changeable in the game's settings › Controls) opens/closes the menu. Esc leaves edit mode.
+ */
+
+const { ipcRenderer } = require('electron');
+
+// ===================================================================== 1. settings
+
+const VERSION = ipcRenderer.sendSync('tk:version') || '';
+const settings = ipcRenderer.sendSync('tk:settings-get') || {};
+
+/*
+ * "Custom battle interface" (settings.custom):
+ *   off -> the game is untouched: nothing hidden, nothing moved, the game's own
+ *          "battle interface in the center" option works as usual.
+ *   on  -> one of two presets applies. Each preset starts from one of the game's
+ *          layouts and keeps its own hides, positions and radar:
+ *            presets.normal   – the normal interface (radar top-left, bars at the bottom)
+ *            presets.centered – the centered interface (bars on the tank)
+ *          The game's center option is then decided by the preset.
+ */
+const emptyPreset = () => ({ hidden: {}, layout: {}, radar: null });
+const VANILLA = Object.freeze({ hidden: Object.freeze({}), layout: Object.freeze({}), radar: null });
+
+if (!settings.presets) {
+  // Settings from 0.1.0–0.1.5: one set of hides/positions, radar per mode.
+  const hidden = settings.hidden || {};
+  const layout = settings.layout || {};
+  const radar = settings.radar || {};
+  settings.presets = {
+    normal: { hidden: { ...hidden }, layout: { ...layout }, radar: radar.normal || null },
+    centered: { hidden: { ...hidden }, layout: { ...layout }, radar: radar.centered || null },
+  };
+  settings.custom = !!(Object.keys(hidden).length || Object.keys(layout).length || radar.normal || radar.centered);
+  settings.preset = radar.centered && !radar.normal ? 'centered' : 'normal';
+}
+/*
+ * 0.1.20: presets have a name and a base (which of the game's two interfaces
+ * they start from). "normal" and "centered" are the two built-in ones; you can
+ * add your own (ids "p<time>"), rename them and delete your own.
+ */
+const BUILTIN = { normal: 'Normal', centered: 'Centered' };
+for (const k of Object.keys(BUILTIN)) settings.presets[k] = { ...emptyPreset(), ...(settings.presets[k] || {}) };
+for (const [k, pr] of Object.entries(settings.presets)) {
+  if (!pr || typeof pr !== 'object') { delete settings.presets[k]; continue; }
+  settings.presets[k] = { ...emptyPreset(), ...pr };
+  const p = settings.presets[k];
+  if (p.base !== 'centered' && p.base !== 'normal') p.base = k === 'centered' ? 'centered' : 'normal';
+  if (typeof p.name !== 'string' || !p.name.trim()) p.name = BUILTIN[k] || 'My preset';
+  // 0.1.19: chat box / chat history visibility is the game's own "Show chat" setting
+  delete p.hidden.chat;
+  delete p.hidden.chatHistory;
+}
+if (!settings.presets[settings.preset]) settings.preset = 'normal';
+settings.menuUi = { collapsed: {}, open: {}, ...(settings.menuUi || {}) };
+// Tab statistics columns the player turned off ({ gs, device, defence, score, kd })
+if (!settings.tabHide || typeof settings.tabHide !== 'object') settings.tabHide = {};
+if (settings.tabAlterations === false) { settings.tabHide.device = true; settings.tabHide.defence = true; }
+delete settings.tabAlterations;
+if (!Array.isArray(settings.menuKeys)) settings.menuKeys = [{ code: 'F8' }, null, null];
+settings.menuKeys = [settings.menuKeys.find(Boolean) || null, null, null]; // one key
+settings.custom = !!settings.custom;
+
+/** What the game should show right now (read-only): the active preset, or vanilla. */
+function prof() {
+  return settings.custom ? settings.presets[settings.preset] : VANILLA;
+}
+/** The preset being edited (only while custom is on). */
+function cur() {
+  return settings.presets[settings.preset];
+}
+/** Which of the game's interfaces the active preset builds on: 'normal' | 'centered'. */
+function baseOf() {
+  return cur().base === 'centered' ? 'centered' : 'normal';
+}
+
+let saveTimer = null;
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    ipcRenderer.send('tk:settings-set', {
+      custom: settings.custom,
+      preset: settings.preset,
+      presets: settings.presets,
+      toolbar: settings.toolbar || null,
+      menu: settings.menu || null,
+      menuUi: settings.menuUi,
+      copyButtons: settings.copyButtons !== false,
+      battleList: settings.battleList !== false,
+      battleListKeys: settings.battleListKeys !== false,
+      skipStart: settings.skipStart !== false,
+      friendBattles: settings.friendBattles !== false,
+      listFriends: settings.listFriends !== false,
+      listColumns: settings.listColumns !== false,
+      battleLink: settings.battleLink !== false,
+      matchHistory: settings.matchHistory !== false,
+      histShowLeft: settings.histShowLeft !== false,
+      accounts: settings.accounts !== false,
+      createInline: settings.createInline !== false,
+      battlePresetsOn: settings.battlePresetsOn !== false,
+      battlePresets: Array.isArray(settings.battlePresets) ? settings.battlePresets : [],
+      spotify: settings.spotify !== false,
+      spotifyKey: settings.spotifyKey || { code: 'F9' },
+      spotifyPos: settings.spotifyPos || null,
+      playButtons: settings.playButtons !== false,
+      playTiles: settings.playTiles || null,
+      playFav: settings.playFav || null,
+      listTabs: settings.listTabs || null,
+      modeNames: settings.modeNames || null,
+      garageTabNames: settings.garageTabNames || null,
+      garageTools: settings.garageTools !== false,
+      tabHide: settings.tabHide,
+      flagMessages: settings.flagMessages !== false,
+      flagSec: settings.flagSec || null,
+      ctfBlink: settings.ctfBlink !== false,
+      flagTimer: settings.flagTimer !== false,
+      menuKeys: settings.menuKeys,
+      odFormat: settings.odFormat || 'pct',
+    });
+  }, 250);
+}
+
+// ================================================================ 2. official API
+
+// The game calls these; same shape as the official client's preload.
+window.electronAPI = {
+  config: { vsync: settings.vsync !== false },
+  restart: () => ipcRenderer.send('restart'),
+  setVsync: (enabled) => ipcRenderer.send('vsync-changed', enabled),
+};
+window.greenworksBridge = { receive: () => {} }; // Steam-only in the official client
+
+// The game registers a service worker that caches its script. A cached script
+// would bypass our patches, so registration is turned into a polite failure
+// (the game just logs "SW registration failed" and works normally).
+try {
+  if (navigator.serviceWorker) {
+    Object.defineProperty(navigator.serviceWorker, 'register', {
+      value: () => Promise.reject(new Error('service worker disabled by HUD client')),
+      configurable: true,
+    });
+  }
+} catch (err) {
+  ipcRenderer.send('tk:log', 'could not disable service worker: ' + err);
+}
+
+// ================================================================ 3. HUD elements
+
+// HTML parts: moved/resized/hidden live with CSS.
+// Canvas parts: drawn by the game; changed through the script patches and
+// applied when the game builds its HUD (next battle).
+const ELEMENTS = [
+  { id: 'playerInfo', label: 'Player info', hint: 'rank, name, XP', sel: '.BattleHudComponentStyle-hudContainer .UserInfoContainerStyle-userTitleContainer' },
+  // The messages container spans the whole screen; its box hugs the visible messages instead.
+  { id: 'messages', label: 'Battle messages', sel: '.BattleHudComponentStyle-hudContainer .BattleMessagesComponentStyle-container', content: '.BattleMessagesComponentStyle-message',
+    sub: [
+      { feature: 'flagMessages', label: 'Flag messages', hint: 'taken, dropped, returned', patches: ['flagMessages'], always: true },
+      { slider: 'taken', label: 'Flag taken', patches: ['flagMessages'], always: true, dep: 'flagMessages' },
+      { slider: 'dropped', label: 'Flag dropped', patches: ['flagMessages'], always: true, dep: 'flagMessages' },
+      { slider: 'returned', label: 'Flag returned', patches: ['flagMessages'], always: true, dep: 'flagMessages' },
+      { slider: 'captured', label: 'Flag captured', patches: ['flagMessages'], always: true, dep: 'flagMessages' },
+    ] },
+  { id: 'chat', label: 'Chat box', sel: '.BattleHudComponentStyle-hudContainer .BattleChatComponentStyle-rootDesktop' },
+  // The red button next to the chat input (opens the chat log). Lives inside the
+  // chat box: moves with it, and can be moved/resized on its own relative to it.
+  { id: 'chatLogBtn', label: 'Chat log button', parent: 'chat', sel: '.BattleHudComponentStyle-hudContainer .BattleChatComponentStyle-rootDesktop .-flexStartAlignEnd > .-flexCenterAlignCenter' },
+  // The chat lines that show for a while after a message. Drawn on the canvas by the game.
+  // Sticks to the chat box: moving either moves both.
+  { id: 'chatHistory', label: 'Chat history', canvas: true, follows: 'chat', resizable: false, live: true, patches: ['chatHistory'] },
+  { id: 'btnFullscreen', label: 'Fullscreen button', key: 'F11', sel: '.BattleHudComponentStyle-fullScreenButton' },
+  { id: 'btnPause', label: 'Pause button', key: 'P', sel: '.BattleHudComponentStyle-pauseButton' },
+  { id: 'btnTab', label: 'Statistics button', key: 'Tab', sel: '.BattleHudComponentStyle-tabButton' },
+  { id: 'fps', label: 'FPS & ping', sel: '.BattleHudFpsComponentStyle-container' },
+  { id: 'clientInfo', label: 'Info line', hint: 'UID, version, server', sel: '.BattleComponentStyle-canvasContainer ~ .ClientInfoComponentStyle-main' },
+  { id: 'radar', label: 'Radar', canvas: true, patches: ['radarCentered', 'radarNormal', 'radarAnchor'] },
+  // The whole team score panel at the top (both teams + the number in the middle) moves/resizes as one.
+  { id: 'score', label: 'Scoreboard', hint: 'team scores & flags at the top', canvas: true, patches: ['scoreAnchor', 'scorePanel'],
+    sub: [
+      { feature: 'ctfBlink', label: 'Stronger flag blink', hint: 'number & box blink too', patches: ['ctfBlink'], always: true },
+      { feature: 'flagTimer', label: 'Flag return timer', hint: '30 s countdown for a dropped flag', patches: ['ctfBlink'], always: true },
+    ] },
+  // CTF: countdown next to each team's score box while its flag lies dropped (ours, see flagTimers)
+  { id: 'flagTimerBlue', label: 'Blue flag timer', hint: 'CTF', sel: '#tk-flagtimer-blue', optional: true },
+  { id: 'flagTimerRed', label: 'Red flag timer', hint: 'CTF', sel: '#tk-flagtimer-red', optional: true },
+  // Crystal counter at the bottom right: move and hide (no resize).
+  { id: 'fund', label: 'Battle fund', hint: 'crystals', canvas: true, resizable: false, patches: ['fund'] },
+  // Overdrive charge circle. Box = everything drawn through its anchor.
+  { id: 'overdrive', label: 'Overdrive', canvas: true, union: true, live: true, patches: ['overdriveAnchor'],
+    sub: [{ choice: 'odFormat', label: 'Shows', options: [['pct', '%'], ['mmss', '1:23'], ['sec', '83s']] }] },
+  // Nuclear + weapon/hull device (alteration) buttons: bottom left in the normal interface.
+  // (also grenade / flag buttons when you have them). Normal interface only; in the centered one they're part of the supply bar.
+  // Centered interface: only the alteration buttons (the game leaves them out there; off by default, can be turned on).
+  { id: 'sideButtons', label: 'Nuclear & alteration buttons', labelCentered: 'Alteration buttons', hintCentered: 'off in the game\'s centered interface',
+    centeredOff: true, canvas: true, union: true, live: true, patches: ['supplyButtons', 'devicesCentered'] },
+  // Your own status icons (double armor, speed, ...) at the HP/reload bar. They follow the bar, so hide only.
+  { id: 'effects', label: 'Supply effect icons', hint: 'at your HP bar', canvas: true, movable: false, live: true, patches: ['effects'] },
+  // Regular supplies (centered interface: the whole supply bar).
+  { id: 'supplies', label: 'Supplies', canvas: true, union: true, live: true, patches: ['supplies', 'supplyButtons'] },
+  // Shown/hidden objects: toggled instantly, no HUD rebuild needed.
+  { id: 'ownBars', label: 'HP & reload bar', canvas: true, movable: false, visibility: true, patches: ['ownBars'] },
+  { id: 'titleNames', label: 'Nicknames', canvas: true, movable: false, visibility: true, patches: ['titleNames'] },
+  { id: 'titleHp', label: 'Teammates\' HP bars', canvas: true, movable: false, visibility: true, patches: ['titleHp'] },
+];
+const byId = Object.fromEntries(ELEMENTS.map((e) => [e.id, e]));
+
+// How the F8 menu groups them (by what you see in battle, not how it's made).
+const ICONS = {
+  tab: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11M15 9v11"/>',
+  battle: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',
+  tank: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
+  tanks: '<circle cx="9" cy="8" r="3"/><path d="M3 19c0-3 2.7-5 6-5s6 2 6 5M16 5a3 3 0 0 1 0 6M21 19c0-2.4-1.6-4.2-4-4.8"/>',
+  chat: '<path d="M4 5h16v10H9l-5 4z"/>',
+  extras: '<path d="M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.4 6.7 19.4l1.2-6L3.4 9.3l6-.7z"/>',
+  screen: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>',
+  hud: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="7.5" cy="15.5" r="2"/><path d="M13 16h5M14 8h4M6 8h4"/>',
+  lobby: '<path d="M4 6h16M4 12h16M4 18h10"/>',
+};
+/*
+ * Columns of the Tab statistics table (after the nickname): header cell by
+ * position, row cells by the game's own class names. GS shares its place
+ * with the level (in modes that show levels instead).
+ */
+const TAB_COLS = [
+  { id: 'gs', n: 2, cells: ['gsCell', 'levelsCell'], label: 'GS', hint: 'gear score' },
+  { id: 'device', n: 3, cells: ['deviceCell'], label: 'Turret alteration' },
+  { id: 'defence', n: 4, cells: ['defenceCell'], label: 'Hull alteration' },
+  { id: 'score', n: 5, cells: ['scoreCell'], label: 'Score' },
+  { id: 'kd', n: 6, cells: ['dlCell'], label: 'K/D', hint: 'kills / deaths' },
+];
+/** Seconds a flag message stays (F8 > Battle messages); taken/dropped default to 2, returned to 4. */
+const FLAG_SEC_DEFAULT = { taken: 2, dropped: 2, returned: 4, captured: 4 };
+function flagSec(kind) {
+  const v = Number(settings.flagSec && settings.flagSec[kind]);
+  const set = settings.flagSec && settings.flagSec[kind] != null;
+  return set && v >= 0 && v <= 5 ? Math.round(v * 2) / 2 : (FLAG_SEC_DEFAULT[kind] || 4);
+}
+const MENU_SECTIONS = [
+  { title: 'Battle', icon: 'battle', items: ['score', 'radar', 'fund', 'overdrive', 'messages'] },
+  { title: 'Chat', icon: 'chat', always: true, items: [{ game: 'showChat', label: 'Show chat', hint: 'same as the game setting' }, 'chatLogBtn'] },
+  { title: 'Your tank', icon: 'tank', items: ['ownBars', 'effects', 'supplies', 'sideButtons'] },
+  { title: 'Other tanks', icon: 'tanks', items: ['titleNames', 'titleHp'] },
+  { title: 'Screen', icon: 'screen', items: ['playerInfo', 'fps', 'clientInfo', { group: 'Info buttons', items: ['btnFullscreen', 'btnPause', 'btnTab'] }] },
+  { title: 'Tab statistics', icon: 'tab', always: true, items: TAB_COLS.map((c) => ({ tab: c.id, label: c.label, hint: c.hint })) },
+];
+// the F8 menu's second page: client features outside the battle interface
+const MENU_EXTRAS = [
+  { title: 'Lobby', icon: 'lobby', items: [
+    { feature: 'skipStart', label: 'Skip "press any button to start"', hint: 'from the next start of the client' },
+    { feature: 'battleListKeys', label: 'Arrow keys in the battle list', hint: 'up/down in the list, all four in tiles' },
+    { feature: 'garageTools', label: 'Garage tools', hint: 'Paints card, tab bar under the items, item search', patches: ['battleList', 'gameStore'] },
+    { feature: 'playButtons', label: 'Quick buttons under PLAY', hint: 'Quick battle, Pro battles, Modes, event: one click less' },
+    { feature: 'battleLink', label: 'Battle link field', hint: 'paste a battle link in the battle list, Enter opens it (private battles too)', patches: ['battleList', 'gameStore', 'battleLink'] },
+    { feature: 'listColumns', label: 'Battle list columns', hint: 'map column, fund at the end, even widths', patches: ['battleList', 'gameStore'] },
+    { feature: 'matchHistory', label: 'Match history', hint: 'records your battles; entry in the main menu', patches: ['battleList', 'gameStore'] },
+    { feature: 'battlePresetsOn', label: 'Battle presets', hint: '"Save preset" in battle creation; the presets button above + in the battle list creates one in a click', patches: ['battlePresets'] },
+    { feature: 'createInline', label: 'Battle creation: switches in the list', hint: 'private, bonus boxes ... toggle right where they are, no "Custom options" view', patches: ['createInline'] },
+    { feature: 'accounts', label: 'Account switcher', hint: 'button in the top bar: switch between your accounts (no passwords stored)', patches: ['battleList', 'gameStore'] },
+  ] },
+  { title: 'In battle', icon: 'battle', items: [
+    { feature: 'battleList', label: 'Battle list in the pause menu', hint: 'browse & join battles during a battle', patches: ['battleList'] },
+  ] },
+  { title: 'Friends', icon: 'tanks', items: [
+    { feature: 'listFriends', label: 'Friends in the battle list', hint: 'friends per team beside "4 VS 4"', patches: ['battleList', 'gameStore'] },
+    { feature: 'friendBattles', label: 'Friends’ battles', hint: 'map & score under PRO, "Go to battle" in the friend’s menu', patches: ['battleList', 'friendMenu', 'gameStore'] },
+  ] },
+  { title: 'Chat', icon: 'chat', items: [
+    { feature: 'copyButtons', label: 'Copy buttons in chat log', hint: 'e.g. to translate' },
+  ] },
+  { title: 'Music', icon: 'screen', items: [
+    { feature: 'spotify', label: 'Spotify panel', hint: 'its key (F9) in the game\'s Controls settings: the song playing, play / pause, next, shuffle, repeat, volume (Premium)' },
+  ] },
+];
+const APP_NAME = 'Goku’s Tanki Tweaks';
+let menuPage = 'home'; // 'home' | 'hud' | 'extras'
+// unfolded groups / collapsed sections are remembered in settings.menuUi
+
+// ================================================================= 4. HUD runtime
+
+// The game's own radar values (also re-read from the patched code).
+const RADAR_DEFAULTS = {
+  centered: { x: 300, y: -20, size: 120 }, // anchor bottom-center
+  normal: { x: 24, y: 100, size: 150 },    // anchor top-left
+};
+
+/*
+ * Pinning: a moved element remembers which part of the screen it belongs to
+ * (left/center/right, top/middle/bottom – by thirds) and the window size it
+ * was placed at. When the window size changes (fullscreen on/off), it keeps
+ * its distance to that edge or center instead of drifting.
+ */
+const pinOf = (c, size) => (c < size / 3 ? 0 : c > (2 * size) / 3 ? 1 : 0.5);
+
+/*
+ * Live shift (canvas px) of a canvas element for the current screen.
+ * piv = where the game's anchor is now (x, y), the screen size (W, H) and
+ * the game's HUD scale (S, it shrinks with narrow windows).
+ * Keeps the element at the same spot relative to its pinned screen point,
+ * with the distance scaled like the rest of the HUD:
+ *   shift = (pin - anchor) + k * (shift0 + anchor0 - pin0),  k = S / S0
+ */
+function canvasShift(l, piv) {
+  const tx = l.tx || 0;
+  const ty = l.ty || 0;
+  if (!l.W || !piv || !piv.W) return { x: tx, y: ty };
+  const k = l.S0 > 0 && piv.S > 0 ? piv.S / l.S0 : 1;
+  const px = l.px ?? 0;
+  const py = l.py ?? 0;
+  return {
+    x: px * piv.W - piv.x + k * (tx + l.qx - px * l.W),
+    y: py * piv.H - piv.y + k * (ty + l.qy - py * l.H),
+  };
+}
+
+/** Root font size of the page: the game's HTML HUD is sized in rem, which shrinks with narrow windows. */
+let remCache = 0;
+function remPx() {
+  if (!remCache) remCache = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  return remCache;
+}
+
+/** view(), but cheap enough to call many times per frame. */
+let viewCache = null;
+let viewCacheAt = 0;
+function viewFast() {
+  const now = performance.now();
+  if (!viewCache || now - viewCacheAt > 250) { viewCache = view(); viewCacheAt = now; }
+  return viewCache;
+}
+
+/** Where a pin is stored (radar keeps it in its own values). */
+function pinStore(id) {
+  return id === 'radar' ? prof().radar : prof().layout[id];
+}
+
+/*
+ * Followers (chat history -> chat box). When the chat box is pinned, the
+ * history keeps its offset to the chat box's pinned screen point, scaled
+ * with the HUD; otherwise it simply moves by as much as the chat box moved.
+ * def = where the game would draw the history right now (canvas px), S = its scale.
+ */
+function followTarget(id, def, S) {
+  const cl = prof().layout[byId[id].follows];
+  if (cl && cl.W && !(cl.fol && cl.fol[id]) && settings.custom && innerWidth === cl.W && innerHeight === cl.H) {
+    pinFollowers(byId[id].follows, cl); // chat box was pinned before the history was ever drawn
+    if (cl.fol && cl.fol[id]) save();
+  }
+  const ref = cl && cl.W && cl.fol && cl.fol[id];
+  const vw = viewFast();
+  if (!ref || !vw || ref.yb === undefined) return followShift(id);
+  // spacing scales like the chat box (rem), so the two stay lined up;
+  // the history's bottom-left corner is what sticks
+  const k = cl.R0 ? remPx() / cl.R0 : 1;
+  const ex = (cl.px * innerWidth - vw.ox) / vw.kx;
+  const ey = (cl.py * innerHeight - vw.oy) / vw.ky;
+  return { x: ex + k * (ref.x - ref.ex) - def.x, y: ey + k * (ref.yb - ref.ey) - def.h - def.y };
+}
+
+/** Remember where the followers of a just-pinned element are, relative to its pin. */
+function pinFollowers(id, l) {
+  const vw = viewFast();
+  for (const el of ELEMENTS) {
+    if (el.follows !== id) continue;
+    const d = hud._fdef[el.id];
+    if (!d || !vw) continue;
+    const sh = followShift(el.id); // = where it is now, moved along with the chat box
+    l.fol = { ...(l.fol || {}), [el.id]: {
+      x: round2(d.x + sh.x), yb: round2(d.y + d.h + sh.y),
+      ex: round2((l.px * l.W - vw.ox) / vw.kx), ey: round2((l.py * l.H - vw.oy) / vw.ky),
+    } };
+  }
+}
+
+/** Shift of an element that follows an HTML element: as much as that element moved (canvas px). */
+function followShift(id) {
+  const target = byId[id].follows;
+  const c = htmlLayout(target);
+  const vw = viewFast();
+  if (!c || !vw) return { x: 0, y: 0 };
+  const cl = prof().layout[target] || {};
+  const k = cl.R0 ? remPx() / cl.R0 : 1;
+  // stick to the top-left corner of the chat box (it scales around its center)
+  const dx = c.dx + ((1 - c.s) * (cl.w0 || 0) * k) / 2;
+  const dy = c.dy + ((1 - c.s) * (cl.h0 || 0) * k) / 2;
+  return { x: dx / vw.kx, y: dy / vw.ky };
+}
+
+/** A bare rectangle with the game's setter/getter names. */
+function makeRect(n) {
+  const r = { x: 0, y: 0, w: 0, h: 0 };
+  r[n.setX] = (v) => { r.x = v; }; r[n.setY] = (v) => { r.y = v; };
+  if (n.setW) r[n.setW] = (v) => { r.w = v; };
+  if (n.setH) r[n.setH] = (v) => { r.h = v; };
+  r[n.x] = () => r.x; r[n.y] = () => r.y; r[n.w] = () => r.w; r[n.h] = () => r.h;
+  return r;
+}
+
+const hud = {
+  scale: 1,          // the game's UI scale (learned from the patched setter)
+  scaleKnown: false,
+  mode: null,        // 'centered' | 'normal' – which radar layout the game used last
+
+  /** Called by the patched game code whenever it lays out the radar. */
+  radar(mode, key, def) {
+    hud.mode = mode;
+    if (RADAR_DEFAULTS[mode]) RADAR_DEFAULTS[mode][key] = def;
+    if (key === 'y' && prof().hidden.radar) return 100000; // far below the screen = hidden
+    const v = settings.custom && mode === baseOf() ? cur().radar : null;
+    if (!v) return def;
+    const p = v.qx !== undefined ? v : radarPinned(mode, v); // with a pinned anchor the game keeps the values as saved
+    return typeof p[key] === 'number' ? p[key] : def;
+  },
+
+  /**
+   * Called with each of the game's three supply-bar anchor objects
+   * (x, y as fractions of the screen). We turn their "y" into a live value:
+   * 1 = bottom edge (game default), 3 = two screens below = hidden.
+   */
+  supplyAnchor(obj) {
+    try {
+      const keys = Object.keys(obj); // constructor order: scaling, x, y
+      if (keys.length < 3) return obj;
+      const yKey = keys[2];
+      let original = obj[yKey];
+      Object.defineProperty(obj, yKey, {
+        get: () => (prof().hidden.supplies && !hud._supHooked ? 3 : original),
+        set: (v) => { original = v; },
+        enumerable: true,
+        configurable: true,
+      });
+    } catch (err) {
+      console.warn('[hud] supply anchor hook failed', err);
+    }
+    return obj;
+  },
+
+  /**
+   * Called by the patched game code right after it creates a HUD object that
+   * we can hide (own bars, nicknames, teammates' HP bars). We wrap the
+   * object's own "set visible" method: while the toggle is off it always
+   * passes `false`; otherwise it passes the game's own value through.
+   * So this can hide things, but never show what the game hides.
+   */
+  _visible: {},                // id -> Set of { ref: WeakRef(obj), orig, state }
+  hookVisible(obj, method, id) {
+    try {
+      const orig = obj && obj[method];
+      if (typeof orig !== 'function') return obj;
+      const state = { want: true }; // what the game last asked for (visible until told otherwise)
+      obj[method] = function (v) {
+        state.want = !!v;
+        return orig.call(this, prof().hidden[id] ? false : v);
+      };
+      (hud._visible[id] = hud._visible[id] || new Set()).add({ ref: new WeakRef(obj), orig, state });
+      if (prof().hidden[id]) orig.call(obj, false);
+    } catch (err) {
+      console.warn('[hud] could not hook', id, err);
+    }
+    return obj;
+  },
+
+  /** Re-applies a visibility toggle to every object of that kind, immediately. */
+  applyVisibility(id) {
+    const set = hud._visible[id];
+    if (!set) return;
+    for (const entry of set) {
+      const obj = entry.ref.deref();
+      if (!obj) { set.delete(entry); continue; } // the game has thrown it away
+      try { entry.orig.call(obj, prof().hidden[id] ? false : entry.state.want); } catch {}
+    }
+  },
+
+  /**
+   * Called by the patched game code when it creates its battle settings.
+   * Turns "isCenteredLayout" into a live value: the preset's layout while the
+   * custom interface is on, otherwise your own game setting.
+   * (While custom is on, the game would also save the preset's value as your
+   * setting if you change another battle setting.)
+   */
+  centeredSetting(obj, key, value) {
+    let original = value;
+    try {
+      Object.defineProperty(obj, key, {
+        get: () => (settings.custom ? baseOf() === 'centered' : original),
+        set: (v) => { original = v; },
+        enumerable: true,
+        configurable: true,
+      });
+    } catch {
+      obj[key] = value;
+    }
+    return value;
+  },
+
+  /**
+   * Called with the team score panel's anchor object (scaling, x, y). All
+   * parts of the panel are laid out through that scaling object, so we swap it
+   * for a wrapped copy that (1) multiplies the UI scale by your size factor and
+   * (2) shifts every laid-out rectangle by your offset – the whole panel moves
+   * and resizes as one piece, pixel for pixel, at any UI scale.
+   */
+  anchorHook(ob, id, names) {
+    try {
+      const keys = Object.keys(ob); // constructor order: scaling, x, y
+      const base = ob[keys[0]];
+      if (base && typeof base === 'object' && names) ob[keys[0]] = hud.scalingHook(base, id, names);
+    } catch (err) {
+      console.warn('[hud] anchor hook failed', id, err);
+    }
+    return ob;
+  },
+
+  /**
+   * Wraps one of the game's scaling objects (what turns an element's layout
+   * into screen pixels). Everything laid out through it can then be resized
+   * (size factor) and shifted (pinned position) live, every frame.
+   * owner: the element itself, to report its on-screen box to the editor.
+   */
+  scalingHook(base, id, names, owner) {
+    if (!base || typeof base !== 'object' || !names) return base;
+    const follows = byId[id] && byId[id].follows;
+    const unionParts = byId[id] && byId[id].union ? (hud._parts[id] = hud._parts[id] || new Map()) : null;
+    if (id === 'supplies') hud._supHooked = true;
+    if (owner) hud._owners[id] = { owner, names };
+    hud._names = names;
+    const L = id === 'radar'
+      ? () => { const v = prof().radar; return v && v.qx !== undefined ? v : {}; }
+      : () => prof().layout[id] || {};
+    try {
+      const proxy = new Proxy(base, {
+        get(target, key, receiver) {
+          if (key === names.scale) {
+            const v = target[key];
+            const f = follows ? 1 : L().s;
+            return typeof v === 'number' && f > 0 ? v * f : v;
+          }
+          if (key !== names.layout) return Reflect.get(target, key);
+          return function (t, n, out) {
+            const r = target[names.layout].call(receiver, t, n, out);
+            try {
+              let sh;
+              if (follows) {
+                // where the game would draw it (the whole element, not this part)
+                const d = makeRect(names);
+                target[names.layout].call(receiver, t, owner || n, d);
+                hud._fdef[id] = { x: d.x, y: d.y, h: d.h, S: target[names.scale] };
+                sh = followTarget(id, d, target[names.scale]);
+              } else {
+                // the point everything scales around = where it lands at scale 0
+                const q = makeRect(names);
+                target[names.layout].call({ [names.scale]: 0 }, t, n, q);
+                const piv = { x: q.x, y: q.y, W: t[names.w](), H: t[names.h](), S: target[names.scale] };
+                hud._pivot[id] = piv;
+                if (id === 'radar') adoptRadarPin();
+                const l = L();
+                if (l.W && l.S0 === undefined && piv.S > 0) { const st = pinStore(id); if (st) { st.S0 = piv.S; save(); } }
+                sh = canvasShift(l, piv);
+              }
+              const dy = prof().hidden[id] ? 100000 : sh.y; // far below = hidden
+              if (sh.x) out[names.setX](out[names.x]() + sh.x);
+              if (dy) out[names.setY](out[names.y]() + dy);
+              if (owner && n === owner) {
+                hud._laid[id] = { x: out[names.x](), y: out[names.y](), w: out[names.w](), h: out[names.h](), at: performance.now() };
+              } else if (unionParts) {
+                // elements made of several parts: remember each part, the box is their union
+                unionParts.set(n, { x: out[names.x](), y: out[names.y](), w: out[names.w](), h: out[names.h](), at: performance.now() });
+              }
+            } catch {}
+            return r;
+          };
+        },
+      });
+      hud._proxyIds.set(proxy, id);
+      return proxy;
+    } catch (err) {
+      console.warn('[hud] scaling hook failed', id, err);
+      return base;
+    }
+  },
+
+  /** Where an element is really drawn: run the game's own placement for it. */
+  drawn(id, node, viewRect, names) {
+    try {
+      const o = makeRect(names);
+      node[names.place](viewRect, o);
+      hud._laid[id] = { x: o.x, y: o.y, w: o.w, h: o.h, at: performance.now() };
+      adoptCanvasPin(id);
+    } catch {}
+  },
+  _pivot: {},
+  _fdef: {},
+  _owners: {},
+  _parts: {},
+  _proxyIds: new WeakMap(),
+
+  /*
+   * Overdrive time left. The game keeps the overdrive's charge (0-100) and a
+   * charge rate the server sets for your turret (and changes for boosts),
+   * and adds rate x frame time every frame. We get both each frame, so the
+   * time left is exact: (100 - charge) / rate. The only unknown is the unit
+   * of the frame time, which is read once from how fast the charge moves.
+   */
+  _od: { charge: null, rate: 0, lastAt: 0, units: [], unit: 0, shown: null },
+  odCharge(charge, rate) {
+    const od = hud._od;
+    const now = performance.now();
+    if (od.charge !== null && rate > 0 && rate === od.rate && charge > od.charge && charge - od.charge < 2 && now - od.lastAt > 4 && now - od.lastAt < 500) {
+      od.units.push((charge - od.charge) / (rate * (now - od.lastAt) / 1000));
+      if (od.units.length > 40) od.units.shift();
+      if (od.units.length >= 10) {
+        const m = [...od.units].sort((a, b) => a - b)[od.units.length >> 1];
+        // snap to the likely unit (per millisecond or per second) when close
+        od.unit = Math.abs(m / 1000 - 1) < 0.25 ? 1000 : Math.abs(m - 1) < 0.25 ? 1 : m;
+      }
+    }
+    od.charge = charge;
+    od.rate = rate;
+    od.lastAt = now;
+  },
+  odText(p, node) {
+    try {
+      const n = hud._names;
+      if (!n || hud._proxyIds.get(node[n.sc]) !== 'overdrive') return p + '%'; // not the overdrive (e.g. mobile nuclear)
+      return hud.odFormat(p);
+    } catch {
+      return p + '%';
+    }
+  },
+  odFormat(p) {
+    const fmt = settings.odFormat || 'pct';
+    const od = hud._od;
+    const perSec = od.rate * od.unit;
+    if (fmt === 'pct' || !(perSec > 0) || p >= 100 || od.charge === null) { od.shown = null; return p + '%'; }
+    let left = Math.max(0, Math.ceil((100 - od.charge) / perSec));
+    // The game runs the charge ahead on its own and the server now and then
+    // sends the real value, which can be a little lower: hold the time for a
+    // moment instead of counting up. Bigger jumps (overdrive used, slower
+    // charging) are shown as they are.
+    if (od.shown != null && left > od.shown && left - od.shown <= 3) left = od.shown;
+    od.shown = left;
+    return fmt === 'sec' ? left + 's' : Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');
+  },
+  odRefresh() {}, // (the game redraws the overdrive text every frame)
+
+  /*
+   * Stronger flag blink on the CTF score. The game blinks a white copy of the
+   * flag with value v (0..1, fast while carried, slow while dropped). With the
+   * same v: the score number goes from its team colour to white, and the dark
+   * box behind it to a vivid team colour: a layer exactly over the box (where
+   * the game really draws it), slightly inset and rounded like the box, that
+   * only ever lightens, so the white number and flag stay on top. The number
+   * is always lighter than the box, so the two never meet.
+   */
+  _blink: new Map(), // score box -> { el, at, base, keys, max, col, blue, rect, dropAt }
+  _flags: {}, // 'blue' / 'red' -> { state, dropAt, seen }
+  ctfBlink(box, v, bg, text, field, mode, names, state) {
+    try {
+      let st = hud._blink.get(box);
+      const blinkOn = settings.ctfBlink !== false && v > 0.001;
+      if (!st) {
+        let base = text[field];
+        if (base && base.__tkOrig) base = base.__tkOrig; // never take our own (whitened) colour as the original
+        const keys = Object.keys(base).filter((k) => typeof base[k] === 'number').slice(0, 3);
+        if (keys.length < 3) return;
+        const max = keys.some((k) => base[k] > 1) ? 255 : 1;
+        const col = Object.assign(Object.create(Object.getPrototypeOf(base)), base);
+        Object.defineProperty(col, '__tkOrig', { value: base });
+        const blue = base[keys[2]] > base[keys[0]];
+        const el = document.createElement('div');
+        el.className = 'tk-ctf-blink';
+        el.style.cssText = `position:fixed;left:0;top:0;width:0;height:0;pointer-events:none;z-index:2147483000;mix-blend-mode:lighten;opacity:0;background:${blue ? 'rgb(0,140,255)' : 'rgb(255,40,40)'}`;
+        (document.body || document.documentElement).append(el);
+        st = { el, base, keys, max, col, blue, at: 0, rect: null, dropAt: null, born: performance.now() };
+        hud._blink.set(box, st);
+        hud.blinkSweep();
+      }
+      st.at = performance.now();
+      // the flag of this side: dropped (1) after being carried (2) starts the return timer.
+      // Kept per team, not per box: the game rebuilds its boxes (scoreboard hidden and
+      // shown again, HUD rebuilt) and the countdown has to survive that.
+      const side = st.blue ? 'blue' : 'red';
+      const fs = hud._flags[side] || (hud._flags[side] = { state: undefined, dropAt: null, seen: 0 });
+      const now = performance.now();
+      if (now - fs.seen > 3000) { fs.state = undefined; fs.dropAt = null; } // not seen for a while: another battle
+      // a rebuilt box starts out "at base" until the game hands it the real state
+      const settling = now - st.born < 1500 && state !== 1 && fs.state === 1 && fs.dropAt != null;
+      if (!settling) {
+        if (state === 1 && fs.state === 2) fs.dropAt = now;
+        if (state !== 1) fs.dropAt = null;
+        fs.state = state;
+      }
+      fs.seen = now;
+      st.dropAt = fs.dropAt;
+      // where the game really draws the box (through its anchor: moved / resized panel)
+      const vw = view();
+      if (vw) {
+        const o = makeRect(names);
+        bg[names.place]({ [names.w]: () => vw.W, [names.h]: () => vw.H }, o);
+        st.rect = { x: vw.ox + o.x * vw.kx, y: vw.oy + o.y * vw.ky, w: o.w * vw.kx, h: o.h * vw.ky };
+      }
+      if (!blinkOn) {
+        if (text[field] !== st.base) text[field] = st.base;
+        st.el.style.opacity = '0';
+      } else {
+        // number: team colour -> white
+        for (const k of st.keys) st.col[k] = st.base[k] + (st.max - st.base[k]) * v;
+        text[field] = st.col;
+        // box: dark -> vivid team colour, slightly inset and rounded like the box
+        if (st.rect && coveredAt(st.rect.x + st.rect.w / 2, st.rect.y + st.rect.h / 2)) {
+          st.el.style.opacity = '0'; // a game screen (settings, garage, ...) is over the battle there
+        } else if (st.rect) {
+          const { x, y, w, h } = st.rect;
+          // the whole box, edge to edge (the game draws it on whole pixels)
+          const s = st.el.style;
+          const L = Math.round(x), T = Math.round(y);
+          s.left = L + 'px';
+          s.top = T + 'px';
+          s.width = Math.max(0, Math.round(x + w) - L) + 'px';
+          s.height = Math.max(0, Math.round(y + h) - T) + 'px';
+          s.borderRadius = Math.max(1.5, h * 0.1) + 'px';
+          s.opacity = String(Math.min(1, v) * 0.85);
+        }
+      }
+      flagTimers();
+    } catch (e) {
+      hud.warn('flag blink', e);
+    }
+  },
+  _sweep: 0,
+  /** Layers of score boxes the game stopped drawing (battle left, HUD rebuilt) go away. */
+  blinkSweep() {
+    if (hud._sweep) return;
+    hud._sweep = setInterval(() => {
+      const now = performance.now();
+      for (const [box, st] of hud._blink) {
+        if (now - st.at > 1000) { st.el.remove(); hud._blink.delete(box); flagTimers(); }
+        else if (now - st.at > 150) st.el.style.opacity = '0'; // not drawn right now (paused, alt-tab)
+      }
+      if (!hud._blink.size) { clearInterval(hud._sweep); hud._sweep = 0; }
+    }, 150);
+  },
+
+  /** Flag messages: text for a flag event (null = off). %s = "[clan] name". */
+  flagText(kind, withPlayer) {
+    if (settings.flagMessages === false || flagSec(kind) === 0) return null;
+    if (kind === 'taken') return '%s has taken the flag';
+    if (kind === 'dropped') return '%s has dropped the flag';
+    if (kind === 'returned') return withPlayer ? '%s has returned the flag' : 'The flag has been returned';
+    return null;
+  },
+  /** How long a flag message stays (ms); 0 = the game's 4 s. Taken/dropped are short, they come often. */
+  flagMs(kind) { return flagSec(kind) * 1000; },
+  /** The game's own named messages: how long one of this type stays (0 = the game's 4 s). */
+  msgMs(type) {
+    const name = type && typeof type === 'object' ? Object.values(type).find((v) => typeof v === 'string') : String(type);
+    if (name !== 'CTF_DELIVERED_FLAG' || settings.flagMessages === false) return 0; // the game's 4 s
+    const sec = flagSec('captured');
+    return sec ? sec * 1000 : 1; // 0 = gone right away
+  },
+  flagFormat(tmpl, name, clan) {
+    return tmpl.split('%s').join(clan ? `[${clan}] ${name}` : String(name));
+  },
+  _warned: {},
+  warn(what, err) {
+    if (hud._warned[what]) return;
+    hud._warned[what] = true;
+    try { ipcRenderer.send('tk:log', `${what} failed: ${err && err.message}`); } catch {}
+  },
+
+  /** Game store (from the battle HUD) and the game settings' update action: for "Show chat". */
+  _store: null,
+  _storePath: null,
+  _setAct: null,
+  chatStore(store, path) {
+    if (store && typeof store === 'object') { hud._store = store; hud._storePath = path; }
+  },
+  settingsAction(cls, info) { hud._setAct = { cls, info }; },
+  /** Every store the game makes (patch gameStore); the lobby's is found by what's in it. */
+  _stores: [],
+  gameStore(store) { if (store && !hud._stores.includes(store)) hud._stores.push(store); },
+
+  /*
+   * Battle list during a battle: the pause menu item opens the game's battle
+   * list on top of the battle (patch battleList). While it's up there's no
+   * lobby header with its back arrow, so the client shows its own button.
+   */
+  battleListLabel() { return 'Battle list'; },
+  /** Pause menu item on? (Extras; takes effect the next time the battle's pause menu is built.) */
+  battleListEnabled() { return settings.battleList !== false; },
+  /** Battle creation: the option switches toggle right in the list (no "Custom options" view)? */
+  createInline() { return settings.createInline !== false; },
+  battleScreen(on) {
+    if (hud._blOn === !!on) return;
+    hud._blOn = !!on;
+    setTimeout(backToBattleButton, 0); // not during the game's render
+  },
+  /**
+   * Pause menu "Battle list". When the list is loaded it opens right away. Otherwise
+   * (the server drops it when a battle starts) it's requested, "Loading battles…" shows as
+   * a battle message, and the list opens once it has arrived.
+   */
+  openBattleList(store) {
+    const nav = window.__tkNav;
+    if (!nav || !store) return;
+    hud._blStore = store;
+    hookJoin(store); hookJoin(hud._store);
+    if (blLoaded(store)) { store.gaq(nav.list()); return; }
+    if (hud._blPending) return; // already asked
+    try { nav.request(store); } catch (e) { hud.warn('battle list request', e); }
+    // a spinner on the pause menu's "Battle list" item (battle messages are dimmed by the menu)
+    if (!pauseItemSpinner(true)) battleMessage(store, 'Loading battles\u2026');
+    const started = Date.now();
+    hud._blPending = setInterval(() => {
+      pauseItemSpinner(true);
+      if (blLoaded(store)) {
+        clearInterval(hud._blPending); hud._blPending = null;
+        pauseItemSpinner(false);
+        // not if the battle went on meanwhile (pause over) or another screen is up
+        const left = afkLeft(store);
+        if (!hud._blOn && left !== 0) store.gaq(nav.list());
+      } else if (Date.now() - started > 10000) {
+        clearInterval(hud._blPending); hud._blPending = null;
+        pauseItemSpinner(false);
+        battleMessage(store, 'The server didn\u2019t send the battle list');
+      }
+    }, 150);
+  },
+  /**
+   * Players' context menu (patch friendMenu): "Go to battle" when that player is in a battle
+   * of the battle list. Called while the game draws the menu, so it only reads.
+   */
+  menuBattle(userId, store) {
+    try {
+      const nav = window.__tkNav;
+      if (settings.friendBattles === false || !nav || !nav.battleOf || !store) return null;
+      const b = nav.battleOf(store, userId);
+      if (!b) return null;
+      return { text: 'Go to battle', click: () => { goToBattle(store, b); } };
+    } catch (e) { hud.warn('menu battle', e); return null; }
+  },
+  backToBattle() {
+    const nav = window.__tkNav, store = hud._blStore || hud._store;
+    if (!nav || !store) return;
+    // the game's own "return to battle" (what the garage does), then its lobby back as a fallback
+    try { store.gaq(nav.toBattle()); } catch (e) { hud.warn('back to battle', e); }
+    setTimeout(() => { if (hud._blOn) { try { store.gaq(nav.back()); } catch (e) { hud.warn('back to battle (back)', e); } } }, 500);
+  },
+  /** Current value of a game setting (only showChat for now), null if not known yet. */
+  gameSetting(name) {
+    try {
+      if (name !== 'showChat' || !hud._store || !hud._storePath) return null;
+      const [a, b, c] = hud._storePath;
+      return !!hud._store[a][b][c];
+    } catch { return null; }
+  },
+  setGameSetting(name, value) {
+    try {
+      if (name !== 'showChat' || !hud._store || !hud._setAct) return false;
+      const { cls, info } = hud._setAct;
+      const [a, b] = hud._storePath;
+      const gs = hud._store[a][b];
+      const next = new gs.constructor(...info.fields.map((f) => (f === info.chat ? !!value : gs[f])));
+      hud._store[info.dispatch](new cls(next));
+      return true;
+    } catch (err) {
+      console.warn('[hud] could not change the game setting', err);
+      return false;
+    }
+  },
+
+  /** Translated labels of game settings, as the settings screen shows them (for locking, any language). */
+  _labels: {},
+  label(id, text) {
+    if (typeof text === 'string' && text) hud._labels[id] = text;
+    return text;
+  },
+
+  /** Centered interface: show the alteration buttons the game leaves out? */
+  devicesCentered() {
+    return !!(settings.custom && baseOf() === 'centered' && cur().hidden.sideButtons === false);
+  },
+
+  /** Called by the patched game code with an element's on-screen rectangle (canvas pixels). */
+  _laid: {},
+  laidOut(id, rect, getters) {
+    try {
+      const [gx, gy, gw, gh] = getters;
+      hud._laid[id] = { x: rect[gx](), y: rect[gy](), w: rect[gw](), h: rect[gh](), at: performance.now() };
+      adoptCanvasPin(id);
+    } catch {}
+  },
+
+  /** Called by the patched game code when the UI scale changes. */
+  onScale(s) {
+    if (typeof s === 'number' && s > 0) {
+      hud.scale = s;
+      hud.scaleKnown = true;
+    }
+  },
+
+  /**
+   * Called by the patched game code each time it builds the battle HUD.
+   * `fn` rebuilds it again with the same settings – the same thing the game
+   * does itself when you switch the centered interface on/off mid-battle.
+   */
+  _rebuild: null,
+  onHudCreate(fn) {
+    if (!hud._rebuild) ipcRenderer.send('tk:log', 'battle HUD built by patched game script');
+    hud._rebuild = fn;
+    hud._hudCreatedAt = performance.now();
+    for (const m of Object.values(hud._parts)) m.clear();
+  },
+
+  /** Only rebuild while a battle is actually on screen. */
+  canRebuild() {
+    return !!hud._rebuild && !!document.querySelector('.BattleHudComponentStyle-hudContainer');
+  },
+
+  /**
+   * Rebuilds the HUD so radar/supply changes show now. As smooth as the game
+   * allows: at most once per frame, and it only waits longer if a rebuild
+   * turns out to be expensive (gap = 2x the last rebuild's cost, max 100 ms),
+   * so it can't drag the frame rate down.
+   */
+  _lastRebuild: 0,
+  _lastCost: 0,
+  _queued: false,
+  requestRebuild() {
+    if (!hud.canRebuild()) return false;
+    if (hud._queued) return true; // one is already coming and will read the newest values
+    hud._queued = true;
+    const run = () => requestAnimationFrame(() => {
+      hud._queued = false;
+      if (!hud.canRebuild()) return;
+      const t0 = performance.now();
+      hud._rebuildStart = t0;
+      try {
+        hud._rebuild();
+      } catch (err) {
+        console.warn('[hud] live rebuild failed, changes apply next battle', err);
+        hud._rebuild = null;
+      }
+      hud._lastRebuild = performance.now();
+      hud._lastCost = hud._lastRebuild - t0;
+      if (hud._onRebuilt) requestAnimationFrame(() => hud._onRebuilt && hud._onRebuilt());
+    });
+    const gap = Math.min(100, hud._lastCost * 2);
+    const wait = hud._lastRebuild + gap - performance.now();
+    if (wait > 0) setTimeout(run, wait);
+    else run();
+    return true;
+  },
+};
+window.__tkHud = hud;
+
+// ======================================================== 5. CSS for HTML parts
+
+let styleEl = null;
+const TAB_TABLE = '[class*="BattleTabStatisticComponentStyle-"][class*="TableContainer"]';
+
+/*
+ * The game gives the Tab table's cells fixed widths, so hidden columns would
+ * leave an empty strip on the right. While the table is open, the nickname
+ * column takes over that room (the stats stay at the right edge as usual).
+ * Measured, so it fits whatever widths the game uses.
+ */
+let tabFitEl = null;
+let tabFitCss = '';
+function tabFitTick() {
+  let css = '';
+  if (TAB_COLS.some((c) => settings.tabHide[c.id])) {
+    const nick = document.querySelector('td.BattleTabStatisticComponentStyle-nicknameCell');
+    const table = nick && nick.closest('table');
+    if (table) {
+      const widen = (row) => {
+        const r = row.getBoundingClientRect();
+        const cells = [...row.cells].filter((c) => getComputedStyle(c).display !== 'none' && c.getBoundingClientRect().width > 0);
+        if (r.width < 20 || cells.length < 2) return null;
+        const first = cells[0].getBoundingClientRect();
+        const last = cells[cells.length - 1].getBoundingClientRect();
+        return Math.max(80, Math.round(first.width + (r.right - last.right)));
+      };
+      const head = [...table.rows].find((tr) => tr.querySelector('th'));
+      const wTd = widen(nick.closest('tr'));
+      const wTh = head ? widen(head) : null;
+      const rule = (w) => `width:${w}px!important;min-width:${w}px!important;max-width:${w}px!important;flex:0 0 ${w}px!important;box-sizing:border-box!important`;
+      if (wTd) css += `td.BattleTabStatisticComponentStyle-nicknameCell{${rule(wTd)}}\n`;
+      if (wTh) css += `${TAB_TABLE} th:first-child{${rule(wTh)}}\n`;
+      if (!wTd && !wTh) css = tabFitCss; // closed: keep the last widths for next time
+    } else css = tabFitCss;
+  }
+  if (css !== tabFitCss) {
+    if (!tabFitEl || !tabFitEl.isConnected) { tabFitEl = document.createElement('style'); tabFitEl.id = 'tk-tab-fit'; (document.head || document.documentElement).append(tabFitEl); }
+    tabFitEl.textContent = css;
+    tabFitCss = css;
+  }
+  setTimeout(tabFitTick, document.querySelector('td.BattleTabStatisticComponentStyle-nicknameCell') ? 200 : 600);
+}
+
+/**
+ * Shift/size of an HTML element for the current window (null = untouched).
+ * Pinned elements keep their distance to their pinned screen point, scaled
+ * with the page's rem (the game's HTML HUD shrinks with narrow windows):
+ *   shift = (pin - anchor) * window + (shift0 + (anchor - pin) * window0) / rem0 * rem
+ * css: the same as CSS calc(), so it follows the window without any script.
+ */
+const htmlTrim = {}; // id -> { x, y, size }: measured correction for the current window size
+const sizeKey = () => innerWidth + 'x' + innerHeight;
+
+function htmlLayout(id) {
+  const l = prof().layout[id];
+  if (!l) return null;
+  const s = l.s || 1;
+  if (l.home) return { dx: 0, dy: 0, s, css: '0px 0px' }; // at its own place (flag timers: beside the score)
+  if (!l.W) {
+    const dx = l.dx || 0;
+    const dy = l.dy || 0;
+    return { dx, dy, s, css: `${dx}px ${dy}px` };
+  }
+  const R0 = l.R0 || remPx();
+  const fx = (l.px ?? 0) - (l.ax ?? 0);
+  const fy = (l.py ?? 0) - (l.ay ?? 0);
+  const ox = ((l.dx || 0) - fx * l.W) / R0;
+  const oy = ((l.dy || 0) - fy * l.H) / R0;
+  const r = remPx();
+  const n4 = (v) => Math.round(v * 10000) / 10000;
+  const t = htmlTrim[id] && htmlTrim[id].size === sizeKey() ? htmlTrim[id] : { x: 0, y: 0 };
+  return {
+    dx: fx * innerWidth + ox * r + t.x,
+    dy: fy * innerHeight + oy * r + t.y,
+    s,
+    css: `calc(${n4(fx * 100)}vw + ${n4(ox)}rem + ${n4(t.x)}px) calc(${n4(fy * 100)}vh + ${n4(oy)}rem + ${n4(t.y)}px)`,
+  };
+}
+
+/*
+ * The game's own layout doesn't always shrink exactly in proportion (line
+ * heights, rounding). After a window change, measure where each moved HTML
+ * part really is and trim the difference (once per window size; moving is
+ * exact, so one step is enough). Parts that aren't on screen keep the
+ * formula until they show up.
+ */
+function trimHtml() {
+  if (!settings.custom) return;
+  const key = sizeKey();
+  let changed = false;
+  for (const el of ELEMENTS) {
+    if (el.canvas || el.follows || el.parent || prof().hidden[el.id]) continue;
+    const l = prof().layout[el.id];
+    if (!l || !l.W || l.rx0 === undefined) continue;
+    const t = htmlTrim[el.id] && htmlTrim[el.id].size === key ? htmlTrim[el.id] : null;
+    if (t && t.done) continue;
+    if (innerWidth === l.W && innerHeight === l.H) { htmlTrim[el.id] = { x: 0, y: 0, size: key, done: true }; if (t && (t.x || t.y)) changed = true; continue; }
+    const node = document.querySelector(el.sel);
+    if (!node) continue;
+    const r = node.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) continue;
+    const k = remPx() / (l.R0 || remPx());
+    const wantX = l.px * innerWidth + k * (l.rx0 - l.px * l.W);
+    const wantY = l.py * innerHeight + k * (l.ry0 - l.py * l.H);
+    if (l.ref !== 'a') {
+      // pinned by 0.1.13: its reference point was measured on the pinned side; move it to the anchored corner
+      const f = l.s || 1;
+      l.rx0 = Math.round((l.rx0 + (l.ax - l.px) * (l.w0 || 0) * f) * 10) / 10;
+      l.ry0 = Math.round((l.ry0 + (l.ay - l.py) * (l.h0 || 0) * f) * 10) / 10;
+      l.ref = 'a';
+      save();
+    }
+    const gotX = r.left + l.ax * r.width;
+    const gotY = r.top + l.ay * r.height;
+    const base = t || { x: 0, y: 0 };
+    htmlTrim[el.id] = { x: base.x + wantX - gotX, y: base.y + wantY - gotY, size: key, done: true };
+    changed = true;
+  }
+  if (changed) applyCss();
+}
+
+/*
+ * HTML parts are placed by the game's CSS relative to some corner (chat:
+ * bottom left). We remember that corner (ax/ay) and where you put the part
+ * (px/py); when the window changes size, the difference is made up.
+ */
+function pinHtml(id) {
+  const el = byId[id];
+  const l = cur().layout[id];
+  if (!el || el.canvas || el.follows || el.parent || !l || l.home) return;
+  const node = document.querySelector(el.sel);
+  if (!node) return;
+  const r = node.getBoundingClientRect();
+  if (r.width < 2 || r.height < 2) return;
+  const cx = r.left + r.width / 2;
+  const cy = r.top + r.height / 2;
+  Object.assign(l, {
+    W: innerWidth, H: innerHeight,
+    px: pinOf(cx, innerWidth), py: pinOf(cy, innerHeight),
+    ax: pinOf(cx - (l.dx || 0), innerWidth), ay: pinOf(cy - (l.dy || 0), innerHeight), // where the game would have it
+    w0: node.offsetWidth, h0: node.offsetHeight, R0: remPx(),
+  });
+  // Reference point on the element: the corner the game anchors it by (chat box:
+  // bottom left). That corner stays put when the element grows or shrinks
+  // (chat box open/closed, longer text), so measuring there is reliable.
+  l.rx0 = Math.round((r.left + l.ax * r.width) * 10) / 10;
+  l.ry0 = Math.round((r.top + l.ay * r.height) * 10) / 10;
+  l.ref = 'a';
+  delete htmlTrim[id];
+  delete l.fol;
+  pinFollowers(id, l);
+}
+
+/** Elements placed with an older version get pinned the first time they're on screen. */
+function adoptHtmlPins() {
+  if (!settings.custom) return;
+  let changed = false;
+  for (const el of ELEMENTS) {
+    const l = cur().layout[el.id];
+    if (el.canvas || el.follows || el.parent || !l || l.home || !(l.dx || l.dy || (l.s && l.s !== 1))) continue;
+    if (l.W && l.rx0 !== undefined) continue;
+    if (l.W) {
+      // pinned by 0.1.11/0.1.12: take its current spot as the new reference
+      const node = document.querySelector(el.sel);
+      const r = node && node.getBoundingClientRect();
+      if (!r || r.width < 2 || r.height < 2) continue;
+      const eff = htmlLayout(el.id);
+      l.dx = Math.round(eff.dx);
+      l.dy = Math.round(eff.dy);
+      delete l.W;
+    }
+    pinHtml(el.id);
+    if (l.W) changed = true;
+  }
+  if (changed) save();
+}
+
+function cssText() {
+  let css = '';
+  for (const el of ELEMENTS) {
+    if (el.canvas) continue;
+    if (prof().hidden[el.id]) css += `${el.sel}{visibility:hidden!important}\n`;
+    const l = htmlLayout(el.id);
+    if (l && (l.dx || l.dy || (l.s && l.s !== 1))) {
+      // `translate`/`scale` combine with the game's own `transform` instead of replacing it.
+      css += `${el.sel}{translate:${l.css}!important;scale:${l.s}!important}\n`;
+    }
+  }
+  css += '[data-tk-locked]{opacity:.4!important;filter:grayscale(1)!important;pointer-events:none!important}\n';
+  // room for the copy buttons inside the chat log, left of each message
+  if (settings.copyButtons !== false) css += '.ChatComponentStyle-messageRow{margin-left:26px!important}\n';
+  // Tab statistics without the turret/hull alteration columns: the row cells
+  // by their own names, the header cells by position (it's a real table:
+  // nickname, GS, turret alteration, hull alteration, score, K/D)
+  const off = TAB_COLS.filter((c) => settings.tabHide[c.id]);
+  if (off.length) {
+    const sel = [];
+    for (const c of off) {
+      for (const cell of c.cells) sel.push(`.BattleTabStatisticComponentStyle-${cell}`);
+      sel.push(`${TAB_TABLE} th:nth-child(${c.n})`);
+    }
+    css += `${sel.join(',')}{display:none!important}\n`;
+  }
+  return css;
+}
+
+function applyCss() {
+  if (!styleEl) {
+    styleEl = document.createElement('style');
+    styleEl.id = 'tk-hud-css';
+  }
+  if (!styleEl.isConnected && document.head) document.head.appendChild(styleEl);
+  styleEl.textContent = cssText();
+}
+
+// ============================================================= 6. radar geometry
+
+/** The battle canvas and how its pixels map to the window. */
+function view() {
+  const c = document.querySelector('.BattleComponentStyle-canvasContainer canvas');
+  if (!c || !c.width || !c.height) return null;
+  const r = c.getBoundingClientRect();
+  if (!r.width || !r.height) return null;
+  return { W: c.width, H: c.height, ox: r.left, oy: r.top, kx: r.width / c.width, ky: r.height / c.height };
+}
+
+function radarValues(mode) {
+  const v = settings.custom && mode === baseOf() && cur().radar;
+  return { ...RADAR_DEFAULTS[mode], ...(v ? (v.qx !== undefined ? v : radarPinned(mode, v)) : {}) };
+}
+
+/** Live shift of the radar (canvas px) from its pinned anchor. */
+function radarShift() {
+  const v = settings.custom && cur().radar;
+  if (!v || v.qx === undefined) return { x: 0, y: 0 };
+  return canvasShift(v, hud._pivot.radar);
+}
+
+/** Radar moved with an older version (or before its anchor was known): pin it to the current screen. */
+function adoptRadarPin() {
+  if (!settings.custom || !hud.mode || hud.mode !== baseOf()) return;
+  const v = cur().radar;
+  const piv = hud._pivot.radar;
+  if (!v || v.qx !== undefined || !piv || !hud.scaleKnown) return;
+  const now = radarPinned(hud.mode, v); // where it is on this screen
+  const cv = { W: piv.W, H: piv.H, ox: 0, oy: 0, kx: 1, ky: 1 };
+  const r = radarToScreen(hud.mode, now, cv);
+  cur().radar = { x: now.x, y: now.y, size: now.size, W: piv.W, H: piv.H, qx: round2(piv.x), qy: round2(piv.y), S0: piv.S,
+    px: v.px ?? pinOf(r.left + r.width / 2, piv.W), py: v.py ?? pinOf(r.top + r.height / 2, piv.H) };
+  save();
+}
+
+/** Radar values for the current window size (keeps its spot when the window changes). */
+function radarPinned(mode, v) {
+  const vw = view();
+  if (!vw || !hud.scaleKnown) return v;
+  const cv = { W: vw.W, H: vw.H, ox: 0, oy: 0, kx: 1, ky: 1 }; // canvas pixels
+  if (!v.W) {
+    // placed with an older version: remember the current window as its reference
+    const r = radarToScreen(mode, v, cv);
+    Object.assign(v, { W: cv.W, H: cv.H, left: r.left, top: r.top, px: pinOf(r.left + r.width / 2, cv.W), py: pinOf(r.top + r.height / 2, cv.H) });
+    save();
+    return v;
+  }
+  if (v.W === cv.W && v.H === cv.H) return v;
+  const size = v.size * hud.scale;
+  const rect = { left: v.left + v.px * (cv.W - v.W), top: v.top + v.py * (cv.H - v.H), width: size, height: size };
+  return { ...v, ...screenToRadar(mode, rect, cv), size: v.size };
+}
+
+/**
+ * Game units -> window rectangle. Mirrors the game's own layout math:
+ *  centered: anchor bottom-center, scaled around that anchor
+ *  normal:   anchor top-left, inside a 16:9 safe area
+ */
+function radarToScreen(mode, v, vw) {
+  const s = hud.scale;
+  const { W, H } = vw;
+  const size = v.size * s;
+  let left;
+  let top;
+  if (mode === 'centered') {
+    left = 0.5 * W + s * (v.x - 0.5 * v.size);
+    top = H + s * (v.y - v.size);
+  } else {
+    const safe = (W - H * Math.min(W / H, 16 / 9)) / 2;
+    left = safe + s * v.x;
+    top = s * v.y;
+  }
+  return { left: vw.ox + left * vw.kx, top: vw.oy + top * vw.ky, width: size * vw.kx, height: size * vw.ky };
+}
+
+/** Window rectangle -> game units (inverse of radarToScreen). */
+function screenToRadar(mode, rect, vw) {
+  const s = hud.scale;
+  const { W, H } = vw;
+  const left = (rect.left - vw.ox) / vw.kx;
+  const top = (rect.top - vw.oy) / vw.ky;
+  const size = rect.width / vw.kx / s;
+  const round = (n) => Math.round(n * 10) / 10;
+  if (mode === 'centered') {
+    return { x: round((left - 0.5 * W) / s + 0.5 * size), y: round((top - H) / s + size), size: round(size) };
+  }
+  const safe = (W - H * Math.min(W / H, 16 / 9)) / 2;
+  return { x: round((left - safe) / s), y: round(top / s), size: round(size) };
+}
+
+// ================================================= measured canvas elements
+// (team score, battle fund): we don't predict where they end up – the game
+// reports their real rectangle each time it lays them out.
+
+/** Union of the recently drawn parts of a multi-part element. */
+function unionRect(id) {
+  const parts = hud._parts[id];
+  if (!parts) return;
+  const now = performance.now();
+  let latest = 0;
+  for (const [node, r] of parts) {
+    if (now - r.at > 2000) parts.delete(node);
+    else latest = Math.max(latest, r.at);
+  }
+  let u = null;
+  let at = 0;
+  for (const r of parts.values()) {
+    // only what was drawn in the latest frame (old copies from before a rebuild would stretch the box)
+    if (latest - r.at > 40 || r.w < 1 || r.h < 1 || r.y > 50000) continue;
+    u = u ? { x0: Math.min(u.x0, r.x), y0: Math.min(u.y0, r.y), x1: Math.max(u.x1, r.x + r.w), y1: Math.max(u.y1, r.y + r.h) }
+      : { x0: r.x, y0: r.y, x1: r.x + r.w, y1: r.y + r.h };
+    at = Math.max(at, r.at);
+  }
+  if (u) hud._laid[id] = { x: u.x0, y: u.y0, w: u.x1 - u.x0, h: u.y1 - u.y0, at };
+}
+
+/** Window rectangle of a measured element, or null if not on screen. */
+function measuredRect(id, freshOnly) {
+  if (byId[id] && byId[id].union) unionRect(id);
+  const e = hud._laid[id];
+  const vw = view();
+  if (!e || !vw || prof().hidden[id]) return null;
+  if (e.at < (hud._hudCreatedAt || 0)) return null;                 // from an earlier battle/HUD
+  if (freshOnly && e.at < (hud._rebuildStart || 0)) return null;    // not laid out since the last rebuild yet
+  if (![e.x, e.y, e.w, e.h].every(Number.isFinite) || e.w < 2 || e.h < 2) return null;
+  if (e.y > vw.H * 1.5 || e.y < -vw.H) return null;                 // parked off-screen
+  return { left: vw.ox + e.x * vw.kx, top: vw.oy + e.y * vw.ky, width: e.w * vw.kx, height: e.h * vw.ky };
+}
+
+const round2 = (n) => Math.round(n * 100) / 100;
+
+/*
+ * Score and fund are shifted in screen (canvas) pixels after the game places
+ * them, so moving is exact: 10 px of mouse = 10 px on screen, no guessing.
+ * Stored as layout[id] = { tx, ty, s } (s = size factor, score only).
+ */
+function setCanvasLayout(id, l, rect) {
+  const { dx, dy, W, H, qx, qy, px, py, S0, ...rest } = l; // (other elements use dx/dy; these don't)
+  const out = { ...rest, tx: round2(l.tx || 0), ty: round2(l.ty || 0) };
+  if (id === 'fund') delete out.s;
+  const piv = hud._pivot[id];
+  const vw = view();
+  if (piv && piv.W && rect && vw) {
+    const cx = (rect.left + rect.width / 2 - vw.ox) / vw.kx;
+    const cy = (rect.top + rect.height / 2 - vw.oy) / vw.ky;
+    Object.assign(out, { W: piv.W, H: piv.H, qx: round2(piv.x), qy: round2(piv.y), S0: piv.S, px: pinOf(cx, piv.W), py: pinOf(cy, piv.H) });
+  }
+  cur().layout[id] = out;
+  if (!byId[id].live) hud.requestRebuild(); // live elements follow every frame by themselves
+}
+
+/** Score/fund placed with an older version: remember the current screen as its reference. */
+function adoptCanvasPin(id) {
+  if (!settings.custom || prof().hidden[id]) return;
+  const l = prof().layout[id];
+  const piv = hud._pivot[id];
+  const e = hud._laid[id];
+  if (!l || l.W || !(l.tx || l.ty) || !piv || !piv.W || !e) return;
+  Object.assign(l, { W: piv.W, H: piv.H, qx: round2(piv.x), qy: round2(piv.y), S0: piv.S, px: pinOf(e.x + e.w / 2, piv.W), py: pinOf(e.y + e.h / 2, piv.H) });
+  save();
+}
+
+/** Current (pinned) layout of score/fund, as if it had been set at this screen size. */
+function canvasLayoutNow(id) {
+  const l = { tx: 0, ty: 0, s: 1, ...(cur().layout[id] || {}) };
+  const sh = canvasShift(l, hud._pivot[id]);
+  return { ...l, tx: sh.x, ty: sh.y };
+}
+
+// ======================================================= 7. UI: menu + editor
+
+const SNAP = 10;        // px distance at which elements snap to the center lines
+const MIN_SCALE = 0.3;
+const MAX_SCALE = 4;
+
+const UI_CSS = `
+  :host { all: initial; }
+  * { box-sizing: border-box; font-family: system-ui, "Segoe UI", sans-serif; }
+  .panel {
+    --accent: #2ea8ff; --accent2: #1c7fd0; --line: rgba(140, 200, 240, .12); --muted: #86a6b9; --text: #dcebf4;
+    position: fixed; top: 64px; left: 50%; transform: translateX(-50%);
+    width: 372px; max-height: calc(100vh - 80px); display: flex; flex-direction: column;
+    pointer-events: auto; color: var(--text); font-size: 13px; line-height: 1.35;
+    background: linear-gradient(180deg, rgba(20, 38, 54, .94), rgba(9, 19, 29, .96));
+    backdrop-filter: blur(14px) saturate(140%);
+    border: 1px solid rgba(120, 190, 240, .2); border-radius: 14px;
+    box-shadow: 0 18px 50px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.06);
+    overflow: hidden; animation: pop .14s ease-out;
+  }
+  .panel.again { animation: none; }
+  @keyframes pop { from { opacity: 0; translate: 0 -6px; } to { opacity: 1; translate: 0 0; } }
+  .panel.dragging { box-shadow: 0 24px 60px rgba(0,0,0,.7), inset 0 1px 0 rgba(255,255,255,.06); }
+
+  /* header = drag handle */
+  .panel h1 {
+    margin: 0; padding: 12px 14px 12px 10px; display: flex; align-items: center; gap: 8px;
+    font-size: 15px; font-weight: 700; color: #fff; letter-spacing: .01em;
+    cursor: grab; user-select: none; border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, rgba(255,255,255,.05), rgba(255,255,255,0));
+  }
+  .panel.dragging h1 { cursor: grabbing; }
+  .panel h1 .grip { color: #5f8299; font-size: 17px; line-height: 1; padding: 0 2px; transition: color .15s; }
+  .panel h1:hover .grip { color: #a9cbe0; }
+  .panel h1 .logo {
+    display: grid; place-items: center; width: 24px; height: 24px; border-radius: 7px;
+    background: linear-gradient(135deg, var(--accent), #6a5cff); box-shadow: 0 2px 10px rgba(46,168,255,.35);
+  }
+  .panel h1 .logo svg { width: 14px; height: 14px; stroke: #fff; fill: none; stroke-width: 2.2; }
+  .panel h1 .ver { font-size: 11px; font-weight: 600; color: #8fb6cc; background: rgba(255,255,255,.06); padding: 2px 7px; border-radius: 99px; }
+  .panel h1 .spacer { flex: 1; }
+  .panel h1 .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .panel h1 .back { margin-left: -4px; }
+  .panel h1 .back svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* overview: one tile per page */
+  .tile { display: flex; align-items: center; justify-content: flex-start; gap: 12px; width: 100%; margin: 0 0 10px; padding: 12px; text-align: left;
+    border-radius: 11px; background: rgba(255,255,255,.035); border: 1px solid var(--line); box-shadow: none; }
+  .tile:hover { background: rgba(46,168,255,.10); border-color: rgba(46,168,255,.35); }
+  .tile .tico { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 9px; background: rgba(46,168,255,.14); }
+  .tile .tico svg { width: 19px; height: 19px; stroke: var(--accent); stroke-width: 2; }
+  .tile .tt { flex: 1; min-width: 0; }
+  .tile .tt b { display: block; font-size: 13.5px; color: #fff; font-weight: 650; }
+  .tile .tt small { display: block; color: var(--muted); font-size: 11.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile .tarrow svg { width: 16px; height: 16px; stroke: #8fb2c6; stroke-width: 2.4; }
+  .page-home .body { padding-bottom: 2px; }
+  .page-extras .sec:first-child, .page-home .tile:first-child { margin-top: 0; }
+  kbd { font: 600 10.5px system-ui, sans-serif; color: #a9c6d8; background: rgba(255,255,255,.06); border: 1px solid rgba(160,210,240,.2); border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; }
+  .x { flex: none; width: 26px; height: 26px; padding: 0; display: grid; place-items: center; border-radius: 7px; background: transparent; border: 0; color: #8fb2c6; font-size: 17px; cursor: pointer; }
+  .x:hover { background: rgba(255,255,255,.08); color: #fff; }
+
+  .body { padding: 12px 14px 4px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #2b4a5e transparent; }
+
+  /* master switch card */
+  .master {
+    display: flex; align-items: center; gap: 12px; padding: 11px 12px; border-radius: 11px; cursor: pointer; user-select: none;
+    background: rgba(255,255,255,.035); border: 1px solid var(--line);
+  }
+  .master.on { background: linear-gradient(135deg, rgba(46,168,255,.16), rgba(106,92,255,.08)); border-color: rgba(46,168,255,.35); }
+  .master .t { flex: 1; }
+  .master .t b { display: block; font-size: 13.5px; color: #fff; font-weight: 650; }
+  .master .t small { color: var(--muted); font-size: 11.5px; }
+  .master .t small.lock { display: block; margin-top: 3px; font-size: 10.5px; opacity: .8; }
+  .pwrap { margin-bottom: 4px; }
+  .switch { appearance: none; width: 40px; height: 23px; margin: 0; border-radius: 12px; background: #34495a; position: relative; cursor: pointer; transition: background .18s; flex: none; }
+  .switch::after { content: ''; position: absolute; left: 3px; top: 3px; width: 17px; height: 17px; border-radius: 50%; background: #dfeaf1; transition: left .18s; box-shadow: 0 1px 3px rgba(0,0,0,.4); }
+  .switch:checked { background: var(--accent); }
+  .switch:checked::after { left: 20px; background: #fff; }
+
+  .segs { position: relative; display: flex; margin: 10px 0 4px; padding: 3px; border-radius: 10px; background: rgba(0,0,0,.28); border: 1px solid var(--line); }
+  .segs .pill { position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px); border-radius: 7px; background: linear-gradient(180deg, #2a9cf0, #1a78c4); box-shadow: 0 2px 8px rgba(30,140,220,.35); transition: transform .18s ease; }
+  .segs.right .pill { transform: translateX(100%); }
+  .segs .seg { position: relative; flex: 1; border: 0; background: transparent; padding: 6px; font-weight: 650; color: #9fbdd0; border-radius: 7px; }
+  .segs .seg:hover { background: transparent; color: #fff; }
+  .segs .seg.active { color: #fff; }
+  .hint2 { font-size: 11.5px; color: var(--muted); margin: 4px 2px 0; }
+
+  /* sections (click the title to fold) */
+  .sec { margin-top: 12px; }
+  .panel h2 { cursor: pointer; user-select: none; padding: 3px 4px; margin: 0 -2px 4px; border-radius: 6px; transition: background .12s; }
+  .panel h2:hover { background: rgba(255,255,255,.05); }
+  .panel h2 .spacer { flex: 1; }
+  .secchev { display: grid; place-items: center; color: #8fb2c6; }
+  .secchev svg { width: 14px; height: 14px; stroke: currentColor !important; fill: none; stroke-width: 2.4; transition: transform .18s; }
+  .sec.collapsed .secchev svg { transform: rotate(-90deg); }
+  .seckids { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .18s ease; }
+  .sec.collapsed .seckids { grid-template-rows: 0fr; }
+  .seckids > div { overflow: hidden; }
+  .sec.off .panel h2, .sec.off h2 { pointer-events: auto; }
+
+  /* presets */
+  .presets { margin: 10px 0 4px; }
+  .pbar { display: flex; gap: 6px; }
+  .ppick { flex: 1; justify-content: flex-start; gap: 8px; padding: 7px 10px; min-width: 0; background: rgba(0,0,0,.28); border: 1px solid var(--line); }
+  .ppick:hover, .ppick.open { background: rgba(255,255,255,.07); border-color: rgba(46,168,255,.45); }
+  .ppick .pname { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #fff; }
+  .pcaret { display: grid; place-items: center; color: #8fb2c6; }
+  .ppick.open .pcaret svg { transform: rotate(180deg); }
+  .pcaret svg { transition: transform .18s; }
+  .pbadge { flex: none; font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 2px 6px; border-radius: 99px; }
+  .pbadge.normal { color: #b9e4ff; background: rgba(46,168,255,.16); }
+  .pbadge.centered { color: #d8ccff; background: rgba(140,110,255,.2); }
+  .picon { flex: none; width: 34px; padding: 0; background: rgba(0,0,0,.28); border: 1px solid var(--line); }
+  .picon.disabled { opacity: .35; cursor: default; }
+  .presets { position: relative; }
+  .plist { position: absolute; z-index: 20; top: 40px; left: 0; right: 0; padding: 4px; border-radius: 10px;
+    background: linear-gradient(180deg, rgba(22, 42, 60, .99), rgba(12, 24, 36, .99)); border: 1px solid rgba(46,168,255,.35);
+    box-shadow: 0 14px 34px rgba(0,0,0,.6); display: flex; flex-direction: column; gap: 2px; max-height: 240px; overflow-y: auto;
+    opacity: 0; translate: 0 -4px; pointer-events: none; visibility: hidden; transition: opacity .12s, translate .12s, visibility 0s .12s; }
+  .plist.open { opacity: 1; translate: 0 0; pointer-events: auto; visibility: visible; transition: opacity .12s, translate .12s; }
+  .pitem { justify-content: flex-start; gap: 8px; padding: 7px 9px; border: 0; background: transparent; font-weight: 600; }
+  .pitem .pname { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pitem:hover { background: rgba(255,255,255,.07); }
+  .pitem.active { background: rgba(46,168,255,.16); color: #fff; }
+  .pform { margin-top: 6px; padding: 10px; border-radius: 10px; background: rgba(0,0,0,.3); border: 1px solid rgba(46,168,255,.3); display: flex; flex-direction: column; gap: 8px; }
+  .pform.float { position: absolute; z-index: 20; top: 40px; left: 0; right: 0; margin: 0;
+    background: linear-gradient(180deg, rgba(22, 42, 60, .99), rgba(12, 24, 36, .99)); border-color: rgba(46,168,255,.4);
+    box-shadow: 0 14px 34px rgba(0,0,0,.6); }
+  .pform.enter { animation: pfin .12s ease-out; }
+  @keyframes pfin { from { opacity: 0; translate: 0 -4px; } to { opacity: 1; translate: 0 0; } }
+  .picon.active { background: rgba(46,168,255,.18); border-color: rgba(46,168,255,.5); color: #fff; }
+  .pformtitle { font-weight: 700; color: #fff; }
+  .pformlabel { font-size: 11px; color: var(--muted); margin-bottom: -4px; }
+  .pinput { width: 100%; padding: 7px 9px; border-radius: 7px; border: 1px solid rgba(150,205,240,.3); background: rgba(0,0,0,.35); color: #fff; font: 600 13px system-ui, "Segoe UI", sans-serif; outline: none; }
+  .pinput:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(46,168,255,.2); }
+  .pformbtns { display: flex; gap: 6px; justify-content: flex-end; }
+  button.small { flex: none; padding: 5px 12px; font-size: 12px; }
+  .minisegs.wide { display: flex; }
+  .minisegs.wide .miniseg { flex: 1; }
+  .minisegs.grid2 { display: grid; grid-template-columns: 1fr 1fr; }
+  .pcode { display: flex; flex-direction: column; gap: 6px; }
+  .pcode.hidden { display: none; }
+  .prow { display: flex; gap: 6px; align-items: center; }
+  .prow .pinput { flex: 1; min-width: 0; }
+  .pinput.code { font: 500 11.5px ui-monospace, Consolas, monospace; color: #bfe3ff; }
+  .pstatus { font-size: 11.5px; color: var(--muted); min-height: 0; }
+  .pstatus:empty { display: none; }
+  .pstatus.ok { color: #7ee2a8; }
+  .pstatus.bad { color: #ff8f8f; }
+  .sec.off > h2 { opacity: .45; }
+  .sec.off .card > :not(.always) { opacity: .45; pointer-events: none; }
+  .panel h2 { display: flex; align-items: center; gap: 7px; margin: 0 2px 6px; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: #8fb2c6; }
+  .panel h2 svg { width: 14px; height: 14px; stroke: var(--accent); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .card { border-radius: 11px; background: rgba(255,255,255,.03); border: 1px solid var(--line); overflow: hidden; }
+  .row { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 6px 10px; cursor: pointer; user-select: none; transition: background .12s; }
+  .row + .row, .row + .group, .group + .row { border-top: 1px solid rgba(140,200,240,.07); }
+  .row:hover { background: rgba(255,255,255,.045); }
+  .row .lbl { flex: 1; min-width: 0; }
+  .row .lbl small { color: var(--muted); font-size: 11.5px; margin-left: 5px; }
+  .row .tag { font-size: 10.5px; font-weight: 600; color: #ffcf70; background: rgba(255,207,112,.1); padding: 1px 7px; border-radius: 99px; white-space: nowrap; }
+  .row.off { opacity: .45; cursor: default; }
+
+  /* checkbox */
+  .row input[type=checkbox] {
+    appearance: none; flex: none; width: 18px; height: 18px; margin: 0; border-radius: 5px; cursor: pointer;
+    border: 1.5px solid #4a6c82; background: rgba(0,0,0,.2); display: grid; place-items: center; transition: background .12s, border-color .12s;
+  }
+  .row:hover input[type=checkbox] { border-color: #6f97b0; }
+  .row input[type=checkbox]:checked, .row input[type=checkbox]:indeterminate { background: var(--accent); border-color: var(--accent); }
+  .row input[type=checkbox]::after { content: ''; width: 10px; height: 10px; background: #fff; transform: scale(0); transition: transform .1s; }
+  .row input[type=checkbox]:checked::after { transform: scale(1); clip-path: polygon(14% 52%, 0 66%, 38% 100%, 100% 22%, 86% 8%, 38% 72%); }
+  .row input[type=checkbox]:indeterminate::after { transform: scale(1); height: 2px; border-radius: 1px; clip-path: none; }
+  .row input:disabled { cursor: default; }
+
+  /* small segmented choice */
+  .row.choice { cursor: default; }
+  .row.slider { cursor: default; }
+  .group.kids-off .kids .row, .row.dep-off { opacity: .4; pointer-events: none; }
+  .msecs-box { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
+  .msecs { width: 110px; accent-color: var(--accent); cursor: pointer; }
+  .msecs-val { min-width: 34px; text-align: right; font-size: 12px; color: var(--text); font-variant-numeric: tabular-nums; }
+  .minisegs { display: inline-flex; padding: 2px; gap: 2px; border-radius: 7px; background: rgba(0,0,0,.28); border: 1px solid var(--line); }
+  .minisegs .miniseg { flex: none; padding: 3px 9px; font-size: 11.5px; border: 0; border-radius: 5px; background: transparent; color: #9fbdd0; box-shadow: none; }
+  .minisegs .miniseg:hover { background: rgba(255,255,255,.08); color: #fff; }
+  .minisegs .miniseg.active { background: linear-gradient(180deg, #2a9cf0, #1a78c4); color: #fff; }
+
+  /* collapsible group */
+  .group .row.head .count { font-size: 11px; color: var(--muted); }
+  .chev { flex: none; width: 24px; height: 24px; margin: -4px -4px -4px 0; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #8fb2c6; cursor: pointer; display: grid; place-items: center; }
+  .chev:hover { background: rgba(255,255,255,.08); color: #fff; }
+  .chev svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; transition: transform .18s; }
+  .group.open .chev svg { transform: rotate(90deg); }
+  .kids { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .18s ease; background: rgba(0,0,0,.14); }
+  .group.open .kids { grid-template-rows: 1fr; }
+  .kids > div { overflow: hidden; }
+  .kids .row { padding-left: 38px; border-top: 1px solid rgba(140,200,240,.06); }
+
+  /* footer */
+  .foot { padding: 12px 14px 12px; border-top: 1px solid var(--line); background: rgba(0,0,0,.16); }
+  .buttons { display: flex; gap: 8px; }
+  button {
+    flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 8px 10px; font: 650 13px system-ui, "Segoe UI", sans-serif; color: #e9f4fa; cursor: pointer;
+    background: rgba(255,255,255,.06); border: 1px solid rgba(150,205,240,.18); border-radius: 8px; transition: background .12s, border-color .12s;
+  }
+  button:hover { background: rgba(255,255,255,.11); }
+  button.primary { background: linear-gradient(180deg, #2a9cf0, #1a78c4); border-color: #3aa8f5; box-shadow: 0 3px 12px rgba(30,140,220,.3); }
+  button.primary:hover { background: linear-gradient(180deg, #38a8f7, #1f86d6); }
+  button.danger { color: #ffb4b4; border-color: rgba(255,120,120,.3); background: rgba(255,90,90,.07); }
+  button.danger:hover { background: rgba(255,90,90,.16); }
+  button.danger.armed { color: #fff; background: #b93a44; border-color: #e05561; }
+  button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+  button:disabled { opacity: .4; cursor: default; }
+  .status { display: flex; align-items: center; gap: 7px; margin-top: 10px; font-size: 11.5px; color: var(--muted); }
+  .status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #3ddc84; box-shadow: 0 0 8px rgba(61,220,132,.7); flex: none; }
+  .status.warn { color: #ffcf70; align-items: flex-start; }
+  .status.warn::before { background: #ffb020; box-shadow: 0 0 8px rgba(255,176,32,.6); margin-top: 4px; }
+
+  .copylayer { position: fixed; inset: 0; pointer-events: none; z-index: 1999999; }
+  .tk-blbar { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 2000002; display: flex; align-items: center; gap: 14px; pointer-events: none; }
+  .tk-back { pointer-events: auto; display: flex; align-items: center; gap: 10px;
+    padding: 12px 22px 12px 16px; border-radius: 10px; border: 1px solid rgba(255,255,255,.16); cursor: pointer;
+    background: rgba(12, 20, 30, .9); color: #fff; font: 700 16px/1 'RubikRegular', 'Rubik', 'Segoe UI', sans-serif; letter-spacing: .02em;
+    box-shadow: 0 6px 20px rgba(0,0,0,.45); text-transform: uppercase; }
+  .tk-back:hover { background: rgba(30, 48, 66, .95); border-color: rgba(120,200,255,.5); }
+  .tk-afk { padding: 11px 14px; border-radius: 10px; background: rgba(12, 20, 30, .85); color: #fff; white-space: nowrap;
+    font: 500 15px/1 'RubikRegular', 'Rubik', 'Segoe UI', sans-serif; box-shadow: 0 6px 20px rgba(0,0,0,.35); }
+  .tk-afk b { color: #fff; font-weight: 700; font-variant-numeric: tabular-nums; transition: color .2s; }
+  .tk-afk.urgent b { color: #ff2a2a; }
+  .tk-bltoast { position: fixed; left: 50%; top: 24%; transform: translateX(-50%); z-index: 2000003; pointer-events: none; color: #fff;
+    padding: 12px 22px; border-radius: 10px; background: rgba(12, 20, 30, .88); box-shadow: 0 6px 20px rgba(0,0,0,.45);
+    font: 500 17px/1.2 'RubikRegular', 'Rubik', 'Segoe UI', sans-serif; }
+  .tk-back svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+  .copylayer .copy {
+    position: fixed; pointer-events: auto; flex: none; width: 20px; height: 20px; padding: 0; display: grid; place-items: center;
+    border-radius: 5px; border: 1px solid transparent; background: transparent; color: #a9c3d4; box-shadow: none;
+    opacity: .45; transition: opacity .12s, background .12s, color .12s, border-color .12s;
+  }
+  .copylayer .copy svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round; }
+  /* pointer over the message: a bit clearer; over the button: a real button */
+  .copylayer .copy.near { opacity: .85; background: rgba(255,255,255,.06); border-color: rgba(150,205,240,.22); color: #dcebf4; }
+  .copylayer .copy:hover { opacity: 1; background: #1a78c4; border-color: rgba(120,200,255,.6); color: #fff; }
+  .copylayer .copy.done { opacity: 1; background: #1f9d55; border-color: #3ddc84; color: #fff; }
+  .edit { position: fixed; inset: 0; pointer-events: auto; background: rgba(0, 14, 24, .22); cursor: default; }
+  .toolbar {
+    position: fixed; top: 76px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 12px;
+    padding: 8px 10px 8px 14px; color: #d9e8f1; font-size: 13px; white-space: nowrap;
+    background: rgba(7, 19, 28, .95); border: 1px solid #24465b; border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.5);
+  }
+  .toolbar { cursor: grab; user-select: none; }
+  .toolbar.dragging { cursor: grabbing; box-shadow: 0 10px 34px rgba(0,0,0,.65); }
+  .toolbar .grip { color: #6f93a8; font-size: 16px; line-height: 1; margin-right: -4px; }
+  .toolbar button { flex: none; padding: 6px 12px; cursor: pointer; }
+  .toolbar .note { color: #ffcf70; }
+  .box { position: fixed; border: 1px dashed rgba(120, 200, 255, .7); background: rgba(60, 170, 255, .08); cursor: move; }
+  .box:hover { background: rgba(60, 170, 255, .16); }
+  .box.round { border-radius: 50%; }
+  .box.sel { border: 2px solid #3cb4ff; background: rgba(60, 170, 255, .14); }
+  .box .name {
+    position: absolute; left: -1px; bottom: 100%; margin-bottom: 3px; padding: 1px 6px; font-size: 11px; color: #fff;
+    background: rgba(10, 60, 95, .9); border-radius: 3px; white-space: nowrap; pointer-events: none;
+  }
+  .box.round .name { left: 50%; transform: translateX(-50%); }
+  .h { position: absolute; width: 11px; height: 11px; background: #fff; border: 2px solid #1677b3; display: none; }
+  .box.sel .h { display: block; }
+  .h.nw { left: -7px; top: -7px; cursor: nwse-resize; }
+  .h.ne { right: -7px; top: -7px; cursor: nesw-resize; }
+  .h.sw { left: -7px; bottom: -7px; cursor: nesw-resize; }
+  .h.se { right: -7px; bottom: -7px; cursor: nwse-resize; }
+  .box.big { pointer-events: none; background: transparent; }
+  .box.big .name, .box.big .h { pointer-events: auto; }
+  .box.big .name { cursor: move; }
+  .toolbar, .hint { z-index: 2000000; }
+  .guide { position: fixed; z-index: 2000001; background: #00e5ff; box-shadow: 0 0 6px #00e5ff; display: none; pointer-events: none; }
+  .guide.v { top: 0; bottom: 0; width: 1px; }
+  .guide.h { left: 0; right: 0; height: 1px; }
+  .hint { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); color: #fff; font-size: 15px;
+    background: rgba(7,19,28,.9); padding: 12px 18px; border-radius: 8px; }
+`;
+
+let host = null;
+let root = null;
+let panel = null;
+let editLayer = null;
+let patchReport = [];
+let selected = null;   // element id
+let drag = null;       // active drag/resize state
+let rafId = 0;
+const boxes = new Map(); // id -> box div
+
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v);
+  }
+  for (const c of children) el.append(c);
+  return el;
+}
+
+function ensureHost() {
+  if (host && host.isConnected) return;
+  host = h('div', { id: 'tk-hud-ui' });
+  host.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;';
+  root = host.attachShadow({ mode: 'open' });
+  root.append(h('style', {}, UI_CSS));
+  // Keep our clicks away from the game's own listeners further up the page.
+  for (const type of ['pointerdown', 'pointerup', 'pointermove', 'mousedown', 'mouseup', 'mousemove', 'click', 'dblclick', 'wheel', 'contextmenu']) {
+    host.addEventListener(type, (e) => e.stopPropagation());
+  }
+  document.body.appendChild(host);
+}
+
+function releaseMouse() {
+  if (document.pointerLockElement) document.exitPointerLock();
+}
+
+function patchOk(el) {
+  if (!el.canvas) return true;
+  const relevant = patchReport.filter((p) => el.patches.includes(p.id));
+  return relevant.length > 0 && relevant.some((p) => p.ok);
+}
+
+// ------------------------------------------------------------------- menu
+
+const svg = (inner, vb = '0 0 24 24') => {
+  const t = document.createElement('template');
+  t.innerHTML = `<svg viewBox="${vb}" aria-hidden="true">${inner}</svg>`;
+  return t.content.firstChild;
+};
+
+/** Opens (or redraws) the F8 menu; `page` switches page, without it the current one stays. */
+async function openMenu(page) {
+  if (page) menuPage = page;
+  ensureHost();
+  releaseMouse();
+  try { patchReport = await ipcRenderer.invoke('tk:patch-report'); } catch { patchReport = []; }
+  const again = !!panel;
+  const scroll = panel ? panel.querySelector('.body')?.scrollTop || 0 : 0;
+  if (panel) panel.remove();
+  const on = settings.custom;
+
+  const setHidden = (el, hide) => {
+    if (hide) cur().hidden[el.id] = true;
+    else delete cur().hidden[el.id];
+  };
+  const afterChange = (els) => {
+    applyCss();
+    let rebuild = false;
+    for (const el of els) {
+      if (el.visibility) hud.applyVisibility(el.id);
+      else if (el.canvas && !el.live) rebuild = true;
+    }
+    if (rebuild) hud.requestRebuild();
+    save();
+  };
+
+  const row = (el, onChange) => {
+    const available = patchOk(el);
+    const centeredOff = el.centeredOff && baseOf() === 'centered';
+    const box = h('input', { type: 'checkbox' });
+    box.checked = centeredOff ? cur().hidden[el.id] === false : !prof().hidden[el.id];
+    box.disabled = !available || !on;
+    box.addEventListener('change', () => {
+      if (centeredOff) {
+        // off unless turned on (the game leaves these out of the centered interface)
+        if (box.checked) cur().hidden[el.id] = false; else delete cur().hidden[el.id];
+        applyCss();
+        hud.requestRebuild();
+        save();
+      } else {
+        setHidden(el, !box.checked);
+        afterChange([el]);
+      }
+      if (onChange) onChange();
+    });
+    const tag = !available ? 'unavailable' : on && el.canvas && (!el.live || centeredOff) && !el.visibility && !hud.canRebuild() ? 'next battle' : '';
+    const lbl = h('span', { class: 'lbl' }, centeredOff && el.labelCentered ? el.labelCentered : el.label);
+    const hint = centeredOff && el.hintCentered ? el.hintCentered : el.hint;
+    if (hint) lbl.append(h('small', {}, hint));
+    const r = h('label', { class: 'row' + (available && on ? '' : ' off') }, box, lbl);
+    if (tag) r.append(h('span', { class: 'tag' }, tag));
+    if (el.key) r.append(h('kbd', {}, el.key));
+    if (!el.sub) return r;
+    // options that belong to this element fold out under it
+    const wrap = h('div', { class: 'group' + (settings.menuUi.open[el.id] ? ' open' : '') + (el.sub.some((it) => it.always) ? ' always' : '') });
+    r.classList.add('head');
+    r.append(chevron(wrap, el.id, 'More options'));
+    // with the element itself off, its options don't apply (only while the custom interface is on)
+    const syncKids = () => wrap.classList.toggle('kids-off', on && !box.checked);
+    syncKids();
+    box.addEventListener('change', syncKids);
+    const kids = h('div', {}, ...el.sub.map((it) => (it.choice ? choiceRow(it) : it.slider ? sliderRow(it) : featureRow(it))));
+    wrap.append(r, h('div', { class: 'kids' }, kids));
+    return wrap;
+  };
+
+  /** The little arrow that folds a group open/closed (state is remembered). */
+  function chevron(wrap, key, title) {
+    const b = h('button', { class: 'chev', title });
+    b.append(svg('<path d="M9 6l6 6-6 6"/>'));
+    b.addEventListener('click', (e) => {
+      e.preventDefault();
+      wrap.classList.toggle('open');
+      settings.menuUi.open[key] = wrap.classList.contains('open');
+      save();
+    });
+    return b;
+  }
+
+  // A game setting, changed the same way the game's settings screen does it.
+  const gameRow = (it) => {
+    const value = hud.gameSetting(it.game);
+    const box = h('input', { type: 'checkbox' });
+    box.checked = value !== false;
+    box.disabled = value === null;
+    box.addEventListener('change', () => {
+      if (!hud.setGameSetting(it.game, box.checked)) box.checked = !box.checked;
+    });
+    const lbl = h('span', { class: 'lbl' }, it.label);
+    if (it.hint) lbl.append(h('small', {}, it.hint));
+    const r = h('label', { class: 'row' + (value === null ? ' off' : '') }, box, lbl);
+    if (value === null) r.append(h('span', { class: 'tag' }, 'in battle'));
+    return r;
+  };
+
+  // Client features (work with or without the custom interface).
+  const featureRow = (it) => {
+    const box = h('input', { type: 'checkbox' });
+    const available = !it.patches || patchReport.some((p) => it.patches.includes(p.id) && p.ok);
+    box.checked = settings[it.feature] !== false;
+    box.disabled = !available;
+    box.addEventListener('change', () => {
+      settings[it.feature] = box.checked; applyCss(); save();
+      if (it.feature === 'spotify' && !box.checked) closeSpotify();
+      document.querySelectorAll('[data-tk-keyrow]').forEach(paintKeyRow);
+      root.querySelectorAll(`[data-dep="${it.feature}"]`).forEach((d) => d.classList.toggle('dep-off', !box.checked));
+    });
+    const lbl = h('span', { class: 'lbl' }, it.label);
+    if (it.hint) lbl.append(h('small', {}, it.hint));
+    const row = h('label', { class: 'row' + (available ? '' : ' na') + (it.always ? ' always' : '') }, box, lbl);
+    if (!available) row.append(h('span', { class: 'tag' }, 'unavailable'));
+    return row;
+  };
+
+  // A column of the Tab statistics table (client setting).
+  const tabRow = (it) => {
+    const box = h('input', { type: 'checkbox' });
+    box.checked = !settings.tabHide[it.tab];
+    box.addEventListener('change', () => {
+      if (box.checked) delete settings.tabHide[it.tab]; else settings.tabHide[it.tab] = true;
+      applyCss(); save();
+    });
+    const lbl = h('span', { class: 'lbl' }, it.label);
+    if (it.hint) lbl.append(h('small', {}, it.hint));
+    return h('label', { class: 'row' }, box, lbl);
+  };
+
+  // How long a flag message stays: 1-5 seconds (client setting).
+  const sliderRow = (it) => {
+    const available = !it.patches || patchReport.some((p) => it.patches.includes(p.id) && p.ok);
+    const range = h('input', { type: 'range', min: '0', max: '5', step: '0.5', class: 'msecs' });
+    const val = h('span', { class: 'msecs-val' });
+    const show = () => { val.textContent = Number(range.value) ? `${range.value} s` : 'off'; };
+    range.value = String(flagSec(it.slider));
+    range.disabled = !available;
+    show();
+    range.addEventListener('input', () => {
+      settings.flagSec = { ...(settings.flagSec || {}), [it.slider]: Number(range.value) };
+      show(); save();
+    });
+    const lbl = h('span', { class: 'lbl' }, it.label);
+    if (it.hint) lbl.append(h('small', {}, it.hint));
+    const r = h('div', { class: 'row slider' + (it.always ? ' always' : '') + (available ? '' : ' na') }, lbl, h('span', { class: 'msecs-box' }, range, val));
+    if (it.dep) { r.dataset.dep = it.dep; r.classList.toggle('dep-off', settings[it.dep] === false); }
+    return r;
+  };
+
+  // A small segmented choice (client setting).
+  const choiceRow = (it) => {
+    const cur0 = settings[it.choice] || it.options[0][0];
+    const segs = h('span', { class: 'minisegs' });
+    for (const [val, text] of it.options) {
+      const b = h('button', { class: 'miniseg' + (val === cur0 ? ' active' : '') }, text);
+      b.addEventListener('click', (e) => {
+        e.preventDefault();
+        settings[it.choice] = val;
+        for (const x of segs.children) x.classList.toggle('active', x === b);
+        save();
+        hud.odRefresh(true);
+      });
+      segs.append(b);
+    }
+    return h('div', { class: 'row choice' }, h('span', { class: 'lbl' }, it.label), segs);
+  };
+
+  // A group: one checkbox for all, unfold to pick single ones.
+  const group = (g) => {
+    const els = g.items.map((id) => byId[id]);
+    const usable = els.filter(patchOk);
+    const all = h('input', { type: 'checkbox' });
+    const count = h('span', { class: 'count' });
+    const sync = () => {
+      const shown = usable.filter((el) => !prof().hidden[el.id]).length;
+      all.checked = shown === usable.length && shown > 0;
+      all.indeterminate = shown > 0 && shown < usable.length;
+      count.textContent = `${shown}/${usable.length}`;
+    };
+    all.disabled = !on || !usable.length;
+    all.addEventListener('change', () => {
+      const show = all.checked; // after a click on a mixed state the browser checks it: show all
+      for (const el of usable) setHidden(el, !show);
+      afterChange(usable);
+      for (const k of kids.querySelectorAll('input')) k.checked = show;
+      sync();
+    });
+    const wrap = h('div', { class: 'group' + (settings.menuUi.open[g.group] ? ' open' : '') });
+    const chev = chevron(wrap, g.group, 'Show each button');
+    const head = h('label', { class: 'row head' + (on && usable.length ? '' : ' off') }, all, h('span', { class: 'lbl' }, g.group), count, chev);
+    const kids = h('div', {}, ...els.map((el) => row(el, sync)));
+    wrap.append(head, h('div', { class: 'kids' }, kids));
+    sync();
+    return wrap;
+  };
+
+  // Master switch
+  const sw = h('input', { type: 'checkbox', class: 'switch' });
+  sw.checked = on;
+  sw.addEventListener('change', () => {
+    settings.custom = sw.checked;
+    applyAll();
+    openMenu();
+  });
+
+  const presetPicker = buildPresetPicker();
+
+  const resetBtn = h('button', { class: 'danger', title: 'Show everything again and put it back where the game had it' });
+  resetBtn.append(svg('<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>'), 'Reset');
+  resetBtn.disabled = !on;
+  let armed = false;
+  resetBtn.addEventListener('click', () => {
+    if (!armed) { armed = true; resetBtn.classList.add('armed'); resetBtn.lastChild.textContent = 'Sure? Click again'; return; }
+    const { name, base: b } = cur();
+    settings.presets[settings.preset] = { ...emptyPreset(), name, base: b };
+    applyAll();
+    openMenu();
+  });
+  const editBtn = h('button', { class: 'primary', onclick: () => { closeMenu(); openEditor(); } });
+  editBtn.append(svg('<path d="M5 9l-3 3 3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/>'), 'Edit layout');
+  editBtn.disabled = !on;
+
+  const closeX = h('button', { class: 'x', title: `Close (${menuKeyText()})`, onclick: closeMenu }, '×');
+  const logo = h('span', { class: 'logo' });
+  logo.append(svg('<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 10h4M7 14h7"/>'));
+  const base = baseOf();
+
+  const section = (sec, key) => {
+    const collapsed = !!settings.menuUi.collapsed[key];
+    const head = h('h2', { title: 'Click to fold' });
+    const arrow = h('span', { class: 'secchev' });
+    arrow.append(svg('<path d="M6 9l6 6 6-6"/>'));
+    head.append(svg(ICONS[sec.icon]), h('span', { class: 'sectitle' }, sec.title), h('span', { class: 'spacer' }), arrow);
+    const items = sec.items.map((it) => (typeof it === 'string' ? row(byId[it]) : it.feature ? featureRow(it) : it.tab ? tabRow(it) : it.choice ? choiceRow(it) : it.game ? gameRow(it) : group(it)));
+    const el = h('div', { class: 'sec' + (on || sec.always ? '' : ' off') + (collapsed ? ' collapsed' : '') },
+      head, h('div', { class: 'seckids' }, h('div', {}, h('div', { class: 'card' }, ...items))));
+    head.addEventListener('click', () => {
+      el.classList.toggle('collapsed');
+      settings.menuUi.collapsed[key] = el.classList.contains('collapsed');
+      save();
+    });
+    return el;
+  };
+
+  // pages: the overview, the battle interface, the extras
+  const go = (p) => { panel.querySelector('.body').scrollTop = 0; openMenu(p); };
+  const PAGES = { hud: 'Battle HUD', extras: 'Extras' };
+  if (!PAGES[menuPage]) menuPage = 'home';
+  const extrasItems = MENU_EXTRAS.flatMap((s) => s.items);
+  const extrasOn = extrasItems.filter((it) => settings[it.feature] !== false).length;
+  const tile = (p, icon, title, sub) => {
+    const b = h('button', { class: 'tile' });
+    const ic = h('span', { class: 'tico' });
+    ic.append(svg(ICONS[icon]));
+    const arrow = h('span', { class: 'tarrow' });
+    arrow.append(svg('<path d="M9 6l6 6-6 6"/>'));
+    b.append(ic, h('span', { class: 'tt' }, h('b', {}, title), h('small', {}, sub)), arrow);
+    b.addEventListener('click', (e) => { e.preventDefault(); go(p); });
+    return b;
+  };
+  let body, foot;
+  if (menuPage === 'hud') {
+    body = [
+      h('label', { class: 'master' + (on ? ' on' : '') }, h('span', { class: 't' },
+        h('b', {}, 'Custom battle interface'),
+        h('small', {}, on ? 'Your own layout is active' : 'Off – the game\'s own interface'),
+        on ? h('small', { class: 'lock' }, 'The game\'s own "center of the screen" and "interface size" options are locked while this is on.') : ''), sw),
+      on ? h('div', { class: 'pwrap' }, presetPicker) : '',
+      ...MENU_SECTIONS.map((sec) => section(sec, sec.title))];
+    foot = [h('div', { class: 'buttons' }, editBtn, resetBtn), statusLine()];
+  } else if (menuPage === 'extras') {
+    body = MENU_EXTRAS.map((sec) => section({ ...sec, always: true }, 'extras:' + sec.title));
+    foot = [statusLine()];
+  } else {
+    body = [
+      tile('hud', 'hud', 'Battle HUD', on ? `Custom interface on · ${cur().name || BASE_LABEL[baseOf()]}` : 'Custom interface off · Tab statistics'),
+      tile('extras', 'extras', 'Extras', `${extrasOn} of ${extrasItems.length} on · lobby, battle list, chat`),
+    ];
+    foot = [statusLine()];
+  }
+  const back = h('button', { class: 'x back', title: 'Back to the overview' });
+  back.append(svg('<path d="M15 6l-6 6 6 6"/>'));
+  back.addEventListener('click', (e) => { e.preventDefault(); go('home'); });
+  const head = menuPage === 'home'
+    ? [logo, h('span', { class: 'name' }, APP_NAME), h('span', { class: 'ver' }, VERSION ? 'v' + VERSION : '')]
+    : [back, h('span', { class: 'name' }, PAGES[menuPage])];
+
+  panel = h('div', { class: 'panel page-' + menuPage },
+    h('h1', { title: 'Drag to move · double-click to put back' },
+      h('span', { class: 'grip' }, '⠿'), ...head,
+      h('span', { class: 'spacer' }), h('kbd', { title: 'Change it in the game\'s settings › Controls' }, menuKeyText()), closeX),
+    h('div', { class: 'body' }, ...body),
+    h('div', { class: 'foot' }, ...foot));
+  if (again) panel.classList.add('again'); // redrawn after a click: no pop-in
+  root.append(panel);
+  panel.querySelector('.body').scrollTop = scroll;
+  makeMenuDraggable(panel);
+}
+
+// ------------------------------------------------------------ share codes
+/*
+ * A preset as one copyable line: "TKHUD1." + base64url(deflate(JSON)).
+ * Holds the name, the game interface it builds on, hidden elements and
+ * positions/sizes (stored relative to the screen, so they fit other window
+ * sizes too). Codes come from other people: only known elements, plain
+ * numbers, booleans and short strings are taken over.
+ */
+const SHARE_PREFIX = 'TKHUD1.';
+const SAFE_KEY = /^[A-Za-z][A-Za-z0-9_]{0,23}$/;
+const isElement = (id) => Object.prototype.hasOwnProperty.call(byId, id);
+
+async function pipeBytes(bytes, stream, limit = 200000) {
+  const reader = new Blob([bytes]).stream().pipeThrough(stream).getReader();
+  const parts = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.length;
+    if (n > limit) { reader.cancel(); throw new Error('too big'); }
+    parts.push(value);
+  }
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+
+async function encodePreset(p) {
+  const data = { n: p.name, b: p.base === 'centered' ? 'centered' : 'normal', h: p.hidden || {}, l: p.layout || {}, r: p.radar || null };
+  const json = JSON.stringify(data, (k, v) => (typeof v === 'number' ? Math.round(v * 10000) / 10000 : v));
+  const z = await pipeBytes(new TextEncoder().encode(json), new CompressionStream('deflate-raw'));
+  let bin = '';
+  for (const b of z) bin += String.fromCharCode(b);
+  return SHARE_PREFIX + btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function cleanValue(v, depth) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'string') return v.length <= 32 ? v : undefined;
+  if (depth > 0 && v && typeof v === 'object' && !Array.isArray(v)) {
+    const o = {};
+    let n = 0;
+    for (const [k, x] of Object.entries(v)) {
+      if (!SAFE_KEY.test(k) || k === 'constructor' || ++n > 64) continue;
+      const c = cleanValue(x, depth - 1);
+      if (c !== undefined) o[k] = c;
+    }
+    return o;
+  }
+  return undefined;
+}
+
+/** Share code -> preset (without id), or throws with a message for the user. */
+async function decodePreset(text) {
+  const m = String(text || '').replace(/\s+/g, '').match(/TKHUD1\.([A-Za-z0-9_-]{8,40000})/);
+  if (!m) throw new Error('That isn\'t a HUD share code (they start with TKHUD1.)');
+  let data;
+  try {
+    const bin = atob(m[1].replace(/-/g, '+').replace(/_/g, '/'));
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    data = JSON.parse(new TextDecoder().decode(await pipeBytes(bytes, new DecompressionStream('deflate-raw'))));
+  } catch {
+    throw new Error('This code is damaged or incomplete. Copy it again in full.');
+  }
+  if (!data || typeof data !== 'object') throw new Error('This code is damaged or incomplete.');
+  const out = { ...emptyPreset(), name: (typeof data.n === 'string' && data.n.trim().slice(0, 32)) || 'Shared HUD', base: data.b === 'centered' ? 'centered' : 'normal' };
+  for (const [id, v] of Object.entries(data.h && typeof data.h === 'object' ? data.h : {})) {
+    if (isElement(id) && typeof v === 'boolean') out.hidden[id] = v;
+  }
+  for (const [id, v] of Object.entries(data.l && typeof data.l === 'object' ? data.l : {})) {
+    if (!isElement(id) || id === 'radar') continue;
+    const c = cleanValue(v, 3);
+    if (c && typeof c === 'object') out.layout[id] = c;
+  }
+  const r = cleanValue(data.r, 2);
+  out.radar = r && typeof r === 'object' ? r : null;
+  delete out.hidden.chat;
+  delete out.hidden.chatHistory;
+  return out;
+}
+
+function shareSummary(p) {
+  const moved = Object.keys(p.layout).length + (p.radar ? 1 : 0);
+  const hidden = Object.values(p.hidden).filter((v) => v === true).length;
+  return `"${p.name}" · based on the game's ${BASE_LABEL[p.base].toLowerCase()} interface · ${moved} moved/resized, ${hidden} hidden`;
+}
+
+function uniqueName(name) {
+  const names = new Set(Object.values(settings.presets).map((p) => p.name));
+  if (!names.has(name)) return name;
+  for (let i = 2; ; i++) {
+    const n = `${name.slice(0, 27)} (${i})`;
+    if (!names.has(n)) return n;
+  }
+}
+
+// ------------------------------------------------------------ presets UI
+const presetUi = { list: false, mode: null, from: 'copy', decoded: null, fresh: false }; // mode: null | 'new' | 'rename' | 'share' | 'delete'
+const BASE_LABEL = { normal: 'Normal', centered: 'Centered' };
+const isBuiltin = (id) => Object.prototype.hasOwnProperty.call(BUILTIN, id);
+
+function selectPreset(id) {
+  if (!settings.presets[id]) return;
+  settings.preset = id;
+  presetUi.list = false;
+  applyAll();
+  openMenu();
+}
+
+function nextPresetName() {
+  const names = new Set(Object.values(settings.presets).map((p) => p.name));
+  for (let i = 1; ; i++) if (!names.has(`My preset ${i}`)) return `My preset ${i}`;
+}
+
+/**
+ * Preset picker: the active preset (name + which game interface it builds
+ * on), a list to switch, and new / rename / delete. Your own presets can be
+ * deleted; the two built-in ones can be renamed and reset, not deleted.
+ */
+function buildPresetPicker() {
+  const p = cur();
+  const badge = (b) => h('span', { class: 'pbadge ' + b }, BASE_LABEL[b]);
+  const icon = (paths, title, onclick, extra = '') => {
+    const b = h('button', { class: 'picon' + extra, title });
+    b.append(svg(paths));
+    b.addEventListener('click', (e) => { e.preventDefault(); onclick(b); });
+    return b;
+  };
+  const caret = h('span', { class: 'pcaret' });
+  caret.append(svg('<path d="M6 9l6 6 6-6"/>'));
+  const pick = h('button', { class: 'ppick' + (presetUi.list ? ' open' : ''), title: 'Switch preset' },
+    h('span', { class: 'pname' }, p.name), badge(p.base), caret);
+  pick.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (presetUi.mode) { presetUi.mode = null; presetUi.list = true; openMenu(); return; } // close the form first
+    setList(!presetUi.list);
+  });
+  // each button opens its panel over the menu; clicking it again closes it
+  const toggle = (mode) => {
+    presetUi.list = false;
+    if (presetUi.mode === mode) { presetUi.mode = null; } else { presetUi.mode = mode; presetUi.from = 'copy'; presetUi.fresh = true; }
+    openMenu();
+  };
+  const on = (mode) => (presetUi.mode === mode ? ' active' : '');
+  const bar = h('div', { class: 'pbar' }, pick,
+    icon('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/>', 'Rename', () => toggle('rename'), on('rename')),
+    icon('<path d="M12 5v14M5 12h14"/>', 'New preset (or paste a share code)', () => toggle('new'), on('new')),
+    icon('<circle cx="18" cy="5" r="2.6"/><circle cx="6" cy="12" r="2.6"/><circle cx="18" cy="19" r="2.6"/><path d="M8.3 10.8l7.4-4.3M8.3 13.2l7.4 4.3"/>', 'Share: copy a code others can paste', () => toggle('share'), on('share')),
+    icon('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>', isBuiltin(settings.preset) ? 'Built-in presets can\'t be deleted (use Reset)' : 'Delete this preset',
+      () => { if (!isBuiltin(settings.preset)) toggle('delete'); },
+      isBuiltin(settings.preset) ? ' disabled' : on('delete')));
+  const fresh = presetUi.fresh;
+  presetUi.fresh = false;
+  const out = h('div', { class: 'presets' }, bar);
+
+  // the list drops down over whatever is below it (the menu keeps its size)
+  const list = h('div', { class: 'plist' + (presetUi.list ? ' open' : '') });
+  for (const [id, pr] of Object.entries(settings.presets)) {
+    const item = h('button', { class: 'pitem' + (id === settings.preset ? ' active' : '') },
+      h('span', { class: 'pname' }, pr.name), badge(pr.base));
+    item.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (id === settings.preset) setList(false); else selectPreset(id); });
+    list.append(item);
+  }
+  list.addEventListener('click', (e) => e.stopPropagation());
+  out.append(list);
+  if (presetUi.list) setList(true);
+  function setList(open) {
+    presetUi.list = open;
+    pick.classList.toggle('open', open);
+    list.classList.toggle('open', open);
+    if (open) {
+      const close = (e) => { if (!list.isConnected || !presetUi.list) return cleanup(); if (e.type === 'keydown' && e.key !== 'Escape') return; if (e.type === 'keydown') e.stopPropagation(); setList(false); };
+      const cleanup = () => { root.removeEventListener('click', close); window.removeEventListener('keydown', close, true); };
+      setTimeout(() => { root.addEventListener('click', close); window.addEventListener('keydown', close, true); });
+      setList.cleanup = cleanup;
+    } else if (setList.cleanup) { setList.cleanup(); setList.cleanup = null; }
+  }
+
+  if (presetUi.mode === 'new' || presetUi.mode === 'rename') {
+    const isNew = presetUi.mode === 'new';
+    const input = h('input', { class: 'pinput', type: 'text', maxlength: '32', placeholder: 'Preset name', spellcheck: 'false' });
+    input.value = isNew ? nextPresetName() : p.name;
+    const done = () => {
+      const name = input.value.trim().slice(0, 32);
+      if (!name) { input.focus(); return; }
+      if (isNew) {
+        const id = 'p' + Date.now().toString(36);
+        const from = presetUi.from;
+        if (from === 'code' && !presetUi.decoded) { // no valid code yet
+          const st = root.querySelector('.pstatus');
+          if (st && !st.textContent) { st.className = 'pstatus bad'; st.textContent = 'Paste a share code first.'; }
+          return;
+        }
+        const fresh = from === 'code'
+          ? { ...JSON.parse(JSON.stringify(presetUi.decoded)), name }
+          : from === 'copy'
+            ? { ...JSON.parse(JSON.stringify(cur())), name }
+            : { ...emptyPreset(), name, base: from };
+        presetUi.decoded = null;
+        settings.presets[id] = fresh;
+        presetUi.mode = null;
+        selectPreset(id);
+      } else {
+        cur().name = name;
+        presetUi.mode = null;
+        save();
+        openMenu();
+      }
+    };
+    const cancel = () => { presetUi.mode = null; openMenu(); };
+    input._onEnter = done;
+    input._onEscape = cancel;
+    const form = h('div', { class: 'pform' }, h('div', { class: 'pformtitle' }, isNew ? 'New preset' : 'Rename preset'), input);
+    if (isNew) {
+      const opts = [['copy', 'Copy this one'], ['normal', 'Game\'s normal'], ['centered', 'Game\'s centered'], ['code', 'Share code']];
+      const segs = h('div', { class: 'minisegs wide grid2' });
+      // share code field (shown for "Share code")
+      const codeIn = h('input', { class: 'pinput code', type: 'text', placeholder: 'Paste a code: TKHUD1.…', spellcheck: 'false' });
+      const pasteBtn = h('button', { class: 'small' }, 'Paste');
+      const status = h('div', { class: 'pstatus' });
+      const codeBox = h('div', { class: 'pcode' + (presetUi.from === 'code' ? '' : ' hidden') }, h('div', { class: 'prow' }, codeIn, pasteBtn), status);
+      let typedName = false;
+      input.addEventListener('input', () => {
+        typedName = true;
+        if (input.value.includes(SHARE_PREFIX)) { // pasted the code into the name field
+          codeIn.value = input.value; input.value = nextPresetName(); typedName = false;
+          choose('code'); check(); codeIn.focus();
+        }
+      });
+      let seq = 0;
+      const check = async () => {
+        const my = ++seq;
+        presetUi.decoded = null;
+        status.className = 'pstatus';
+        status.textContent = '';
+        if (!codeIn.value.trim()) return;
+        try {
+          const pr = await decodePreset(codeIn.value);
+          if (my !== seq) return;
+          presetUi.decoded = pr;
+          status.className = 'pstatus ok';
+          status.textContent = '✓ ' + shareSummary(pr);
+          if (!typedName) input.value = uniqueName(pr.name);
+        } catch (err) {
+          if (my !== seq) return;
+          status.className = 'pstatus bad';
+          status.textContent = err.message;
+        }
+      };
+      codeIn.addEventListener('input', check);
+      codeIn._onEnter = () => done();
+      codeIn._onEscape = () => cancel();
+      pasteBtn.addEventListener('click', async (e) => {
+        e.preventDefault();
+        try { codeIn.value = await ipcRenderer.invoke('tk:paste'); } catch {}
+        check();
+      });
+      const choose = (val) => {
+        presetUi.from = val;
+        for (const x of segs.children) x.classList.toggle('active', x._val === val);
+        codeBox.classList.toggle('hidden', val !== 'code');
+        if (val === 'code') setTimeout(() => codeIn.focus(), 0);
+      };
+      for (const [val, text] of opts) {
+        const b = h('button', { class: 'miniseg' + (presetUi.from === val ? ' active' : '') }, text);
+        b._val = val;
+        b.addEventListener('click', (e) => { e.preventDefault(); choose(val); });
+        segs.append(b);
+      }
+      form.append(h('div', { class: 'pformlabel' }, 'Start from'), segs, codeBox);
+    }
+    const ok = h('button', { class: 'primary small' }, isNew ? 'Create' : 'Save');
+    ok.addEventListener('click', (e) => { e.preventDefault(); done(); });
+    const no = h('button', { class: 'small' }, 'Cancel');
+    no.addEventListener('click', (e) => { e.preventDefault(); cancel(); });
+    form.append(h('div', { class: 'pformbtns' }, no, ok));
+    out.append(form);
+    setTimeout(() => { input.focus(); input.select(); }, 0);
+  }
+
+  if (presetUi.mode === 'share') {
+    const codeOut = h('input', { class: 'pinput code', type: 'text', readonly: 'readonly', spellcheck: 'false', value: '…' });
+    const note = h('div', { class: 'pstatus' });
+    const copy = () => { ipcRenderer.send('tk:copy', codeOut.value); note.className = 'pstatus ok'; note.textContent = '✓ Copied. Others paste it under + → Share code.'; codeOut.select(); };
+    encodePreset(p).then((code) => { codeOut.value = code; copy(); }).catch(() => { note.className = 'pstatus bad'; note.textContent = 'Could not make a code.'; });
+    codeOut.addEventListener('focus', () => codeOut.select());
+    const close = () => { presetUi.mode = null; openMenu(); };
+    codeOut._onEscape = close;
+    codeOut._onEnter = close;
+    const again = h('button', { class: 'small' }, 'Copy again');
+    again.addEventListener('click', (e) => { e.preventDefault(); copy(); });
+    const ok = h('button', { class: 'primary small' }, 'Done');
+    ok.addEventListener('click', (e) => { e.preventDefault(); close(); });
+    out.append(h('div', { class: 'pform' }, h('div', { class: 'pformtitle' }, `Share "${p.name}"`),
+      h('div', { class: 'hint2' }, 'This code holds the layout: which game interface it builds on, what\'s hidden, and where everything is and how big. It fits other screen sizes too.'),
+      codeOut, note, h('div', { class: 'pformbtns' }, again, ok)));
+  }
+
+  if (presetUi.mode === 'delete') {
+    const yes = h('button', { class: 'danger armed small' }, 'Delete');
+    yes.addEventListener('click', (e) => {
+      e.preventDefault();
+      const fallback = p.base === 'centered' ? 'centered' : 'normal';
+      delete settings.presets[settings.preset];
+      presetUi.mode = null;
+      selectPreset(fallback);
+    });
+    const no = h('button', { class: 'small' }, 'Cancel');
+    no.addEventListener('click', (e) => { e.preventDefault(); presetUi.mode = null; openMenu(); });
+    out.append(h('div', { class: 'pform' }, h('div', { class: 'pformtitle' }, `Delete "${p.name}"?`),
+      h('div', { class: 'hint2' }, 'Its positions, sizes and hidden elements are removed.'), h('div', { class: 'pformbtns' }, no, yes)));
+  }
+  const form = out.querySelector('.pform');
+  if (form) {
+    form.classList.add('float');
+    if (fresh) form.classList.add('enter');
+    form.addEventListener('click', (e) => e.stopPropagation());
+    if (presetUi.mode === 'share' || presetUi.mode === 'delete') {
+      // these hold nothing typed: a click elsewhere (or Esc) closes them
+      const close = (e) => {
+        if (!form.isConnected) return cleanup();
+        if (e.type === 'keydown' && e.key !== 'Escape') return;
+        if (e.type === 'click' && bar.contains(e.composedPath()[0])) return; // the buttons handle themselves
+        cleanup(); presetUi.mode = null; openMenu();
+      };
+      const cleanup = () => { root.removeEventListener('click', close); window.removeEventListener('keydown', close, true); };
+      setTimeout(() => { root.addEventListener('click', close); window.addEventListener('keydown', close, true); });
+    }
+  }
+  return out;
+}
+
+/** The F8 menu can be dragged by its title; double-click the title to put it back. */
+function makeMenuDraggable(p) {
+  const title = p.querySelector('h1');
+  const place = (x, y) => {
+    const r = p.getBoundingClientRect();
+    x = clamp(x, 0, Math.max(0, innerWidth - r.width));
+    y = clamp(y, 0, Math.max(0, innerHeight - 40));
+    Object.assign(p.style, { left: x + 'px', top: y + 'px', transform: 'none' });
+    return { x: Math.round(x), y: Math.round(y) };
+  };
+  if (settings.menu) place(settings.menu.x, settings.menu.y);
+  title.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button')) return;
+    e.preventDefault();
+    p.classList.add('dragging');
+    const r = p.getBoundingClientRect();
+    const dx = e.clientX - r.left;
+    const dy = e.clientY - r.top;
+    title.setPointerCapture(e.pointerId);
+    const move = (ev) => { settings.menu = place(ev.clientX - dx, ev.clientY - dy); };
+    const up = () => { p.classList.remove('dragging'); title.removeEventListener('pointermove', move); title.removeEventListener('pointerup', up); save(); };
+    title.addEventListener('pointermove', move);
+    title.addEventListener('pointerup', up);
+  });
+  title.addEventListener('dblclick', (e) => {
+    if (e.target.closest('button')) return;
+    settings.menu = null;
+    Object.assign(p.style, { left: '', top: '', transform: '' });
+    save();
+  });
+}
+
+/** After switching custom on/off or changing preset: apply everything now. */
+function applyAll() {
+  applyCss();
+  for (const el of ELEMENTS) if (el.visibility) hud.applyVisibility(el.id);
+  hud.requestRebuild(); // also re-reads the centered/normal choice
+  lockGameToggle();
+  save();
+}
+
+/*
+ * Greys out the game's own "Battle interface in the center of the screen"
+ * option while the custom interface decides it. (Clicking it would have no
+ * effect anyway.) Found by its English label; in other languages it simply
+ * stays as it is.
+ */
+const GAME_TOGGLE_LABELS = ['Battle interface in the center of the screen', 'Battle interface size'];
+function lockGameToggle() {
+  for (const el of document.querySelectorAll('[data-tk-locked]')) {
+    if (!settings.custom) { el.removeAttribute('data-tk-locked'); el.removeAttribute('title'); }
+  }
+  if (!settings.custom || !document.body) return;
+  // labels as the game's settings screen shows them (in your language), plus English
+  const labels = new Set([hud._labels.centered, hud._labels.uiSize, ...GAME_TOGGLE_LABELS].filter(Boolean));
+  for (const label of labels) {
+    // elements with a text of their own equal to the label (the size label also holds "(75%)")
+    const found = document.evaluate(`//*[text()[normalize-space(.)=${xpathString(label)}]]`,
+      document.body, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+    for (let i = 0; i < found.snapshotLength; i++) {
+      let row = found.snapshotItem(i);
+      if (row.closest('#tk-hud-ui')) continue;
+      for (let up = 0; up < 5 && row.parentElement; up++) {
+        row = row.parentElement;
+        if (row.querySelector('input, [role="switch"], [role="slider"], [class*="witch"], [class*="oggle"], [class*="heckbox"], [class*="lider"]')) break;
+      }
+      if (!row.hasAttribute('data-tk-locked')) {
+        row.setAttribute('data-tk-locked', '');
+        row.title = 'Controlled by Goku’s Tanki Tweaks (F8 › Battle HUD › Custom battle interface)';
+      }
+    }
+  }
+}
+
+// ------------------------------------------------------------ menu key
+/*
+ * The key(s) that open this menu, set like the game's own keys: an extra row
+ * at the end of the game's settings › Controls, built from the game's own row
+ * (same look). Up to three keys, with Ctrl/Alt/Shift if wanted. The main
+ * process catches them before the game; this side tells it when a text field
+ * has focus (so a letter key still types) and when a slot waits for a key.
+ */
+const MENU_KEY_DEFAULT = [{ code: 'F8' }, null, null];
+const KEY_NAMES = { ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down', PageUp: 'PgU', PageDown: 'PgDn',
+  Tab: 'TAB', ShiftLeft: 'L Shift', ShiftRight: 'R Shift', ControlLeft: 'L Ctrl', ControlRight: 'R Ctrl', AltLeft: 'L Alt', AltRight: 'R Alt',
+  Escape: 'Esc', Backspace: 'Backspace', Delete: 'Del', Insert: 'Ins', Enter: 'Enter', CapsLock: 'Caps' };
+function keyText(k) {
+  if (!k) return '';
+  let c = KEY_NAMES[k.code] || k.code.replace(/^Key/, '').replace(/^Digit/, '').replace(/^Numpad/, 'Num');
+  return [k.ctrl && 'CTRL', k.alt && 'ALT', k.shift && 'SHIFT', c].filter(Boolean).join(' ');
+}
+function menuKeyText() {
+  return keyText(settings.menuKeys.find(Boolean)) || 'no key';
+}
+const sameKeys = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// text fields: a bound letter key must still type there
+(() => {
+  const isText = (el) => el && (el.isContentEditable || (el.tagName === 'TEXTAREA') ||
+    (el.tagName === 'INPUT' && !/^(checkbox|radio|range|button|submit|color|file)$/i.test(el.type)));
+  let last = false;
+  const tell = () => {
+    let el = document.activeElement;
+    while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+    const now = isText(el);
+    if (now !== last) { last = now; ipcRenderer.send('tk:typing', now); }
+  };
+  document.addEventListener('focusin', tell, true);
+  document.addEventListener('focusout', () => setTimeout(tell, 0), true);
+})();
+
+// ------------------------------------------------------------ flag return timers
+/*
+ * CTF: while a team's flag lies dropped, a countdown (30 s, after which the
+ * game returns it) next to that team's score box. It starts when the flag goes
+ * from carried to dropped and disappears as soon as the game reports it picked
+ * up or back at base. Two HUD elements (blue / red): in the editor they can be
+ * moved and resized like the others (and snap to each other); while editing
+ * they show as a preview. Their own place is next to their score box, so they
+ * go along when the score panel is moved.
+ */
+const FLAG_RETURN_S = 30;
+const flagTimerEls = {};
+function flagTimerEl(side) {
+  let el = flagTimerEls[side];
+  if (el && el.isConnected) return el;
+  if (!document.getElementById('tk-flagtimer-css')) {
+    const st = document.createElement('style');
+    st.id = 'tk-flagtimer-css';
+    st.textContent = `
+.tk-flagtimer{position:fixed;left:0;top:0;z-index:2147482990;pointer-events:none;display:none;align-items:center;gap:.32em;
+  padding:.16em .5em .16em .22em;border-radius:.5em;background:rgba(0,0,0,.38);white-space:nowrap;
+  font-family:'RubikRegular','Rubik','Segoe UI',Arial,sans-serif;font-weight:700;line-height:1;font-variant-numeric:tabular-nums;color:var(--c)}
+.tk-flagtimer.on{display:flex}
+.tk-flagtimer svg{width:1.2em;height:1.2em;transform:rotate(-90deg);flex:none}
+.tk-flagtimer circle{fill:none;stroke-width:3.2}
+.tk-flagtimer .trk{stroke:rgba(255,255,255,.14)}
+.tk-flagtimer .arc{stroke:var(--c);stroke-linecap:round}
+.tk-flagtimer .num{min-width:1.15em;text-align:right}
+.tk-flagtimer.urgent .num{animation:tkft .45s ease-in-out infinite alternate}
+.tk-flagtimer.preview{opacity:.8}
+@keyframes tkft{to{color:#fff}}`;
+    (document.head || document.documentElement).append(st);
+  }
+  el = document.createElement('div');
+  el.id = `tk-flagtimer-${side}`;
+  el.className = 'tk-flagtimer';
+  el.style.setProperty('--c', side === 'blue' ? 'rgb(64,170,255)' : 'rgb(255,82,82)');
+  el.innerHTML = '<svg viewBox="0 0 20 20"><circle class="trk" cx="10" cy="10" r="8"/><circle class="arc" cx="10" cy="10" r="8" pathLength="100" stroke-dasharray="100" stroke-dashoffset="0"/></svg><span class="num">30</span>';
+  (document.body || document.documentElement).append(el);
+  flagTimerEls[side] = el;
+  return el;
+}
+/*
+ * Is the battle visible at this point, or is a game screen (settings, garage,
+ * chat log, ...) over it? On top there must be the battle canvas or a part of
+ * the battle's own interface. Checked a few times a second per spot.
+ */
+const coverCache = new Map();
+function coveredAt(x, y) {
+  const key = `${Math.round(x / 8)},${Math.round(y / 8)}`;
+  const now = performance.now();
+  const c = coverCache.get(key);
+  if (c && now - c.at < 200) return c.v;
+  let v = false;
+  if (x >= 0 && y >= 0 && x < innerWidth && y < innerHeight) {
+    // top to bottom: invisible layers don't count; the battle (canvas or its own
+    // interface) means visible; anything with a real background means covered
+    for (const e of document.elementsFromPoint(x, y)) {
+      // (menus opened during a battle live inside the battle's own page, so only the canvas counts)
+      if (e.tagName === 'CANVAS' || e === document.body || e === document.documentElement) break;
+      if (e.id === 'tk-hud-ui') { v = true; break; } // our own menu / editor over it
+      const cs = getComputedStyle(e);
+      const bg = cs.backgroundColor.match(/[\d.]+/g);
+      const alpha = bg ? (bg.length > 3 ? +bg[3] : 1) : 0;
+      if (cs.visibility !== 'hidden' && +cs.opacity > 0.3 && (alpha > 0.3 || cs.backgroundImage !== 'none')) { v = true; break; }
+    }
+  }
+  if (coverCache.size > 64) coverCache.clear();
+  coverCache.set(key, { v, at: now });
+  return v;
+}
+
+function blLoaded(store) {
+  try { return !!(window.__tkNav && store && window.__tkNav.loaded(store)); } catch (e) { return false; }
+}
+
+/** A game number that may be a Kotlin Long (two 32-bit halves) as a plain number. */
+function longNum(v) {
+  if (typeof v === 'number') return v;
+  if (!v || typeof v !== 'object') return null;
+  const parts = Object.values(v).filter((x) => typeof x === 'number');
+  if (parts.length !== 2) return null;
+  return parts[1] * 4294967296 + (parts[0] >>> 0);
+}
+
+/** Milliseconds until the AFK kick while paused, 0 if not paused, null if not known. */
+function afkLeft(store) {
+  try {
+    const nav = window.__tkNav;
+    const end = longNum(nav && nav.afk(store || hud._blStore || hud._store));
+    if (end == null || end < 1e12) return null;
+    const left = end - Date.now();
+    return left > 0 && left < 3600e3 ? left : 0;
+  } catch (e) { return null; }
+}
+
+/**
+ * Joining from the battle list during a battle: the server refuses the game's Fight while
+ * you're in a battle, so it's held back, the battle is left the way the pause menu's
+ * "Leave the battle" does it, and once the lobby has that battle again it's sent.
+ */
+function hookJoin(store) {
+  const nav = window.__tkNav;
+  if (!nav || !nav.fightId || !store || store.__tkJoinHook || typeof store.gaq !== 'function') return;
+  const orig = store.gaq;
+  store.gaq = function (a) {
+    try {
+      // while joining from a battle, the lobby selecting the battle you left shows your target instead
+      if (hud._joinTarget != null && nav.selectId && a) {
+        const sid = nav.selectId(a);
+        if (sid != null && !nav.sameId(sid, hud._joinTarget)) return orig.call(this, nav.select(hud._joinTarget));
+      }
+      const id = a && nav.fightId(a);
+      if (id != null && hud._blOn && nav.inBattle(store)) { joinAfterLeaving(store, a, id, orig); return undefined; }
+    } catch (e) { hud.warn('join', e); }
+    return orig.apply(this, arguments);
+  };
+  store.__tkJoinHook = true;
+}
+
+function joinAfterLeaving(store, fight, id, dispatch) {
+  const nav = window.__tkNav;
+  if (hud._joining) return;
+  hud._joinTarget = id;
+  try { dispatch.call(store, nav.leave()); } catch (e) { hud.warn('leave for join', e); hud._joinTarget = null; toast('Couldn\u2019t leave the battle', 4000); return; }
+  const started = Date.now();
+  let readySince = 0, joinedAt = 0;
+  const done = () => { clearInterval(hud._joining); hud._joining = null; hud._joinTarget = null; };
+  // out of the battle, the game selects the battle you left: keep the one you're joining
+  const keepSelection = () => {
+    try {
+      if (nav.select && !nav.inBattle(store) && nav.hasBattle(store, id) && !nav.selected(store, id)) dispatch.call(store, nav.select(id));
+    } catch (e) { /* not there yet */ }
+  };
+  hud._joining = setInterval(() => {
+    keepSelection();
+    if (joinedAt) {
+      if (Date.now() - joinedAt > 2500) done();
+      return;
+    }
+    let ready = false;
+    try { ready = !nav.inBattle(store) && nav.loaded(store) && nav.hasBattle(store, id); } catch (e) { ready = false; }
+    if (ready) {
+      readySince = readySince || Date.now();
+      if (Date.now() - readySince > 800) { // settled in the lobby
+        joinedAt = Date.now();
+        try { dispatch.call(store, fight); } catch (e) { hud.warn('join after leaving', e); }
+      }
+    } else readySince = 0;
+    if (hud._joining && !joinedAt && Date.now() - started > 20000) {
+      done();
+      toast('Couldn\u2019t join: the lobby didn\u2019t load in time', 5000);
+    }
+  }, 150);
+}
+
+/**
+ * Opens the battle list on a battle (from a friend / the players' menu): its format tab, the
+ * battle selected, the list; the way the game's own format tiles open it. During a battle the
+ * list opens on top (patch battleList), and joining goes through hookJoin like there.
+ */
+function goToBattle(store, b) {
+  const nav = window.__tkNav;
+  if (!nav || !store || !b) return;
+  hud._blStore = store;
+  hookJoin(store); hookJoin(hud._store);
+  try {
+    store.gaq(nav.selectFormat(b.format));
+    store.gaq(nav.select(b.battle));
+    store.gaq(nav.list());
+  } catch (e) { hud.warn('go to battle', e); }
+}
+
+/** A Kotlin Long (two 32-bit halves) as the game writes it in hex (friend rows' ids). */
+function longHex(v) {
+  if (typeof v === 'number') return v.toString(16);
+  if (!v || typeof v !== 'object') return null;
+  const p = Object.values(v).filter((x) => typeof x === 'number');
+  if (p.length !== 2) return null;
+  return ((BigInt(p[1]) << 32n) | BigInt(p[0] >>> 0)).toString(16);
+}
+
+/*
+ * Friends list: under a friend's "PRO", the map and score of their battle (from the battle
+ * list, which the client loads in the background while the friends screen is up; the server
+ * never tells a friend's battle otherwise). A click on it goes to the battle. Rows have the
+ * friend's id (hex) as DOM id; the status box is FriendListComponentStyle-blockOnline.
+ */
+const FR_BOX = '.FriendListComponentStyle-blockOnline';
+/*
+ * "Press any button to start": the game skips it while window.skipEntranceAnyKey is set (main.js adds the
+ * URL flag), asked every time that screen shows. With the servers down it fails, shows the screen again,
+ * skips again: endlessly. The flag says "skip" for the first 3 times only, then the screen waits for a key
+ * as without the flag. Back to 3 once the main menu is reached (the next disconnect gets its 3 tries).
+ */
+(() => {
+  let val, asks = 0;
+  Object.defineProperty(window, 'skipEntranceAnyKey', {
+    configurable: true,
+    get() {
+      if (!val) return val;
+      asks++;
+      if (asks === 4) ipcRenderer.send('tk:log', 'start screen: skipped 3 times without getting in, waiting for a key now');
+      return asks <= 3 ? val : false;
+    },
+    set(v) { val = v; },
+  });
+  hud._skipReset = () => { asks = 0; };
+})();
+function friendsTick() {
+  // (in the main menu: the start screen's 3 automatic tries are back for the next disconnect)
+  if (hud._skipReset && document.querySelector(`.${MS}playButtonContainer`)) hud._skipReset();
+  try { matchTick(); } catch (e) { hud.warn('match history', e); }
+  try { friendLines(); } catch (e) { hud.warn('friend battles', e); }
+  listTick();
+  setTimeout(friendsTick, 1000);
+}
+/** The battle list's own parts (columns, friend counts): every second and right after the list changes. */
+function listTick() {
+  try { linkBox(); } catch (e) { hud.warn('battle link box', e); }
+  try { learnTabs(); } catch (e) { hud.warn('battle list tabs', e); }
+  try { learnModes(); } catch (e) { hud.warn('modes page', e); }
+  try { readPickWindow(); } catch (e) { hud.warn('play window names', e); }
+  try { playQuick(); } catch (e) { hud.warn('play buttons', e); }
+  try { playFavourite(); } catch (e) { hud.warn('favourite button', e); }
+  // (after the quick buttons: the link field goes under them, the history button above the news)
+  try { menuLinkBox(); } catch (e) { hud.warn('menu link box', e); }
+  try { historyButton(); } catch (e) { hud.warn('match history button', e); }
+  try { accCapture(); accButton(); } catch (e) { hud.warn('account switcher', e); }
+  try { optionsAllLinks(); } catch (e) { hud.warn('battle creation all on/off', e); }
+  try { newsCorners(); } catch (e) { hud.warn('news corners', e); }
+  try { listHoverFix(); } catch (e) { hud.warn('battle list hover', e); }
+  try { presetButton(); } catch (e) { hud.warn('battle presets', e); }
+  try { if (document.querySelector(FR_BOX)) friendLines(); } catch (e) { hud.warn('friend battles', e); }
+  try { preloadList(); } catch (e) { hud.warn('battle list preload', e); }
+  try { garageBar(); } catch (e) { hud.warn('garage bar', e); }
+  try { paintsCard(); } catch (e) { hud.warn('paints card', e); }
+  try { garageSearch(); } catch (e) { hud.warn('garage search', e); }
+  try { listColumns(); } catch (e) { hud.warn('battle list columns', e); }
+  try { listFriends(); } catch (e) { hud.warn('battle list friends', e); }
+}
+let listTickQueued = false;
+function watchList() {
+  new MutationObserver(() => {
+    if (listTickQueued) return;
+    listTickQueued = true;
+    requestAnimationFrame(() => {
+      listTickQueued = false;
+      // (the account button as soon as the top bar is there, on any screen)
+      try { accButton(); } catch (e) { hud.warn('account switcher', e); }
+      if (document.querySelector(`.${PB}battlesContainer, .${PB}scrollBattlePick, .${ANN}mainContainer, [data-tk-menulink], .${MS}playButtonContainer, [data-tk-playrow], .${BP}modeCards, ${FR_BOX}, ${MODE_CARD}, .GarageCommonStyle-garageContainer, [data-tk-gbar], [data-tk-paintbox], [data-tk-gsearch], .BattleOptionsComponentStyle-commonBlockCheckBoxCreateBattle`)) listTick();
+    });
+  }).observe(document.body, { childList: true, subtree: true });
+  // (the window resizing changes no element, nor do the game's slide-in animations: follow them
+  // too, so the client's parts land where they belong)
+  const soon = () => {
+    if (listTickQueued) return;
+    listTickQueued = true;
+    requestAnimationFrame(() => { listTickQueued = false; listTick(); });
+  };
+  window.addEventListener('resize', soon);
+  document.addEventListener('animationend', soon, true);
+  document.addEventListener('transitionend', soon, true);
+}
+
+/*
+ * Battle list: how many friends are in each team, as a green person icon + number left of the
+ * left team's count and right of the right team's ("[👤1] 4 VS 4 [👤1]"; in DM after the count).
+ * The players cell is drawn by a component with the battle id in its props, found through
+ * React's fiber on the cell (the rows themselves have no id).
+ */
+const FT_ICON = '<svg viewBox="0 0 24 24" width="1em" height="1em" style="display:block"><circle cx="12" cy="7.5" r="4.2" fill="currentColor"/>'
+  + '<path d="M3.5 21c.6-4.6 4-7.2 8.5-7.2s7.9 2.6 8.5 7.2z" fill="currentColor"/></svg>';
+function reactBattleId(el) {
+  const k = Object.keys(el).find((x) => x.startsWith('__reactFiber$'));
+  let f = k && el[k];
+  for (let i = 0; f && i < 10; i++, f = f.return) {
+    const p = f.memoizedProps;
+    if (p && typeof p === 'object' && p.battleId != null) return p.battleId;
+  }
+  return null;
+}
+/** The pill: green person icon + white number, beside the team counts (placed by listFriends). */
+function friendBadge(side, n) {
+  const el = document.createElement('span');
+  el.setAttribute('data-tk-ft', side);
+  // sizes in em of the cell's text (the game scales its interface with the window through font sizes);
+  // at a 16px cell font these are 20px high, 12px icon and number
+  el.style.cssText = 'position:absolute;top:50%;transform:translateY(-50%);box-sizing:border-box;display:flex;align-items:center;'
+    + 'gap:.25em;height:1.25em;padding:0 .44em 0 .31em;border-radius:.625em;white-space:nowrap;pointer-events:auto;'
+    + 'background:linear-gradient(180deg,rgba(118,255,51,.22),rgba(118,255,51,.1));border:max(1px,.0625em) solid rgba(118,255,51,.45)';
+  const icon = document.createElement('span');
+  icon.style.cssText = 'display:flex;width:.75em;height:.75em;color:#76ff33';
+  icon.innerHTML = FT_ICON.replace('width="1em" height="1em"', 'width="100%" height="100%"');
+  const num = document.createElement('span');
+  num.style.cssText = 'font-size:.75em;line-height:1;font-weight:700;color:#fff;font-variant-numeric:tabular-nums';
+  num.textContent = String(n);
+  el.append(icon, num);
+  el.title = `${n} friend${n === 1 ? '' : 's'} in this team`;
+  return el;
+}
+/*
+ * Battle list: a field for a battle link (".../#/battle=2aaaaabafedcff8b", or just the id) between
+ * the V and Q hints. Enter or the magnifier: the battle opens in the list, on its tab, selected (as
+ * "Go to battle" does). The game reads such links only from the address when the page loads, so the
+ * client looks the id up in the battle list (asking the server for the list when it isn't loaded).
+ */
+const LINK_ICON = '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">'
+  + '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg>';
+/**
+ * A battle link field (input + magnifier; Enter, the magnifier or right click "Paste and go" open
+ * the battle). `look`: its box style; `base`: the transform it keeps (the shake goes around it).
+ */
+function linkField(placeholder, look, base) {
+  const box = document.createElement('div');
+  box._base = base || '';
+  box._placeholder = placeholder;
+  box.style.cssText = `display:flex;align-items:center;box-sizing:border-box;transition:border-color .15s;${look}`;
+  const input = document.createElement('input');
+  input.setAttribute('data-tk-input', '');
+  input.type = 'text';
+  input.spellcheck = false;
+  input.placeholder = placeholder;
+  input.style.cssText = 'flex:1;min-width:0;height:100%;box-sizing:border-box;padding:0 .2em 0 .7em;border:0;outline:0;background:transparent;'
+    + 'color:#fff;font:inherit;font-size:.85em';
+  const go = document.createElement('button');
+  go.type = 'button';
+  go.style.cssText = 'flex:none;width:2em;height:100%;padding:0 .45em;border:0;background:transparent;color:rgba(255,255,255,.8);cursor:pointer;display:flex;align-items:center';
+  go.innerHTML = LINK_ICON;
+  const run = () => openBattleLink(input.value, box);
+  input._onEnter = run;
+  input._onEscape = () => { input.value = ''; input.blur(); };
+  go.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); run(); });
+  box.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); linkMenu(e.clientX, e.clientY, input, run); });
+  for (const t of ['mousedown', 'pointerdown', 'click']) box.addEventListener(t, (e) => e.stopPropagation());
+  box.append(input, go);
+  return box;
+}
+/*
+ * Main menu: the same field under the quick buttons below PLAY, as wide as them (the menu list moves
+ * down for it, see playQuick). Without the quick buttons: right above the announcements banner.
+ * In the look of the menu's dark panels, fixed to the screen.
+ */
+const ANN = 'AnnouncementHomeScreenComponentStyle-';
+const menuLinkOn = () => settings.battleLink !== false && !!window.__tkNav && !!window.__tkNav.allBattles;
+/**
+ * Shown only while nothing of the game lies over `el` (a window, the garage, ...). The client's own parts
+ * on top don't count (the PLAY block lies over the hidden PLAY, for one).
+ */
+const CLIENT_PARTS = '[data-tk-playrow],[data-tk-quickrow],[data-tk-fav],[data-tk-menulink],[data-tk-optall],[data-tk-presetbtn],[data-tk-paintbox],[data-tk-gbar],[data-tk-gsearch],[data-tk-toast],[data-tk-fb],#tk-hud-ui';
+/**
+ * How the game covers `el`: 'free'; 'dim' (a see-through layer over the whole screen, e.g. the servers
+ * restart notice: the client's parts dim along, like the game's own); 'hidden' (a window over it).
+ */
+function coverAt(el, r) {
+  if (freeAt(el, r)) return 'free';
+  const at = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2).find((x) => !x.closest(CLIENT_PARTS) && x.tagName !== 'CANVAS');
+  if (!at) return 'free';
+  // (a layer: the covering element or one of its parents spans the screen with a see-through background)
+  for (let x = at, i = 0; x && x !== document.body && i < 6; x = x.parentElement, i++) {
+    const xr = x.getBoundingClientRect();
+    if (xr.width >= innerWidth * 0.9 && xr.height >= innerHeight * 0.9) {
+      const bg = getComputedStyle(x).backgroundColor;
+      const m = bg && bg.match(/rgba\([^)]*,\s*([\d.]+)\)/);
+      if (m && +m[1] > 0 && +m[1] < 1) return 'dim';
+    }
+  }
+  return 'hidden';
+}
+/** The client's main menu part as the game covers it (see coverAt). */
+function coverLook(part, kind) {
+  const disp = kind === 'hidden' ? 'none' : '', op = kind === 'dim' ? '.35' : '', pe = kind === 'dim' ? 'none' : '';
+  if (part.style.visibility !== (disp ? 'hidden' : '')) part.style.visibility = disp ? 'hidden' : '';
+  if (part.style.opacity !== op) part.style.opacity = op;
+  if (part.style.pointerEvents !== pe) part.style.pointerEvents = pe;
+}
+function freeAt(el, r) {
+  // (3D views are background: behind the hidden PLAY there's only the hangar's. Which one is the battle's
+  // can't be told reliably by its classes: whether a battle covers the lobby is asked by meaning where
+  // needed, see presetButton)
+  const at = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2).find((x) => !x.closest(CLIENT_PARTS) && x.tagName !== 'CANVAS');
+  return !at || el.contains(at) || at.contains(el);
+}
+function menuLinkBox() {
+  const play = document.querySelector(`.${MS}playButtonContainer`);
+  const row = document.querySelector('[data-tk-playrow]');
+  const banner = document.querySelector(`.${ANN}mainContainer`);
+  let box = document.querySelector('[data-tk-menulink]');
+  const pr = play && play.getBoundingClientRect(), br = banner && banner.getBoundingClientRect();
+  // under PLAY when the quick buttons are on (they're right of PLAY; the menu list moves down for the
+  // field in playQuick), else above the announcements banner
+  const underRow = !!(play && pr.width && row && settings.playButtons !== false);
+  const rr = pr;
+  if ((!underRow && !(banner && br.width)) || !menuLinkOn()) { if (box) box.remove(); return; }
+  if (!box) {
+    // (solid: nothing of the hangar shows through)
+    box = linkField('Got a battle link? Paste it here to join', 'position:fixed;z-index:5;background:rgb(8,24,34);border:1px solid rgba(255,255,255,.16);'
+      + 'box-shadow:0 .25em 1em rgba(0,0,0,.35);font-family:BaseFontMedium,FallbackFontMedium,RubikRegular,sans-serif');
+    box.setAttribute('data-tk-menulink', '');
+    document.body.append(box);
+  }
+  let want, shown;
+  if (underRow) {
+    // under the PLAY block's "Quick access" row (else under the block), as wide as the block
+    const fs = parseFloat(getComputedStyle(play).fontSize) || 16;
+    const h = Math.round(2.4 * fs), gap = Math.round(0.5 * fs);
+    const grid = row.getBoundingClientRect();
+    // (from the rows' own places, not their drawn ones: a hovered tile is scaled)
+    const quick = document.querySelector('[data-tk-quickrow]');
+    const qTop = quick ? parseFloat(quick.style.top) : NaN, qH = quick ? parseFloat(quick.style.height) : NaN;
+    const below = Number.isFinite(qTop) && Number.isFinite(qH) ? qTop + qH : grid.top + parseFloat(row.style.height || grid.height);
+    want = { left: `${Math.round(grid.left)}px`, top: `${Math.round(below + gap)}px`, width: `${Math.round(parseFloat(row.style.width) || grid.width)}px`, height: `${h}px`,
+      fontSize: `${fs}px`, borderRadius: `${Math.round(0.45 * fs)}px` };
+    shown = coverAt(play, pr);
+  } else {
+    const bs = getComputedStyle(banner);
+    const fs = parseFloat(bs.fontSize) || 16;
+    const h = Math.round(2.6 * fs), gap = Math.round(0.6 * fs);
+    want = { left: `${Math.round(br.left)}px`, top: `${Math.round(br.top - gap - h)}px`, width: `${Math.round(br.width)}px`, height: `${h}px`,
+      fontSize: `${fs}px`, borderRadius: bs.borderTopLeftRadius && bs.borderTopLeftRadius !== '0px' ? bs.borderTopLeftRadius : `${Math.round(0.3 * fs)}px` };
+    shown = coverAt(banner, br);
+  }
+  for (const k in want) if (box.style[k] !== want[k]) box.style[k] = want[k];
+  // dimmed along with a see-through layer of the game, hidden under a window (as the PLAY block)
+  if (box.style.display !== 'flex') box.style.display = 'flex';
+  coverLook(box, shown);
+}
+/* ------------------------------------------------------------------ match history
+ * Every battle you play is recorded (window.__tkNav.matchSnap, patch battleList): once a second
+ * while you're in it, sent to main.js (match-history.json, the last 300) every 15 s and at its end.
+ * The end: the game's BattleResult arrives (result: win / loss / draw; DM: your place). Left before
+ * that (or the client closed): "left", with the score and players as last seen. A battle that goes
+ * on with a new round (PRO battles) is a new entry per round. Duration: from when the client first
+ * saw you in it to the end (your time in that battle).
+ */
+// the modes' short names as players say them (the game's BattleMode enum)
+const MODE_SHORT = { AS: 'ASL', RUGBY: 'RGB', TUTORIAL: '', HOLIDAY: '' };
+const modeShort = (m) => (m ? (m in MODE_SHORT ? MODE_SHORT[m] : String(m)) : '');
+/** A game number as a JS number (Kotlin Long: two 32-bit halves). */
+function kNum(v) {
+  if (typeof v === 'number') return v;
+  if (v == null) return null;
+  if (typeof v === 'object') {
+    const p = Object.values(v).filter((x) => typeof x === 'number');
+    if (p.length === 2) return p[1] * 4294967296 + (p[0] >>> 0);
+  }
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+hud._hist = [];
+ipcRenderer.invoke('tk:history-get').then((l) => { if (Array.isArray(l)) hud._hist = l; }).catch(() => {});
+function histPut(entry) {
+  const clean = JSON.parse(JSON.stringify(entry, (k, v) => (k.startsWith('_') ? undefined : v)));
+  ipcRenderer.send('tk:history-put', clean);
+  const i = hud._hist.findIndex((x) => x.key === clean.key);
+  if (i >= 0) hud._hist[i] = clean; else hud._hist.unshift(clean);
+  hud._hist.sort((a, b) => (b.start || 0) - (a.start || 0));
+  if (hud._hist.length > 300) hud._hist.length = 300;
+  entry._saved = Date.now();
+  if (hud._histOpen) renderHistory();
+}
+function matchFill(cur, s) {
+  cur.map = String(s.mapShort || s.map || cur.map || '').trim() || null;
+  cur.mode = s.mode != null ? String(s.mode) : cur.mode || null;
+  cur.mm = !!s.mm;
+  cur.custom = s.custom ? String(s.custom) : null;
+  cur.formatId = s.formatId || null;
+  cur.formatName = s.formatName || null;
+  cur.limit = kNum(s.limit);
+  cur.fund = kNum(s.fund);
+  cur.teams = { A: kNum(s.teams && s.teams.TEAM_A) || 0, B: kNum(s.teams && s.teams.TEAM_B) || 0 };
+  // everyone as last seen; who isn't there any more stays (marked gone)
+  const prev = new Map((cur.players || []).map((p) => [p.id, p]));
+  const now = new Set();
+  for (const p of s.players) {
+    const id = longHex(p.id) || String(p.id);
+    now.add(id);
+    prev.set(id, { id, name: p.name != null ? String(p.name) : '?', clan: p.clan ? String(p.clan) : '', rank: kNum(p.rank),
+      team: p.team != null ? String(p.team) : null, gs: kNum(p.gs), score: kNum(p.score) || 0, kills: kNum(p.kills) || 0,
+      deaths: kNum(p.deaths) || 0, cr: kNum(p.cr), stars: kNum(p.stars), me: !!p.me, gone: p.online === false });
+  }
+  for (const [id, p] of prev) if (!now.has(id)) p.gone = true;
+  cur.players = [...prev.values()];
+  cur.teamMode = cur.players.some((p) => p.team === 'TEAM_A' || p.team === 'TEAM_B');
+  // your place: in your team (team modes) or among everyone (DM), by score
+  const me = cur.players.find((p) => p.me);
+  if (me) {
+    const field = cur.players.filter((p) => !p.gone || p.me).filter((p) => !cur.teamMode || p.team === me.team);
+    cur.place = 1 + field.filter((p) => p.score > me.score).length;
+    cur.of = field.length;
+  }
+}
+function matchResult(cur) {
+  const me = cur.players.find((p) => p.me);
+  if (!me) return 'done';
+  if (!cur.teamMode) return 'dm';
+  const mine = me.team === 'TEAM_A' ? cur.teams.A : cur.teams.B, other = me.team === 'TEAM_A' ? cur.teams.B : cur.teams.A;
+  return mine > other ? 'win' : mine < other ? 'loss' : 'draw';
+}
+function matchTick() {
+  if (settings.matchHistory === false) return;
+  const nav = window.__tkNav, store = lobbyStore();
+  if (!nav || !nav.matchSnap || !nav.inBattle || !store) return;
+  let s = null;
+  try { if (nav.inBattle(store)) s = nav.matchSnap(store); } catch (e) { hud.warn('match snapshot', e); }
+  let cur = hud._match;
+  const id = s && longHex(s.battle);
+  const end = (c) => { // left (or closed) before the end: kept with what was seen, unless it was only a moment
+    if (!c.result) { c.result = 'left'; c.end = Date.now(); if (c.end - c.start >= 10000) histPut(c); }
+  };
+  if (!s || !id || !s.players || !s.players.length) {
+    if (cur) { end(cur); hud._match = null; }
+    return;
+  }
+  // another battle, or the next round of this one after its end
+  if (cur && (cur.id !== id || (cur.result && !s.done))) { end(cur); cur = hud._match = null; }
+  if (!cur) {
+    // (a result already there when the client first sees the battle: the round you came into just
+    // ended, or one the game still holds from before; it only counts once it was gone in between)
+    cur = hud._match = { key: `${id}-${Date.now()}`, id, start: Date.now(), result: null, _saved: Date.now(), _staleDone: !!s.done };
+  }
+  if (cur.result) return; // ended: until you leave or the next round starts
+  if (!s.done) cur._staleDone = false;
+  matchFill(cur, s);
+  cur.end = Date.now();
+  if (s.done && !cur._staleDone) {
+    cur.result = matchResult(cur); histPut(cur);
+  }
+  else if (Date.now() - cur._saved > 15000) histPut(cur);
+}
+
+const HIST_ICON = '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+  + '<path d="M3 12a9 9 0 1 0 2.6-6.4"/><path d="M3 4v4.5h4.5"/><path d="M12 7.5V12l3 2"/></svg>';
+const CRYSTAL_ICON = '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.12em" fill="rgb(0,212,255)"><path d="M6 3h12l4 6-10 12L2 9z"/></svg>';
+const RESULT_LOOK = {
+  win: { text: 'WIN', color: 'rgb(118,255,51)', bg: 'rgba(118,255,51,.12)' },
+  loss: { text: 'LOSS', color: 'rgb(255,102,102)', bg: 'rgba(255,102,102,.12)' },
+  draw: { text: 'DRAW', color: 'rgba(255,255,255,.85)', bg: 'rgba(255,255,255,.08)' },
+  left: { text: 'LEFT', color: 'rgba(255,255,255,.45)', bg: 'rgba(255,255,255,.04)' },
+};
+const resultLook = (e) => (e.result === 'dm' ? { text: `#${e.place || '?'}`, color: e.place === 1 ? 'rgb(255,204,0)' : '#fff', bg: 'rgba(255,255,255,.08)' }
+  : RESULT_LOOK[e.result || 'left'] || RESULT_LOOK.left);
+const fmtDur = (ms) => {
+  const s = Math.max(0, Math.round((ms || 0) / 1000)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}` : `${m}:${String(x).padStart(2, '0')}`;
+};
+
+/*
+ * Main menu: "MATCH HISTORY" as an entry of its own after SETTINGS. A copy of the game's last entry
+ * (its look and hover), with a history icon and the client's own click (a copy has none of React's).
+ * The icon is whatever the game uses there: an svg (its drawing swapped), an img (its picture) or a
+ * mask / background picture.
+ */
+function historyButton() {
+  const ul = document.querySelector(`.${MS}blockMainMenu ul`) || document.querySelector(`.${MS}blockMainMenu`);
+  let item = document.querySelector('[data-tk-histitem]');
+  if (!ul || settings.matchHistory === false || !window.__tkNav || !window.__tkNav.matchSnap) { if (item) item.remove(); return; }
+  const items = [...ul.children].filter((x) => x.tagName === 'LI' && !x.hasAttribute('data-tk-histitem'));
+  const model = items[items.length - 1];
+  if (!model) return;
+  if (item && item.parentElement === ul && item.previousElementSibling === model) return;
+  if (item) item.remove();
+  item = model.cloneNode(true);
+  item.setAttribute('data-tk-histitem', '');
+  item.querySelectorAll('[class]').forEach((x) => { for (const c of [...x.classList]) if (/activeItem|-new$|\bnew\b/.test(c) && !/noNew/.test(c)) x.classList.remove(c); });
+  // the text: the longest text node (the entry's name)
+  const texts = [];
+  const walk = document.createTreeWalker(item, NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) if (walk.currentNode.nodeValue.trim()) texts.push(walk.currentNode);
+  texts.sort((a, b) => b.nodeValue.trim().length - a.nodeValue.trim().length);
+  if (texts[0]) {
+    const upper = texts[0].nodeValue === texts[0].nodeValue.toUpperCase();
+    texts[0].nodeValue = upper ? 'MATCH HISTORY' : 'Match history';
+    texts.slice(1).forEach((t) => { t.nodeValue = ''; }); // (badges, counters)
+  }
+  for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup']) item.addEventListener(t, (e) => e.stopPropagation());
+  item.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); openHistory(); });
+  model.after(item);
+  // the icon (once it's in the page: styles are only computed there). The game's: an empty div whose
+  // class (PrimaryMenuItemComponentStyle-itemLiOption ...) paints a colour through a mask picture.
+  const svg = item.querySelector('svg');
+  const img = item.querySelector('img');
+  if (svg) {
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.innerHTML = '<path d="M3 12a9 9 0 1 0 2.6-6.4" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>'
+      + '<path d="M3 4v4.5h4.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>'
+      + '<path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>';
+  } else if (img) {
+    img.src = `data:image/svg+xml,${encodeURIComponent(HIST_ICON.replace('currentColor', '#fff'))}`;
+    img.removeAttribute('srcset');
+  } else {
+    const pic = [...item.querySelectorAll('*')].find((x) => { const cs = getComputedStyle(x); return (cs.maskImage && cs.maskImage !== 'none') || (cs.webkitMaskImage && cs.webkitMaskImage !== 'none') || (cs.backgroundImage && cs.backgroundImage !== 'none'); });
+    if (pic) {
+      const cs = getComputedStyle(pic);
+      // (no picture URL: the page doesn't show data: pictures as masks. The game's mask off, the icon
+      // drawn inside in the colour the mask painted)
+      const masked = (cs.maskImage && cs.maskImage !== 'none') || (cs.webkitMaskImage && cs.webkitMaskImage !== 'none');
+      const color = masked ? cs.backgroundColor : 'rgb(191,213,255)';
+      for (const p of ['mask-image', '-webkit-mask-image', 'background-image']) pic.style.setProperty(p, 'none', 'important');
+      pic.style.setProperty('background-color', 'transparent', 'important');
+      pic.style.setProperty('color', color, 'important');
+      pic.style.setProperty('display', 'flex', 'important');
+      pic.style.setProperty('align-items', 'center', 'important');
+      pic.style.setProperty('justify-content', 'center', 'important');
+      // (the game's icons don't fill their box: this one at 70% of it, centred)
+      pic.innerHTML = HIST_ICON.replace('stroke-width="2.2"', 'stroke-width="3"').replace('width="100%" height="100%"', 'width="70%" height="70%"');
+    }
+  }
+}
+
+/* The Match history window: a list of your battles, newest first; a click opens the scoreboard. */
+const HIST_CSS = `
+[data-tk-hist] { position: fixed; inset: 0; z-index: 2147481000; display: flex; align-items: center; justify-content: center;
+  background: rgba(0,0,0,.6); font-family: RubikRegular, sans-serif; color: #fff; font-size: 14px; }
+[data-tk-hist] * { box-sizing: border-box; }
+.tkh-panel { width: min(1040px, 94vw); max-height: 88vh; display: flex; flex-direction: column; border-radius: 10px; overflow: hidden;
+  background: linear-gradient(180deg, #0d2230 0%, #07141c 100%); border: 1px solid rgba(255,255,255,.1); box-shadow: 0 20px 60px rgba(0,0,0,.65); }
+.tkh-head { flex: none; display: flex; align-items: center; gap: 14px; padding: 16px 20px; border-bottom: 1px solid rgba(255,255,255,.08); }
+.tkh-title { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 19px; letter-spacing: .05em; }
+.tkh-title svg { width: 22px; height: 22px; color: rgb(191,213,255); }
+.tkh-chips { flex: 1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.tkh-chip { position: relative; padding: 4px 10px; border-radius: 99px; font-size: 12px; font-weight: 700; letter-spacing: .03em; background: rgba(255,255,255,.07);
+  color: rgba(255,255,255,.75); border: 1px solid transparent; }
+button.tkh-chip { font-family: inherit; cursor: pointer; transition: border-color .12s, background .12s; }
+button.tkh-chip:hover, button.tkh-chip.on { border-color: rgba(255,255,255,.25); background: rgba(255,255,255,.11); }
+.tkh-chip.cat { color: #fff; }
+.tkh-chip .arr { margin-left: 6px; font-size: 9px; color: rgba(255,255,255,.5); }
+.tkh-pop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 2; min-width: 190px; padding: 6px; border-radius: 8px; background: #0f2633;
+  border: 1px solid rgba(255,255,255,.14); box-shadow: 0 10px 30px rgba(0,0,0,.55); text-align: left; cursor: default; }
+.tkh-opt { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 5px; font-weight: 400; color: rgba(255,255,255,.85); cursor: pointer; white-space: nowrap; }
+.tkh-opt:hover { background: rgba(255,255,255,.08); }
+.tkh-opt.sel { color: #fff; font-weight: 700; }
+.tkh-opt.sel::before { content: "✓"; color: rgb(118,255,51); margin-right: -2px; }
+.tkh-opt .c { margin-left: auto; color: rgba(255,255,255,.45); font-weight: 400; }
+.tkh-opt.sep { margin-top: 4px; border-top: 1px solid rgba(255,255,255,.08); border-radius: 0 0 5px 5px; }
+.tkh-line { display: flex; gap: 18px; padding: 5px 10px; font-weight: 400; white-space: nowrap; }
+.tkh-line b { margin-left: auto; }
+.tkh-line.h { font-size: 10px; letter-spacing: .1em; color: rgba(255,255,255,.45); font-weight: 700; padding-bottom: 2px; }
+.tkh-toggle { display: flex; align-items: center; gap: 6px; color: rgba(255,255,255,.65); cursor: pointer; user-select: none; font-size: 13px; }
+.tkh-toggle input { accent-color: rgb(118,255,51); cursor: pointer; margin: 0; }
+.tkh-close { border: 0; background: transparent; color: rgba(255,255,255,.6); font-size: 20px; line-height: 1; cursor: pointer; padding: 2px 4px; border-radius: 4px; }
+.tkh-close:hover { color: #fff; background: rgba(255,255,255,.08); }
+.tkh-list { flex: 1; overflow-y: auto; padding: 12px 16px 18px; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.2) transparent; }
+.tkh-empty { padding: 60px 20px; text-align: center; color: rgba(255,255,255,.5); }
+.tkh-card { position: relative; margin-top: 8px; border-radius: 8px; overflow: hidden; background: rgba(255,255,255,.035);
+  border: 1px solid rgba(255,255,255,.06); transition: background .12s, border-color .12s; }
+.tkh-card:first-child { margin-top: 0; }
+.tkh-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--tkh-c); }
+.tkh-card:hover { background: rgba(255,255,255,.055); border-color: rgba(255,255,255,.14); }
+.tkh-row { display: grid; grid-template-columns: 62px minmax(0,1fr) 150px repeat(5, 74px) 16px; align-items: center; gap: 10px;
+  padding: 12px 14px 12px 18px; cursor: pointer; }
+.tkh-res { font-weight: 700; font-size: 15px; letter-spacing: .06em; color: var(--tkh-c); }
+.tkh-map { font-weight: 700; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tkh-map span { color: rgba(255,255,255,.55); font-weight: 400; }
+.tkh-sub { margin-top: 2px; font-size: 12px; color: rgba(255,255,255,.5); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tkh-score { display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; text-align: center; }
+.tkh-score .t { font-size: 10px; letter-spacing: .1em; color: rgba(255,255,255,.45); font-weight: 700; }
+.tkh-score .n { font-size: 22px; font-weight: 700; line-height: 1.1; color: rgba(255,255,255,.55); }
+.tkh-score .mine .t { color: rgb(191,213,255); }
+.tkh-score .mine .n { color: #fff; }
+.tkh-score .sep { font-size: 20px; color: rgba(255,255,255,.35); padding: 0 6px; line-height: 1.1; }
+.tkh-score .dm { grid-column: 1 / -1; }
+.tkh-stat { text-align: right; }
+.tkh-stat .l { font-size: 10px; letter-spacing: .1em; color: rgba(255,255,255,.4); font-weight: 700; }
+.tkh-stat .v { font-size: 15px; font-weight: 700; white-space: nowrap; }
+.tkh-stat .v small { font-size: 12px; color: rgba(255,255,255,.45); font-weight: 400; }
+.tkh-chev { color: rgba(255,255,255,.35); transition: transform .15s; font-size: 12px; }
+.tkh-card.open .tkh-chev { transform: rotate(90deg); }
+.tkh-board { display: flex; gap: 14px; padding: 4px 16px 16px 18px; flex-wrap: wrap; }
+.tkh-team { flex: 1 1 360px; min-width: 0; border-radius: 6px; background: rgba(0,0,0,.18); overflow: hidden; }
+.tkh-team-h { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: rgba(255,255,255,.05); font-weight: 700; letter-spacing: .06em; }
+.tkh-team-h .sc { margin-left: auto; font-size: 18px; }
+.tkh-tag { padding: 1px 7px; border-radius: 99px; font-size: 10px; letter-spacing: .08em; background: rgba(191,213,255,.15); color: rgb(191,213,255); }
+.tkh-tr { display: grid; gap: 8px; padding: 5px 12px; align-items: center; font-size: 13px; }
+.tkh-tr.h { font-size: 10px; letter-spacing: .1em; color: rgba(255,255,255,.4); font-weight: 700; padding-top: 7px; padding-bottom: 4px; }
+.tkh-tr:not(.h):nth-child(odd) { background: rgba(255,255,255,.02); }
+.tkh-tr.me { background: rgba(255,204,0,.13) !important; }
+.tkh-tr.gone { color: rgba(255,255,255,.38); }
+.tkh-tr .r { text-align: right; }
+.tkh-tr .b { font-weight: 700; }
+.tkh-tr .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tkh-tr .nm i { font-style: normal; color: rgba(255,255,255,.5); }
+.tkh-note { flex-basis: 100%; font-size: 12px; color: rgba(255,255,255,.45); }
+/* the teams as in the old Tanki Online: ALFA (left) red, BRAVO (right) blue */
+.tkh-team.tkh-red { background: linear-gradient(180deg, rgba(150,38,24,.5) 0%, rgba(110,24,14,.42) 100%); border: 1px solid rgba(255,120,100,.22); }
+.tkh-team.tkh-red .tkh-team-h { background: rgba(185,48,30,.55); }
+.tkh-team.tkh-blue { background: linear-gradient(180deg, rgba(34,86,160,.5) 0%, rgba(20,58,120,.42) 100%); border: 1px solid rgba(110,170,255,.22); }
+.tkh-team.tkh-blue .tkh-team-h { background: rgba(40,100,185,.55); }
+.tkh-team.tkh-red .tkh-tr:not(.h):nth-child(odd), .tkh-team.tkh-blue .tkh-tr:not(.h):nth-child(odd) { background: rgba(255,255,255,.035); }
+.tkh-team.tkh-red .tkh-tr.h, .tkh-team.tkh-blue .tkh-tr.h { color: rgba(255,255,255,.55); }
+.tkh-team .tkh-tag { background: rgba(255,255,255,.16); color: #fff; }
+.tkh-score .tkh-sa .t { color: rgb(255,125,105); }
+.tkh-score .tkh-sb .t { color: rgb(120,175,255); }
+`;
+/** A rank's picture (1 Recruit .. 31 Legend; the game's normal small ones, patch rankPics), or null. */
+function rankPicUrl(rank) {
+  const list = window.__tkRankPics;
+  const n = Math.round(+rank);
+  if (!Array.isArray(list) || !(n >= 1 && n <= 31) || !list[n - 1]) return null;
+  return `https://s.eu.tankionline.com/${list[n - 1]}`;
+}
+const histEsc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const TEAM_NAME = { TEAM_A: 'ALFA', TEAM_B: 'BRAVO' };
+function openHistory() {
+  if (hud._histOpen) return;
+  hud._histOpen = true;
+  hud._histExpanded = new Set();
+  hud._histPop = null;
+  if (!document.getElementById('tk-hist-css')) {
+    const st = document.createElement('style');
+    st.id = 'tk-hist-css';
+    st.textContent = HIST_CSS;
+    document.head.append(st);
+  }
+  const back = document.createElement('div');
+  back.setAttribute('data-tk-hist', '');
+  back.innerHTML = `<div class="tkh-panel"><div class="tkh-head"><div class="tkh-title">${HIST_ICON}<span>MATCH HISTORY</span></div>`
+    + '<div class="tkh-chips" data-tk-histsum></div>'
+    + '<label class="tkh-toggle"><input type="checkbox" data-tk-input> Show left battles</label>'
+    + '<button type="button" class="tkh-close" title="Close (Esc)">✕</button></div><div class="tkh-list" data-tk-histlist></div></div>';
+  const cb = back.querySelector('.tkh-toggle input');
+  cb.checked = settings.histShowLeft !== false;
+  cb.addEventListener('change', () => { settings.histShowLeft = cb.checked; save(); renderHistory(); });
+  back.querySelector('.tkh-close').addEventListener('click', closeHistory);
+  // (the game below gets nothing: no clicks, wheel or keys while it's open; Esc closes)
+  for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'wheel', 'contextmenu']) back.addEventListener(t, (e) => e.stopPropagation());
+  back.addEventListener('mousedown', (e) => {
+    if (e.target === back) { closeHistory(); return; }
+    // (a click outside the category menu / win rate box closes it)
+    if (hud._histPop && !e.target.closest('[data-tk-pop]')) { hud._histPop = null; renderHistory(); }
+  });
+  hud._histKeys = (e) => {
+    if (!hud._histOpen) return;
+    e.stopPropagation();
+    if (e.key === 'Escape') { e.preventDefault(); closeHistory(); }
+  };
+  for (const t of ['keydown', 'keyup', 'keypress']) window.addEventListener(t, hud._histKeys, true);
+  document.body.append(back);
+  // (the newest from the file)
+  ipcRenderer.invoke('tk:history-get').then((l) => { if (Array.isArray(l)) { hud._hist = l; if (hud._histOpen) renderHistory(); } }).catch(() => {});
+  renderHistory();
+}
+function closeHistory() {
+  hud._histOpen = false;
+  document.querySelectorAll('[data-tk-hist]').forEach((e) => e.remove());
+  if (hud._histKeys) for (const t of ['keydown', 'keyup', 'keypress']) window.removeEventListener(t, hud._histKeys, true);
+}
+/** A battle's category for the filter: Matchmaking, else its type (Pro battles, Railgun Master ...). */
+const histCat = (e) => (e.mm ? 'Matchmaking' : e.formatName && e.formatId !== 'NO_FORMAT' ? String(e.formatName) : 'Other');
+function renderHistory() {
+  const list = document.querySelector('[data-tk-histlist]');
+  if (!list) return;
+  const every = hud._hist.map((e) => (e.result ? e : { ...e, result: 'left' }));
+  // the categories there are (Matchmaking first, then by number of battles), and the chosen one
+  const cats = new Map();
+  for (const e of every) cats.set(histCat(e), (cats.get(histCat(e)) || 0) + 1);
+  const catList = [...cats.keys()].sort((a, b) => (b === 'Matchmaking') - (a === 'Matchmaking') || (a === 'Other') - (b === 'Other') || cats.get(b) - cats.get(a));
+  if (hud._histCat && !cats.has(hud._histCat)) hud._histCat = null;
+  const all = hud._histCat ? every.filter((e) => histCat(e) === hud._histCat) : every;
+  const shown = settings.histShowLeft === false ? all.filter((e) => e.result !== 'left') : all;
+  const sum = document.querySelector('[data-tk-histsum]');
+  if (sum) {
+    const n = (r) => all.filter((e) => e.result === r).length;
+    const played = n('win') + n('loss') + n('draw');
+    const pop = hud._histPop;
+    let h = `<button type="button" class="tkh-chip cat${pop === 'cat' ? ' on' : ''}" data-tk-pop="cat">${histEsc(hud._histCat || 'All battles')}<span class="arr">▼</span>`;
+    if (pop === 'cat') {
+      h += '<div class="tkh-pop">'
+        + `<div class="tkh-opt${hud._histCat ? '' : ' sel'}" data-cat="">All battles<span class="c">${every.length}</span></div>`
+        + catList.map((c, i) => `<div class="tkh-opt${hud._histCat === c ? ' sel' : ''}${i === 0 ? ' sep' : ''}" data-cat="${histEsc(c)}">${histEsc(c)}<span class="c">${cats.get(c)}</span></div>`).join('')
+        + '</div>';
+    }
+    h += '</button>';
+    h += `<span class="tkh-chip">${all.length} battle${all.length === 1 ? '' : 's'}</span>`;
+    // the win rate (won of won + lost + draws; DM has no win); a click shows the numbers
+    h += `<button type="button" class="tkh-chip${pop === 'rate' ? ' on' : ''}" data-tk-pop="rate" style="color:rgb(191,213,255)">${played ? `${Math.round((100 * n('win')) / played)}%` : '–'} win rate`;
+    if (pop === 'rate') {
+      const line = (l, v, c) => `<div class="tkh-line"${c ? ` style="color:${c}"` : ''}>${l}<b>${v}</b></div>`;
+      h += `<div class="tkh-pop"><div class="tkh-line h">${histEsc(hud._histCat || 'All battles').toUpperCase()}</div>`
+        + line('Won', n('win'), 'rgb(118,255,51)') + line('Lost', n('loss'), 'rgb(255,102,102)') + line('Draws', n('draw'))
+        + line('Left', n('left'), 'rgba(255,255,255,.55)') + (n('dm') ? line('Deathmatch (no win rate)', n('dm'), 'rgba(255,255,255,.55)') : '') + '</div>';
+    }
+    h += '</button>';
+    sum.innerHTML = h;
+    sum.querySelectorAll('[data-tk-pop]').forEach((b) => b.addEventListener('click', (ev) => {
+      const opt = ev.target.closest('[data-cat]');
+      if (opt) { hud._histCat = opt.getAttribute('data-cat') || null; hud._histPop = null; renderHistory(); return; }
+      if (ev.target.closest('.tkh-pop')) return; // (inside the win rate box)
+      hud._histPop = hud._histPop === b.getAttribute('data-tk-pop') ? null : b.getAttribute('data-tk-pop');
+      renderHistory();
+    }));
+  }
+  const top = list.scrollTop;
+  list.textContent = '';
+  if (!shown.length) {
+    list.innerHTML = `<div class="tkh-empty">${all.length ? 'Only left battles so far (switch on "Show left battles").' : 'No battles yet: every battle you play from now on shows up here.'}</div>`;
+    return;
+  }
+  for (const e of shown) list.append(historyRow(e));
+  list.scrollTop = top;
+}
+/** "Island", the format ("Railgun Master") and the battle's own name when it isn't just the map's. */
+function histType(e) {
+  const map = String(e.map || '').trim();
+  const own = e.custom && !String(e.custom).trim().toLowerCase().startsWith(map.toLowerCase()) ? String(e.custom).trim() : null;
+  return [e.formatName && e.formatId !== 'NO_FORMAT' ? e.formatName : null, e.mm ? 'Matchmaking' : null, own].filter(Boolean).join(' · ');
+}
+function historyRow(e) {
+  const card = document.createElement('div');
+  card.className = 'tkh-card';
+  const look = resultLook(e);
+  card.style.setProperty('--tkh-c', look.color);
+  const me = (e.players || []).find((p) => p.me);
+  const d = new Date(e.start || 0);
+  const when = `${d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}, ${d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`;
+  const type = histType(e);
+  // the score as the game shows it: ALFA left, BRAVO right, yours white
+  let score;
+  if (e.teamMode) {
+    const side = (tm, n) => `<div class="${tm === 'TEAM_A' ? 'tkh-sa' : 'tkh-sb'}${me && me.team === tm ? ' mine' : ''}"><div class="t">${TEAM_NAME[tm]}</div><div class="n">${n}</div></div>`;
+    score = side('TEAM_A', e.teams.A) + '<div class="sep">:</div>' + side('TEAM_B', e.teams.B);
+  } else score = `<div class="dm mine"><div class="t">POINTS</div><div class="n">${me ? me.score : '–'}</div></div>`;
+  const stat = (l, v) => `<div class="tkh-stat"><div class="l">${l}</div><div class="v">${v}</div></div>`;
+  const row = document.createElement('div');
+  row.className = 'tkh-row';
+  row.innerHTML = `<div class="tkh-res">${look.text}</div>`
+    + `<div><div class="tkh-map">${histEsc(String(e.map || 'Battle').trim())} <span>${histEsc(modeShort(e.mode))}</span></div>`
+    + `<div class="tkh-sub">${histEsc(type ? `${type} · ${when}` : when)}</div></div>`
+    + `<div class="tkh-score">${score}</div>`
+    + stat('SCORE', me ? me.score : '–')
+    + stat('K / D', me ? `${me.kills}<small> / </small>${me.deaths}` : '–')
+    + stat('PLACE', e.place ? `#${e.place}<small> / ${e.of}</small>` : '–')
+    + stat('CRYSTALS', me && me.cr != null ? `${CRYSTAL_ICON} ${me.cr.toLocaleString()}` : '–')
+    + stat('TIME', fmtDur((e.end || e.start) - e.start))
+    + '<div class="tkh-chev">▶</div>';
+  // (one scoreboard open at a time: opening one closes the other)
+  row.addEventListener('click', () => {
+    const wasOpen = hud._histExpanded.has(e.key);
+    hud._histExpanded.clear();
+    document.querySelectorAll('[data-tk-hist] .tkh-card.open').forEach((c) => { c.classList.remove('open'); const b = c.querySelector('.tkh-board'); if (b) b.remove(); });
+    if (!wasOpen) { hud._histExpanded.add(e.key); card.append(historyBoard(e)); card.classList.add('open'); }
+  });
+  card.append(row);
+  if (hud._histExpanded.has(e.key)) { card.append(historyBoard(e)); card.classList.add('open'); }
+  return card;
+}
+/** The scoreboard as it was at the end (or when you left): ALFA left, BRAVO right (as the game); DM one table. */
+function historyBoard(e) {
+  const box = document.createElement('div');
+  box.className = 'tkh-board';
+  const ps = e.players || [];
+  const me = ps.find((p) => p.me);
+  // (the same columns in both tables, so they line up)
+  const hasCr = ps.some((p) => p.cr != null);
+  const cols = `grid-template-columns:22px minmax(0,1fr) 56px 34px 34px${hasCr ? ' 64px' : ''}`;
+  const table = (title, sc, players, mine, colour) => {
+    const list = players.slice().sort((a, b) => b.score - a.score);
+    let h = `<div class="tkh-team-h">${title}${mine ? '<span class="tkh-tag">YOUR TEAM</span>' : ''}${sc != null ? `<span class="sc">${sc}</span>` : ''}</div>`
+      + `<div class="tkh-tr h" style="${cols}"><span>#</span><span>PLAYER</span><span class="r">SCORE</span><span class="r">K</span><span class="r">D</span>${hasCr ? '<span class="r">CRYSTALS</span>' : ''}</div>`;
+    if (!list.length) h += `<div class="tkh-tr gone" style="${cols}"><span></span><span>–</span></div>`;
+    list.forEach((p, i) => {
+      h += `<div class="tkh-tr${p.me ? ' me' : ''}${p.gone ? ' gone' : ''}" style="${cols}"${p.gone ? ' title="left the battle"' : ''}>`
+        + `<span>${i + 1}</span><span class="nm">${rankPicUrl(p.rank) ? `<img src="${rankPicUrl(p.rank)}" alt="" style="width:1.3em;height:1.3em;vertical-align:-.3em;margin-right:.35em">` : ''}`
+        + `${p.clan ? `<i>[${histEsc(p.clan)}]</i> ` : ''}${histEsc(p.name)}${p.gone ? ' <i>(left)</i>' : ''}</span>`
+        + `<span class="r b">${p.score}</span><span class="r">${p.kills}</span><span class="r">${p.deaths}</span>`
+        + (hasCr ? `<span class="r">${p.cr != null ? p.cr.toLocaleString() : ''}</span>` : '') + '</div>';
+    });
+    const t = document.createElement('div');
+    t.className = `tkh-team${colour ? ` tkh-${colour}` : ''}`;
+    t.innerHTML = h;
+    return t;
+  };
+  if (e.teamMode) {
+    for (const tm of ['TEAM_A', 'TEAM_B']) box.append(table(TEAM_NAME[tm], tm === 'TEAM_A' ? e.teams.A : e.teams.B, ps.filter((p) => p.team === tm), !!me && me.team === tm, tm === 'TEAM_A' ? 'red' : 'blue'));
+  } else box.append(table('PLAYERS', null, ps, false));
+  if (e.result === 'left') {
+    const n = document.createElement('div');
+    n.className = 'tkh-note';
+    n.textContent = 'You left before the end: score and players as they were when you left.';
+    box.append(n);
+  }
+  return box;
+}
+
+function linkBox() {
+  const nav = document.querySelector(`.${PB}navigationBlock`);
+  let box = document.querySelector('[data-tk-linkbox]');
+  if (!nav || settings.battleLink === false || !window.__tkNav || !window.__tkNav.allBattles) {
+    if (box) box.remove();
+    if (!nav && settings.battleLink !== false && document.querySelector(`.${PB}battlesContainer, .${PB}scrollBattlePick`)) linkDiag(`no bar (navigationBlock) found; nav api: ${!!(window.__tkNav && window.__tkNav.allBattles)}`);
+    return;
+  }
+  const v = nav.querySelector(`.${PB}commonBlockHotkeyV`);
+  const tabs = nav.querySelector(`.${PB}section`);
+  if (!v) { if (box) box.remove(); linkDiag(`no V hint in the bar (tabs: ${!!tabs})`); return; }
+  if (!box || box.parentElement !== nav) {
+    if (box) box.remove();
+    box = linkField('Battle link', 'position:absolute;z-index:2;height:2.1em;border:1px solid rgba(255,255,255,.45);border-radius:.375em;background:rgba(0,0,0,.25)', 'translateY(-50%)');
+    box.setAttribute('data-tk-linkbox', '');
+    if (getComputedStyle(nav).position === 'static') nav.style.position = 'relative';
+    nav.append(box);
+  }
+  // in the middle between the V hint and the tabs (the Q hint), at most 16em wide, at least 1em
+  // from each; vertically centred in the bar
+  const nr = nav.getBoundingClientRect(), vr = v.getBoundingClientRect();
+  const fs = parseFloat(getComputedStyle(nav).fontSize) || 16;
+  let room = 16 * fs, space = null;
+  if (tabs) {
+    // where the tabs start: the leftmost element showing text (the Q hint); not a wrapper spanning
+    // the whole bar, nor the tab strip's empty parts (they start far more to the left)
+    let start = Infinity;
+    for (const e of tabs.querySelectorAll('*')) {
+      if (e.children.length || !e.textContent.trim()) continue;
+      const r = e.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && r.left > vr.right) start = Math.min(start, r.left);
+    }
+    if (start < Infinity) { space = start - vr.right; room = Math.min(room, space - 2 * fs); }
+  }
+  const left = vr.right - nr.left + (space != null ? (space - room) / 2 : fs);
+  const want = { left: `${Math.round(left)}px`, top: `${Math.round(vr.top - nr.top + vr.height / 2)}px`, width: `${Math.round(room)}px` };
+  box.style.display = room < 6 * fs ? 'none' : 'flex';
+  if (room < 6 * fs) linkDiag(`no room: ${Math.round(room)}px (V ends at ${Math.round(vr.right)}, font ${fs}px)`);
+  if (box.style.left !== want.left) box.style.left = want.left;
+  if (box.style.top !== want.top) { box.style.top = want.top; box.style.transform = 'translateY(-50%)'; }
+  if (box.style.width !== want.width) box.style.width = want.width;
+}
+/**
+ * Right click on the link field: "Paste and go" (paste the clipboard and open the battle) and
+ * "Paste", in a small menu like the game's own context menus.
+ */
+function linkMenu(x, y, input, run) {
+  document.querySelectorAll('[data-tk-linkmenu]').forEach((e) => e.remove());
+  const menu = document.createElement('div');
+  menu.setAttribute('data-tk-linkmenu', '');
+  menu.style.cssText = 'position:fixed;z-index:2147483000;min-width:11em;padding:.35em 0;border-radius:.375em;box-sizing:border-box;'
+    + 'background:rgba(0,25,38,.97);border:1px solid rgba(255,255,255,.12);box-shadow:0 .5em 1.5em rgba(0,0,0,.5);'
+    + 'font-family:RubikRegular,sans-serif;font-size:15px;color:#fff;user-select:none';
+  const close = () => { menu.remove(); window.removeEventListener('mousedown', away, true); window.removeEventListener('keydown', esc, true); window.removeEventListener('blur', close); window.removeEventListener('resize', close); };
+  const away = (e) => { if (!menu.contains(e.target)) close(); };
+  const esc = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); close(); } };
+  const paste = async () => {
+    try { return String(await ipcRenderer.invoke('tk:paste') || '').trim(); } catch (e) { return ''; }
+  };
+  const item = (text, act) => {
+    const it = document.createElement('div');
+    it.textContent = text;
+    it.style.cssText = 'padding:.45em 1.1em;cursor:pointer;white-space:nowrap';
+    it.addEventListener('mouseenter', () => { it.style.background = 'rgba(255,255,255,.08)'; });
+    it.addEventListener('mouseleave', () => { it.style.background = ''; });
+    it.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+    it.addEventListener('click', async (e) => { e.preventDefault(); e.stopPropagation(); close(); await act(); });
+    return it;
+  };
+  menu.append(
+    item('Paste and go', async () => { input.value = await paste(); run(); }),
+    item('Paste', async () => { input.value = await paste(); input.focus(); input.setSelectionRange(input.value.length, input.value.length); }),
+  );
+  document.body.append(menu);
+  // at the mouse, kept on screen
+  const r = menu.getBoundingClientRect();
+  menu.style.left = `${Math.min(x, innerWidth - r.width - 4)}px`;
+  menu.style.top = `${Math.min(y, innerHeight - r.height - 4)}px`;
+  setTimeout(() => {
+    window.addEventListener('mousedown', away, true);
+    window.addEventListener('keydown', esc, true);
+    window.addEventListener('blur', close);
+    window.addEventListener('resize', close);
+  }, 0);
+}
+/*
+ * Main menu: quick buttons under PLAY for the tiles of the game's Play window (Quick battle, Pro
+ * battles, Modes, the event), saving a click. A button opens the Play window hidden and clicks
+ * that tile, so the game does exactly what the tile does (its own checks: rank, group, search,
+ * event). The names are the tiles' own (the game's language), read from the window once each time
+ * the main menu appears (it's opened hidden and closed again); a locked tile's button is dimmed.
+ */
+const MS = 'MainScreenComponentStyle-', BP = 'BattlePickComponentStyle-';
+function pickTiles(cards) {
+  const left = cards.querySelector(`.${BP}cardContentLeft`), right = cards.querySelector(`.${BP}cardContentRight`);
+  const kids = (el) => (el ? [...el.children] : []);
+  // right column: Pro battles (left out in a group) and the event, known by its own picture class
+  const isEvent = (el) => !!el.querySelector(`.${BP}cardImgEvent, .${BP}disableCardImgEvent`);
+  const tiles = { quick: kids(left)[0], modes: kids(left)[1], pro: kids(right).find((e) => !isEvent(e)), event: kids(right).find(isEvent) };
+  const out = {};
+  for (const k of Object.keys(tiles)) {
+    const el = tiles[k];
+    if (!el) continue;
+    const t = el.querySelector(`.${BP}descriptionBattle, .${BP}disableDescriptionBattle`);
+    const leaf = t && [...t.querySelectorAll('*'), t].find((e) => !e.children.length && e.textContent.trim());
+    const name = leaf ? leaf.textContent.trim() : '';
+    if (!name) continue;
+    const off = !!el.querySelector(`.${BP}disableDescriptionBattle, .${BP}disableCardImg, .${BP}disableCardImgEvent, .${BP}blockNotAvailable`);
+    // the tile's picture (a background image somewhere in it), for the quick button
+    let img = null;
+    for (const e of [el, ...el.querySelectorAll('*')]) {
+      const bg = getComputedStyle(e).backgroundImage;
+      const u = bg && /url\((["']?)(.*?)\1\)/.exec(bg);
+      if (u && !/\.svg/i.test(u[2])) { img = u[2]; break; }
+    }
+    out[k] = { el, name, off, img };
+  }
+  return out;
+}
+/*
+ * Opens the Play window and runs `then(cards)` (which clicks a tile) before it is painted. Meanwhile
+ * (only then) the window's own elements are hidden: they get data-tk-pickhide, and a rule hides them
+ * while <html> has data-tk-picking. Nothing is closed by the client: a tile click makes the game go
+ * on (and close its window itself); a locked tile leaves the real window there, shown again.
+ */
+function withPickWindow(then) {
+  const play = document.querySelector(`.${MS}buttonPlay`) || document.querySelector(`.${MS}playButtonContainer`);
+  if (!play || hud._picking) return false;
+  if (!document.getElementById('tk-pick-css')) {
+    const st = document.createElement('style');
+    st.id = 'tk-pick-css';
+    st.textContent = 'html[data-tk-picking] [data-tk-pickhide] { visibility: hidden !important; }';
+    document.head.append(st);
+  }
+  const html = document.documentElement;
+  let ran = false;
+  const end = () => {
+    obs.disconnect(); clearTimeout(timer);
+    // shown again a moment later (the window is gone by then if the game went on)
+    setTimeout(() => {
+      html.removeAttribute('data-tk-picking');
+      document.querySelectorAll('[data-tk-pickhide]').forEach((x) => x.removeAttribute('data-tk-pickhide'));
+      hud._picking = false;
+    }, 400);
+  };
+  const seen = () => {
+    const cards = document.querySelector(`.${BP}modeCards`);
+    if (!cards || ran) return;
+    ran = true;
+    // the window's own elements, up to (not including) what also holds the main menu
+    for (let w = cards; w && w !== document.body && !w.querySelector(`.${MS}playButtonContainer`); w = w.parentElement) w.setAttribute('data-tk-pickhide', '');
+    try { then(cards); } catch (e) { hud.warn('play window', e); }
+    end();
+  };
+  const obs = new MutationObserver(seen);
+  obs.observe(document.body, { childList: true, subtree: true });
+  const timer = setTimeout(end, 1500);
+  hud._picking = true;
+  html.setAttribute('data-tk-picking', '');
+  play.click();
+  seen();
+  return true;
+}
+/** The Play window's tiles (names, pictures, locked), read whenever it is open; kept in the settings. */
+function readPickWindow() {
+  const cards = document.querySelector(`.${BP}modeCards`);
+  if (!cards || cards === hud._pickReadFrom) return;
+  hud._pickReadFrom = cards;
+  const t = pickTiles(cards);
+  if (!Object.keys(t).length) return;
+  const names = Object.fromEntries(Object.entries(t).map(([k, v]) => [k, { name: v.name, off: v.off, img: v.img }]));
+  if (JSON.stringify(names) !== JSON.stringify(settings.playTiles || null)) { settings.playTiles = names; save(); }
+}
+const PICK_DEFAULT = { quick: { name: 'Quick battle' }, pro: { name: 'Pro battles' }, modes: { name: 'Modes' } };
+// the block's corners: only its top ones round (the Quick access row sits right under it)
+// (inside the block's 1px frame: a little less round, so the corners nest)
+const PLAY_ROUND = { quick: 'calc(.45em - 1px) 0 0 0', pro: '0 calc(.45em - 1px) 0 0', modes: '0', event: '0' };
+// the lines: rgba(255,255,255,.16) over the tiles' #0b1e2a, as a solid colour (the block's background shows
+// through its 1px gaps; tiles have no borders of their own: changing their width on hover made them jump)
+const PLAY_LINE = 'rgb(50,66,76)';
+function playQuick() {
+  const block = document.querySelector(`.${MS}playButtonContainer`);
+  let row = document.querySelector('[data-tk-playrow]');
+  const r = block && block.getBoundingClientRect();
+  // PLAY itself is hidden (the block takes its place; hidden, not removed: the quick buttons open the game's
+  // Play window through it)
+  let hide = document.getElementById('tk-play-css');
+  if (settings.playButtons !== false && !hide) {
+    hide = document.createElement('style');
+    hide.id = 'tk-play-css';
+    hide.textContent = `.${MS}playButtonContainer { visibility: hidden !important; }`;
+    document.head.append(hide);
+  } else if (settings.playButtons === false && hide) hide.remove();
+  if (!block || !r.width || settings.playButtons === false) {
+    if (row) row.remove();
+    document.querySelectorAll('[data-tk-menushift]').forEach((e) => { e.style.transform = ''; e.removeAttribute('data-tk-menushift'); });
+    return;
+  }
+  // the names and pictures as last seen in the Play window (until it was opened once: plain names)
+  const names = settings.playTiles && Object.keys(settings.playTiles).length ? settings.playTiles : PICK_DEFAULT;
+  if (!row) {
+    row = document.createElement('div');
+    row.setAttribute('data-tk-playrow', '');
+    // (one block in four in PLAY's place: Quick battle, Pro battles / Modes, event)
+    // (one layer above the Quick access row: a hovered tile grows over it)
+    row.style.cssText = 'position:fixed;z-index:6;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;box-sizing:border-box;font-family:RubikRegular,sans-serif;'
+      + `background:${PLAY_LINE};border:1px solid ${PLAY_LINE};border-radius:.45em .45em 0 0`;
+    for (const t of ['mousedown', 'pointerdown', 'click']) row.addEventListener(t, (e) => e.stopPropagation());
+    document.body.append(row);
+  }
+  const key = JSON.stringify(names);
+  if (row._key !== key) {
+    row._key = key;
+    row.textContent = '';
+    // each tile grows from the block's centre outwards under the mouse (Quick battle up and left, ...):
+    // it never covers the other three
+    const corner = { quick: 'right bottom', pro: 'left bottom', modes: 'right top', event: 'left top' };
+    const cell = { quick: '1 / 1', pro: '1 / 2', modes: '2 / 1', event: '2 / 2' };
+    for (const k of ['quick', 'pro', 'modes', 'event']) {
+      if (!names[k]) continue;
+      // a tile: the Play window tile's picture, a dark fade from the bottom, the name bottom-left
+      const b = document.createElement('button');
+      b.type = 'button';
+      // (one 1px line between the four: the block's gaps; only the block's outer corners rounded)
+      // (will-change: always its own layer, so starting the scale doesn't repaint it: that blinked the frame)
+      b.style.cssText = `grid-area:${cell[k]};position:relative;z-index:1;min-width:0;min-height:0;width:100%;height:100%;padding:0;border-radius:${PLAY_ROUND[k]};cursor:pointer;overflow:hidden;`
+        + `font:inherit;color:#fff;background:#0b1e2a;border:0;transform-origin:${corner[k]};will-change:transform;`
+        + 'transition:transform .18s ease,box-shadow .18s ease,border-radius .18s ease';
+      const pic = document.createElement('span');
+      pic.style.cssText = 'position:absolute;inset:0;background-position:center;background-size:cover;filter:brightness(.8) saturate(.95);'
+        + 'transition:filter .15s,transform .25s';
+      if (names[k].img) pic.style.backgroundImage = `url("${names[k].img}")`;
+      const fade = document.createElement('span');
+      fade.style.cssText = 'position:absolute;inset:0;background:linear-gradient(to top,rgba(2,14,22,.92) 0%,rgba(2,14,22,.55) 45%,rgba(2,14,22,.1) 100%)';
+      const label = document.createElement('span');
+      label.textContent = names[k].name;
+      // (the game's bold font, as its menu entries)
+      label.style.cssText = 'position:absolute;left:.7em;right:.5em;bottom:.55em;text-align:left;font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;'
+        + 'font-size:.95em;line-height:1.1;letter-spacing:.02em;text-transform:uppercase;white-space:normal;text-shadow:0 1px 3px rgba(0,0,0,.8)';
+      // the hover frame: drawn on top (an inset shadow), so the tile's size never changes
+      const frame = document.createElement('span');
+      frame.style.cssText = 'position:absolute;inset:0;border-radius:inherit;pointer-events:none;box-shadow:inset 0 0 0 2px rgba(118,255,51,.85);'
+        + 'opacity:0;transition:opacity .12s';
+      b.append(pic, fade, label, frame);
+      // (a locked tile: its contents faded, the tile itself stays solid over the block's line colour)
+      if (names[k].off) { pic.style.opacity = label.style.opacity = '.5'; pic.style.filter = 'grayscale(1) brightness(.6)'; }
+      b.addEventListener('mouseenter', () => {
+        frame.style.opacity = '1';
+        if (!names[k].off) {
+          pic.style.filter = 'brightness(1) saturate(1.05)'; pic.style.transform = 'scale(1.06)';
+          b.style.transform = 'scale(1.06)'; b.style.zIndex = '2'; b.style.boxShadow = '0 .5em 1.4em rgba(0,0,0,.5)';
+          // (lifted out of the block: its outer corner round, the bottom ones too)
+          b.style.borderRadius = ({ quick: '.45em 0 0 0', pro: '0 .45em 0 0', modes: '0 0 0 .45em', event: '0 0 .45em 0' })[k];
+        }
+      });
+      b.addEventListener('mouseleave', () => {
+        frame.style.opacity = '0';
+        pic.style.transform = '';
+        b.style.transform = ''; b.style.zIndex = '1'; b.style.boxShadow = '';
+        b.style.borderRadius = PLAY_ROUND[k];
+        pic.style.filter = names[k].off ? 'grayscale(1) brightness(.6)' : 'brightness(.8) saturate(.95)';
+      });
+      b.addEventListener('click', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        withPickWindow((cards) => {
+          const t = pickTiles(cards)[k];
+          if (t) t.el.click();
+        });
+      });
+      row.append(b);
+    }
+  }
+  // the block in PLAY's place, a little bigger (12%, from PLAY's top left; the four touching); right
+  // under it "Quick access", then the battle link field: the menu list moves down for them
+  const fs = parseFloat(getComputedStyle(block).fontSize) || 16;
+  const gap = Math.round(0.5 * fs);
+  const bw = Math.round(r.width * 1.12), bh = Math.round(r.height * 1.12);
+  const want = { left: `${Math.round(r.left)}px`, top: `${Math.round(r.top)}px`, width: `${bw}px`, height: `${bh}px`,
+    gap: '1px', fontSize: `${fs}px` };
+  for (const k in want) if (row.style[k] !== want[k]) row.style[k] = want[k];
+  // dimmed along with a see-through layer of the game (servers restart), hidden under a window
+  coverLook(row, coverAt(block, r));
+  // (moved down, the menu list's box reaches over the icons at the bottom left: only its entries take the mouse)
+  if (!document.getElementById('tk-menushift-css')) {
+    const st = document.createElement('style');
+    st.id = 'tk-menushift-css';
+    // (the list itself is a tall ul: only its entries take the mouse; the game's client info line at the
+    // bottom is a full-width strip of text over the icons too)
+    st.textContent = '[data-tk-menushift], [data-tk-menushift] ul { pointer-events: none !important; }'
+      + ' [data-tk-menushift] li, [data-tk-menushift] li * { pointer-events: auto !important; }'
+      + ' .ClientInfoComponentStyle-main { pointer-events: none !important; }';
+    document.head.append(st);
+  }
+  const menu = document.querySelector(`.${MS}blockMainMenu`);
+  if (menu) {
+    const cur = parseFloat((menu.style.transform.match(/-?[\d.]+/) || [0])[0]) || 0;
+    const top = menu.getBoundingClientRect().top - cur;
+    // (the block (bigger than PLAY), the "Quick access" row right under it, the battle link field: 2.4em each)
+    const quick = Math.round(2.4 * fs);
+    const link = menuLinkOn() ? gap + Math.round(2.4 * fs) : 0;
+    const need = Math.max(0, Math.round(r.top + bh + quick + link + gap - top));
+    const tr = need ? `translateY(${need}px)` : '';
+    if (menu.style.transform !== tr) { menu.style.transform = tr; menu.setAttribute('data-tk-menushift', ''); }
+  }
+}
+/**
+ * In the lobby (not in a battle) the battle list is asked for when it isn't loaded (as the game's
+ * Pro Battles screen does), so the friends list has its battles right away. At most every 15 s.
+ */
+function preloadList() {
+  if (settings.friendBattles === false && settings.listFriends === false) return;
+  const nav = window.__tkNav, store = lobbyStore();
+  if (!nav || !store || !nav.loaded) return;
+  askList(nav, store);
+}
+/**
+ * Asks the server for the battle list (friend lines, battle list friends) while it isn't there:
+ * soon again if the first ask goes unanswered: right after start the lobby answers only after some
+ * seconds (log: asks at 3.5 s and 5.5 s unanswered, the one at 9.5 s answered in 1.8 s), so every
+ * 1.5 s for the first 8 asks, then every 15 s.
+ */
+function askList(nav, store) {
+  // The request (the Pro Battles screen's own, handled by the game's lobby battle-select model, which
+  // asks the server) must never go out around a battle start: the server drops the list when a battle
+  // starts, and asks made while the battle loaded were answered into the battle, waking the lobby there
+  // (Tab opened the lobby chat in battle, 0.1.113-0.1.131). So:
+  if (nav.loaded(store)) { hud._frTries = 0; hud._listHad = true; return; }
+  // 1) the list just went away (had it, now not): a battle is starting; wait (the battle itself resets this)
+  if (hud._listHad) { hud._listHad = false; hud._listGone = Date.now(); }
+  if (nav.inBattle(store)) { hud._listGone = 0; return; }
+  if (hud._listGone && Date.now() - hud._listGone < 15000) return;
+  // 2) only while a lobby screen is showing and not covered (by the battle's loading screen, say). (Main
+  // menu: PLAY, not the menu list, which the client makes ignore the mouse, so the check would see through
+  // it; garage: its cards / item row)
+  const lobby = [...document.querySelectorAll(`.${MS}playButtonContainer, .${PB}battlesContainer, .${PB}scrollBattlePick, .MountedItemsStyle-containerBlockGarage, .ListItemsComponentStyle-itemsListContainer, ${FR_BOX}`)]
+    .find((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && freeAt(el, r); });
+  if (!lobby) return;
+  const wait = (hud._frTries || 0) < 8 ? 1500 : 15000;
+  if (hud._frTries && Date.now() - (hud._frAsked || 0) < wait) return;
+  hud._frAsked = Date.now();
+  hud._frTries = (hud._frTries || 0) + 1;
+  try { nav.request(store); } catch (e) { hud.warn('battle list request', e); }
+}
+
+/*
+ * The favourite: a label in the PLAY tile (bottom right), "★ Railgun Master ▾". It opens the battle
+ * list on that tab; ▾ (or a right click) picks the tab. The tab names are the battle list's own (the
+ * game's language), read whenever the list is open; English until then.
+ */
+const FAV_DEFAULT = ['Pro battles', 'Railgun Master', 'Sport', 'Parkour', 'Hyper'];
+// the Modes page (div.blockCard.descriptionMode, its name in an h2), in its order
+const MODE_DEFAULT = ['Quick battle', 'Team deathmatch', 'Control points', 'Capture the flag', 'Siege', 'Juggernaut', 'Rugby', 'Assault'];
+const MODE_CARD = '.blockCard.descriptionMode';
+/** A name the game writes in capitals (the Modes page) in normal case: "TEAM DEATHMATCH" -> "Team deathmatch". */
+const niceCase = (s) => (s && s === s.toUpperCase() && s !== s.toLowerCase() ? s.charAt(0) + s.slice(1).toLowerCase() : s);
+/** The favourite: { name } (a battle list tab) or { mode: true, name, index } (a Modes page card). */
+function favOf() {
+  const f = settings.playFav;
+  if (!f) return null;
+  if (typeof f === 'string') return { name: f };
+  return f.mode ? { mode: true, name: f.mode, index: f.index } : null;
+}
+/** The Modes page's card names (read whenever it is open; kept in the settings). */
+function learnModes() {
+  const names = [...document.querySelectorAll(`${MODE_CARD} h2`)].map((h) => h.textContent.trim()).filter(Boolean);
+  if (names.length >= 4 && JSON.stringify(names) !== JSON.stringify(settings.modeNames || null)) { settings.modeNames = names; save(); }
+}
+/*
+ * A matchmaking mode: the Play window (hidden) -> its Modes tile -> the Modes page, whose cards stay
+ * hidden until the chosen one is clicked (by its name, else by its place). The game does the rest.
+ */
+function openMode(f) {
+  if (!document.getElementById('tk-modepick-css')) {
+    const st = document.createElement('style');
+    st.id = 'tk-modepick-css';
+    st.textContent = `html[data-tk-modepick] ${MODE_CARD} { visibility: hidden !important; }`;
+    document.head.append(st);
+  }
+  const html = document.documentElement;
+  const ok = withPickWindow((cards) => {
+    const t = pickTiles(cards).modes;
+    if (!t || t.off) return; // (locked: the Play window shows)
+    html.setAttribute('data-tk-modepick', '');
+    t.el.click();
+    const started = Date.now();
+    clearInterval(hud._modeWait);
+    hud._modeWait = setInterval(() => {
+      const list = [...document.querySelectorAll(MODE_CARD)];
+      if (list.length) {
+        clearInterval(hud._modeWait);
+        const card = list.find((c) => { const h = c.querySelector('h2'); return h && tabKey(h.textContent) === tabKey(f.name); }) || list[f.index];
+        if (card) card.click();
+        setTimeout(() => html.removeAttribute('data-tk-modepick'), 300);
+      } else if (Date.now() - started > 4000) { clearInterval(hud._modeWait); html.removeAttribute('data-tk-modepick'); }
+    }, 30);
+  });
+  if (!ok) html.removeAttribute('data-tk-modepick');
+}
+const tabKey = (s) => String(s || '').trim().toLowerCase();
+/** The battle list's tab names (read whenever it is open; kept in the settings). */
+function learnTabs() {
+  const tabs = document.querySelector(`.${PB}navigationBlock .${PB}section`);
+  if (!tabs) return;
+  const names = [];
+  for (const e of tabs.querySelectorAll('*')) {
+    if (e.children.length) continue;
+    const t = e.textContent.trim();
+    if (t.length > 1 && !/^\d+$/.test(t) && !names.includes(t)) names.push(t);
+  }
+  if (names.length >= 2 && JSON.stringify(names) !== JSON.stringify(settings.listTabs || null)) { settings.listTabs = names; save(); }
+}
+/** The battle list's tab element with that name (to click it). */
+function listTab(name) {
+  const tabs = document.querySelector(`.${PB}navigationBlock .${PB}section`);
+  if (!tabs) return null;
+  for (const e of tabs.querySelectorAll('*')) if (!e.children.length && tabKey(e.textContent) === tabKey(name)) return e;
+  return null;
+}
+/** Opens the battle list on the tab with that name. */
+function openListTab(name) {
+  const nav = window.__tkNav, store = lobbyStore();
+  if (!nav || !store) return;
+  // a battle of that type: its format object, selected the way the game's format cards do
+  const b = nav.loaded(store) ? (nav.allBattles(store) || []).find((x) => tabKey(x.formatName) === tabKey(name)) : null;
+  try {
+    if (b && b.format) store.gaq(nav.selectFormat(b.format));
+    store.gaq(nav.list());
+  } catch (e) { hud.warn('favourite', e); return; }
+  if (b) return;
+  // otherwise: click its tab once the list is there
+  const started = Date.now();
+  clearInterval(hud._favWait);
+  hud._favWait = setInterval(() => {
+    const t = listTab(name);
+    if (t) { clearInterval(hud._favWait); t.click(); } else if (Date.now() - started > 5000) clearInterval(hud._favWait);
+  }, 100);
+}
+/** A small menu at the mouse (the look of the game's context menus): items [{text, act, on}]. */
+function chooseMenu(x, y, title, items) {
+  document.querySelectorAll('[data-tk-linkmenu]').forEach((e) => e.remove());
+  const menu = document.createElement('div');
+  menu.setAttribute('data-tk-linkmenu', '');
+  menu.style.cssText = 'position:fixed;z-index:2147483000;min-width:12em;padding:.35em 0;border-radius:.375em;box-sizing:border-box;'
+    + 'background:rgba(0,25,38,.97);border:1px solid rgba(255,255,255,.12);box-shadow:0 .5em 1.5em rgba(0,0,0,.5);'
+    + 'font-family:RubikRegular,sans-serif;font-size:15px;color:#fff;user-select:none';
+  const close = () => { menu.remove(); window.removeEventListener('mousedown', away, true); window.removeEventListener('keydown', esc, true); window.removeEventListener('blur', close); window.removeEventListener('resize', close); };
+  const away = (e) => { if (!menu.contains(e.target)) close(); };
+  const esc = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); close(); } };
+  if (title) {
+    const h = document.createElement('div');
+    h.textContent = title;
+    h.style.cssText = 'padding:.3em 1.1em .45em;font-size:.75em;letter-spacing:.06em;text-transform:uppercase;color:rgba(255,255,255,.5)';
+    menu.append(h);
+  }
+  for (const it of items) {
+    if (it.head) { // a group heading
+      const g = document.createElement('div');
+      g.textContent = it.head;
+      g.style.cssText = 'padding:.55em 1.1em .2em;font-size:.68em;letter-spacing:.08em;text-transform:uppercase;color:rgba(255,255,255,.38);border-top:1px solid rgba(255,255,255,.07);margin-top:.25em';
+      menu.append(g);
+      continue;
+    }
+    const el = document.createElement('div');
+    el.textContent = (it.on ? '★ ' : '') + it.text;
+    el.style.cssText = `padding:.45em 1.1em;cursor:pointer;white-space:nowrap;${it.on ? 'color:#ffd24a' : ''}`;
+    el.addEventListener('mouseenter', () => { el.style.background = 'rgba(255,255,255,.08)'; });
+    el.addEventListener('mouseleave', () => { el.style.background = ''; });
+    el.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+    el.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); close(); it.act(); });
+    menu.append(el);
+  }
+  document.body.append(menu);
+  const r = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(4, Math.min(x, innerWidth - r.width - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(y, innerHeight - r.height - 4))}px`;
+  setTimeout(() => {
+    window.addEventListener('mousedown', away, true);
+    window.addEventListener('keydown', esc, true);
+    window.addEventListener('blur', close);
+    window.addEventListener('resize', close);
+  }, 0);
+}
+function playFavourite() {
+  const block = document.querySelector(`.${MS}playButtonContainer`);
+  const grid = document.querySelector('[data-tk-playrow]');
+  let fav = document.querySelector('[data-tk-fav]');
+  let quick = document.querySelector('[data-tk-quickrow]');
+  const r = block && block.getBoundingClientRect();
+  if (!block || !r.width || !grid || settings.playButtons === false) { if (fav) fav.remove(); if (quick) quick.remove(); return; }
+  // the row under the PLAY block: "Quick access" and the favourite's dropdown (in the look of the link field)
+  if (!quick) {
+    quick = document.createElement('div');
+    quick.setAttribute('data-tk-quickrow', '');
+    // (the game's own fonts and the same frame as the PLAY block and the link field)
+    quick.style.cssText = 'position:fixed;z-index:5;display:flex;align-items:stretch;box-sizing:border-box;overflow:hidden;'
+      + 'background:rgb(8,24,34);border:1px solid rgba(255,255,255,.16);box-shadow:0 .25em 1em rgba(0,0,0,.35);font-family:BaseFontMedium,FallbackFontMedium,RubikRegular,sans-serif';
+    const lab = document.createElement('span');
+    lab.textContent = 'Quick access';
+    lab.style.cssText = 'flex:none;display:flex;align-items:center;padding:0 .9em;font-size:.72em;letter-spacing:.08em;text-transform:uppercase;color:rgba(191,213,255,.75);'
+      + 'border-right:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.03)';
+    quick.append(lab);
+    for (const t of ['mousedown', 'pointerdown', 'mouseup', 'click']) quick.addEventListener(t, (e) => e.stopPropagation());
+    document.body.append(quick);
+  }
+  const choose = (x, y) => {
+    const tabs = settings.listTabs && settings.listTabs.length ? settings.listTabs : FAV_DEFAULT;
+    // (not Quick battle: it has its own button)
+    const modes = (settings.modeNames && settings.modeNames.length ? settings.modeNames : MODE_DEFAULT).slice(1);
+    const cur = favOf();
+    const pickIt = (v) => () => { settings.playFav = v; save(); if (fav) fav._key = null; };
+    chooseMenu(x, y, 'Choose your favourite mode for quick access', [
+      { head: 'Battle list' },
+      ...tabs.map((n) => ({ text: n, on: !!cur && !cur.mode && tabKey(cur.name) === tabKey(n), act: pickIt(n) })),
+      { head: 'Matchmaking' },
+      ...modes.map((n, i) => ({ text: niceCase(n), on: !!cur && !!cur.mode && tabKey(cur.name) === tabKey(n), act: pickIt({ mode: n, index: i + 1 }) })),
+    ]);
+  };
+  if (!fav) {
+    fav = document.createElement('div');
+    fav.setAttribute('data-tk-fav', '');
+    // (the rest of the "Quick access" row: the favourite, then a chevron to choose another)
+    fav.style.cssText = 'flex:1;min-width:0;display:flex;align-items:stretch;box-sizing:border-box';
+    const go = document.createElement('button');
+    go.type = 'button';
+    go.setAttribute('data-tk-favgo', '');
+    go.style.cssText = 'flex:1;min-width:0;display:flex;align-items:center;gap:.5em;padding:0 .9em;border:0;background:transparent;color:#fff;cursor:pointer;'
+      + 'font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:.82em;letter-spacing:.03em;text-transform:uppercase;white-space:nowrap;overflow:hidden;transition:background .12s';
+    const pick = document.createElement('button');
+    pick.type = 'button';
+    pick.innerHTML = '<svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9.5l6 6 6-6"/></svg>';
+    pick.title = 'Choose the favourite';
+    pick.style.cssText = 'flex:none;display:flex;align-items:center;justify-content:center;width:2.6em;border:0;border-left:1px solid rgba(255,255,255,.1);'
+      + 'background:transparent;color:rgba(191,213,255,.8);cursor:pointer;font:inherit;transition:background .12s,color .12s';
+    for (const b of [go, pick]) {
+      b.addEventListener('mouseenter', () => { b.style.background = 'rgba(255,255,255,.07)'; b.style.color = '#fff'; });
+      b.addEventListener('mouseleave', () => { b.style.background = 'transparent'; b.style.color = b === pick ? 'rgba(191,213,255,.8)' : '#fff'; });
+    }
+    go.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const f = favOf();
+      if (f && f.mode) openMode(f); else if (f) openListTab(f.name); else { const br = fav.getBoundingClientRect(); choose(br.left, br.bottom + 4); }
+    });
+    // (a second click on ▾ closes the list: the list closes itself on any press outside it, the arrow
+    // too, so the click after it would open it again; pointerdown comes first and notes it was open)
+    pick.addEventListener('pointerdown', () => { pick._wasOpen = !!document.querySelector('[data-tk-linkmenu]'); });
+    pick.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (pick._wasOpen) { pick._wasOpen = false; document.querySelectorAll('[data-tk-linkmenu]').forEach((x) => x.remove()); return; }
+      const br = fav.getBoundingClientRect(); choose(br.left, br.bottom + 4);
+    });
+    fav.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); choose(e.clientX, e.clientY); });
+    for (const t of ['mousedown', 'pointerdown', 'mouseup', 'click']) fav.addEventListener(t, (e) => e.stopPropagation());
+    fav.append(go, pick);
+  }
+  if (fav.parentElement !== quick) quick.append(fav);
+  const fv = favOf();
+  const key = fv ? JSON.stringify(fv) : '';
+  if (fav._key !== key) {
+    fav._key = key;
+    const go = fav.querySelector('[data-tk-favgo]');
+    go.textContent = '';
+    const star = document.createElement('span');
+    star.textContent = '★';
+    star.style.cssText = 'color:#ffd24a;font-size:1.15em;line-height:1';
+    go.append(star, fv ? fv.name : 'Favourite');
+    go.title = '';
+  }
+  // the row right under the PLAY block (touching: its top corners square, the block's bottom ones too),
+  // as wide as it; dimmed / hidden with the block when the game covers the menu
+  const fs = parseFloat(getComputedStyle(block).fontSize) || 16;
+  const gr = grid.getBoundingClientRect();
+  const rad = Math.round(0.45 * fs);
+  const want = { left: `${Math.round(gr.left)}px`, top: `${Math.round(gr.top + parseFloat(grid.style.height || gr.height))}px`, width: `${Math.round(gr.width)}px`,
+    height: `${Math.round(2.4 * fs)}px`, fontSize: `${fs}px`, borderRadius: `0 0 ${rad}px ${rad}px`, borderTopWidth: '0px' };
+  for (const k in want) if (quick.style[k] !== want[k]) quick.style[k] = want[k];
+  coverLook(quick, coverAt(block, r));
+}
+/* ------------------------------------------------------------------ garage
+ * Item views: the game's tab bar (Q, Turrets ... Paints, E) in GarageMenuComponentStyle-
+ * garageMenuContainer > MenuComponentStyle-blockButtonsQECommunity (-buttonQE, then
+ * MenuComponentStyle-mainMenuItem, the active one -activeMenu); the carousel
+ * ListItemsComponentStyle-itemsListContainer (paints: inside PaintsCollectionComponentStyle-
+ * blockPaints with the rarity row). Main screen: MountedItemsStyle-containerBlockGarage with the
+ * cards (MountedItemsStyle-commonBlockForTurretsHulls ...), the GS box TankParametersStyle-
+ * leftParamsContainer. Tabs by place: 0 turrets, 1 hulls, 2 grenades, 3 drones, 4 protection,
+ * 5 supplies, 6 paints.
+ */
+const G_TAB_CAT = { 0: 'WEAPON', 1: 'ARMOR', 4: 'RESISTANCE_MODULE', 6: 'PAINT' };
+const garageTabs = () => [...document.querySelectorAll('.GarageMenuComponentStyle-garageMenuContainer .MenuComponentStyle-mainMenuItem')];
+const garageTabIndex = () => garageTabs().findIndex((t) => t.classList.contains('-activeMenu'));
+function garageData() {
+  const nav = window.__tkNav, store = lobbyStore();
+  if (!nav || !nav.garageItems || !store) return null;
+  try { return nav.garageItems(store); } catch (e) { return null; }
+}
+/*
+ * An item's picture. Its preview is a resource: an id and a version (Kotlin Longs, two 32-bit
+ * halves). The game's images are at <host>/<id high 32 bits>/<low >> 16>/<low >> 8 & 255>/<low & 255>/
+ * <version>/image.webp, every part in octal (e.g. 0/114/144/10/27006222040251).
+ */
+function itemPic(i) {
+  const isLong = (v) => v && typeof v === 'object' && Object.values(v).length === 2 && Object.values(v).every((x) => typeof x === 'number');
+  const find = (v, d) => { // the object holding the id and version Longs
+    if (!v || typeof v !== 'object' || d > 3) return null;
+    if (typeof v === 'string') return null;
+    const longs = Object.values(v).filter(isLong);
+    if (longs.length >= 2) return longs;
+    for (const x of Object.values(v)) { const r = find(x, d + 1); if (r) return r; }
+    return null;
+  };
+  if (typeof (i && i.preview) === 'string') return /^https?:/.test(i.preview) ? i.preview : null;
+  const l = find(i && i.preview, 0);
+  if (!l) return null;
+  const [idLo, idHi] = Object.values(l[0]), [vLo, vHi] = Object.values(l[1]);
+  const lo = idLo >>> 0, oct = (n) => n.toString(8);
+  const version = ((BigInt(vHi >>> 0) << 32n) | BigInt(vLo >>> 0)).toString(8);
+  if (!hud._resHost) { // the host the game's own item pictures come from
+    const img = [...document.images].find((x) => /\/image\.(webp|png|svg)/.test(x.src));
+    hud._resHost = img ? new URL(img.src).origin : 'https://s.eu.tankionline.com';
+  }
+  return `${hud._resHost}/${oct(idHi >>> 0)}/${oct(lo >>> 16)}/${oct((lo >>> 8) & 255)}/${oct(lo & 255)}/${version}/image.webp`;
+}
+
+/** A: the tab bar again under the carousel (the mouse is down there); the carousel moves up for it. */
+function garageBar() {
+  const menu = document.querySelector('.GarageMenuComponentStyle-garageMenuContainer .MenuComponentStyle-blockButtonsQECommunity');
+  const list = document.querySelector('.ListItemsComponentStyle-itemsListContainer');
+  let bar = document.querySelector('[data-tk-gbar]');
+  const shifted = document.querySelector('[data-tk-gshift]');
+  // the game's own bar at the top: invisible (still there, the copy clicks its tabs)
+  let hide = document.getElementById('tk-gbar-css');
+  if (settings.garageTools !== false && !hide) {
+    hide = document.createElement('style');
+    hide.id = 'tk-gbar-css';
+    // (the lift is a rule, so a newly shown carousel is up there right away, no jump)
+    hide.textContent = 'body:has([data-tk-gbar]) .GarageMenuComponentStyle-garageMenuContainer { visibility: hidden !important; }'
+      + ' body:has([data-tk-gbar]) .PaintsCollectionComponentStyle-blockPaints,'
+      + ' body:has([data-tk-gbar]) .ListItemsComponentStyle-itemsListContainer:not(.PaintsCollectionComponentStyle-blockPaints .ListItemsComponentStyle-itemsListContainer)'
+      // (protection: the slots + UNEQUIP ALL sit right above the carousel, so they go up with it)
+      + ', body:has([data-tk-gbar]) .GarageProtectionsComponentStyle-blockParametersProtection > :has(.GarageProtectionsComponentStyle-containerEquipmentCannon)'
+      + ' { translate: 0 calc(-1 * var(--tk-glift, 0px)) !important; z-index: 3; }'
+      // (moved up, the carousel lies in the tank preview's area: above it, so it takes clicks; and no
+      // slide-in, which looked like a jump with the carousel up there)
+      + ' body:has([data-tk-gbar]) .PaintsCollectionComponentStyle-blockPaints.-appearFromBottom,'
+      + ' body:has([data-tk-gbar]) .PaintsCollectionComponentStyle-blockPaints .-appearFromBottom,'
+      + ' body:has([data-tk-gbar]) .ListItemsComponentStyle-itemsListContainer.-appearFromBottom { animation: none !important; }';
+    document.head.append(hide);
+  } else if (settings.garageTools === false && hide) hide.remove();
+  if (shifted) { shifted.style.translate = ''; shifted.removeAttribute('data-tk-gshift'); } // (0.1.97's way)
+  if (!menu || !list || settings.garageTools === false) {
+    if (bar) bar.remove();
+    return;
+  }
+  const items = [...menu.querySelectorAll('.MenuComponentStyle-mainMenuItem')];
+  const sig = items.map((t) => `${t.textContent}|${t.classList.contains('-activeMenu')}`).join(',');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.setAttribute('data-tk-gbar', '');
+    bar.style.cssText = 'position:fixed;z-index:5;display:flex;justify-content:center';
+    for (const t of ['mousedown', 'pointerdown']) bar.addEventListener(t, (e) => e.stopPropagation());
+    bar.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const m = document.querySelector('.GarageMenuComponentStyle-garageMenuContainer .MenuComponentStyle-blockButtonsQECommunity');
+      if (!m) return;
+      const qe = e.target.closest('.-buttonQE'), tab = e.target.closest('.MenuComponentStyle-mainMenuItem');
+      if (qe) { const all = [...bar.querySelectorAll('.-buttonQE')]; const orig = [...m.querySelectorAll('.-buttonQE')][all.indexOf(qe)]; if (orig) orig.click(); }
+      else if (tab) { const all = [...bar.querySelectorAll('.MenuComponentStyle-mainMenuItem')]; const orig = [...m.querySelectorAll('.MenuComponentStyle-mainMenuItem')][all.indexOf(tab)]; if (orig) orig.click(); }
+    });
+    document.body.append(bar);
+  }
+  if (bar._sig !== sig) { // a copy of the game's bar (its look); clicks go to the game's own tabs
+    bar._sig = sig;
+    bar.textContent = '';
+    const copy = menu.cloneNode(true);
+    copy.querySelectorAll('.MenuComponentStyle-mainMenuItem, .-buttonQE').forEach((x) => { x.style.cursor = 'pointer'; });
+    bar.append(copy);
+  }
+  // the bar right above the info line at the bottom; the carousel (with the paints' rarity row) up
+  // just enough to sit above it. (CSS translate, apart from the transform the game animates)
+  const mr = menu.getBoundingClientRect();
+  const fs = parseFloat(getComputedStyle(menu).fontSize) || 16;
+  const gap = Math.round(0.3 * fs);
+  const info = document.querySelector('.ClientInfoComponentStyle-container') || document.querySelector('.ClientInfoComponentStyle-main');
+  const infoTop = info && info.getBoundingClientRect().height ? info.getBoundingClientRect().top : innerHeight;
+  const barTop = Math.round(infoTop - gap - mr.height);
+  // (z-index needs a positioned element: the carousel block gets position relative if it has none)
+  const block = list.closest('.PaintsCollectionComponentStyle-blockPaints') || list;
+  if (getComputedStyle(block).position === 'static') block.style.position = 'relative';
+  const root = document.documentElement;
+  const cur = parseFloat(root.style.getPropertyValue('--tk-glift')) || 0;
+  const bottom0 = list.getBoundingClientRect().bottom + cur; // (where the game has it)
+  const lift = Math.max(0, Math.round(bottom0 - (barTop - gap)));
+  if (Math.abs(lift - cur) >= 1) root.style.setProperty('--tk-glift', `${lift}px`);
+  const want = { left: `${Math.round(mr.left)}px`, top: `${barTop}px`, width: `${Math.round(mr.width)}px`, height: `${Math.round(mr.height)}px` };
+  for (const k in want) if (bar.style[k] !== want[k]) bar.style[k] = want[k];
+}
+
+/**
+ * B: your paint as a little box inside the Hulls card on the garage's main screen (top right, the
+ * title is top left, devices and the upgrade arrow at the bottom), like the favourite in PLAY.
+ * A click opens the paints with yours selected (not the hulls).
+ */
+function paintsCard() {
+  document.querySelectorAll('[data-tk-paintcard]').forEach((x) => x.remove()); // (0.1.96-0.1.105's card)
+  const box = document.querySelector('.MountedItemsStyle-containerBlockGarage');
+  const cards = box ? [...box.querySelectorAll('.MountedItemsStyle-commonBlockForTurretsHulls')] : [];
+  // the Hulls card: by the game's tab name if known, else the second of Turrets / Hulls
+  const hullName = settings.garageTabNames && settings.garageTabNames[1];
+  const hulls = (hullName && cards.find((c) => { const t = c.querySelector('h1'); return t && t.textContent.trim().toLowerCase() === String(hullName).trim().toLowerCase(); })) || cards[1];
+  let pb = document.querySelector('[data-tk-paintbox]');
+  const r = hulls && hulls.getBoundingClientRect();
+  if (!hulls || !r.width || settings.garageTools === false) { if (pb) pb.remove(); return; }
+  if (!pb) {
+    pb = document.createElement('div');
+    pb.setAttribute('data-tk-paintbox', '');
+    // (the picture fills the box; a light frame like the device icons at the bottom of the card)
+    pb.style.cssText = 'position:fixed;z-index:6;box-sizing:border-box;border-radius:.3em;overflow:hidden;cursor:pointer;'
+      + 'background:rgba(191,213,255,.12) center/cover no-repeat;border:.125em solid rgba(191,213,255,.45);'
+      + 'box-shadow:inset 0 0 0 1px rgba(0,0,0,.35);transition:border-color .12s, scale .18s ease-in-out;transform-origin:center';
+    // (hover: the game's yellow frame of its garage cards, rgb(255, 204, 0), no glow; and a little bigger)
+    pb.addEventListener('mouseenter', () => { pb.style.borderColor = 'rgb(255,204,0)'; pb.style.scale = '1.08'; });
+    pb.addEventListener('mouseleave', () => { pb.style.borderColor = 'rgba(191,213,255,.45)'; pb.style.scale = '1'; });
+    for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup']) pb.addEventListener(t, (e) => e.stopPropagation());
+    pb.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); openPaints(); });
+    document.body.append(pb);
+  }
+  const paint = (garageData() || []).find((i) => i.category === 'PAINT' && i.mounted);
+  const src = paint && itemPic(paint);
+  const bg = src ? `url("${src}")` : 'none';
+  if (pb._bg !== bg) { pb._bg = bg; pb.style.backgroundImage = bg; }
+  const tip = `${(settings.garageTabNames && settings.garageTabNames[6]) || 'Paints'}${paint ? `: ${paint.name}` : ''}`;
+  if (pb.title !== tip) pb.title = tip;
+  // top right inside the card, its size in em of the card's text (the game scales by font size)
+  const fs = parseFloat(getComputedStyle(hulls).fontSize) || 16;
+  const inset = Math.round(0.6 * fs), w = Math.round(4.2 * fs), h = Math.round(2.8 * fs);
+  const want = { left: `${Math.round(r.right - inset - w)}px`, top: `${Math.round(r.top + inset)}px`, width: `${w}px`, height: `${h}px` };
+  for (const k in want) if (pb.style[k] !== want[k]) pb.style[k] = want[k];
+}
+/** Opens the Paints view: with the equipped paint (the game's GoToGarageAndSelectItem), else via the tabs. */
+function openPaints() {
+  const nav = window.__tkNav, store = lobbyStore();
+  const paint = (garageData() || []).find((i) => i.category === 'PAINT' && i.mounted);
+  if (paint && nav && nav.garageGo && store) { try { store.gaq(nav.garageGo(paint.item)); return; } catch (e) { hud.warn('open paints', e); } }
+  const like = document.querySelector('.MountedItemsStyle-commonBlockForTurretsHulls');
+  if (!like) return;
+  like.click();
+  const started = Date.now();
+  clearInterval(hud._paintWait);
+  hud._paintWait = setInterval(() => {
+    const tabs = garageTabs();
+    if (tabs[6]) { clearInterval(hud._paintWait); tabs[6].click(); } else if (Date.now() - started > 3000) clearInterval(hud._paintWait);
+  }, 50);
+}
+
+/*
+ * C: item search above the carousel (right) for turrets, hulls, protection and paints: suggestions
+ * in a scrollable list; paints of any rarity and protection by name or type (its text) too.
+ * Turrets / hulls you don't have can't be opened (the game shows them as "?"): said so.
+ */
+function garageSearch() {
+  const list = document.querySelector('.ListItemsComponentStyle-itemsListContainer');
+  const idx = garageTabIndex();
+  const cat = G_TAB_CAT[idx];
+  let box = document.querySelector('[data-tk-gsearch]');
+  // (the tab names, for the Paints card's title)
+  const tabs = garageTabs();
+  if (tabs.length >= 7) { const names = tabs.map((t) => t.textContent.trim()); if (JSON.stringify(names) !== JSON.stringify(settings.garageTabNames || null)) { settings.garageTabNames = names; save(); } }
+  if (!list || !cat || settings.garageTools === false) { if (box) { box.remove(); closeSuggest(); } return; }
+  if (!box) {
+    box = document.createElement('div');
+    box.setAttribute('data-tk-gsearch', '');
+    box.style.cssText = 'position:fixed;z-index:6;display:flex;align-items:center;box-sizing:border-box;border-radius:.375em;'
+      + 'background:rgba(2,14,22,.72);border:1px solid rgba(255,255,255,.3);font-family:RubikRegular,sans-serif;transition:border-color .15s';
+    const input = document.createElement('input');
+    input.setAttribute('data-tk-input', '');
+    input.type = 'text';
+    input.spellcheck = false;
+    input.style.cssText = 'flex:1;min-width:0;height:100%;box-sizing:border-box;padding:0 .2em 0 .7em;border:0;outline:0;background:transparent;color:#fff;font:inherit;font-size:.85em';
+    const icon = document.createElement('span');
+    icon.style.cssText = 'flex:none;width:2em;height:100%;padding:0 .5em;box-sizing:border-box;color:rgba(255,255,255,.75);display:flex;align-items:center';
+    icon.innerHTML = LINK_ICON;
+    box.append(input, icon);
+    for (const t of ['mousedown', 'pointerdown', 'click']) box.addEventListener(t, (e) => e.stopPropagation());
+    input.addEventListener('input', () => suggest(box));
+    input.addEventListener('focus', () => { if (input.value.trim()) suggest(box); });
+    input.addEventListener('blur', () => setTimeout(closeSuggest, 150));
+    input._onEscape = () => { if (document.querySelector('[data-tk-gsuggest]')) closeSuggest(); else { input.value = ''; input.blur(); } };
+    input._onEnter = () => { const s = document.querySelector('[data-tk-gsuggest]'); if (s && s._pick) s._pick(); };
+    input._onKey = (e) => {
+      const s = document.querySelector('[data-tk-gsuggest]');
+      if (!s || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+      e.preventDefault();
+      s._move(e.key === 'ArrowDown' ? 1 : -1);
+    };
+    document.body.append(box);
+  }
+  if (box._cat !== cat) { box._cat = cat; box.querySelector('input').value = ''; closeSuggest(); }
+  const names = { WEAPON: 'turrets', ARMOR: 'hulls', RESISTANCE_MODULE: 'protection modules', PAINT: 'paints' };
+  const ph = `Search ${names[cat]}`;
+  const input = box.querySelector('input');
+  if (input.placeholder !== ph && !box._sayTimer) input.placeholder = ph;
+  // right above the carousel (paints: above their rarity row), right-aligned, 18em wide
+  const anchor = list.closest('.PaintsCollectionComponentStyle-blockPaints') || list;
+  const ar = anchor.getBoundingClientRect(), lr = list.getBoundingClientRect();
+  const fs = parseFloat(getComputedStyle(list).fontSize) || 16;
+  const h = Math.round(2.2 * fs), w = Math.round(18 * fs);
+  const want = { left: `${Math.round(lr.right - w - fs)}px`, top: `${Math.round(ar.top - h - 0.6 * fs)}px`, width: `${w}px`, height: `${h}px`, fontSize: `${fs}px` };
+  for (const k in want) if (box.style[k] !== want[k]) box.style[k] = want[k];
+}
+function closeSuggest() { document.querySelectorAll('[data-tk-gsuggest]').forEach((e) => e.remove()); }
+function suggest(box) {
+  closeSuggest();
+  const input = box.querySelector('input');
+  const q = input.value.trim().toLowerCase();
+  if (!q) return;
+  const cat = box._cat;
+  const words = q.split(/\s+/);
+  const textOf = (i) => {
+    let t = String(i.name || '');
+    if (cat === 'RESISTANCE_MODULE') { try { t += ` ${(i.types || []).join(' ')} ${i.description || ''} ${String(i.properties || '')}`; } catch (e) { /* name only */ } }
+    return t.toLowerCase();
+  };
+  // a protection's type for the suggestion: "Badger (Freeze)" (the game's "Freeze resistance", shortened)
+  const shown = (i) => {
+    const ty = (i.types || []).map((x) => String(x).replace(/\s+resistance$/i, '').trim()).filter(Boolean);
+    return ty.length ? `${i.name} (${ty.join(', ')})` : String(i.name);
+  };
+  // one per name: the equipped one, else the highest modification you own, else the first
+  const best = new Map(), topMod = new Map();
+  for (const i of garageData() || []) {
+    if (i.category !== cat || !i.name || i.visible === false) continue;
+    const k = String(i.name).toLowerCase();
+    if (typeof i.mod === 'number') topMod.set(k, Math.max(topMod.get(k) ?? -1, i.mod));
+    const b = best.get(k);
+    const score = (x) => (x.mounted ? 2 : 0) + (x.owned ? 1 : 0);
+    if (!b || score(i) > score(b) || (score(i) === score(b) && i.owned && (i.mod ?? 0) > (b.mod ?? 0))) best.set(k, i);
+  }
+  // the level as its card shows it: "MK1-0" (turrets, hulls), "LVL-16" (protection), "MAX" (top
+  // level of the last modification); only for items you own
+  const levelOf = (i) => {
+    if (!i.owned || typeof i.level !== 'number') return null;
+    const k = String(i.name).toLowerCase();
+    const lastMod = typeof i.mod !== 'number' || i.mod >= (topMod.get(k) ?? -1);
+    if (i.maxLevel && lastMod) return { text: 'MAX', max: true };
+    if (cat === 'WEAPON' || cat === 'ARMOR') return { text: `MK${(i.mod || 0) + 1}-${i.level}` };
+    return { text: `LVL-${i.level}` };
+  };
+  const hits = [...best.values()].filter((i) => { const t = textOf(i); return words.every((w) => t.includes(w)); })
+    .map((i) => { const n = String(i.name).toLowerCase(); return { i, r: n.startsWith(q) ? 0 : n.includes(q) ? 1 : 2 }; })
+    .sort((a, b) => a.r - b.r || String(a.i.name).localeCompare(String(b.i.name))).map((x) => x.i);
+  const pane = document.createElement('div');
+  pane.setAttribute('data-tk-gsuggest', '');
+  const br = box.getBoundingClientRect();
+  pane.style.cssText = `position:fixed;z-index:2147482000;left:${Math.round(br.left)}px;width:${Math.round(br.width)}px;bottom:${Math.round(innerHeight - br.top + 6)}px;`
+    + 'max-height:46vh;overflow-y:auto;box-sizing:border-box;padding:.3em 0;border-radius:.375em;background:rgba(0,25,38,.97);'
+    + 'border:1px solid rgba(255,255,255,.12);box-shadow:0 .5em 1.5em rgba(0,0,0,.5);font-family:RubikRegular,sans-serif;font-size:14px;color:#fff;scrollbar-width:thin';
+  if (!hits.length) {
+    const none = document.createElement('div');
+    none.textContent = 'Nothing found';
+    none.style.cssText = 'padding:.6em 1em;color:rgba(255,255,255,.5)';
+    pane.append(none);
+  }
+  const rows = [];
+  let at = 0;
+  const lockedKind = cat === 'WEAPON' || cat === 'ARMOR';
+  const pick = (i) => {
+    if (lockedKind && !i.owned) return;
+    input.value = ''; input.blur(); closeSuggest();
+    // turrets / hulls: their card in the carousel stands for one of several modifications, so the
+    // card itself is clicked (as by hand: selected and marked); the rest through the game's action
+    if (lockedKind) {
+      const key = String(i.name).toLowerCase();
+      const card = [...document.querySelectorAll('.ListItemsComponentStyle-itemsListContainer .garage-item')]
+        .find((c) => c.textContent.trim().toLowerCase().startsWith(key));
+      if (card) { tapCard(card); return; }
+    }
+    const nav = window.__tkNav, store = lobbyStore();
+    try { store.gaq(nav.garageGo(i.item)); } catch (e) { hud.warn('garage search', e); }
+  };
+  hits.slice(0, 80).forEach((i, n) => {
+    const row = document.createElement('div');
+    const locked = lockedKind && !i.owned;
+    row.style.cssText = `display:flex;align-items:center;gap:.6em;padding:.35em .8em;cursor:${locked ? 'default' : 'pointer'};${locked ? 'opacity:.55' : ''}`;
+    const pic = document.createElement('span');
+    const src = itemPic(i);
+    pic.style.cssText = `flex:none;width:3.2em;height:2.2em;background:${src ? `url("${src}") center/contain no-repeat` : 'rgba(255,255,255,.05)'};border-radius:.25em`;
+    const txt = document.createElement('span');
+    txt.style.cssText = 'flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.2';
+    const nm = document.createElement('span');
+    nm.textContent = shown(i);
+    nm.style.cssText = 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600';
+    const lv = levelOf(i);
+    if (lv) { // (like the card: the level lighter after the name, MAX green)
+      const t = document.createElement('span');
+      t.textContent = ` ${lv.text}`;
+      t.style.cssText = `font-weight:400;color:${lv.max ? 'rgb(118,255,51)' : 'rgba(255,255,255,.6)'}`;
+      nm.append(t);
+    }
+    const sub = document.createElement('span');
+    sub.style.cssText = 'font-size:.8em;color:rgba(255,255,255,.55);white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+    sub.textContent = locked ? 'You don’t have this item yet' : i.mounted ? 'Equipped' : i.owned ? 'Owned' : `Not owned${i.rarity ? ` · ${String(i.rarity).toLowerCase()}` : ''}`;
+    txt.append(nm, sub);
+    row.append(pic, txt);
+    row.addEventListener('mouseenter', () => { at = n; mark(); });
+    row.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+    row.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); pick(i); });
+    rows.push(row);
+    pane.append(row);
+  });
+  const mark = () => rows.forEach((r, n) => { r.style.background = n === at ? 'rgba(255,255,255,.08)' : ''; });
+  pane._move = (d) => { if (!rows.length) return; at = (at + d + rows.length) % rows.length; mark(); rows[at].scrollIntoView({ block: 'nearest' }); };
+  pane._pick = () => { if (hits[at]) pick(hits[at]); };
+  mark();
+  for (const t of ['mousedown', 'pointerdown']) pane.addEventListener(t, (e) => e.stopPropagation());
+  document.body.append(pane);
+}
+/**
+ * A tap on a garage carousel card as by hand. The card doesn't use click: it counts its own
+ * pointerdown + pointerup (primary, same pointerId, < 20px apart; 2 within 0.5 s = double = equip),
+ * so one down/up pair goes to what lies at the card's centre once it's scrolled into view.
+ */
+function tapCard(card) {
+  card.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'auto' });
+  requestAnimationFrame(() => {
+    const r = card.getBoundingClientRect();
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    const hit = document.elementFromPoint(x, y);
+    const target = hit && (card.contains(hit) || hit.contains(card)) ? hit : card;
+    const o = { bubbles: true, cancelable: true, composed: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, clientX: x, clientY: y, button: 0 };
+    target.dispatchEvent(new PointerEvent('pointerdown', { ...o, buttons: 1 }));
+    target.dispatchEvent(new PointerEvent('pointerup', { ...o, buttons: 0 }));
+  });
+}
+/** Why the link field isn't shown, once per page load (hud-log.txt). */
+function linkDiag(msg) {
+  if (hud._linkDiag === msg) return;
+  hud._linkDiag = msg;
+  ipcRenderer.send('tk:log', `battle link field: ${msg}`);
+}
+function openBattleLink(text, box) {
+  const input = box.querySelector('input');
+  const say = (msg) => { // a short note in the field itself
+    input.value = '';
+    input.placeholder = msg;
+    box.style.borderColor = 'rgba(255,95,95,.8)';
+    // and a short shake (around the translate that centres it in the bar)
+    box.animate([0, -6, 6, -4, 4, -2, 0].map((x) => ({ transform: `${box._base || ''} translateX(${x}px)` })),
+      { duration: 380, easing: 'ease-out' });
+    clearTimeout(box._sayTimer);
+    box._sayTimer = setTimeout(() => { input.placeholder = box._placeholder || 'Battle link'; box.style.borderColor = ''; }, 3000);
+  };
+  if (!(text || '').trim()) return; // empty: nothing to look for
+  const m = /battle=([0-9a-f]+)/i.exec(text || '') || /^\s*([0-9a-f]{8,16})\s*$/i.exec(text || '');
+  if (!m) { say('Not a battle link'); return; }
+  const hex = m[1].toLowerCase().replace(/^0+/, '');
+  const nav = window.__tkNav, store = hud._blOn && hud._blStore ? hud._blStore : lobbyStore();
+  if (!nav || !store) { say('The battle list isn’t ready'); return; }
+  const find = () => (nav.loaded(store) ? (nav.allBattles(store) || []).find((b) => longHex(b.battle) === hex) : null);
+  const open = (b) => { input.value = ''; input.blur(); goToBattle(store, b); };
+  // not in the list (private battles never are): the game's own link handling, as when the page is
+  // opened with the link (patch battleLink; the server answers)
+  const viaGame = () => {
+    const id = m[1].toLowerCase().padStart(16, '0');
+    let ok = false;
+    try { ok = !!(window.__tkLink && window.__tkLink(store, id)); } catch (e) { hud.warn('battle link', e); }
+    if (!ok) { say('Battle not found'); return; }
+    input.value = ''; input.blur();
+    hookJoin(store); hookJoin(hud._store);
+  };
+  const b = find();
+  if (b) { open(b); return; }
+  if (nav.loaded(store)) { viaGame(); return; }
+  // the list isn't loaded (after a battle): ask for it, then look again
+  try { nav.request(store); } catch (e) { hud.warn('battle list request', e); }
+  const started = Date.now();
+  clearInterval(box._wait);
+  box._wait = setInterval(() => {
+    if (nav.loaded(store)) {
+      clearInterval(box._wait);
+      const again = find();
+      if (again) open(again); else viaGame();
+    } else if (Date.now() - started > 8000) { clearInterval(box._wait); viaGame(); }
+  }, 150);
+}
+
+/*
+ * Battle list (list view) columns: name | map | team size | duration | score | fund. The game
+ * has name (with the fund inside, right) 50% and three columns of 16%. The client adds a map
+ * column (the map in the game's language: a battle keeps the name its creator gave it, often a
+ * default name in another language) and moves the fund to a column of its own: the game's fund is
+ * hidden and a copy follows it. Widths: name 40%, the rest 12% each. The order is CSS (flex
+ * order), so the game's cells stay where React has them.
+ */
+const PB = 'ProBattlesComponentStyle-';
+const BL_COLS_CSS = `
+  .${PB}battlesContainer .${PB}cellName { width: 44% !important; min-width: 44% !important; max-width: 44% !important; order: 0 !important; }
+  .${PB}battlesContainer .${PB}cellPlayers, .${PB}battlesContainer [data-tk-col="map"] { width: 13% !important; min-width: 13% !important; max-width: 13% !important; }
+  .${PB}battlesContainer .${PB}cellTime, .${PB}battlesContainer .${PB}cellScore { width: 10% !important; min-width: 10% !important; max-width: 10% !important; }
+  .${PB}battlesContainer [data-tk-col="fund"] { flex: 1 1 auto !important; width: auto !important; min-width: 7% !important; max-width: none !important;
+    justify-content: flex-end !important; padding-right: 1em !important; }
+  /* header cells: the header row's height; row cells: 3em and centred like the game's own (short divider lines) */
+  .${PB}battlesContainer [data-tk-col][data-tk-head] { align-self: stretch !important; height: auto !important; }
+  .${PB}battlesContainer [data-tk-col]:not([data-tk-head]) { align-self: center !important; height: 3em !important; }
+  /* between the name and the map: a short line (space above and below) instead of the full-height border */
+  .${PB}battlesContainer [data-tk-col="map"]:not([data-tk-head]) { border-left: 0 !important; position: relative; }
+  .${PB}battlesContainer [data-tk-col="map"]:not([data-tk-head])::before { content: ''; position: absolute; left: 0; top: 24%; bottom: 24%;
+    width: 1px; background: rgba(255, 255, 255, .15); }
+  .${PB}battlesContainer .${PB}cellPlayers { order: 2 !important; }
+  .${PB}battlesContainer .${PB}cellTime { order: 3 !important; }
+  .${PB}battlesContainer .${PB}cellScore { order: 4 !important; }
+  .${PB}battlesContainer [data-tk-col][data-tk-col="map"] { order: 1 !important; }
+  .${PB}battlesContainer [data-tk-col][data-tk-col="fund"] { order: 5 !important; }
+  .${PB}battlesContainer [data-tk-head] { cursor: pointer; }
+  .${PB}battlesContainer [data-tk-col] { box-sizing: border-box; display: flex; align-items: center; justify-content: center;
+    gap: .25em; overflow: hidden; white-space: nowrap; padding: 0 .375em; }
+  .${PB}battlesContainer [data-tk-col] > .tk-colt { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .tk-colt.tk-ticking { text-overflow: clip; }
+  .tk-colt.tk-ticking > span { display: inline-block; }
+  .${PB}battlesContainer th { cursor: pointer; }
+  [data-tk-fundhidden] { display: none !important; }
+  [data-tk-namewide] { width: 100% !important; }
+`;
+function listColumns() {
+  const box = document.querySelector(`.${PB}battlesContainer`);
+  let st = document.getElementById('tk-bl-cols');
+  const on = settings.listColumns !== false;
+  if (!box || !on) {
+    if (st && !on) st.remove();
+    if (!on) {
+      document.querySelectorAll('[data-tk-col]').forEach((e) => e.remove());
+      document.querySelectorAll('[data-tk-fundhidden]').forEach((e) => e.removeAttribute('data-tk-fundhidden'));
+      document.querySelectorAll('[data-tk-namewide]').forEach((e) => e.removeAttribute('data-tk-namewide'));
+      hud._sortCol = null;
+      document.querySelectorAll('[data-tk-sorted]').forEach(unsortRows);
+    }
+    return;
+  }
+  if (!st) { st = document.createElement('style'); st.id = 'tk-bl-cols'; st.textContent = BL_COLS_CSS; document.head.append(st); }
+  const nav = window.__tkNav, store = hud._blOn && hud._blStore ? hud._blStore : lobbyStore();
+  const anyRow = box.querySelector(BL_CELL);
+  const flex = !anyRow || getComputedStyle(anyRow.parentElement).display === 'flex';
+  const cell = (row, kind, like) => {
+    let c = row.querySelector(`:scope > [data-tk-col="${kind}"]`);
+    if (!c) {
+      c = document.createElement('div');
+      c.setAttribute('data-tk-col', kind);
+      row.append(c);
+    }
+    // the look of a game cell, without its column class (that one has the game cell's order) and
+    // without the header's "this column is sorted" highlight
+    const cls = like ? like.className.split(/\s+/).filter((x) => x !== `${PB}cellTime` && x !== 'TableComponentStyle-activeHeaderColumn').join(' ') : '';
+    if (like && c.className !== cls) c.className = cls;
+    if (!flex) { // (no flex order: put it in place)
+      const after = kind === 'map' ? row.firstElementChild : row.lastElementChild;
+      if (after !== c && after.nextElementSibling !== c) after.after(c);
+    }
+    return c;
+  };
+  const text = (c, t) => {
+    let s = c.querySelector(':scope > .tk-colt');
+    if (!s || !s.firstElementChild) {
+      c.textContent = '';
+      s = document.createElement('span'); s.className = 'tk-colt';
+      s.append(document.createElement('span'));
+      c.append(s);
+      c.addEventListener('mouseenter', () => tickerStart(s));
+      c.addEventListener('mouseleave', () => tickerStop(s));
+    }
+    if (s._full !== t) { tickerStop(s); s._full = t; s._fitKey = null; }
+    fitText(s);
+    if (c.title) c.title = '';
+  };
+  // header: "MAP" after the name, the crystal over the fund
+  const head = box.querySelector(`.${PB}cellPlayers.${PB}alignment`);
+  const headRow = head && head.parentElement;
+  let crystal = null;
+  // rows
+  for (const pc of box.querySelectorAll(BL_CELL)) {
+    const row = pc.parentElement;
+    if (!row) continue;
+    const time = row.querySelector(`:scope > .${PB}cellTime`) || pc;
+    // the map
+    const id = reactBattleId(pc);
+    let map = null;
+    try { map = id != null && nav && nav.battleMap && store ? nav.battleMap(store, id) : null; } catch (e) { map = null; }
+    text(cell(row, 'map', time), map || '');
+    // the fund: the name cell's right part (the crystal and the number) moves to its own column
+    const name = row.querySelector(`:scope > .${PB}cellName`);
+    const parts = name ? [...name.children] : [];
+    // the fund: the crystal and a number (not just any picture: while a row is hovered the game shows the
+    // battle's option icons in this cell instead, and those were taken for the fund and hidden)
+    const isFund = (el) => !!el && !!el.querySelector('img') && /^[\d\s  .,]+$/.test(el.textContent.trim()) && /\d/.test(el.textContent);
+    const last = parts.length >= 2 ? parts[parts.length - 1] : null;
+    const fund = last && isFund(last) ? last : null;
+    // (the game puts the name back into the same elements after the hover: marks that don't fit any more
+    // go, or the name stayed hidden)
+    for (const ch of parts) {
+      if (ch !== fund && ch.hasAttribute('data-tk-fundhidden')) ch.removeAttribute('data-tk-fundhidden');
+      if (!(fund && ch === parts[0]) && ch.hasAttribute('data-tk-namewide')) ch.removeAttribute('data-tk-namewide');
+    }
+    const fc = cell(row, 'fund', time);
+    if (fund) {
+      if (!fund.hasAttribute('data-tk-fundhidden')) fund.setAttribute('data-tk-fundhidden', '');
+      if (!parts[0].hasAttribute('data-tk-namewide')) parts[0].setAttribute('data-tk-namewide', '');
+      const img = fund.querySelector('img');
+      crystal = crystal || img;
+      const t = fund.textContent.trim();
+      if (fc._t !== t) { // (while the row is hovered the game shows options instead: the last value stays)
+        fc._t = t;
+        fc.textContent = '';
+        const i = img.cloneNode(true);
+        i.style.cssText = 'width:.75em;height:.75em;flex:none';
+        const s = document.createElement('span');
+        s.className = 'tk-colt';
+        s.textContent = t;
+        const num = [...fund.querySelectorAll('*')].find((e) => !e.children.length && e.textContent.trim());
+        s.style.color = getComputedStyle(num || fund).color;
+        fc.append(i, s);
+      }
+    }
+  }
+  if (headRow) {
+    const hTime = headRow.querySelector(`:scope > .${PB}cellTime`) || head;
+    if (crystal) hud._crystalSrc = crystal.src;
+    sortHeader(cell(headRow, 'map', hTime), 'map', hTime, headRow);
+    sortHeader(cell(headRow, 'fund', hTime), 'fund', hTime, headRow);
+    const s = clientSort();
+    for (const th of headRow.children) if (!th.hasAttribute('data-tk-col')) gameArrows(th, !!s);
+    if (!headRow._tkSortWatch) {
+      headRow._tkSortWatch = true;
+      headRow.addEventListener('click', (e) => gameHeaderClick(e, headRow), true);
+    }
+  }
+  clientSortRows(box);
+}
+
+/*
+ * The client's sortable headers (map, fund): a copy of the duration header, so the icon and the
+ * sort arrows are the game's own elements. The icon is a mask shape (the clock): for the map its
+ * shape becomes a pin, for the fund it shows the crystal picture; size and spacing stay the game's.
+ * Click: descending, ascending, back to the default (map descending).
+ */
+const MAP_MASK = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="5 2 14 20">'
+  + '<path d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7zm0 9.6A2.6 2.6 0 1 1 12 6.4a2.6 2.6 0 0 1 0 5.2z"/></svg>')}")`;
+// 1st click: down arrow (map A to Z, the default; fund highest first); 2nd: up arrow; 3rd: the default
+function sortHeader(h, kind, hTime, headRow) {
+  h.setAttribute('data-tk-head', kind);
+  h.classList.remove('TableComponentStyle-activeHeaderColumn');
+  if (!h._built) {
+    h._built = true;
+    h.textContent = '';
+    const copy = hTime.cloneNode(true);
+    const arrows = copy.querySelector('.TableComponentStyle-commonSort');
+    const icon = arrows && arrows.previousElementSibling;
+    if (icon) icon.setAttribute('data-tk-icon', '');
+    while (copy.firstChild) h.append(copy.firstChild);
+    h.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const s = clientSort();
+      if (s && s.col === kind && s.dir === -1) hud._sortDir = 1; // 2nd click: ascending
+      else if (s && s.col === kind) { hud._sortCol = 'map'; hud._sortDir = -1; } // 3rd: the default
+      else { hud._sortCol = kind; hud._sortDir = -1; } // 1st: descending
+      listTick();
+    });
+    for (const t of ['mousedown', 'pointerdown', 'mouseup']) h.addEventListener(t, (e) => e.stopPropagation());
+  }
+  const icon = h.querySelector('[data-tk-icon]');
+  if (icon && kind === 'map' && !icon.hasAttribute('data-tk-pin')) {
+    icon.setAttribute('data-tk-pin', '');
+    icon.style.webkitMaskImage = MAP_MASK;
+    icon.style.maskImage = MAP_MASK;
+    // the pin is narrower than the round clock: its box as wide as the pin, so the game's own
+    // spacing to the arrows is what shows
+    // (in em, so it scales with the game's interface like the height does)
+    const ics = getComputedStyle(icon);
+    const hgt = parseFloat(ics.height), fs = parseFloat(ics.fontSize);
+    if (hgt > 0 && fs > 0) { icon.style.width = `${((hgt * 0.7) / fs).toFixed(3)}em`; icon.style.minWidth = icon.style.width; }
+  }
+  if (icon && kind === 'fund' && hud._crystalSrc && !icon.style.backgroundImage) {
+    icon.style.webkitMaskImage = 'none';
+    icon.style.maskImage = 'none';
+    icon.style.background = `url("${hud._crystalSrc}") center / contain no-repeat`;
+  }
+  const s = clientSort();
+  const on = s && s.col === kind ? s.dir : 0;
+  if (h.title) h.title = '';
+  // 1st click: the down arrow green (as the game's 1st click), 2nd: the up arrow
+  paintArrows(h, on === 1, on === -1);
+}
+/** The client's sort in effect: { col: 'map' | 'fund', dir: -1 1st click (down arrow; map A-Z, fund
+ *  highest first) / 1 2nd click }, or null (the game's). When the list opens: map A-Z. */
+function clientSort() {
+  if (hud._sortCol === undefined) { hud._sortCol = 'map'; hud._sortDir = -1; }
+  return hud._sortCol ? { col: hud._sortCol, dir: hud._sortDir } : null;
+}
+/** The game's own arrows: grey while the client sorts, the game's colours otherwise. */
+function gameArrows(th, grey) {
+  const a = th.querySelectorAll(SORT_ARROW);
+  if (grey) paintArrows(th, false, false);
+  else a.forEach((x) => { if (x.hasAttribute('data-tk-painted')) { x.style.backgroundColor = ''; x.removeAttribute('data-tk-painted'); } });
+}
+/*
+ * The game's sort arrows: two elements (TableComponentStyle-sortIndicatorUpDown), a mask shape
+ * filled with the background colour: green when active. The client paints them inline (the up
+ * one = descending, as the game's default column shows it), grey taken from an inactive arrow.
+ */
+const SORT_ARROW = '.TableComponentStyle-sortIndicatorUpDown';
+const SORT_GREEN = 'rgb(118, 255, 51)';
+function sortGrey() {
+  if (hud._sortGrey) return hud._sortGrey;
+  for (const a of document.querySelectorAll(SORT_ARROW)) {
+    if (a.hasAttribute('data-tk-painted') || a.closest('[data-tk-col]')) continue;
+    const c = getComputedStyle(a).backgroundColor;
+    if (c && c !== SORT_GREEN && c !== 'rgba(0, 0, 0, 0)') { hud._sortGrey = c; return c; }
+  }
+  return 'rgba(191, 213, 255, .6)';
+}
+function paintArrows(cell, up, down) {
+  const a = cell.querySelectorAll(SORT_ARROW);
+  if (a.length !== 2) return;
+  const grey = sortGrey();
+  [[a[0], up], [a[1], down]].forEach(([el, on]) => {
+    const c = on ? SORT_GREEN : grey;
+    if (el.style.backgroundColor !== c) el.style.backgroundColor = c;
+    el.style.filter = '';
+    el.setAttribute('data-tk-painted', '');
+  });
+}
+/** The game's table (its React state: selectedColumnIndex, reversedSorting) from a header cell. */
+function reactTable(el) {
+  const k = Object.keys(el).find((x) => x.startsWith('__reactFiber$'));
+  let f = k && el[k];
+  for (let i = 0; f && i < 25; i++, f = f.return) {
+    const p = f.memoizedProps;
+    if (f.stateNode && f.stateNode.setState && p && 'defaultSelectedColumnIndex' in p) return f.stateNode;
+  }
+  return null;
+}
+function reactTableState(el) {
+  const t = reactTable(el);
+  if (!t) return null;
+  const s = t.state || {};
+  return { table: t, explicit: s.selectedColumnIndex != null, index: s.selectedColumnIndex != null ? s.selectedColumnIndex : t.props.defaultSelectedColumnIndex, reversed: !!s.reversedSorting };
+}
+/*
+ * A click on one of the game's own column headers: the map sort ends; and a column sorted the
+ * second way (the game's 2nd click) goes back to the game's default order on the 3rd click
+ * (the game would only flip it again).
+ */
+function gameHeaderClick(e, headRow) {
+  const th = e.target.closest && e.target.closest('th, [scope]');
+  if (!th || th.parentElement !== headRow || th.hasAttribute('data-tk-col')) return;
+  const st = reactTableState(th);
+  const index = [...headRow.children].filter((c) => !c.hasAttribute('data-tk-col')).indexOf(th);
+  if (clientSort()) {
+    // from the client's sort to this column: the game's 1st click (descending), whatever it had before
+    hud._sortCol = null;
+    if (st && st.explicit && st.index === index) {
+      e.preventDefault(); e.stopPropagation();
+      try { st.table.setState({ selectedColumnIndex: index, reversedSorting: true }); } catch (err) { hud.warn('sort', err); }
+    }
+    listTick();
+    return;
+  }
+  if (!st) return;
+  if (st.explicit && st.index === index && !st.reversed) {
+    // 3rd click: back to the default (map, descending)
+    e.preventDefault(); e.stopPropagation();
+    try { st.table.setState({ selectedColumnIndex: null, reversedSorting: false }); } catch (err) { hud.warn('reset sort', err); }
+    hud._sortCol = 'map'; hud._sortDir = -1;
+    listTick();
+  }
+}
+function unsortRows(parent) {
+  parent.removeAttribute('data-tk-sorted');
+  parent.style.display = ''; parent.style.flexDirection = '';
+  [...parent.children].forEach((r) => { r.style.order = ''; r.style.marginTop = ''; r.style.marginBottom = ''; });
+}
+/** The client's sort (map / fund): the rows get a CSS order (their container is a flex column meanwhile). */
+function clientSortRows(box) {
+  const rows = [...box.querySelectorAll(BL_CELL)].map((c) => c.parentElement).filter(Boolean);
+  const parent = rows.length ? rows[0].parentElement : null;
+  if (!parent) return;
+  const s = clientSort();
+  const dir = s ? s.dir : 0;
+  if (!dir) {
+    if (parent.hasAttribute('data-tk-sorted')) unsortRows(parent);
+    return;
+  }
+  if (!parent.hasAttribute('data-tk-sorted')) {
+    // the gap between rows as the game has it: in a flex column margins add up instead of merging,
+    // so each row keeps its top margin and the bottom one makes up the rest of the gap
+    const gap = rows.length >= 2 ? Math.max(0, rows[1].getBoundingClientRect().top - rows[0].getBoundingClientRect().bottom) : 0;
+    const top = parseFloat(getComputedStyle(rows[0]).marginTop) || 0;
+    parent.setAttribute('data-tk-sorted', `${top},${Math.max(0, gap - top)}`);
+    if (getComputedStyle(parent).display !== 'flex') { parent.style.display = 'flex'; parent.style.flexDirection = 'column'; }
+  }
+  const [mt, mb] = parent.getAttribute('data-tk-sorted').split(',').map((v) => `${parseFloat(v) || 0}px`);
+  rows.forEach((r) => { if (r.style.marginTop !== mt) r.style.marginTop = mt; if (r.style.marginBottom !== mb) r.style.marginBottom = mb; });
+  // the value: the map name, or the fund as a number; rows without one go last
+  const valueOf = (r) => {
+    if (s.col === 'fund') { const f = r.querySelector(':scope > [data-tk-col="fund"]'); const n = f && f._t ? parseInt(f._t.replace(/\D/g, ''), 10) : NaN; return Number.isFinite(n) ? n : null; }
+    const m = r.querySelector(':scope > [data-tk-col="map"] .tk-colt');
+    return m && m.textContent ? m.textContent : null;
+  };
+  const cmp = (a, b) => (typeof a === 'number' ? a - b : a.localeCompare(b));
+  // 1st click (dir -1): the map A to Z, the fund highest first; 2nd click the other way
+  const sign = s.col === 'map' ? -dir : dir;
+  const sorted = rows.map((r, i) => ({ r, i, v: valueOf(r) }))
+    .sort((a, b) => (a.v != null && b.v != null ? sign * cmp(a.v, b.v) : a.v != null ? -1 : b.v != null ? 1 : 0) || a.i - b.i);
+  sorted.forEach((x, i) => { const o = String(i); if (x.r.style.order !== o) x.r.style.order = o; });
+}
+/*
+ * A map name too long for its cell scrolls while the mouse is on it: to its end and back, again and
+ * again, with a short stop at each end (like the game's long nicknames; no highlight). Idle it ends
+ * in "...".
+ */
+/*
+ * A name too long for its cell, cut by the client: the longest start that fits plus "…" (the
+ * browser's own "…" leaves the rest of a letter empty on the right; this way the text is as wide
+ * as it is, and the cell centres it with the same space on both sides).
+ */
+function fitText(s) {
+  const cell = s.parentElement, inner = s.firstElementChild;
+  if (!cell || !inner || s._tick) return;
+  const cs = getComputedStyle(cell);
+  const avail = cell.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+  const full = s._full || '';
+  const key = `${full}|${avail}`;
+  if (s._fitKey === key) return;
+  s._fitKey = key;
+  inner.textContent = full;
+  if (avail <= 0 || inner.offsetWidth <= avail) { s._fit = full; return; }
+  let lo = 0, hi = full.length;
+  while (lo < hi) { // the longest start that fits with "…"
+    const mid = Math.ceil((lo + hi) / 2);
+    inner.textContent = `${full.slice(0, mid).trimEnd()}…`;
+    if (inner.offsetWidth <= avail) lo = mid; else hi = mid - 1;
+  }
+  s._fit = `${full.slice(0, lo).trimEnd()}…`;
+  inner.textContent = s._fit;
+}
+function tickerStart(s) {
+  tickerStop(s);
+  if (!s._fit || s._fit === s._full) return; // fits: nothing to scroll
+  const inner = s.firstElementChild;
+  inner.textContent = s._full;
+  s.classList.add('tk-ticking');
+  const dist = inner.scrollWidth - s.clientWidth;
+  if (dist <= 0) { tickerStop(s); return; }
+  const move = Math.max(600, (dist / 35) * 1000), stop = 700, total = 2 * (move + stop);
+  s._tick = inner.animate([
+    { transform: 'translateX(0)', offset: 0 },
+    { transform: 'translateX(0)', offset: stop / total },
+    { transform: `translateX(-${dist}px)`, offset: (stop + move) / total },
+    { transform: `translateX(-${dist}px)`, offset: (2 * stop + move) / total },
+    { transform: 'translateX(0)', offset: 1 },
+  ], { duration: total, iterations: Infinity, easing: 'linear' });
+}
+function tickerStop(s) {
+  if (s._tick) { s._tick.cancel(); s._tick = null; }
+  s.classList.remove('tk-ticking');
+  if (s._fit != null && s.firstElementChild && s.firstElementChild.textContent !== s._fit) s.firstElementChild.textContent = s._fit;
+}
+function listFriends() {
+  const cells = document.querySelectorAll(BL_CELL);
+  const mine = document.querySelectorAll('[data-tk-ft]');
+  const nav = window.__tkNav, store = hud._blOn && hud._blStore ? hud._blStore : lobbyStore();
+  if (!cells.length || settings.listFriends === false || !nav || !nav.friendTeams || !store || !nav.loaded(store)) {
+    mine.forEach((e) => e.remove());
+    return;
+  }
+  const byHex = new Map();
+  for (const t of nav.friendTeams(store) || []) { const k = longHex(t.battle); if (k) byHex.set(k, t); }
+  for (const cell of cells) {
+    // the list and the tiles only, not the selected battle's preview on the right
+    if (!cell.closest(`.${PB}battlesContainer, .${PB}scrollBattlePick`)) {
+      cell.querySelectorAll(':scope > [data-tk-ft]').forEach((e) => e.remove());
+      continue;
+    }
+    const id = reactBattleId(cell);
+    const t = id != null ? byHex.get(longHex(id)) : null;
+    const spans = [...cell.children].filter((c) => !c.hasAttribute('data-tk-ft'));
+    const team = spans.length >= 3; // "a", "VS", "b"; DM has one count
+    const want = { a: t ? (team ? t.a : 0) : 0, b: t ? (team ? t.b : t.a + t.b + t.none) : 0 };
+    if (!spans.length) continue;
+    // out of the flow (the counts stay where the game has them), 10px beside the first / last count
+    const cr = cell.getBoundingClientRect();
+    const first = spans[0].getBoundingClientRect(), last = spans[spans.length - 1].getBoundingClientRect();
+    for (const side of ['a', 'b']) {
+      let el = cell.querySelector(`:scope > [data-tk-ft="${side}"]`);
+      const n = want[side];
+      if (!n) { if (el) el.remove(); continue; }
+      if (!el || el.lastChild.textContent !== String(n)) {
+        if (el) el.remove();
+        el = friendBadge(side, n);
+        if (getComputedStyle(cell).position === 'static') cell.style.position = 'relative';
+        cell.append(el);
+      }
+      const prop = side === 'a' ? 'right' : 'left', other = side === 'a' ? 'left' : 'right';
+      // 10px beside the counts at a 16px cell font (scales with the game's interface)
+      const gap = (parseFloat(getComputedStyle(cell).fontSize) || 16) * 0.625;
+      const px = `${Math.round(side === 'a' ? cr.right - first.left + gap : last.right - cr.left + gap)}px`;
+      if (el.style[prop] !== px) el.style[prop] = px;
+      // a very small window: no room beside the team sizes, so no pill (instead of overlapping them)
+      const er = el.getBoundingClientRect();
+      const fits = er.left >= cr.left - 0.5 && er.right <= cr.right + 0.5;
+      const vis = fits ? '' : 'hidden';
+      if (el.style.visibility !== vis) el.style.visibility = vis;
+      if (el.style[other]) el.style[other] = '';
+    }
+  }
+}
+/**
+ * The game's "PRO" label under ONLINE is hidden while the client's line shows the battle (that
+ * line says the type itself). Hidden, not changed: the game redraws it. (b null: shown again.)
+ */
+function friendFormat(box, b) {
+  const online = box.firstElementChild;
+  if (online && online.style.marginTop) online.style.marginTop = ''; // (0.1.60 moved ONLINE; not any more)
+  const own = box.querySelector(':scope > [data-tk-fmt]');
+  const label = [...box.children].find((c) => c !== online && !c.hasAttribute('data-tk-fmt'));
+  const text = b && b.formatId && b.formatId !== 'CLASSIC' && b.formatName ? b.formatName : null;
+  // the type ("Railgun Master", the game's "PRO battles") as big as the map line under it (.875em of the row)
+  const row = box.closest('[id]');
+  const rowSize = row ? parseFloat(getComputedStyle(row).fontSize) : 0;
+  const size = b && rowSize > 0 ? `${Math.round(rowSize * 0.875 * 10) / 10}px` : '';
+  // ... and in the map line's font (the row's; the game's label has its own), normal weight
+  const font = b && row ? getComputedStyle(row).fontFamily : '';
+  const looks = (x) => {
+    if (x.style.fontSize !== size) x.style.fontSize = size;
+    if (x.style.fontFamily !== font) x.style.fontFamily = font;
+    const w = b ? '400' : '';
+    if (x.style.fontWeight !== w) x.style.fontWeight = w;
+  };
+  if (!text || !label) {
+    if (own) own.remove();
+    if (label && label.style.display === 'none') label.style.display = '';
+    if (label) looks(label);
+    return;
+  }
+  if (label.style.fontSize || label.style.fontFamily || label.style.fontWeight) { label.style.fontSize = ''; label.style.fontFamily = ''; label.style.fontWeight = ''; }
+  let el = own;
+  if (!el) {
+    el = document.createElement(label.tagName);
+    el.setAttribute('data-tk-fmt', '');
+    label.after(el);
+  }
+  if (el.className !== label.className) el.className = label.className;
+  if (el.textContent !== text) el.textContent = text;
+  if (label.style.display !== 'none') label.style.display = 'none';
+  looks(el);
+}
+
+/** The game store with the lobby's battle list in it (from patch gameStore, else the battle HUD's). */
+function lobbyStore() {
+  const nav = window.__tkNav;
+  if (!nav) return null;
+  for (const s of [hud._store, ...hud._stores]) {
+    try { if (s && s.faq_1) { nav.loaded(s); return s; } } catch (e) { /* not that one */ }
+  }
+  return null;
+}
+function friendLines() {
+  const boxes = document.querySelectorAll(FR_BOX);
+  const mine = document.querySelectorAll('[data-tk-fb]');
+  const nav = window.__tkNav, store = lobbyStore();
+  if (!boxes.length || settings.friendBattles === false || !nav || !nav.friendBattles || !store) {
+    if (boxes.length && !store && Date.now() - (hud._frDiagAt || 0) > 10000) {
+      hud._frDiagAt = Date.now();
+      ipcRenderer.send('tk:log', `friends diag: no game store (stores seen: ${hud._stores.length}, nav: ${!!nav})`);
+    }
+    mine.forEach((e) => e.remove());
+    boxes.forEach((x) => { if (x.style.transform) x.style.transform = ''; friendFormat(x, null); });
+    return;
+  }
+  if (!nav.loaded(store)) {
+    // not in a battle: ask for the list (as the game's Pro Battles screen does)
+    askList(nav, store);
+    mine.forEach((e) => e.remove());
+    boxes.forEach((x) => { if (x.style.transform) x.style.transform = ''; friendFormat(x, null); });
+    // look again soon (not only with the 1s tick): the lines show as soon as the list is there
+    clearTimeout(hud._frSoon);
+    hud._frSoon = setTimeout(() => { try { friendLines(); } catch (e) { /* next tick */ } }, 150);
+    return;
+  }
+  const byHex = new Map();
+  const found = nav.friendBattles(store) || [];
+  for (const b of found) { const k = longHex(b.user); if (k) byHex.set(k, b); }
+  for (const box of boxes) {
+    const row = box.closest('[id]');
+    const b = row && byHex.get(row.id.toLowerCase());
+    if (box.style.transform) box.style.transform = ''; // (0.1.56 moved the box; not any more)
+    friendFormat(box, b);
+    let line = row && row.querySelector(':scope > [data-tk-fb]');
+    if (!b) { if (line) line.remove(); continue; }
+    if (!line) {
+      // one line at the bottom right (ONLINE at the top right, where the game has it)
+      line = document.createElement('div');
+      line.setAttribute('data-tk-fb', '');
+      line.style.cssText = 'position:absolute;z-index:1;white-space:nowrap;overflow:hidden;'
+        + 'text-overflow:ellipsis;max-width:55%;font-size:.875em;font-weight:400;line-height:1.2;text-align:right;color:rgba(255,255,255,.62);'
+        + 'cursor:pointer;pointer-events:auto';
+      line.addEventListener('mouseenter', () => { line.style.color = '#fff'; });
+      line.addEventListener('mouseleave', () => { line.style.color = 'rgba(255,255,255,.62)'; });
+      // not the row's own click (that opens the menu)
+      for (const t of ['pointerdown', 'mousedown', 'mouseup', 'click']) line.addEventListener(t, (e) => e.stopPropagation());
+      line.addEventListener('click', (e) => { e.preventDefault(); if (line._b) goToBattle(lobbyStore(), line._b); });
+      if (getComputedStyle(row).position === 'static') row.style.position = 'relative';
+      row.append(line);
+    }
+    line._b = b;
+    // "Railgun Master · Zone  4:5": the type (PRO for Pro Battles), the map (never the battle's own
+    // name), the score in the game's order (left team : right team), their team's in white; without
+    // teams: their points : the best other's
+    const type = b.formatId && b.formatId !== 'CLASSIC' && b.formatName ? b.formatName : 'PRO';
+    // the mode right after the map ("Sandbox CTF"): short names as players say them (MODE_SHORT)
+    const mode = modeShort(b.mode);
+    const key = `${type}|${b.map}|${mode}|${b.a}|${b.b}|${b.side}|${b.mine}|${b.other}`;
+    if (line._key !== key) {
+      line._key = key;
+      line.textContent = '';
+      const grey = 'rgba(255,255,255,.62)';
+      // (the map and mode in normal weight, the score bold)
+      const sc = (v, color) => { const s = document.createElement('span'); s.textContent = String(v); s.style.color = color; s.style.fontWeight = '700'; return s; };
+      const [l, r] = b.teams
+        ? [sc(b.a, b.side === 'TEAM_A' ? '#fff' : grey), sc(b.b, b.side === 'TEAM_B' ? '#fff' : grey)]
+        : [sc(b.mine, '#fff'), sc(b.other, grey)];
+      line.append(`${b.map || 'Battle'}${mode ? ` ${mode}` : ''} – `, l, sc(':', grey), r);
+    }
+    // right edge as ONLINE; as far from the bottom as ONLINE is from the top
+    const rr = row.getBoundingClientRect(), br = box.getBoundingClientRect();
+    const on = box.firstElementChild ? box.firstElementChild.getBoundingClientRect() : br;
+    const right = `${Math.max(0, Math.round(rr.right - br.right))}px`;
+    const bottom = `${Math.max(4, Math.round(on.top - rr.top))}px`;
+    if (line.style.right !== right) line.style.right = right;
+    if (line.style.bottom !== bottom) line.style.bottom = bottom;
+    if (line.style.top) { line.style.top = ''; line.style.transform = ''; }
+    line.title = `${b.mode || ''}${b.limit > 0 ? `, up to ${b.limit}` : ''}`
+      + `\n${b.teams ? 'White: their team, grey: the other team' : 'White: their score, grey: the best other player'}\nClick: go to the battle`;
+  }
+}
+
+/**
+ * Spinner on the pause menu's "Battle list" item (found by its text). Returns false when
+ * the item isn't on screen.
+ */
+function pauseItemSpinner(on) {
+  if (!on) { document.querySelectorAll('[data-tk-blspin]').forEach((e) => e.remove()); return true; }
+  if (!document.getElementById('tk-blspin-style')) {
+    const st = document.createElement('style');
+    st.id = 'tk-blspin-style';
+    st.textContent = '@keyframes tkBlSpin{to{transform:rotate(360deg)}}'
+      + '[data-tk-blspin]{display:inline-block;flex:none;width:.9em;height:.9em;margin-left:.6em;vertical-align:-.1em;box-sizing:border-box;'
+      + 'border:.16em solid rgba(255,255,255,.25);border-top-color:#fff;border-radius:50%;animation:tkBlSpin .8s linear infinite;pointer-events:none}';
+    document.head.append(st);
+  }
+  const label = (hud.battleListLabel() || '').trim().toLowerCase();
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (n.nodeValue.trim().toLowerCase() !== label) continue;
+    const el = n.parentElement;
+    if (!el || el.closest('#tk-hud-ui') || !el.getClientRects().length) continue;
+    if (!el.querySelector('[data-tk-blspin]')) { const sp = document.createElement('span'); sp.setAttribute('data-tk-blspin', ''); el.append(sp); }
+    return true;
+  }
+  return false;
+}
+
+/** A short notice in the middle of the screen (outside battles, where battle messages don't show). */
+function toast(text, ms) {
+  ensureHost();
+  let t = root.querySelector('.tk-bltoast');
+  if (!t) { t = h('div', { class: 'tk-bltoast' }); root.append(t); }
+  t.textContent = text;
+  clearTimeout(hud._toastTimer);
+  hud._toastTimer = setTimeout(() => t.remove(), ms || 4000);
+}
+
+/** A plain white battle message (the game's own when available). */
+function battleMessage(store, text) {
+  if (window.__tkMsg && window.__tkMsg(store, text)) return;
+  toast(text, 4000);
+}
+
+/**
+ * While the battle list is open during a battle (and loaded): "Back to the battle" at the
+ * bottom center, with the AFK countdown of the pause menu beside it.
+ */
+function backToBattleButton() {
+  ensureHost();
+  clearTimeout(hud._blTimer);
+  let bar = root.querySelector('.tk-blbar');
+  const show = hud._blOn && blLoaded(hud._blStore || hud._store);
+  if (!show) {
+    if (bar) bar.remove();
+    if (hud._blOn) hud._blTimer = setTimeout(backToBattleButton, 200);
+    return;
+  }
+  if (!bar) {
+    bar = h('div', { class: 'tk-blbar' });
+    const b = h('button', { class: 'tk-back', title: 'Back to the battle' });
+    b.append(svg('<path d="M19 12H5M11 6l-6 6 6 6"/>'), h('span', {}, 'Back to the battle'));
+    b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); hud.backToBattle(); });
+    const afk = h('div', { class: 'tk-afk' });
+    afk.title = 'Time until the AFK kick';
+    afk.append(h('b', {}, ''));
+    bar.append(b, afk);
+    root.append(bar);
+  }
+  const left = afkLeft();
+  const afk = bar.querySelector('.tk-afk');
+  if (left) {
+    const sec = Math.ceil(left / 1000);
+    afk.querySelector('b').textContent = `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
+    afk.classList.toggle('urgent', sec <= 10);
+    afk.style.display = '';
+  } else afk.style.display = 'none';
+  hud._blTimer = setTimeout(backToBattleButton, 250);
+}
+
+/*
+ * Arrow keys in the game's battle list (lobby and the pause menu's battle list).
+ * Found in the game script: every battle has a players cell (ProBattlesComponentStyle-
+ * cellPlayers + -fontCellRegular; the table header's has -alignment instead). In the list
+ * view (in -battlesContainer) that cell sits right in the row; in the tile view (in
+ * -scrollBattlePick) it's inside the card, which has the battle id as its DOM id. The
+ * selected battle has the game's green ring (box-shadow rgb(118, 255, 51), hover is blue).
+ * Moving = clicking the next battle, like the mouse.
+ */
+const BL_CELL = '.ProBattlesComponentStyle-cellPlayers.ProBattlesComponentStyle-fontCellRegular';
+function blItems() {
+  const cells = [...document.querySelectorAll(BL_CELL)].filter((c) => c.getClientRects().length && !c.closest('#tk-hud-ui'));
+  if (!cells.length) return null;
+  const rows = cells.filter((c) => c.closest('.ProBattlesComponentStyle-battlesContainer')).map((c) => c.parentElement);
+  // in the order on screen (sorting by map reorders them with CSS)
+  if (rows.length) return { tiles: false, items: rows.map((r) => ({ r, y: r.getBoundingClientRect().top })).sort((a, b) => a.y - b.y).map((x) => x.r) };
+  // (the selected battle's preview on the right is the same card, with the same id: only the grid's count)
+  const cards = [];
+  for (const c of cells) {
+    if (!c.closest('.ProBattlesComponentStyle-scrollBattlePick')) continue;
+    const card = c.parentElement && c.parentElement.closest('[id]');
+    if (card && card.querySelectorAll(BL_CELL).length === 1 && !cards.includes(card)) cards.push(card);
+  }
+  return cards.length ? { tiles: true, items: cards } : null;
+}
+const blIsSelected = (el) => /118,\s*255,\s*51/.test(getComputedStyle(el).boxShadow);
+/** Whether the list is on top (no dialog over it): what's at its middle belongs to it. */
+function blOnTop(el) {
+  const box = el.closest('.ProBattlesComponentStyle-battlesContainer, .ProBattlesComponentStyle-scrollBattlePick') || el.parentElement;
+  const r = box.getBoundingClientRect();
+  const x = (Math.max(0, r.left) + Math.min(innerWidth, r.right)) / 2, y = (Math.max(0, r.top) + Math.min(innerHeight, r.bottom)) / 2;
+  const at = document.elementFromPoint(x, y);
+  return !!at && (box.contains(at) || at.contains(box));
+}
+/** The battle next to `cur` in a direction, by where the tiles are on screen. */
+function blTileNext(items, cur, key) {
+  const c = (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height }; };
+  const a = c(cur);
+  const vert = key === 'ArrowUp' || key === 'ArrowDown';
+  const sign = key === 'ArrowDown' || key === 'ArrowRight' ? 1 : -1;
+  let best = null, bestScore = Infinity;
+  for (const el of items) {
+    if (el === cur) continue;
+    const b = c(el);
+    const main = (vert ? b.y - a.y : b.x - a.x) * sign; // distance along the arrow
+    const side = Math.abs(vert ? b.x - a.x : b.y - a.y);
+    if (main < (vert ? a.h : a.w) / 2) continue; // not in that direction
+    if (!vert && side > a.h / 2) continue; // left/right: same row only
+    const score = main * 1000 + side; // nearest row/column first, then the closest in it
+    if (score < bestScore) { bestScore = score; best = el; }
+  }
+  return best;
+}
+function blArrowKey(e) {
+  if (settings.battleListKeys === false || panel || editLayer || keyWait) return false;
+  if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return false;
+  const t = e.composedPath ? e.composedPath()[0] : e.target;
+  if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return false;
+  const found = blItems();
+  if (!found) return false;
+  const { tiles, items } = found;
+  if (!tiles && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return false;
+  if (!blOnTop(items[0])) return false;
+  const cur = items.find(blIsSelected);
+  let next;
+  if (!cur) next = items[0];
+  else if (tiles) next = blTileNext(items, cur, e.key);
+  else next = items[items.indexOf(cur) + (e.key === 'ArrowDown' ? 1 : -1)];
+  if (next) {
+    next.click();
+    next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+  return true; // the list's key, even at its end (the game mustn't get it)
+}
+
+/** Center of an element's own place (only flag timers have one): its spot without any move. */
+function homeCenter(el) {
+  if (el.id !== 'flagTimerBlue' && el.id !== 'flagTimerRed') return null;
+  const node = document.querySelector(el.sel);
+  if (!node || !node.classList.contains('on')) return null;
+  return { x: parseFloat(node.style.left) + node.offsetWidth / 2, y: parseFloat(node.style.top) + node.offsetHeight / 2 };
+}
+
+function flagTimers() {
+  const now = performance.now();
+  const editing = !!editLayer;
+  const on = settings.flagTimer !== false;
+  for (const side of ['blue', 'red']) {
+    let st = null;
+    for (const s of hud._blink.values()) if (s.blue === (side === 'blue') && now - s.at < 1000) st = s;
+    const left = st && st.dropAt != null ? Math.max(0, FLAG_RETURN_S - (now - st.dropAt) / 1000) : null;
+    const show = on && st && st.rect && (left != null || editing) && (editing || !coveredAt(st.rect.x + st.rect.w / 2, st.rect.y + st.rect.h / 2));
+    const el = show || flagTimerEls[side] ? flagTimerEl(side) : null;
+    if (!el) continue;
+    el.classList.toggle('on', !!show);
+    if (!show) continue;
+    const secs = left != null ? Math.ceil(left) : FLAG_RETURN_S;
+    const num = el.lastChild;
+    if (num.textContent !== String(secs)) num.textContent = String(secs);
+    el.querySelector('.arc').setAttribute('stroke-dashoffset', String(100 - 100 * (left != null ? left : FLAG_RETURN_S) / FLAG_RETURN_S));
+    el.classList.toggle('urgent', left != null && left <= 5);
+    el.classList.toggle('preview', left == null);
+    // its own place: beside its score box, outside (blue left of it, red right of it), same height
+    const r = st.rect;
+    const fs = Math.max(11, r.h * 0.64);
+    el.style.fontSize = fs + 'px';
+    const gap = Math.max(4, r.h * 0.22);
+    const w = el.offsetWidth, h = el.offsetHeight;
+    el.style.left = (side === 'blue' ? r.x - gap - w : r.x + r.w + gap) + 'px';
+    el.style.top = (r.y + (r.h - h) / 2) + 'px';
+  }
+}
+
+/*
+ * The client's own keys as rows in the game's Controls settings (group "Tanki Tweaks"): copies of the
+ * game's last row, one key each. The menu (settings.menuKeys[0], default F8) and the Spotify panel
+ * (settings.spotifyKey, default F9; greyed out while the panel is switched off in F8, Extras).
+ */
+const TWEAK_KEYS = [
+  { id: 'hudMenu', label: 'Tanki Tweaks menu', tip: 'Opens the Goku’s Tanki Tweaks menu', def: { code: 'F8' },
+    get: () => settings.menuKeys[0], off: () => false },
+  { id: 'spotifyKey', label: 'Spotify panel', tip: 'Opens the Spotify panel', def: { code: 'F9' },
+    get: () => settings.spotifyKey || null, off: () => settings.spotify === false },
+];
+let keyWait = null; // { id, cell } while a row waits for a key
+function controlsTick() {
+  try { controlsRow(); } catch (e) { hud.warn('controls row', e); }
+  try { controlsGroups(); } catch (e) { hud.warn('controls groups', e); }
+  setTimeout(controlsTick, 400);
+}
+function controlsRow() {
+  const K = 'KeyboardSettingsComponentStyle-';
+  const labels = [...document.querySelectorAll(`.${K}label`)].filter((l) => !l.closest('[data-tk-keyrow]'));
+  if (!labels.length) return;
+  const rowOf = (l) => { let r = l; while (r.parentElement && !r.querySelector(`.${K}keyInput`)) r = r.parentElement; return r; };
+  const lastRow = rowOf(labels[labels.length - 1]);
+  let after = lastRow;
+  for (const def of TWEAK_KEYS) {
+    let mine = document.querySelector(`[data-tk-keyrow="${def.id}"]`);
+    if (mine && mine.parentElement === lastRow.parentElement) { paintKeyRow(mine); after = mine; continue; }
+    if (mine) mine.remove();
+    // a copy of the game's own row, without its handlers
+    mine = lastRow.cloneNode(true);
+    mine.setAttribute('data-tk-keyrow', def.id);
+    const label = mine.querySelector(`.${K}label`);
+    label.textContent = '';
+    // the name in a fixed width, so the info icons of all rows stand in one column; the icon carries
+    // the explanation (the key box itself has no tooltip)
+    label.style.display = 'flex';
+    label.style.alignItems = 'center';
+    const nameEl = document.createElement('span');
+    nameEl.textContent = def.label;
+    nameEl.style.cssText = 'display:inline-block;min-width:9.5em;white-space:nowrap';
+    const info = document.createElement('span');
+    info.setAttribute('data-tk-keyinfo', '');
+    info.innerHTML = '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">'
+      + '<circle cx="12" cy="12" r="9.5"/><path d="M12 11v6"/><circle cx="12" cy="7.4" r=".6" fill="currentColor" stroke-width="1.6"/></svg>';
+    info.style.cssText = 'display:inline-block;flex:none;width:1.15em;height:1.15em;opacity:.55;cursor:help;pointer-events:auto;transition:opacity .12s';
+    info.addEventListener('mouseenter', () => { info.style.opacity = '1'; });
+    info.addEventListener('mouseleave', () => { info.style.opacity = '.55'; });
+    label.append(nameEl, info);
+    for (const r of mine.querySelectorAll(`.${K}imageReset, .${K}defaultChange`)) r.remove();
+    const cells = [...mine.querySelectorAll(`.${K}keyInput`)].slice(0, 3);
+    cells.slice(1).forEach((cell) => { cell.style.visibility = 'hidden'; });
+    const cell = cells[0];
+    cell.removeAttribute('id');
+    cell.style.cursor = 'pointer';
+    cell.addEventListener('mousedown', (e) => { e.stopPropagation(); e.preventDefault(); });
+    cell.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); if (!def.off()) waitForKey(def.id, cell); });
+    cell.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); if (!def.off()) setTweakKey(def.id, null); });
+    // the game's "reset to default" icon, taken from a row that shows one
+    const icon = document.querySelector(`.${K}imageReset`);
+    if (icon) {
+      const holder = icon.closest(`.${K}defaultChange`) || icon;
+      const reset = holder.cloneNode(true);
+      reset.setAttribute('data-tk-keyreset', '');
+      reset.style.cursor = 'pointer';
+      reset.title = `Back to ${keyText(def.def)}`;
+      reset.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); if (!def.off()) setTweakKey(def.id, { ...def.def }); });
+      cell.parentElement.insertBefore(reset, cell);
+    }
+    after.after(mine);
+    after = mine;
+    paintKeyRow(mine);
+  }
+}
+/*
+ * The game's Controls list in groups. The game's rows are not moved (the game
+ * keeps redrawing them): the list is laid out as a column, every row gets a
+ * place by group, and small headings go in between. Rows are known by their
+ * place in the game's own (fixed) order, so it works in every language; if the
+ * game ever has a different number of rows, the English names are used.
+ */
+const CONTROL_GROUPS = [
+  { title: 'Driving', ids: ['turnLeft', 'turnRight', 'forward', 'backward'] },
+  { title: 'Turret & shooting', ids: ['turretLeft', 'turretRight', 'turretCenter', 'shoot'] },
+  { title: 'Battle', ids: ['dropFlag', 'grenade', 'selfDestruct'] },
+  { title: 'Camera', ids: ['cameraUp', 'cameraDown'] },
+  { title: 'Interface', ids: ['statistics', 'garage', 'pause'] },
+  { title: 'Tanki Tweaks', ids: ['hudMenu', 'spotifyKey'] },
+];
+// the game's order (after the overdrive & supplies block)
+const CONTROL_ORDER = ['turretLeft', 'turretRight', 'turretCenter', 'turnLeft', 'turnRight', 'forward', 'backward', 'shoot',
+  'garage', 'selfDestruct', 'statistics', 'cameraUp', 'cameraDown', 'dropFlag', 'grenade', 'pause'];
+const CONTROL_NAMES = { 'rotate turret left': 'turretLeft', 'rotate turret right': 'turretRight', 'center turret': 'turretCenter',
+  'turn tank left': 'turnLeft', 'turn tank right': 'turnRight', 'move tank forward': 'forward', 'move tank backwards': 'backward',
+  shoot: 'shoot', 'quick garage': 'garage', 'self-destruction': 'selfDestruct', statistics: 'statistics', 'move camera up': 'cameraUp',
+  'move camera down': 'cameraDown', 'drop flag': 'dropFlag', 'throw grenade': 'grenade', pause: 'pause' };
+function controlsGroups() {
+  const K = 'KeyboardSettingsComponentStyle-';
+  const labels = [...document.querySelectorAll(`.${K}label`)];
+  if (labels.length < 4) return;
+  const rowOf = (l) => { let r = l; while (r.parentElement && !r.querySelector(`.${K}keyInput`)) r = r.parentElement; return r; };
+  const rows = labels.map(rowOf);
+  const list = rows[0].parentElement;
+  if (!list || rows.some((r) => r.parentElement !== list)) return; // not one list: leave it alone
+  const game = rows.filter((r) => !r.hasAttribute('data-tk-keyrow'));
+  const byIndex = game.length === CONTROL_ORDER.length;
+  const idOf = (r, i) => {
+    if (byIndex) return CONTROL_ORDER[i];
+    return CONTROL_NAMES[r.querySelector(`.${K}label`).textContent.trim().toLowerCase()] || null;
+  };
+  if (getComputedStyle(list).display !== 'flex') { list.style.display = 'flex'; list.style.flexDirection = 'column'; }
+  const place = new Map();
+  game.forEach((r, i) => place.set(r, idOf(r, i)));
+  for (const r of rows) if (r.hasAttribute('data-tk-keyrow')) place.set(r, r.getAttribute('data-tk-keyrow') || 'hudMenu');
+  const groupOf = (id) => CONTROL_GROUPS.findIndex((g) => g.ids.includes(id));
+  // everything in the list: rows by group, the rest (supplies block, reset button) before / after
+  const kids = [...list.children].filter((c) => !c.hasAttribute('data-tk-ctlhead'));
+  const firstRow = kids.findIndex((c) => place.has(c));
+  kids.forEach((c, i) => {
+    let order;
+    if (place.has(c)) {
+      const g = groupOf(place.get(c));
+      order = g < 0 ? 900 + i : 100 * (g + 1) + CONTROL_GROUPS[g].ids.indexOf(place.get(c)) + 1;
+    } else order = i < firstRow ? i - 1000 : 10000 + i;
+    if (c.style.order !== String(order)) c.style.order = String(order);
+  });
+  // headings
+  CONTROL_GROUPS.forEach((g, i) => {
+    let head = list.querySelector(`:scope > [data-tk-ctlhead="${i}"]`);
+    const used = [...place.values()].some((id) => g.ids.includes(id));
+    if (!used) { if (head) head.remove(); return; }
+    if (!head) {
+      head = document.createElement('div');
+      head.setAttribute('data-tk-ctlhead', String(i));
+      head.textContent = g.title;
+      head.style.cssText = 'font-weight:700;font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:#8fa6bd;'
+        + 'padding:18px 0 6px;margin-bottom:4px;border-bottom:1px solid rgba(255,255,255,.08);';
+      list.append(head);
+    }
+    if (head.textContent !== g.title) head.textContent = g.title;
+    head.style.order = String(100 * (i + 1));
+  });
+  if (!list.querySelector(':scope > [data-tk-ctlhead="other"]') && [...place.values()].some((id) => groupOf(id) < 0)) {
+    const head = document.createElement('div');
+    head.setAttribute('data-tk-ctlhead', 'other');
+    head.textContent = 'Other';
+    head.style.cssText = 'font-weight:700;font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:#8fa6bd;padding:18px 0 6px;margin-bottom:4px;border-bottom:1px solid rgba(255,255,255,.08);order:899';
+    list.append(head);
+  }
+}
+
+function paintKeyRow(row) {
+  const K = 'KeyboardSettingsComponentStyle-';
+  const def = TWEAK_KEYS.find((d) => d.id === row.getAttribute('data-tk-keyrow')) || TWEAK_KEYS[0];
+  const cell = row.querySelector(`.${K}keyInput`);
+  if (!cell) return;
+  // keys the game itself uses (other rows), to warn about doubles
+  const used = new Map();
+  for (const c of document.querySelectorAll(`.${K}keyInput`)) {
+    if (c.closest('[data-tk-keyrow]')) continue;
+    const t = c.textContent.trim().toUpperCase();
+    if (!t) continue;
+    let r = c; while (r.parentElement && !r.querySelector(`.${K}label`)) r = r.parentElement;
+    const l = r.querySelector(`.${K}label`);
+    used.set(t, l ? l.textContent.trim() : 'another key');
+  }
+  const off = def.off();
+  const waiting = keyWait && keyWait.id === def.id;
+  const k = def.get();
+  const text = waiting ? '…' : keyText(k);
+  const clash = !waiting && !off && k && used.get(text.toUpperCase());
+  setCellText(cell, text);
+  cell.style.outline = waiting ? '2px solid #ffcc33' : clash ? '2px solid #ff6b6b' : '';
+  cell.style.outlineOffset = '-2px';
+  cell.style.cursor = off ? 'default' : 'pointer';
+  // switched off: no hover highlight, no clicks (the game's hover style can't reach it)
+  const pe = off ? 'none' : '';
+  if (cell.style.pointerEvents !== pe) cell.style.pointerEvents = pe;
+  cell.removeAttribute('title');
+  // the explanation sits on the info icon next to the name
+  const info = row.querySelector('[data-tk-keyinfo]');
+  if (info) {
+    const tip = [def.tip,
+      off ? 'Switched off at the moment (F8, Extras, Music).' : 'Click the key, then press a new one (Esc cancels, Backspace clears).',
+      clash ? `The game also uses this key for "${clash}"; the client gets it first.` : ''].filter(Boolean).join('\n');
+    if (info.title !== tip) info.title = tip;
+  }
+  const op = off ? '0.4' : '';
+  if (row.style.opacity !== op) row.style.opacity = op;
+  const reset = row.querySelector('[data-tk-keyreset]');
+  if (reset) reset.style.visibility = off || sameKeys([k], [def.def]) ? 'hidden' : 'visible';
+}
+/** Put text into a copied key cell, keeping its inner layout (the deepest element holding text). */
+function setCellText(cell, text) {
+  let el = cell;
+  while (el.children.length === 1) el = el.children[0];
+  if (el.children.length) {
+    const leaf = [...el.querySelectorAll('*')].reverse().find((x) => !x.children.length && x.textContent.trim());
+    if (leaf) { leaf.textContent = text; return; }
+  }
+  el.textContent = text;
+}
+/** A client key: set (the other client key with the same key loses it), told to main.js at once. */
+function setTweakKey(id, key) {
+  if (id === 'hudMenu') {
+    settings.menuKeys = [key, null, null];
+    if (key && sameKeys([settings.spotifyKey], [key])) settings.spotifyKey = null;
+  } else {
+    settings.spotifyKey = key;
+    if (key && sameKeys([settings.menuKeys[0]], [key])) settings.menuKeys = [null, null, null];
+  }
+  ipcRenderer.send('tk:menu-keys', settings.menuKeys);
+  ipcRenderer.send('tk:spotify-key', settings.spotifyKey || null);
+  save();
+  document.querySelectorAll('[data-tk-keyrow]').forEach(paintKeyRow);
+  if (panel) { const kbd = panel.querySelector('.head kbd'); if (kbd) kbd.textContent = menuKeyText(); }
+}
+function waitForKey(id, cell) {
+  if (keyWait) keyWait.done();
+  const onKey = (e) => {
+    if (/^(Shift|Control|Alt|Meta)(Left|Right)$/.test(e.code)) return; // wait for the actual key
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (e.code === 'Escape') done();
+    else if (e.code === 'Backspace' || e.code === 'Delete') { done(); setTweakKey(id, null); }
+    else { done(); setTweakKey(id, { code: e.code, ...(e.ctrlKey && { ctrl: true }), ...(e.altKey && { alt: true }), ...(e.shiftKey && { shift: true }) }); }
+  };
+  const swallow = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
+  const away = (e) => { if (!cell.contains(e.target)) done(); };
+  const done = () => {
+    window.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('keyup', swallow, true);
+    window.removeEventListener('mousedown', away, true);
+    keyWait = null;
+    ipcRenderer.send('tk:keys-listening', false);
+    document.querySelectorAll('[data-tk-keyrow]').forEach(paintKeyRow);
+  };
+  keyWait = { id, cell, done };
+  ipcRenderer.send('tk:keys-listening', true);
+  window.addEventListener('keydown', onKey, true);
+  window.addEventListener('keyup', swallow, true);
+  setTimeout(() => window.addEventListener('mousedown', away, true), 0);
+  paintKeyRow(cell.closest('[data-tk-keyrow]'));
+}
+
+/** A string literal for XPath (handles quotes in translated labels). */
+function xpathString(s) {
+  if (!s.includes('"')) return `"${s}"`;
+  if (!s.includes("'")) return `'${s}'`;
+  return 'concat(' + s.split('"').map((p) => `"${p}"`).join(`, '"', `) + ')';
+}
+
+function statusLine() {
+  if (!patchReport.length) {
+    return h('div', { class: 'status warn' },
+      'Game script not patched on this load, so radar and supplies can\'t be changed. Press F5; if this stays, ' +
+      'send hud-log.txt from %APPDATA%\\Tanki HUD Client.');
+  }
+  const failed = patchReport.filter((p) => !p.ok);
+  if (!failed.length) return h('div', { class: 'status', title: 'The client\'s changes to the game script all applied' }, `Game patches active (${patchReport.length}/${patchReport.length})`);
+  return h('div', { class: 'status warn' },
+    'A game update changed some code. Not working right now: ' + failed.map((p) => p.label).join(', '));
+}
+
+function closeMenu() {
+  if (panel) panel.remove();
+  panel = null;
+}
+
+// ----------------------------------------------------------------- editor
+
+function openEditor() {
+  ensureHost();
+  releaseMouse();
+  if (editLayer || !settings.custom) return;
+  selected = null;
+
+  const doneBtn = h('button', { class: 'primary', onclick: closeEditor }, 'Done');
+  const resetSel = h('button', { onclick: resetSelected }, 'Reset selected');
+  const note = h('span', { class: 'note' });
+  const grip = h('span', { class: 'grip', title: 'Drag to move this bar, double-click to put it back' }, '⠿');
+  const toolbar = h('div', { class: 'toolbar' },
+    grip, h('span', {}, 'Drag to move · corners to resize · snaps to center and to other elements · Esc to finish'), note, resetSel, doneBtn);
+  editLayer = h('div', { class: 'edit' },
+    h('div', { class: 'guide v' }),
+    h('div', { class: 'guide h' }),
+    toolbar);
+  editLayer.addEventListener('pointerdown', (e) => {
+    if (e.target === editLayer) select(null);
+  });
+  root.append(editLayer);
+  editLayer._note = note;
+  makeToolbarDraggable(toolbar);
+  loop();
+}
+
+/**
+ * The toolbar can be dragged anywhere (grab it anywhere except the buttons),
+ * so it never covers the element you want to edit. Its spot is remembered.
+ */
+function makeToolbarDraggable(bar) {
+  const place = (x, y) => {
+    const r = bar.getBoundingClientRect();
+    x = clamp(x, 0, Math.max(0, innerWidth - r.width));
+    y = clamp(y, 0, Math.max(0, innerHeight - r.height));
+    Object.assign(bar.style, { left: x + 'px', top: y + 'px', transform: 'none' });
+    return { x: Math.round(x), y: Math.round(y) };
+  };
+  if (settings.toolbar) requestAnimationFrame(() => place(settings.toolbar.x, settings.toolbar.y));
+
+  bar.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const r = bar.getBoundingClientRect();
+    const dx = e.clientX - r.left;
+    const dy = e.clientY - r.top;
+    bar.setPointerCapture(e.pointerId);
+    bar.classList.add('dragging');
+    const move = (ev) => { settings.toolbar = place(ev.clientX - dx, ev.clientY - dy); };
+    const up = () => {
+      bar.classList.remove('dragging');
+      bar.removeEventListener('pointermove', move);
+      bar.removeEventListener('pointerup', up);
+      save();
+    };
+    bar.addEventListener('pointermove', move);
+    bar.addEventListener('pointerup', up);
+  });
+  // Double-click the bar (not a button): back to the default spot (top center, below the team score).
+  bar.addEventListener('dblclick', (e) => {
+    if (e.target.closest('button')) return;
+    settings.toolbar = null;
+    Object.assign(bar.style, { left: '', top: '', transform: '' });
+    save();
+  });
+}
+
+function closeEditor() {
+  cancelAnimationFrame(rafId);
+  if (editLayer) editLayer.remove();
+  editLayer = null;
+  drag = null;
+  boxes.clear();
+}
+
+function select(id) {
+  selected = id;
+  for (const [bid, box] of boxes) box.classList.toggle('sel', bid === id);
+}
+
+function resetSelected() {
+  if (!selected) return;
+  if (selected === 'radar') {
+    cur().radar = null;
+    hud.requestRebuild();
+  } else if (SHIFTED.includes(selected)) {
+    delete cur().layout[selected];
+    hud.requestRebuild();
+  } else {
+    delete cur().layout[byId[selected].follows || selected];
+  }
+  applyCss();
+  save();
+}
+
+/** Toolbar note: radar status and anything that can't be edited right now. */
+function updateNote(missing) {
+  if (!editLayer) return;
+  const parts = [];
+  if (['radar', ...SHIFTED].includes(selected) && !hud.canRebuild()) parts.push('Changes show from the next battle');
+  if (selected === 'radar' && !hud.scaleKnown) parts.push('UI scale not detected yet, box may be off');
+  if (missing.length === 1) parts.push('Not on screen: ' + missing[0]);
+  else if (missing.length > 1) parts.push(`${missing.length} elements not on screen`);
+  const text = parts.join(' · ');
+  if (editLayer._note.textContent !== text) {
+    editLayer._note.textContent = text;
+    editLayer._note.title = missing.length ? 'Not on screen right now: ' + missing.join(', ') : '';
+  }
+}
+
+/** Current window rectangle of an element, or null if not on screen. */
+/** Canvas elements we shift (and size) through their anchor. */
+const SHIFTED = ['score', 'fund', 'overdrive', 'sideButtons', 'supplies'];
+const lastRect = {};
+
+/** Ask the game where an element would be drawn right now (goes through our hook, which records it). */
+function placeOwner(id) {
+  const o = hud._owners[id];
+  const vw = view();
+  if (!o || !vw) return;
+  try {
+    const screen = { [o.names.w]: () => vw.W, [o.names.h]: () => vw.H };
+    o.owner[o.names.place](screen, makeRect(o.names));
+  } catch {}
+}
+
+function rectOf(el) {
+  if (el.id === 'radar') {
+    const vw = view();
+    if (!vw || !hud.mode || prof().hidden.radar) return null;
+    const r = radarToScreen(hud.mode, radarValues(hud.mode), vw);
+    const sh = radarShift();
+    return { ...r, left: r.left + sh.x * vw.kx, top: r.top + sh.y * vw.ky };
+  }
+  if (el.id === 'chatHistory') placeOwner(el.id); // the game only draws it while there are lines to show
+  if (SHIFTED.includes(el.id) || el.id === 'chatHistory') {
+    const r = measuredRect(el.id, false);
+    if (r) lastRect[el.id] = r;
+    // while dragging, keep showing where it was until the game reports the new spot
+    return r || (drag && drag.el.id === el.id ? lastRect[el.id] : null);
+  }
+  if (el.canvas) return null; // supplies etc.: toggle only
+  if (prof().hidden[el.id]) return null;
+  const node = document.querySelector(el.sel);
+  if (!node) return null;
+  if (el.content) {
+    // Union of the parts that actually show something (e.g. visible messages).
+    let u = null;
+    for (const part of node.querySelectorAll(el.content)) {
+      const p = part.getBoundingClientRect();
+      if (p.width < 2 || p.height < 2 || !part.textContent.trim()) continue;
+      u = u
+        ? { l: Math.min(u.l, p.left), t: Math.min(u.t, p.top), r: Math.max(u.r, p.right), b: Math.max(u.b, p.bottom) }
+        : { l: p.left, t: p.top, r: p.right, b: p.bottom };
+    }
+    if (u) return { left: u.l, top: u.t, width: u.r - u.l, height: u.b - u.t };
+  }
+  const r = node.getBoundingClientRect();
+  return r.width >= 2 && r.height >= 2 ? { left: r.left, top: r.top, width: r.width, height: r.height } : null;
+}
+
+/** Element name for the current preset (some differ in the centered interface). */
+function labelOf(el) {
+  return el.centeredOff && baseOf() === 'centered' && el.labelCentered ? el.labelCentered : el.label;
+}
+
+function makeBox(el) {
+  const box = h('div', { class: 'box' + (el.id === 'radar' ? ' round' : '') },
+    h('span', { class: 'name' }, labelOf(el)));
+  for (const corner of el.resizable === false ? [] : ['nw', 'ne', 'sw', 'se']) {
+    const handle = h('div', { class: 'h ' + corner });
+    handle.addEventListener('pointerdown', (e) => startDrag(e, el, corner));
+    box.append(handle);
+  }
+  box.addEventListener('pointerdown', (e) => {
+    if (e.target.classList.contains('h')) return;
+    startDrag(e, el, null);
+  });
+  editLayer.append(box);
+  return box;
+}
+
+/** Keeps the boxes on top of the elements every frame (the game re-renders). */
+function loop() {
+  if (!editLayer) return;
+  let any = false;
+  const missing = [];
+  for (const el of ELEMENTS) {
+    const r = rectOf(el);
+    let box = boxes.get(el.id);
+    if (!r) {
+      if (box) { box.remove(); boxes.delete(el.id); }
+      if (el.movable !== false && !el.optional && !prof().hidden[el.id]) {
+        missing.push(el.id === 'radar' && !hud.mode ? 'Radar (game script not patched, see F8 menu)' : labelOf(el));
+      }
+      continue;
+    }
+    any = true;
+    if (!box) {
+      box = makeBox(el);
+      boxes.set(el.id, box);
+      box.classList.toggle('sel', selected === el.id);
+    }
+    Object.assign(box.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+    // Smaller boxes on top; screen-sized ones are only grabbed by their name tag.
+    const area = r.width * r.height;
+    box.style.zIndex = String(Math.max(1, 1000000 - Math.round(area / 10)));
+    box.classList.toggle('big', area > 0.35 * innerWidth * innerHeight);
+  }
+  let hint = editLayer.querySelector('.hint');
+  if (!any && !hint) editLayer.append(h('div', { class: 'hint' }, 'Join a battle to edit the HUD.'));
+  if (any && hint) hint.remove();
+  updateNote(any ? missing : []);
+  rafId = requestAnimationFrame(loop);
+}
+
+// --------------------------------------------------------- drag & resize
+
+const OPPOSITE = { nw: 'se', ne: 'sw', sw: 'ne', se: 'nw' };
+
+function cornerPoint(r, corner) {
+  return {
+    x: corner.includes('w') ? r.left : r.left + r.width,
+    y: corner.includes('n') ? r.top : r.top + r.height,
+  };
+}
+
+/** An element's layout as if it had been set at the current window size. */
+function layoutNow(id) {
+  if (SHIFTED.includes(id)) return canvasLayoutNow(id);
+  const l = { dx: 0, dy: 0, s: 1, ...(cur().layout[id] || {}) };
+  const now = byId[id] && !byId[id].canvas ? htmlLayout(id) : null;
+  return now ? { ...l, dx: Math.round(now.dx), dy: Math.round(now.dy) } : l;
+}
+
+function startDrag(e, el, corner) {
+  e.preventDefault();
+  e.stopPropagation();
+  select(el.id);
+  const r = rectOf(el);
+  if (!r) return;
+  drag = {
+    el,
+    corner,                                   // null = move
+    x0: e.clientX,
+    y0: e.clientY,
+    r0: r,
+    fixed: corner ? cornerPoint(r, OPPOSITE[corner]) : null,
+    target: el.follows || el.id,              // dragging the chat history moves the chat box
+    layout0: layoutNow(el.follows || el.id),
+    pointerId: e.pointerId,
+  };
+  e.target.setPointerCapture(e.pointerId);
+  window.addEventListener('pointermove', onDragMove, true);
+  window.addEventListener('pointerup', onDragEnd, true);
+}
+
+function showGuides(v, hz, gx = innerWidth / 2, gy = innerHeight / 2) {
+  if (!editLayer) return;
+  editLayer.querySelector('.guide.v').style.cssText = `display:${v ? 'block' : 'none'};left:${gx}px`;
+  editLayer.querySelector('.guide.h').style.cssText = `display:${hz ? 'block' : 'none'};top:${gy}px`;
+}
+
+/*
+ * Lining up with other elements: the moved box's left edge / center / right
+ * edge (and top / middle / bottom) snap to another box's, when within SNAP px.
+ * Returns the correction and where to draw the guide.
+ */
+function snapToOthers(el, rect) {
+  const skip = new Set([el.id, el.parent, el.follows, ...ELEMENTS.filter((x) => x.parent === el.id || x.follows === el.id).map((x) => x.id)]);
+  const xs = [rect.left, rect.left + rect.width / 2, rect.left + rect.width];
+  const ys = [rect.top, rect.top + rect.height / 2, rect.top + rect.height];
+  let bx = null, by = null;
+  for (const [id, box] of boxes) {
+    if (skip.has(id)) continue;
+    const o = box.getBoundingClientRect();
+    if (o.width < 2 || o.height < 2) continue;
+    for (const a of xs) for (const b of [o.left, o.left + o.width / 2, o.right]) {
+      const d = b - a;
+      if (Math.abs(d) < SNAP && (!bx || Math.abs(d) < Math.abs(bx.d))) bx = { d, at: b };
+    }
+    for (const a of ys) for (const b of [o.top, o.top + o.height / 2, o.bottom]) {
+      const d = b - a;
+      if (Math.abs(d) < SNAP && (!by || Math.abs(d) < Math.abs(by.d))) by = { d, at: b };
+    }
+  }
+  return { bx, by };
+}
+
+function onDragMove(e) {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  e.preventDefault();
+  const { el, r0 } = drag;
+  const ddx = e.clientX - drag.x0;
+  const ddy = e.clientY - drag.y0;
+
+  if (!drag.corner) {
+    // ---- move, with snapping of the element's center to the screen's center lines
+    let mx = ddx;
+    let my = ddy;
+    const cx = r0.left + r0.width / 2 + mx;
+    const cy = r0.top + r0.height / 2 + my;
+    const snapV = Math.abs(cx - innerWidth / 2) < SNAP;
+    const snapH = Math.abs(cy - innerHeight / 2) < SNAP;
+    if (snapV) mx += innerWidth / 2 - cx;
+    if (snapH) my += innerHeight / 2 - cy;
+    // otherwise line up with other elements (edges and centers)
+    let gx, gy;
+    const o = snapToOthers(el, { left: r0.left + mx, top: r0.top + my, width: r0.width, height: r0.height });
+    if (!snapV && o.bx) { mx += o.bx.d; gx = o.bx.at; }
+    if (!snapH && o.by) { my += o.by.d; gy = o.by.at; }
+    // elements with a place of their own (flag timers beside the score) snap back into it
+    drag.home = false;
+    const home = homeCenter(el);
+    if (home) {
+      const hx = home.x - (r0.left + r0.width / 2 + ddx), hy = home.y - (r0.top + r0.height / 2 + ddy);
+      if (Math.abs(hx) < SNAP * 1.5 && Math.abs(hy) < SNAP * 1.5) {
+        mx = ddx + hx; my = ddy + hy; drag.home = true; gx = home.x; gy = home.y;
+      }
+    }
+    showGuides(snapV || !!o.bx || drag.home, snapH || !!o.by || drag.home, gx, gy);
+    if (drag.home) {
+      const s0 = (cur().layout[el.id] || {}).s;
+      cur().layout[el.id] = s0 && s0 !== 1 ? { s: s0, home: true } : { home: true };
+      applyCss();
+      return;
+    }
+
+    if (el.id === 'radar') {
+      setRadarRect({ left: r0.left + mx, top: r0.top + my, width: r0.width, height: r0.height });
+    } else if (SHIFTED.includes(el.id)) {
+      const vw = view();
+      if (vw) setCanvasLayout(el.id, { ...drag.layout0, tx: drag.layout0.tx + mx / vw.kx, ty: drag.layout0.ty + my / vw.ky },
+        { left: r0.left + mx, top: r0.top + my, width: r0.width, height: r0.height });
+    } else {
+      const ps = parentScale(el);
+      setLayout(drag.target, { ...drag.layout0, home: undefined, dx: Math.round((drag.layout0.dx || 0) + mx / ps), dy: Math.round((drag.layout0.dy || 0) + my / ps) });
+    }
+    return;
+  }
+
+  // ---- resize from a corner; the opposite corner stays where it is, aspect ratio is kept
+  const F = drag.fixed;
+  const ratio = Math.max(Math.abs(e.clientX - F.x) / r0.width, Math.abs(e.clientY - F.y) / r0.height);
+
+  if (SHIFTED.includes(el.id)) {
+    const s = clamp(drag.layout0.s * ratio, 0.4, 3);
+    const k = s / drag.layout0.s;
+    const w = r0.width * k;
+    const hh = r0.height * k;
+    const vw = view();
+    const pv = hud._pivot[el.id];
+    if (!vw || !pv) return;
+    // The game scales the panel around a fixed point; with that point known,
+    // pick the shift that keeps the opposite corner exactly where it is.
+    const l0 = drag.layout0;
+    const px = vw.ox + pv.x * vw.kx;
+    const py = vw.oy + pv.y * vw.ky;
+    const left0 = r0.left - l0.tx * vw.kx;     // where it would be without our shift
+    const top0 = r0.top - l0.ty * vw.ky;
+    const wantLeft = drag.corner.includes('w') ? F.x - w : F.x;
+    const wantTop = drag.corner.includes('n') ? F.y - hh : F.y;
+    const left = px + k * (left0 - px);
+    const top = py + k * (top0 - py);
+    setCanvasLayout(el.id, { ...l0, s: Math.round(s * 1000) / 1000, tx: (wantLeft - left) / vw.kx, ty: (wantTop - top) / vw.ky },
+      { left: wantLeft, top: wantTop, width: w, height: hh });
+    return;
+  }
+
+  if (el.id === 'radar') {
+    const size = Math.max(30, r0.width * ratio);
+    const left = drag.corner.includes('w') ? F.x - size : F.x;
+    const top = drag.corner.includes('n') ? F.y - size : F.y;
+    setRadarRect({ left, top, width: size, height: size });
+    return;
+  }
+
+  const s = clamp(drag.layout0.s * ratio, MIN_SCALE, MAX_SCALE);
+  const next = { ...drag.layout0, s: Math.round(s * 1000) / 1000 };
+  setLayout(el.id, next);
+  // Scaling happens around the element's center; shift it so the fixed corner stays put.
+  const node = document.querySelector(el.sel);
+  if (!node) return;
+  const r = node.getBoundingClientRect();
+  const now = cornerPoint(r, OPPOSITE[drag.corner]);
+  const ps = parentScale(el);
+  setLayout(el.id, { ...next, dx: Math.round(next.dx + (F.x - now.x) / ps), dy: Math.round(next.dy + (F.y - now.y) / ps) });
+}
+
+function onDragEnd(e) {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  if (drag.home) { const l = cur().layout[drag.el.id]; if (l && !l.s) delete cur().layout[drag.el.id]; applyCss(); }
+  drag = null;
+  showGuides(false, false);
+  window.removeEventListener('pointermove', onDragMove, true);
+  window.removeEventListener('pointerup', onDragEnd, true);
+  save();
+}
+
+/** Elements inside another one (chat log button in the chat box) move in its scaled space. */
+function parentScale(el) {
+  if (!el.parent) return 1;
+  const p = htmlLayout(el.parent);
+  return (p && p.s) || 1;
+}
+
+function setLayout(id, l) {
+  const { W, H, px, py, ax, ay, R0, rx0, ry0, ref, fol, ...rest } = l; // re-pinned below for the current window
+  cur().layout[id] = rest;
+  applyCss();
+  pinHtml(id);
+}
+
+function setRadarRect(rect) {
+  const vw = view();
+  if (!vw || !hud.mode || hud.mode !== baseOf()) return;
+  const v = screenToRadar(hud.mode, rect, vw);
+  const left = (rect.left - vw.ox) / vw.kx;
+  const top = (rect.top - vw.oy) / vw.ky;
+  const size = rect.width / vw.kx;
+  const px = pinOf(left + size / 2, vw.W);
+  const py = pinOf(top + size / 2, vw.H);
+  const piv = hud._pivot.radar;
+  cur().radar = piv && piv.W
+    ? { ...v, W: piv.W, H: piv.H, qx: round2(piv.x), qy: round2(piv.y), S0: piv.S, px, py } // shifted live by the game's anchor
+    : { ...v, W: vw.W, H: vw.H, left, top, px, py };
+  hud.requestRebuild(); // show it in the game right away
+}
+
+function clamp(n, lo, hi) {
+  return Math.min(hi, Math.max(lo, n));
+}
+
+// ------------------------------------------------------- copy buttons (chat log)
+/*
+ * A small copy button next to every message in the chat log (and the lobby
+ * chat, which looks the same). The buttons live in our own overlay and are
+ * placed over the game's messages each frame – nothing is added to the
+ * game's page. Click: copies the message. Shift+click: "name: message".
+ */
+const COPY_ROW = '.ChatComponentStyle-messageRow';
+const COPY_CLIP = '.ChatComponentStyle-messagesContainer';
+const COPY_ICON = '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/>';
+const DONE_ICON = '<path d="M5 12l5 5 9-10"/>';
+let copyLayer = null;
+const copyPool = [];
+const mousePos = { x: -1, y: -1 };
+addEventListener('mousemove', (e) => { mousePos.x = e.clientX; mousePos.y = e.clientY; }, true);
+
+function messageText(row, withName) {
+  const msg = row.querySelector('.ChatComponentStyle-message');
+  const text = (msg ? msg.innerText : row.innerText).trim();
+  if (!withName) return text;
+  const who = row.querySelector('.ChatComponentStyle-chatUserLabelsContainer');
+  const name = who ? who.innerText.trim().replace(/:$/, '') : '';
+  return name ? `${name}: ${text}` : text;
+}
+
+function copyButton() {
+  const b = h('button', { class: 'copy', title: 'Copy message (Shift: with name)' });
+  b.append(svg(COPY_ICON));
+  b.addEventListener('click', (e) => {
+    if (!b._row) return;
+    ipcRenderer.send('tk:copy', messageText(b._row, e.shiftKey));
+    b.replaceChildren(svg(DONE_ICON));
+    b.classList.add('done');
+    clearTimeout(b._t);
+    b._t = setTimeout(() => { b.replaceChildren(svg(COPY_ICON)); b.classList.remove('done'); }, 1200);
+  });
+  copyLayer.append(b);
+  copyPool.push(b);
+  return b;
+}
+
+function copyTick() {
+  const rows = settings.copyButtons === false || !document.body ? [] : document.querySelectorAll(COPY_ROW);
+  let used = 0;
+  if (rows.length) {
+    ensureHost();
+    if (!copyLayer || !copyLayer.isConnected) { copyLayer = h('div', { class: 'copylayer' }); root.append(copyLayer); copyPool.length = 0; }
+    for (const row of rows) {
+      const r = row.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > innerHeight) continue;
+      const clip = row.closest(COPY_CLIP);
+      const c = clip ? clip.getBoundingClientRect() : { top: 0, bottom: innerHeight, right: innerWidth };
+      if (r.bottom < c.top + 6 || r.top > c.bottom - 6) continue; // scrolled out of view
+      const b = copyPool[used] || copyButton();
+      used++;
+      b._row = row;
+      // in the room we make left of each message (see cssText); inside it only at the screen edge
+      const outside = r.left - 23 >= 0;
+      b.style.left = (outside ? r.left - 23 : r.left + 3) + 'px';
+      b.style.top = Math.max(c.top, r.top + 3) + 'px';
+      b.style.display = '';
+      const near = mousePos.x >= r.left - 26 && mousePos.x <= r.right && mousePos.y >= r.top && mousePos.y <= r.bottom;
+      b.classList.toggle('near', near);
+    }
+  }
+  for (let i = used; i < copyPool.length; i++) copyPool[i].style.display = 'none';
+  if (used) requestAnimationFrame(copyTick);
+  else setTimeout(copyTick, 400);
+}
+
+// ---------------------------------------------------------------- wiring
+
+/*
+ * Battle list: a hovered row shows the battle's option icons instead of its name (the row's React state
+ * isOvered, set on mouse enter, cleared on mouse leave). With a quick sweep the leave sometimes never
+ * comes (the official client too): the row keeps its icons. Rows the game thinks are hovered while the
+ * mouse isn't on them get it cleared, as the game's own leave would.
+ */
+function overedRow(el) {
+  const k = Object.keys(el).find((x) => x.startsWith('__reactFiber$'));
+  for (let f = k && el[k], i = 0; f && i < 12; f = f.return, i++) {
+    const n = f.stateNode;
+    if (n && n.state && typeof n.state === 'object' && 'isOvered' in n.state && typeof n.setState === 'function') return n;
+  }
+  return null;
+}
+function listHoverFix() {
+  const box = document.querySelector(`.${PB}battlesContainer, .${PB}scrollBattlePick`);
+  if (!box) return;
+  for (const pc of box.querySelectorAll(BL_CELL)) {
+    const row = pc.parentElement;
+    if (!row || row.matches(':hover')) continue;
+    const inst = overedRow(row) || overedRow(pc);
+    if (inst && inst.state.isOvered) { try { inst.setState({ isOvered: false }); } catch (e) { /* next time */ } }
+  }
+}
+// (on mouse moves over the page, at most every 120 ms, while the battle list is there)
+document.addEventListener('mousemove', () => {
+  if (hud._hoverFixAt && Date.now() - hud._hoverFixAt < 120) return;
+  hud._hoverFixAt = Date.now();
+  try { listHoverFix(); } catch (e) { /* next move */ }
+}, true);
+
+/*
+ * The main menu's news banner (bottom right) rounds only its top corners; its bottom strip (Q, dots, E)
+ * runs into square ones. Its bottom corners get the game's own top rounding, the strip is cut to them.
+ */
+function newsCorners() {
+  const ban = document.querySelector(`.${ANN}mainContainer`);
+  if (!ban) return;
+  // the game's rounding: on the banner itself, or else on the first part inside it that has one
+  let rad = getComputedStyle(ban).borderTopLeftRadius;
+  if (!rad || rad === '0px') {
+    const inner = [...ban.querySelectorAll('*')].slice(0, 40).find((x) => { const r = getComputedStyle(x).borderTopLeftRadius; return r && r !== '0px'; });
+    rad = inner ? getComputedStyle(inner).borderTopLeftRadius : null;
+  }
+  if (!rad || rad === '0px') return;
+  if (ban.style.borderRadius !== rad) {
+    ban.style.borderRadius = rad;
+    ban.style.overflow = 'hidden';
+  }
+}
+
+/* ------------------------------------------------------------------ battle creation: all on / off
+ * Two links next to the game's "reset all" under the option switches: "All on" / "All off". They click
+ * the switches that differ (as you would; the game's own rules run: switching Supplies off also takes
+ * Drones, Grenades, Nuclear), a few rounds until nothing changes. "All on" leaves Private alone. The
+ * option behind a row is its React key (the game's option name, e.g. "Supplies"), any language.
+ */
+const OPT_ROW = '.BattleOptionsSectionComponentStyle-checkBoxSettingsCreateBattle';
+function reactKey(el) {
+  const k = Object.keys(el).find((x) => x.startsWith('__reactFiber$'));
+  for (let f = k && el[k], i = 0; f && i < 8; f = f.return, i++) if (typeof f.key === 'string' && f.key) return f.key;
+  return null;
+}
+function optionsAll(on) {
+  if (hud._optAllBusy) return;
+  hud._optAllBusy = true;
+  let round = 0;
+  const step = () => {
+    let clicked = 0;
+    for (const row of document.querySelectorAll(OPT_ROW)) {
+      const input = row.querySelector('input[type="checkbox"]');
+      if (!input || input.disabled) continue;
+      const key = reactKey(row) || '';
+      const isPrivate = /private/i.test(key) || (!key && row === document.querySelector(OPT_ROW));
+      const want = on ? !isPrivate || input.checked : false;
+      if (input.checked !== want) { input.click(); clicked++; }
+    }
+    // (the game's rules may switch others along: again until nothing differs, at most 5 rounds)
+    if (clicked && ++round < 5) setTimeout(step, 80); else hud._optAllBusy = false;
+  };
+  step();
+}
+/*
+ * The links are the client's own element on top (fixed), not in the game's row: the game redraws that
+ * row whenever an option changes (a link inside it was thrown out and put back: it blinked), and the row
+ * isn't made for more content. In line with "reset all", at the left edge of the switch list, in its font.
+ */
+function optionsAllLinks() {
+  const box = document.querySelector('.BattleOptionsComponentStyle-commonBlockCheckBoxCreateBattle');
+  const reset = box && box.nextElementSibling && box.nextElementSibling.querySelector('a');
+  let mine = document.querySelector('[data-tk-optall]');
+  const br = box && box.getBoundingClientRect(), rr = reset && reset.getBoundingClientRect();
+  if (!reset || !br.width || !rr.width || settings.createInline === false) {
+    if (mine) mine.remove();
+    if (settings.createInline === false) { const st = document.getElementById('tk-optall-css'); if (st) st.remove(); }
+    return;
+  }
+  if (!mine) {
+    mine = document.createElement('div');
+    mine.setAttribute('data-tk-optall', '');
+    mine.style.cssText = 'position:fixed;z-index:5;display:flex;align-items:center;gap:1.4em;white-space:nowrap';
+    for (const [text, on] of [['All on', true], ['All off', false]]) {
+      const a = document.createElement('span');
+      a.textContent = text;
+      a.style.cssText = 'cursor:pointer;transition:color .12s';
+      a.addEventListener('mouseenter', () => { a.style.color = '#fff'; });
+      a.addEventListener('mouseleave', () => { a.style.color = ''; });
+      a.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); optionsAll(on); });
+      mine.append(a);
+    }
+    // the whole setup as a battle preset (patch battlePresets)
+    if (window.__tkCreateApi && settings.battlePresetsOn !== false) {
+      const sep = document.createElement('span');
+      sep.textContent = '|';
+      sep.style.opacity = '.35';
+      const a = document.createElement('span');
+      a.textContent = 'Save preset';
+      a.style.cssText = 'cursor:pointer;transition:color .12s';
+      a.addEventListener('mouseenter', () => { a.style.color = '#fff'; });
+      a.addEventListener('mouseleave', () => { a.style.color = ''; });
+      a.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); presetSave(a); });
+      mine.append(sep, a);
+    }
+    for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup']) mine.addEventListener(t, (e) => e.stopPropagation());
+    document.body.append(mine);
+  }
+  // the font of "reset all" (size, weight, colour, capitals); left at the list's edge, centred on its line
+  // the game's "reset all" is a link 100% wide (the whole row resets, and the row lights up on hover):
+  // only its text now, right-aligned as before, and only it lights up
+  if (!document.getElementById('tk-optall-css')) {
+    const st = document.createElement('style');
+    st.id = 'tk-optall-css';
+    const row = '.BattleOptionsComponentStyle-commonBlockCheckBoxCreateBattle + div';
+    st.textContent = `${row}, ${row}:hover { background: none !important; justify-content: flex-end !important; }`
+      + ` ${row} > a { width: auto !important; flex: none !important; cursor: pointer; transition: color .12s; }`
+      + ` ${row} > a:hover { color: #fff !important; }`;
+    document.head.append(st);
+  }
+  const cs = getComputedStyle(reset);
+  const want = { fontFamily: cs.fontFamily, fontSize: cs.fontSize, fontWeight: cs.fontWeight, letterSpacing: cs.letterSpacing,
+    textTransform: cs.textTransform, color: cs.color, left: `${Math.round(br.left + 2)}px`, top: `${Math.round(rr.top)}px`, height: `${Math.round(rr.height)}px` };
+  for (const k in want) if (mine.style[k] !== want[k]) mine.style[k] = want[k];
+  // hidden while something lies over the switch list (a window, another screen)
+  const disp = freeAt(box, br) ? 'flex' : 'none';
+  if (mine.style.display !== disp) mine.style.display = disp;
+}
+
+/* ------------------------------------------------------------------ battle presets
+ * Saved battle setups (settings.battlePresets): "Save preset" in battle creation takes the screen as it
+ * is (window.__tkCreateApi().snap, patch battlePresets); the presets button above the battle list's
+ * create button (+, C) lists them, a click creates that battle at once (create: the game's own
+ * CreateBattle, as START sends it).
+ */
+const PRESET_ICON = '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+  + '<path d="M6 3h12v18l-6-4.5L6 21z"/><path d="M12 7.5v5M9.5 10h5"/></svg>';
+/** The state of the nearest class component above `el` whose state has all `keys`. */
+function stateAbove(el, keys) {
+  const k = el && Object.keys(el).find((x) => x.startsWith('__reactFiber$'));
+  for (let f = k && el[k], i = 0; f && i < 60; f = f.return, i++) {
+    const st = f.stateNode && f.stateNode.state;
+    if (st && typeof st === 'object' && keys.every((x) => x in st)) return st;
+  }
+  return null;
+}
+function presetSnap() {
+  const api = window.__tkCreateApi && window.__tkCreateApi();
+  const panel = document.querySelector('.BattleOptionsComponentStyle-rightBlock');
+  const ls = stateAbove(panel, ['selectedOptions', 'maxPlayers', 'timeLimit']);
+  const cs = stateAbove(panel, ['activeFormat', 'activeMode', 'activeMap']);
+  if (!api || !ls || !cs) return null;
+  return api.snap(cs, ls);
+}
+const presetLine = (p) => [`${p.mapName || 'Map'} ${modeShort(p.mode)}`.trim(), p.format && p.format !== 'NO_FORMAT' ? p.formatName : 'PRO',
+  `${p.maxPlayers} players`, `${p.timeLimit === '∞' || !+p.timeLimit ? '∞' : `${p.timeLimit} min`}`,
+  `score ${p.scoreLimit === '∞' || !+p.scoreLimit ? '∞' : p.scoreLimit}`].join(' · ');
+/** "Save preset" next to "All on / All off": a name (map + mode to start with), then it's kept. */
+function presetSave(anchor) {
+  const p = presetSnap();
+  if (!p) { flashNote(anchor, 'Can\'t read the battle setup here'); return; }
+  const old = document.querySelector('[data-tk-presetname]');
+  if (old) old.remove();
+  const r = anchor.getBoundingClientRect();
+  const box = document.createElement('div');
+  box.setAttribute('data-tk-presetname', '');
+  box.style.cssText = `position:fixed;z-index:2147480900;left:${Math.round(r.left)}px;bottom:${Math.round(innerHeight - r.top + 8)}px;display:flex;gap:6px;align-items:center;`
+    + 'padding:8px;border-radius:8px;background:#0f2633;border:1px solid rgba(255,255,255,.16);box-shadow:0 10px 30px rgba(0,0,0,.55);font-family:RubikRegular,sans-serif;font-size:13px';
+  const input = document.createElement('input');
+  input.setAttribute('data-tk-input', '');
+  input.value = `${p.mapName || 'Battle'} ${modeShort(p.mode)}${p.format && p.format !== 'NO_FORMAT' && p.formatName ? ` (${p.formatName})` : ''}`.trim();
+  input.maxLength = 40;
+  input.style.cssText = 'width:15em;padding:6px 8px;border-radius:5px;border:1px solid rgba(255,255,255,.25);background:rgba(0,0,0,.3);color:#fff;font:inherit;outline:0';
+  const ok = document.createElement('button');
+  ok.type = 'button';
+  ok.textContent = 'Save';
+  ok.style.cssText = 'padding:6px 12px;border:0;border-radius:5px;background:rgb(118,255,51);color:#08151d;font:inherit;font-weight:700;cursor:pointer';
+  const done = () => { box.remove(); document.removeEventListener('mousedown', away, true); };
+  const away = (e) => { if (!box.contains(e.target)) done(); };
+  const commit = () => {
+    const name = input.value.trim() || input.placeholder || 'Preset';
+    settings.battlePresets = [...(settings.battlePresets || []).filter((x) => x.label !== name), { ...p, label: name, saved: Date.now() }];
+    save();
+    done();
+    lobbyToast(`Saved preset: ${name}`);
+  };
+  ok.addEventListener('click', commit);
+  input._onEnter = commit;
+  input._onEscape = done;
+  input.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') commit(); if (e.key === 'Escape') done(); });
+  for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click']) box.addEventListener(t, (e) => e.stopPropagation());
+  box.append(input, ok);
+  document.body.append(box);
+  setTimeout(() => { document.addEventListener('mousedown', away, true); input.focus(); input.select(); }, 0);
+}
+/*
+ * A lobby message like the battle messages: centred under the top bar, fades in and out after 3 s.
+ * kind 'ok' (a preset's battle was created): with a green check and a green accent.
+ */
+function lobbyToast(text, kind) {
+  document.querySelectorAll('[data-tk-toast]').forEach((x) => x.remove());
+  // (a good bit under the top bar, about where battle messages show)
+  const header = document.querySelector('.BreadcrumbsComponentStyle-headerContainer');
+  const top = Math.round(Math.max(header ? header.getBoundingClientRect().bottom + 90 : 0, innerHeight * 0.17));
+  const ok = kind === 'ok';
+  const t = document.createElement('div');
+  t.setAttribute('data-tk-toast', '');
+  t.style.cssText = `position:fixed;z-index:2147480900;left:50%;top:${top}px;translate:-50% -8px;opacity:0;transition:opacity .25s ease,translate .25s ease;pointer-events:none;`
+    + 'display:flex;align-items:center;gap:.6em;padding:.7em 1.3em;border-radius:.5em;max-width:70vw;'
+    + 'font-family:RubikRegular,sans-serif;font-size:16px;font-weight:700;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.6);'
+    + `background:${ok ? 'linear-gradient(90deg, rgba(118,255,51,.22), rgba(4,18,28,.9) 40%)' : 'rgba(4,18,28,.88)'};`
+    + `border:1px solid ${ok ? 'rgba(118,255,51,.55)' : 'rgba(255,255,255,.16)'};box-shadow:0 .5em 1.5em rgba(0,0,0,.45)`;
+  if (ok) {
+    const check = document.createElement('span');
+    check.textContent = '✓';
+    check.style.cssText = 'color:rgb(118,255,51);font-size:1.15em';
+    t.append(check);
+  }
+  const span = document.createElement('span');
+  span.textContent = text;
+  span.style.cssText = 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+  t.append(span);
+  document.body.append(t);
+  requestAnimationFrame(() => requestAnimationFrame(() => { t.style.opacity = '1'; t.style.translate = '-50% 0'; }));
+  setTimeout(() => { t.style.opacity = '0'; t.style.translate = '-50% -8px'; }, 3000);
+  setTimeout(() => t.remove(), 3400);
+}
+/** A short note above an element (fades). */
+function flashNote(anchor, text) {
+  const r = anchor.getBoundingClientRect();
+  const n = document.createElement('div');
+  n.textContent = text;
+  n.style.cssText = `position:fixed;z-index:2147480900;left:${Math.round(r.left)}px;bottom:${Math.round(innerHeight - r.top + 8)}px;padding:6px 10px;border-radius:6px;`
+    + 'background:#0f2633;border:1px solid rgba(255,255,255,.16);color:#fff;font:13px RubikRegular,sans-serif;transition:opacity .3s;pointer-events:none';
+  document.body.append(n);
+  setTimeout(() => { n.style.opacity = '0'; }, 1600);
+  setTimeout(() => n.remove(), 2000);
+}
+/** The battle list's create button (+, hotkey C): bottom left, found by its "C" label. */
+function createButtonCell() {
+  if (!document.querySelector(`.${PB}battlesContainer, .${PB}scrollBattlePick`)) return null;
+  let found;
+  try { found = document.evaluate('//body//*[normalize-space(text())="C"]', document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null); } catch (e) { return null; }
+  for (let n = 0; n < found.snapshotLength; n++) {
+    const t = found.snapshotItem(n);
+    if (t.closest('[data-tk-presetbtn], #tk-hud-ui')) continue;
+    const tr = t.getBoundingClientRect();
+    if (tr.left > 200 || tr.top < innerHeight * 0.6) continue;
+    // up to the block: the biggest one still button-sized
+    let el = t, cell = null;
+    for (let i = 0; el && el !== document.body && i < 6; i++, el = el.parentElement) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 200 || r.height > 160) break;
+      if (r.width >= 40 && r.height >= 40) cell = el;
+    }
+    if (cell) return cell;
+  }
+  return null;
+}
+/** The computed style of the letter inside a game key label (its text look). */
+function letter0(box) {
+  const leaf = [...box.querySelectorAll('*')].reverse().find((x) => !x.children.length && x.textContent.trim()) || box;
+  return getComputedStyle(leaf);
+}
+function presetButton() {
+  let btn = document.querySelector('[data-tk-presetbtn]');
+  const cell = settings.battlePresetsOn === false || !window.__tkCreateApi ? null : createButtonCell();
+  const r = cell && cell.getBoundingClientRect();
+  // (in a battle the lobby stays in the page under the battle: then only while the pause menu's battle
+  // list shows (hud._blOn, told by patch battleList))
+  const battleOver = accInBattle() && !hud._blOn;
+  // (covered: by a game window; our own presets panel over it doesn't count)
+  if (!cell || !r.width || battleOver) { if (btn) btn.remove(); if (hud._presetOpen) closePresets(); return; }
+  if (!hud._presetOpen && !freeAt(cell, r)) { if (btn) btn.remove(); return; }
+  if (!btn) {
+    btn = document.createElement('div');
+    btn.setAttribute('data-tk-presetbtn', '');
+    btn.title = 'Battle presets';
+    // (above the game's layers: its battle list sidebar lay over a low one and took the clicks)
+    // (a calm counterpart to the green create button below: blue-grey, the icon in the middle like its +,
+    // the word under it; under the mouse brighter, the icon white and a little bigger)
+    const base = 'linear-gradient(0deg, rgba(191,213,255,.14) 0%, rgba(191,213,255,.03) 100%)';
+    const hover = 'linear-gradient(0deg, rgba(191,213,255,.26) 0%, rgba(191,213,255,.07) 100%)';
+    btn.style.cssText = 'position:fixed;z-index:2147480000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.35em;box-sizing:border-box;cursor:pointer;'
+      + `color:rgb(191,213,255);background:${base};border-top:1px solid rgba(191,213,255,.18);font-family:RubikRegular,sans-serif;transition:background .15s,color .15s`;
+    btn.innerHTML = `<span data-i style="width:1.9em;height:1.9em;margin-top:.4em;transition:transform .15s">${PRESET_ICON}</span>`
+      + '<span style="font-size:.62em;font-weight:700;letter-spacing:.1em">PRESETS</span>';
+    const icon = btn.querySelector('[data-i]');
+    btn.addEventListener('mouseenter', () => { btn.style.background = hover; btn.style.color = '#fff'; icon.style.transform = 'scale(1.1)'; });
+    btn.addEventListener('mouseleave', () => { btn.style.background = base; btn.style.color = 'rgb(191,213,255)'; icon.style.transform = ''; });
+    for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup']) btn.addEventListener(t, (e) => e.stopPropagation());
+    btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (hud._presetOpen) closePresets(); else openPresets(btn); });
+    // its key (Alt + C) as a label like the game's "C" on the create button. The game draws that box
+    // through its surroundings (a copy loses it), so the label takes over the C's computed look.
+    const letter = [...cell.querySelectorAll('*')].find((x) => !x.children.length && x.textContent.trim() === 'C');
+    let gameKey = letter;
+    for (let el = letter; el && el !== cell; el = el.parentElement) {
+      const bg = getComputedStyle(el).backgroundColor;
+      if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') { gameKey = el; break; }
+    }
+    if (gameKey) {
+      const k = document.createElement('span');
+      k.textContent = 'Alt + C';
+      k.style.cssText = 'position:absolute;margin:0;white-space:nowrap;box-sizing:border-box;display:flex;align-items:center;justify-content:center';
+      btn.append(k);
+      btn._key = k;
+      btn._gameKey = gameKey;
+    }
+    document.body.append(btn);
+  }
+  // the label: the game's "C" look (box, letter, font) at the same spot as in its button
+  if (btn._key && btn._gameKey && btn._gameKey.isConnected) {
+    const gr = btn._gameKey.getBoundingClientRect();
+    const gs = getComputedStyle(btn._gameKey);
+    const ls = letter0(btn._gameKey);
+    const look = { left: `${Math.round(gr.left - r.left)}px`, top: `${Math.round(gr.top - r.top)}px`, height: `${Math.round(gr.height)}px`,
+      minWidth: `${Math.round(gr.width)}px`, padding: `0 ${Math.max(4, Math.round(gr.height * 0.22))}px`, background: gs.backgroundColor,
+      borderRadius: gs.borderRadius, color: ls.color, fontFamily: ls.fontFamily, fontSize: ls.fontSize, fontWeight: ls.fontWeight, letterSpacing: ls.letterSpacing };
+    for (const x in look) if (btn._key.style[x] !== look[x]) btn._key.style[x] = look[x];
+  }
+  // right above the create button, as wide and as tall as it
+  const fs = parseFloat(getComputedStyle(cell).fontSize) || 16;
+  const h = Math.round(r.height);
+  const want = { left: `${Math.round(r.left)}px`, top: `${Math.round(r.top - h)}px`, width: `${Math.round(r.width)}px`, height: `${h}px`, fontSize: `${fs}px` };
+  for (const k in want) if (btn.style[k] !== want[k]) btn.style[k] = want[k];
+}
+// Alt+C opens / closes the presets while the button is there (before the game: its own C would create)
+window.addEventListener('keydown', (e) => {
+  if (e.code !== 'KeyC' || !e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
+  const btn = document.querySelector('[data-tk-presetbtn]');
+  if (!btn) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  if (hud._presetOpen) closePresets(); else openPresets(btn);
+}, true);
+/*
+ * The presets: a panel in the middle of the screen (like Match history). A search field (name, map,
+ * mode, type), cards one under the other (scrolls): the map's picture, the preset's name, a mode badge, type
+ * and map, and the limits as the game's creation screen shows them (players, time, score, as icons);
+ * a lock when private. A click on a card creates that battle; ✕ (on hover) deletes it (click twice).
+ */
+const PRESET_CSS = `
+[data-tk-presets] { position: fixed; inset: 0; z-index: 2147480800; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.55);
+  font-family: RubikRegular, sans-serif; color: #fff; font-size: 14px; opacity: 0; transition: opacity .18s ease; }
+[data-tk-presets].tkp-in { opacity: 1; }
+[data-tk-presets] * { box-sizing: border-box; }
+.tkp-panel { width: min(640px, 92vw); max-height: 82vh; display: flex; flex-direction: column; border-radius: 10px; overflow: hidden;
+  background: linear-gradient(180deg, #0d2230 0%, #07141c 100%); border: 1px solid rgba(255,255,255,.1); box-shadow: 0 20px 60px rgba(0,0,0,.65);
+  translate: 0 10px; transition: translate .18s ease; }
+[data-tk-presets].tkp-in .tkp-panel { translate: 0 0; }
+.tkp-head { flex: none; display: flex; align-items: center; gap: 14px; padding: 14px 18px; border-bottom: 1px solid rgba(255,255,255,.08); }
+.tkp-title { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; letter-spacing: .05em; white-space: nowrap; }
+.tkp-title span { width: 22px; height: 22px; color: rgb(191,213,255); display: flex; }
+.tkp-search { flex: 1; display: flex; align-items: center; gap: 8px; padding: 0 10px; height: 34px; border-radius: 6px; border: 1px solid rgba(255,255,255,.18);
+  background: rgba(0,0,0,.25); }
+.tkp-search:focus-within { border-color: rgba(191,213,255,.6); }
+.tkp-search svg { width: 16px; height: 16px; flex: none; color: rgba(255,255,255,.5); }
+.tkp-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: #fff; font: inherit; }
+.tkp-close { border: 0; background: transparent; color: rgba(255,255,255,.6); font-size: 20px; line-height: 1; cursor: pointer; padding: 2px 4px; border-radius: 4px; }
+.tkp-close:hover { color: #fff; background: rgba(255,255,255,.08); }
+.tkp-grid { flex: 1; overflow-y: auto; padding: 14px 16px 18px; display: grid; grid-template-columns: 1fr; gap: 8px; align-content: start;
+  scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.2) transparent; }
+.tkp-empty { grid-column: 1 / -1; padding: 50px 20px; text-align: center; color: rgba(255,255,255,.5); line-height: 1.5; }
+.tkp-card { position: relative; display: flex; align-items: stretch; gap: 14px; padding: 8px; border-radius: 8px; cursor: pointer;
+  background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.08); transition: border-color .12s, background .12s, box-shadow .12s; }
+.tkp-card:hover { background: rgba(255,255,255,.06); border-color: rgba(118,255,51,.85); box-shadow: 0 0 0 1px rgba(118,255,51,.3); }
+.tkp-pic { flex: none; width: 136px; height: 77px; border-radius: 5px; background: #12293a center / cover no-repeat; border: 1px solid rgba(255,255,255,.08); }
+.tkp-info { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 4px; }
+.tkp-top { display: flex; align-items: center; gap: 8px; padding-right: 2.2em; }
+.tkp-name { min-width: 0; font-weight: 700; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tkp-sub { font-size: 12px; color: rgba(255,255,255,.55); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tkp-mode { flex: none; padding: 1px 8px; border-radius: 99px; font-size: 11px; font-weight: 700; letter-spacing: .06em; color: rgb(191,213,255);
+  background: rgba(191,213,255,.1); border: 1px solid rgba(191,213,255,.3); }
+.tkp-lock { flex: none; width: 14px; height: 14px; color: rgb(255,204,0); }
+.tkp-stats { display: flex; gap: 8px; margin-top: 2px; }
+.tkp-stat { display: flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 99px; background: rgba(0,0,0,.3); font-weight: 700; font-size: 13px; }
+.tkp-stat svg { width: 13px; height: 13px; color: rgb(191,213,255); }
+.tkp-acts { position: absolute; top: 8px; right: 8px; display: flex; gap: 4px; visibility: hidden; }
+.tkp-card:hover .tkp-acts, .tkp-acts.tkp-show { visibility: visible; }
+.tkp-x { border: 0; border-radius: 4px; padding: 2px 7px; cursor: pointer; background: rgba(255,255,255,.06); color: rgba(255,255,255,.6); font: inherit; font-size: 12px; }
+.tkp-x:hover { color: #fff; background: rgba(255,255,255,.12); }
+.tkp-x.tkp-sure { color: rgb(255,120,120); font-weight: 700; }
+.tkp-card.tkp-editing { border-color: rgba(191,213,255,.6); border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.tkp-edit { margin-top: -9px; padding: 12px 14px 14px; border: 1px solid rgba(191,213,255,.6); border-top: 0; border-radius: 0 0 8px 8px; background: rgba(0,0,0,.22);
+  display: flex; flex-direction: column; gap: 12px; cursor: default; }
+.tkp-row { display: flex; gap: 10px; align-items: flex-end; }
+.tkp-f { display: flex; flex-direction: column; gap: 4px; font-size: 11px; letter-spacing: .06em; color: rgba(255,255,255,.5); font-weight: 700; }
+.tkp-f input { height: 32px; padding: 0 9px; border-radius: 5px; border: 1px solid rgba(255,255,255,.2); background: rgba(0,0,0,.3); color: #fff; font: inherit;
+  font-size: 14px; font-weight: 400; letter-spacing: 0; outline: 0; }
+.tkp-f input:focus { border-color: rgba(191,213,255,.7); }
+.tkp-f.tkp-wide { flex: 1; }
+.tkp-f.tkp-num input { width: 72px; text-align: center; }
+.tkp-opts { display: grid; grid-template-columns: 1fr 1fr; grid-auto-flow: column; gap: 2px 18px; }
+.tkp-opt { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 2px; font-size: 13px; cursor: pointer;
+  border-bottom: 1px solid rgba(255,255,255,.05); user-select: none; }
+.tkp-sw { flex: none; position: relative; width: 34px; height: 18px; border-radius: 99px; background: rgba(255,255,255,.15); transition: background .15s; }
+.tkp-sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #cfd8e6; transition: left .15s, background .15s; }
+.tkp-opt.tkp-on .tkp-sw { background: rgba(118,255,51,.35); }
+.tkp-opt.tkp-on .tkp-sw::after { left: 18px; background: rgb(118,255,51); }
+.tkp-opt.tkp-off { opacity: .35; cursor: default; }
+.tkp-btns { display: flex; justify-content: flex-end; gap: 8px; }
+.tkp-btn { padding: 7px 16px; border-radius: 5px; border: 0; cursor: pointer; font: inherit; font-weight: 700; font-size: 13px; }
+.tkp-btn.tkp-save { background: rgb(118,255,51); color: #08151d; }
+.tkp-btn.tkp-cancel { background: rgba(255,255,255,.08); color: rgba(255,255,255,.8); }
+.tkp-btn:hover { filter: brightness(1.12); }
+.tkp-split { display: flex; width: 150px; }
+.tkp-split .tkp-save { flex: 4; border-radius: 5px 0 0 5px; }
+.tkp-split .tkp-plus { position: relative; flex: 1; padding: 7px 0; border-radius: 0 5px 5px 0; background: rgb(118,255,51); color: #08151d;
+  border-left: 1px solid rgba(8,21,29,.35); font-size: 16px; line-height: 1; }
+.tkp-plus[data-tip]:hover::after { content: attr(data-tip); position: absolute; right: 0; bottom: calc(100% + 8px); padding: 5px 9px; border-radius: 5px;
+  white-space: nowrap; background: #0f2633; border: 1px solid rgba(255,255,255,.18); color: #fff; font-size: 12px; font-weight: 400;
+  box-shadow: 0 6px 16px rgba(0,0,0,.5); pointer-events: none; }
+.tkp-note { font-size: 11px; color: rgba(255,255,255,.45); }
+.tkp-msg { flex: none; padding: 0 18px 12px; font-size: 12px; color: rgb(255,140,140); }
+`;
+const PRESET_STAT_ICON = {
+  players: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="7.5" r="4.5"/><path d="M3.5 21c0-4.4 3.8-7.5 8.5-7.5s8.5 3.1 8.5 7.5z"/></svg>',
+  time: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>',
+  score: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 3h2v18H5zM8 4h11l-2.5 4L19 12H8z"/></svg>',
+  lock: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 10V7.5a5 5 0 0 1 10 0V10h1.5v11h-13V10zm2.5 0h5V7.5a2.5 2.5 0 0 0-5 0z"/></svg>',
+  search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>',
+};
+const presetLimit = (v) => (v == null || v === '' || v === '∞' || !+v ? '∞' : String(+v));
+function openPresets() {
+  closePresets();
+  if (!document.getElementById('tk-preset-css')) { const st = document.createElement('style'); st.id = 'tk-preset-css'; st.textContent = PRESET_CSS; document.head.append(st); }
+  hud._presetOpen = true;
+  hud._presetSure = null;
+  hud._presetQuery = '';
+  hud._presetEdit = null;
+  // (in battle with mouse controls there'd be no pointer; the presets are a lobby thing anyway)
+  const el = document.createElement('div');
+  el.setAttribute('data-tk-presets', '');
+  el.innerHTML = `<div class="tkp-panel"><div class="tkp-head"><div class="tkp-title"><span>${PRESET_ICON}</span>BATTLE PRESETS</div>`
+    + `<label class="tkp-search">${PRESET_STAT_ICON.search}<input data-tk-input spellcheck="false" placeholder="Search presets (name, map, mode)"></label>`
+    + '<button type="button" class="tkp-close" title="Close (Esc)">✕</button></div><div class="tkp-grid"></div><div class="tkp-msg"></div></div>';
+  for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'wheel', 'contextmenu']) el.addEventListener(t, (e) => e.stopPropagation());
+  el.addEventListener('mousedown', (e) => { if (e.target === el) closePresets(); });
+  el.querySelector('.tkp-close').addEventListener('click', closePresets);
+  const input = el.querySelector('.tkp-search input');
+  input.addEventListener('input', () => { hud._presetQuery = input.value; renderPresets(); });
+  // Enter: the first one found; Esc: clear the search, then close
+  input._onEnter = () => { const first = presetFiltered()[0]; if (first) presetCreate(first.p); };
+  input._onEscape = () => { if (input.value) { input.value = ''; hud._presetQuery = ''; renderPresets(); } else closePresets(); };
+  hud._presetKeys = (e) => {
+    if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); if (input.value) input._onEscape(); else closePresets(); }
+    else if (e.key === 'Enter' && document.activeElement === input) { e.stopPropagation(); e.preventDefault(); input._onEnter(); }
+  };
+  window.addEventListener('keydown', hud._presetKeys, true);
+  document.body.append(el);
+  requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('tkp-in')));
+  renderPresets();
+  setTimeout(() => input.focus(), 0);
+}
+function closePresets() {
+  hud._presetOpen = false;
+  window.removeEventListener('keydown', hud._presetKeys, true);
+  document.querySelectorAll('[data-tk-presets]').forEach((x) => { x.classList.remove('tkp-in'); x.style.pointerEvents = 'none'; setTimeout(() => x.remove(), 200); });
+}
+/** The presets matching the search (every word in name, map, mode or type), with their place in the list. */
+function presetFiltered() {
+  const words = String(hud._presetQuery || '').toLowerCase().split(/\s+/).filter(Boolean);
+  return (settings.battlePresets || []).map((p, i) => ({ p, i })).filter(({ p }) => {
+    const hay = `${p.label} ${p.mapName || ''} ${modeShort(p.mode)} ${p.mode || ''} ${p.formatName || 'pro'}`.toLowerCase();
+    return words.every((w) => hay.includes(w));
+  });
+}
+function renderPresets(msg) {
+  const el = document.querySelector('[data-tk-presets]:not([style*="pointer-events: none"])');
+  if (!el) return;
+  const grid = el.querySelector('.tkp-grid');
+  const all = settings.battlePresets || [];
+  const shown = presetFiltered();
+  const api = window.__tkCreateApi && window.__tkCreateApi();
+  const store = lobbyStore();
+  grid.textContent = '';
+  if (!shown.length) {
+    grid.innerHTML = `<div class="tkp-empty">${all.length ? 'No preset matches the search.'
+      : 'No presets yet.<br>Set up a battle in battle creation (+) and press <b style="color:#fff">Save preset</b> next to "All on / All off".'}</div>`;
+  }
+  for (const { p, i } of shown) {
+    const card = document.createElement('div');
+    card.className = 'tkp-card';
+    let pic = null;
+    try { pic = api && store ? api.image(store, p) : null; } catch (e) { /* no picture */ }
+    const type = p.format && p.format !== 'NO_FORMAT' ? p.formatName : 'PRO battles';
+    const priv = (p.options || []).some((o) => /private/i.test(o));
+    const sure = hud._presetSure === i;
+    // the map's picture small on the left, everything else to its right
+    card.innerHTML = `<div class="tkp-pic"${pic ? ` style="background-image:url(&quot;${histEsc(pic)}&quot;)"` : ''}></div>`
+      + `<div class="tkp-info"><div class="tkp-top"><div class="tkp-name">${histEsc(p.label)}</div>`
+      + `<span class="tkp-mode">${histEsc(modeShort(p.mode) || p.mode || '')}</span>`
+      + (priv ? `<span class="tkp-lock" title="Private">${PRESET_STAT_ICON.lock}</span>` : '') + '</div>'
+      + `<div class="tkp-sub">${histEsc([type, p.mapName].filter(Boolean).join(' · '))}</div>`
+      + '<div class="tkp-stats">'
+      + (() => { // players: per team in team modes ("4v4"), else all (DM)
+        const teams = api && api.teams ? api.teams(p) : false, n = presetLimit(p.maxPlayers);
+        return `<span class="tkp-stat" title="${teams ? 'Players per team' : 'Players'}">${PRESET_STAT_ICON.players}${histEsc(teams && n !== '∞' ? `${n}v${n}` : n)}</span>`;
+      })()
+      + `<span class="tkp-stat" title="Time limit (minutes)">${PRESET_STAT_ICON.time}${histEsc(presetLimit(p.timeLimit))}</span>`
+      + `<span class="tkp-stat" title="Score limit">${PRESET_STAT_ICON.score}${histEsc(presetLimit(p.scoreLimit))}</span></div></div>`
+      + `<div class="tkp-acts${sure || hud._presetEdit === i ? ' tkp-show' : ''}"><button type="button" class="tkp-x" data-edit title="Edit this preset">✎</button>`
+      + `<button type="button" class="tkp-x${sure ? ' tkp-sure' : ''}" data-del title="Delete this preset">${sure ? 'Delete?' : '✕'}</button></div>`;
+    card.title = 'Click: create this battle';
+    if (hud._presetEdit === i) card.classList.add('tkp-editing');
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('[data-del]')) {
+        if (hud._presetSure === i) { settings.battlePresets = all.filter((_, j) => j !== i); save(); hud._presetSure = null; hud._presetEdit = null; }
+        else hud._presetSure = i;
+        renderPresets();
+        return;
+      }
+      if (e.target.closest('[data-edit]')) { hud._presetEdit = hud._presetEdit === i ? null : i; hud._presetSure = null; renderPresets(); return; }
+      presetCreate(p);
+    });
+    grid.append(card);
+    if (hud._presetEdit === i) grid.append(presetEditor(p, i, api));
+  }
+  el.querySelector('.tkp-msg').textContent = msg || '';
+}
+/** A message in the presets panel's bottom line (without redrawing: an open editor keeps its entries). */
+function presetMsg(text) {
+  const m = document.querySelector('[data-tk-presets] .tkp-msg');
+  if (m) m.textContent = text || '';
+}
+// battle options in a sensible order (the game's option names)
+const PRESET_OPT_ORDER = ['Private', 'ClanBattle', 'AutoBalance', 'FriendlyFire', 'Bonuses', 'GoldBoxes', 'Upgrades', 'Devices', 'ReArmor',
+  'Ultimates', 'Supplies', 'DependentCooldown', 'Nuclear', 'Drones', 'Grenades', 'ProtectionModules'];
+const presetOptRank = (n) => { const i = PRESET_OPT_ORDER.indexOf(n); return i < 0 ? 100 : i; };
+/** In a clan? (some battle options are for clan members only) */
+function presetClan() {
+  try { const nav = window.__tkNav, store = lobbyStore(); const me = nav && nav.me && store ? nav.me(store) : null; return !!(me && me.clan); } catch (e) { return false; }
+}
+/*
+ * A preset's editor, under its row: name, players (per team in team modes, the map's maximum as the
+ * limit), time, score (empty or ∞: no limit) and its options as switches: the game's names, and the
+ * game's own rule which options show (by type, mode, clan and the options already on: they come and go
+ * while you switch, as in battle creation; one that goes is switched off). Save keeps it; + saves a copy
+ * under a new name. Map, mode and type: in battle creation (saved under the same name: replaced).
+ */
+function presetEditor(p, i, api) {
+  const box = document.createElement('div');
+  box.className = 'tkp-edit';
+  const store = lobbyStore();
+  const clan = presetClan();
+  const on = new Set(p.options || []);
+  const teams = api && api.teams ? api.teams(p) : true;
+  let max = null;
+  try { max = api && store ? api.maxPlayers(store, p) : null; } catch (e) { max = null; }
+  const field = (label, value, cls, ph, tip) => `<label class="tkp-f ${cls}"${tip ? ` title="${histEsc(tip)}"` : ''}>${label}<input data-tk-input spellcheck="false" maxlength="${cls === 'tkp-wide' ? 40 : 3}" value="${histEsc(value)}" placeholder="${ph || ''}"></label>`;
+  const inf = (v) => (v == null || v === '' || v === '∞' || !+v ? '' : String(+v));
+  box.innerHTML = '<div class="tkp-row">'
+    + field('NAME', p.label, 'tkp-wide')
+    + field(teams ? 'PER TEAM' : 'PLAYERS', p.maxPlayers, 'tkp-num', '', `${teams ? 'Players per team' : 'Players'}${max ? ` (at most ${max} on this map)` : ''}`)
+    + field('MINUTES', inf(p.timeLimit), 'tkp-num', '∞')
+    + field('SCORE', inf(p.scoreLimit), 'tkp-num', '∞') + '</div>'
+    + '<div class="tkp-opts"></div>'
+    + '<div class="tkp-btns"><span class="tkp-note" style="margin-right:auto;align-self:center">Map, mode and type: in battle creation, saved under the same name.</span>'
+    + '<button type="button" class="tkp-btn tkp-cancel">Cancel</button>'
+    + '<span class="tkp-split"><button type="button" class="tkp-btn tkp-save">Save</button><button type="button" class="tkp-btn tkp-plus" data-tip="Save as a new preset">+</button></span></div>';
+  // the switches: what the game shows for the options on right now (again after every switch)
+  const grid = box.querySelector('.tkp-opts');
+  let shown = null;
+  const paintOpts = () => {
+    let opts = null;
+    try { opts = api ? api.options(p, [...on], clan) : null; } catch (e) { opts = null; }
+    if (!opts) { grid.outerHTML = '<div class="tkp-note">The options can only be changed in battle creation right now (the game\'s list isn\'t loaded).</div>'; shown = null; return; }
+    // in an order that makes sense (the game's own is mixed): rules, boxes, equipment, supplies and what
+    // needs supplies right under them; the rest after. Filled column by column (groups stay together).
+    opts.sort((a, b) => presetOptRank(a.name) - presetOptRank(b.name));
+    grid.style.gridTemplateRows = `repeat(${Math.ceil(opts.length / 2)}, auto)`;
+    // every option that's possible at all keeps its place; one the game doesn't offer with the options on
+    // now is greyed out and off (as in battle creation, where it's hidden); again until nothing changes
+    shown = new Set(opts.map((o) => o.name));
+    let dropped = false;
+    for (const o of opts) if (!o.available && on.has(o.name)) { on.delete(o.name); dropped = true; }
+    if (dropped) { paintOpts(); return; }
+    grid.textContent = '';
+    for (const o of opts) {
+      const row = document.createElement('div');
+      row.className = `tkp-opt${on.has(o.name) ? ' tkp-on' : ''}${o.available ? '' : ' tkp-off'}`;
+      row.innerHTML = `<span>${histEsc(o.label)}</span><span class="tkp-sw"></span>`;
+      if (o.available) row.addEventListener('click', () => { if (on.has(o.name)) on.delete(o.name); else on.add(o.name); paintOpts(); });
+      else row.title = 'Not available with the options switched on now (e.g. needs Supplies)';
+      grid.append(row);
+    }
+  };
+  paintOpts();
+  const [name, players, time, score] = [...box.querySelectorAll('input')];
+  const cancel = () => { hud._presetEdit = null; renderPresets(); };
+  // the edited preset (or a message what's wrong)
+  const read = () => {
+    const num = (inp, lim) => { const v = String(inp.value).trim(); if (!v || v === '∞' || v === '0') return null; const n = parseInt(v, 10); return Number.isFinite(n) && n > 0 && n <= lim ? String(n) : undefined; };
+    const pl = num(players, max || 99), tm = num(time, 999), sc = num(score, 999);
+    if (!pl) return `${teams ? 'Players per team' : 'Players'}: a number from 1${max ? ` to ${max}` : ''}.`;
+    if (tm === undefined || sc === undefined) return 'Minutes and score: a number, or empty for no limit (∞).';
+    // (options the game doesn't show for this preset stay as they were)
+    const options = (p.options || []).filter((x) => shown && !shown.has(x)).concat([...on].filter((x) => !shown || shown.has(x)));
+    return { ...p, label: name.value.trim() || p.label, maxPlayers: pl, timeLimit: tm || '∞', scoreLimit: sc || '∞', options };
+  };
+  const commit = () => {
+    const np = read();
+    if (typeof np === 'string') { presetMsg(np); return; }
+    const list = (settings.battlePresets || []).slice();
+    list[i] = np;
+    settings.battlePresets = list;
+    save();
+    hud._presetEdit = null;
+    renderPresets();
+    lobbyToast(`Saved preset: ${np.label}`);
+  };
+  // + : the same, as a new preset; first its name (the edited one stays as it was)
+  const asNew = () => {
+    const np = read();
+    if (typeof np === 'string') { presetMsg(np); return; }
+    const btns = box.querySelector('.tkp-btns');
+    btns.innerHTML = `<label class="tkp-f tkp-wide">NEW PRESET'S NAME<input data-tk-input spellcheck="false" maxlength="40" value="${histEsc(`${np.label} (2)`)}"></label>`
+      + '<button type="button" class="tkp-btn tkp-cancel">Back</button><button type="button" class="tkp-btn tkp-save">Create preset</button>';
+    btns.style.alignItems = 'flex-end';
+    const nn = btns.querySelector('input');
+    const make = () => {
+      const label = nn.value.trim() || `${np.label} (2)`;
+      settings.battlePresets = [...(settings.battlePresets || []), { ...np, label, saved: Date.now() }];
+      save();
+      hud._presetEdit = null;
+      renderPresets();
+      lobbyToast(`Saved new preset: ${label}`);
+    };
+    nn._onEnter = make;
+    nn._onEscape = () => renderPresets();
+    btns.querySelector('.tkp-save').addEventListener('click', make);
+    btns.querySelector('.tkp-cancel').addEventListener('click', () => renderPresets());
+    setTimeout(() => { nn.focus(); nn.select(); }, 0);
+  };
+  for (const inp of [name, players, time, score]) { inp._onEnter = commit; inp._onEscape = cancel; }
+  box.querySelector('.tkp-save').addEventListener('click', commit);
+  box.querySelector('.tkp-plus').addEventListener('click', asNew);
+  box.querySelector('.tkp-cancel').addEventListener('click', cancel);
+  box.addEventListener('click', (e) => e.stopPropagation());
+  setTimeout(() => name.focus(), 0);
+  return box;
+}
+/** A preset's battle, at once: the game's CreateBattle with the preset's setup. */
+function presetCreate(p) {
+  const api = window.__tkCreateApi && window.__tkCreateApi();
+  const store = lobbyStore();
+  if (!api || !store) { renderPresets('The game isn\'t ready for that yet.'); return; }
+  let err;
+  try { err = api.create(store, p); } catch (e) { err = String(e && e.message || e); }
+  if (err) { ipcRenderer.send('tk:log', `battle preset "${p.label}": ${err}`); renderPresets(`Couldn't create it: ${err}`); return; }
+  ipcRenderer.send('tk:log', `battle preset "${p.label}": created`);
+  closePresets();
+  lobbyToast(`Created battle with preset: ${p.label}`, 'ok');
+}
+
+/* ------------------------------------------------------------------ account switcher
+ * The game remembers a login as a hash in localStorage ("entrance_hash_key"; older: "name-userHash")
+ * and a device trusted for 2FA as "two_fa_hash_key"; at start it logs in with them (LoginViaHash).
+ * Whoever you're logged in as is kept (accounts.js in main.js, encrypted) with those two; switching
+ * writes another account's into localStorage and reloads, "Add account" clears the login hash and
+ * reloads to the game's login screen (password, captcha and 2FA there as always). The button: a copy
+ * of the top bar's fullscreen cell (the one with the "F11" label), right after it.
+ */
+const ACC_ICON = '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="currentColor"><circle cx="9" cy="7.5" r="4"/>'
+  + '<path d="M1.5 20.5c0-4 3.4-6.5 7.5-6.5s7.5 2.5 7.5 6.5v.5h-15z"/>'
+  + '<path d="M16.5 5h5M19.5 2.8 21.7 5l-2.2 2.2M21.5 11h-5M18.5 8.8 16.3 11l2.2 2.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ACC_KEYS = { hash: 'entrance_hash_key', old: 'name-userHash', single: 'single_entrance_hash_key', twofa: 'two_fa_hash_key' };
+const accStore = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+/** You and your login hash: saved whenever it's there (and changed). */
+function accCapture() {
+  // (not while a switch / add is going on: the storage already holds the next account's pass while the
+  // game still shows the old account; saving then put one account's pass under another's name, 0.1.128-0.1.132)
+  if (settings.accounts === false || hud._accBusy) return;
+  const nav = window.__tkNav, store = lobbyStore();
+  if (!nav || !nav.me || !store) return;
+  let me = null;
+  try { me = nav.me(store); } catch (e) { /* not yet */ }
+  if (!me) return;
+  const key = longHex(me.id) || String(me.id);
+  const hash = accStore(ACC_KEYS.hash) || accStore(ACC_KEYS.old);
+  const twofa = accStore(ACC_KEYS.twofa);
+  hud._accMe = { key, name: String(me.name), clan: me.clan ? String(me.clan) : '', rank: kNum(me.rank), hasHash: !!hash };
+  if (!hash) return;
+  const sig = `${key}|${hash}|${twofa}|${hud._accMe.name}|${hud._accMe.clan}|${hud._accMe.rank}`;
+  if (hud._accSig === sig) return;
+  hud._accSig = sig;
+  ipcRenderer.invoke('tk:acc-save', { key, name: hud._accMe.name, clan: hud._accMe.clan, rank: hud._accMe.rank, hash, twofa: twofa || null })
+    .then(() => { if (hud._accOpen) renderAccounts(); }).catch(() => {});
+}
+/** The top bar's fullscreen cell: the block around the "F11" label (cached while it's there). */
+function accFullscreenCell() {
+  if (hud._accCell && hud._accCell.isConnected && hud._accCell.getBoundingClientRect().top < 60) return hud._accCell;
+  hud._accCell = null;
+  // (the browser's own search for an element with the text "F11"; without a top bar, e.g. in battle,
+  // at most every 250 ms)
+  if (Date.now() - (hud._accLook || 0) < 250) return null;
+  hud._accLook = Date.now();
+  let found;
+  try { found = document.evaluate('//body//*[normalize-space(text())="F11"]', document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null); } catch (e) { return null; }
+  for (let n = 0; n < found.snapshotLength; n++) {
+    const tEl = found.snapshotItem(n);
+    if (tEl.closest('[data-tk-accbtn], #tk-hud-ui') || tEl.getBoundingClientRect().top > 60) continue;
+    // up to the cell: the biggest button-sized block starting at the very top
+    let el = tEl, cell = null;
+    for (let i = 0; el && el !== document.body && i < 8; i++, el = el.parentElement) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 170 || r.height > 140) break;
+      if (r.top <= 4 && r.width >= 40 && r.height >= 40) cell = el;
+    }
+    if (cell && cell.nextElementSibling) { hud._accCell = cell; return cell; }
+  }
+  return null;
+}
+/** A battle running (also while its pause menu shows the battle list)? */
+function accInBattle() {
+  try { const nav = window.__tkNav, store = lobbyStore(); return !!(nav && nav.inBattle && store && nav.inBattle(store)); } catch (e) { return false; }
+}
+/** The account button greyed out while a battle runs (switching then isn't allowed). */
+function accLockLook(btn) {
+  const locked = accInBattle();
+  if (btn._locked === locked) return;
+  btn._locked = locked;
+  btn.style.opacity = locked ? '.35' : '';
+  btn.style.cursor = locked ? 'not-allowed' : 'pointer';
+  btn.title = locked ? 'Accounts: not during a battle' : 'Accounts';
+  if (locked && hud._accOpen) closeAccounts();
+}
+function accButton() {
+  let btn = document.querySelector('[data-tk-accbtn]');
+  const cell = settings.accounts === false ? null : accFullscreenCell();
+  if (!cell) { if (btn) btn.remove(); if (hud._accOpen) closeAccounts(); return; }
+  if (btn && btn.isConnected && btn.previousElementSibling === cell) { accLockLook(btn); return; }
+  if (btn) btn.remove();
+  btn = cell.cloneNode(true);
+  btn.setAttribute('data-tk-accbtn', '');
+  btn.title = 'Accounts';
+  btn.style.cursor = 'pointer';
+  // (the copy's left line is double with the fullscreen cell's right one: without it then)
+  const cs = getComputedStyle(cell);
+  if (parseFloat(cs.borderRightWidth) > 0 && parseFloat(cs.borderLeftWidth) > 0) btn.style.borderLeft = 'none';
+  // no "F11" label on the copy
+  const walk = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT);
+  const f11 = [];
+  while (walk.nextNode()) if (walk.currentNode.nodeValue.trim() === 'F11') f11.push(walk.currentNode);
+  for (const t of f11) {
+    let el = t.parentElement;
+    while (el && el !== btn && el.parentElement !== btn && el.parentElement && el.parentElement.textContent.trim() === 'F11') el = el.parentElement;
+    if (el && el !== btn) el.remove(); else t.nodeValue = '';
+  }
+  for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup']) btn.addEventListener(t, (e) => e.stopPropagation());
+  btn.addEventListener('click', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    // (not while a battle runs: from the battle list in the pause menu the top bar is there too)
+    if (accInBattle()) { lobbyToast('Leave the battle to switch accounts'); return; }
+    if (hud._accOpen) closeAccounts(); else openAccounts();
+  });
+  cell.after(btn);
+  accLockLook(btn);
+  // the icon (in the page now: styles are computed there): the game's fullscreen icon swapped for a person
+  const svg = btn.querySelector('svg'), img = btn.querySelector('img');
+  let pic = svg || img || [...btn.querySelectorAll('*')].find((x) => { const cs = getComputedStyle(x); return (cs.maskImage && cs.maskImage !== 'none') || (cs.webkitMaskImage && cs.webkitMaskImage !== 'none') || (cs.backgroundImage && cs.backgroundImage !== 'none'); });
+  if (pic) {
+    const cs = getComputedStyle(pic);
+    const masked = (cs.maskImage && cs.maskImage !== 'none') || (cs.webkitMaskImage && cs.webkitMaskImage !== 'none');
+    const color = masked ? cs.backgroundColor : cs.color || '#fff';
+    const box = document.createElement('span');
+    box.style.cssText = `display:flex;align-items:center;justify-content:center;color:${color}`;
+    const r = pic.getBoundingClientRect();
+    box.style.width = `${Math.round(r.width) || 24}px`;
+    box.style.height = `${Math.round(r.height) || 24}px`;
+    box.innerHTML = ACC_ICON;
+    pic.replaceWith(box);
+  }
+}
+const ACC_CSS = `
+[data-tk-acc] { position: fixed; z-index: 2147480800; width: 300px; border-radius: 10px; overflow: hidden; font-family: RubikRegular, sans-serif; font-size: 13px;
+  color: #fff; background: linear-gradient(180deg, #0f2533 0%, #08151d 100%); border: 1px solid rgba(255,255,255,.12); box-shadow: 0 14px 40px rgba(0,0,0,.6);
+  opacity: 0; translate: 0 -8px; transition: opacity .16s ease, translate .16s ease; }
+[data-tk-acc].tka-in { opacity: 1; translate: 0 0; }
+[data-tk-acc] * { box-sizing: border-box; }
+.tka-head { padding: 11px 14px; font-weight: 700; font-size: 12px; letter-spacing: .08em; color: rgba(255,255,255,.7); background: rgba(255,255,255,.04); }
+.tka-list { max-height: 50vh; overflow-y: auto; padding: 6px; scrollbar-width: thin; }
+.tka-row { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 7px; cursor: pointer; transition: background .12s; }
+.tka-row:hover { background: rgba(255,255,255,.07); }
+.tka-row.tka-cur { cursor: default; background: rgba(118,255,51,.07); }
+.tka-av { flex: none; width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px; color: #08151d; }
+.tka-nm { flex: 1; min-width: 0; }
+.tka-nm div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tka-nm .tka-n { font-weight: 700; }
+.tka-nm .tka-n i { font-style: normal; color: rgba(255,255,255,.5); font-weight: 400; }
+.tka-nm .tka-s { font-size: 11px; color: rgba(255,255,255,.45); margin-top: 1px; }
+.tka-tag { flex: none; padding: 2px 8px; border-radius: 99px; font-size: 10px; font-weight: 700; letter-spacing: .06em; color: rgb(118,255,51); background: rgba(118,255,51,.12); }
+.tka-x { flex: none; border: 0; background: transparent; color: rgba(255,255,255,.35); font: inherit; font-size: 13px; cursor: pointer; padding: 3px 6px; border-radius: 4px; }
+.tka-x:hover { color: #fff; background: rgba(255,255,255,.08); }
+.tka-x.tka-sure { color: rgb(255,120,120); font-size: 11px; font-weight: 700; }
+.tka-foot { padding: 8px; border-top: 1px solid rgba(255,255,255,.08); }
+.tka-add { width: 100%; border: 1px dashed rgba(255,255,255,.25); background: transparent; color: rgba(255,255,255,.85); border-radius: 7px; padding: 9px; font: inherit; font-weight: 700; cursor: pointer; }
+.tka-add:hover { border-color: rgb(118,255,51); color: #fff; }
+.tka-note { padding: 4px 8px 8px; font-size: 11px; line-height: 1.4; color: rgba(255,255,255,.5); }
+.tka-note.tka-warn { color: rgb(255,200,90); }
+`;
+const accColor = (s) => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return `hsl(${h % 360},65%,68%)`; };
+function openAccounts() {
+  if (hud._accOpen) return;
+  const btn = document.querySelector('[data-tk-accbtn]');
+  if (!btn) return;
+  if (!document.getElementById('tk-acc-css')) { const st = document.createElement('style'); st.id = 'tk-acc-css'; st.textContent = ACC_CSS; document.head.append(st); }
+  hud._accOpen = true;
+  hud._accSure = null;
+  const el = document.createElement('div');
+  el.setAttribute('data-tk-acc', '');
+  el.innerHTML = '<div class="tka-head">ACCOUNTS</div><div class="tka-list"></div><div class="tka-foot"></div>';
+  for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'wheel', 'contextmenu']) el.addEventListener(t, (e) => e.stopPropagation());
+  // under the button, right edges lined up (inside the window)
+  const r = btn.getBoundingClientRect();
+  el.style.top = `${Math.round(r.bottom + 6)}px`;
+  el.style.left = `${Math.max(8, Math.round(Math.min(innerWidth - 308, r.right - 300)))}px`;
+  document.body.append(el);
+  requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('tka-in')));
+  // closes on a click elsewhere or Esc
+  hud._accOutside = (e) => { if (!e.target.closest('[data-tk-acc], [data-tk-accbtn]')) closeAccounts(); };
+  hud._accKeys = (e) => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); closeAccounts(); } };
+  window.addEventListener('mousedown', hud._accOutside, true);
+  window.addEventListener('keydown', hud._accKeys, true);
+  renderAccounts();
+}
+function closeAccounts() {
+  hud._accOpen = false;
+  window.removeEventListener('mousedown', hud._accOutside, true);
+  window.removeEventListener('keydown', hud._accKeys, true);
+  document.querySelectorAll('[data-tk-acc]').forEach((el) => { el.classList.remove('tka-in'); el.style.pointerEvents = 'none'; setTimeout(() => el.remove(), 180); });
+}
+async function renderAccounts() {
+  const el = document.querySelector('[data-tk-acc]:not([style*="pointer-events: none"])');
+  if (!el) return;
+  const list = await ipcRenderer.invoke('tk:acc-list').catch(() => []);
+  const me = hud._accMe;
+  const box = el.querySelector('.tka-list');
+  box.innerHTML = '';
+  // you first, then the others by name
+  const accs = (list || []).slice().sort((a, b) => (me && b.key === me.key) - (me && a.key === me.key) || String(a.name).localeCompare(String(b.name)));
+  if (me && !accs.some((a) => a.key === me.key)) accs.unshift({ key: me.key, name: me.name, clan: me.clan, saved: false });
+  for (const a of accs) {
+    const cur = !!me && a.key === me.key;
+    const row = document.createElement('div');
+    row.className = `tka-row${cur ? ' tka-cur' : ''}`;
+    row.innerHTML = `<div class="tka-av" style="background:${accColor(a.name)}">${histEsc(String(a.name || '?').charAt(0).toUpperCase())}</div>`
+      + `<div class="tka-nm"><div class="tka-n">${a.clan ? `<i>[${histEsc(a.clan)}]</i> ` : ''}${histEsc(a.name)}</div>`
+      + `<div class="tka-s">${cur ? (a.saved ? 'Logged in' : 'Logged in, not saved') : a.saved ? 'Click to switch' : 'Needs a new login: + Add account'}</div></div>`
+      + (cur ? '<span class="tka-tag">ACTIVE</span>' : `<button type="button" class="tka-x${hud._accSure === a.key ? ' tka-sure' : ''}" title="Remove from the list">${hud._accSure === a.key ? 'Remove?' : '✕'}</button>`);
+    if (!cur) {
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('.tka-x')) {
+          if (hud._accSure === a.key) { ipcRenderer.invoke('tk:acc-remove', a.key).then(() => { hud._accSure = null; renderAccounts(); }); }
+          else { hud._accSure = a.key; renderAccounts(); }
+          return;
+        }
+        accSwitch(a.key, row);
+      });
+    }
+    box.append(row);
+  }
+  if (!accs.length) box.innerHTML = '<div class="tka-note">No accounts yet.</div>';
+  const foot = el.querySelector('.tka-foot');
+  foot.innerHTML = (me && !me.hasHash ? '<div class="tka-note tka-warn">This account isn\'t remembered by the game, so it can\'t be saved: log out and in again with "Remember me" on.</div>' : '')
+    + '<button type="button" class="tka-add">+ Add account</button>'
+    + '<div class="tka-note">Opens the game\'s login screen: log in there with "Remember me" (2FA as always). Your saved accounts stay saved.</div>';
+  foot.querySelector('.tka-add').addEventListener('click', accAdd);
+}
+/** Another account: its login hash (and 2FA trust) into the game's storage, then the game starts again. */
+async function accSwitch(key, row) {
+  if (accInBattle()) { closeAccounts(); lobbyToast('Leave the battle to switch accounts'); return; }
+  accCapture(); // (you're kept with your newest hash first)
+  const a = await ipcRenderer.invoke('tk:acc-get', key).catch(() => null);
+  if (!a || !a.hash) { if (row) row.querySelector('.tka-s').textContent = 'Not saved any more: use Add account'; return; }
+  if (row) row.querySelector('.tka-s').textContent = 'Switching…';
+  hud._accBusy = true;
+  try {
+    localStorage.setItem(ACC_KEYS.hash, a.hash);
+    localStorage.removeItem(ACC_KEYS.old);
+    localStorage.removeItem(ACC_KEYS.single);
+    if (a.twofa) localStorage.setItem(ACC_KEYS.twofa, a.twofa);
+  } catch (e) { hud._accBusy = false; hud.warn('account switch', e); return; }
+  ipcRenderer.send('tk:log', `accounts: switching to ${a.name}`);
+  setTimeout(() => location.reload(), 150);
+}
+/** A new account: the login hash out of the game's storage (you stay saved), then the game's login screen. */
+function accAdd() {
+  if (accInBattle()) { closeAccounts(); lobbyToast('Leave the battle to switch accounts'); return; }
+  accCapture();
+  hud._accBusy = true;
+  try { localStorage.removeItem(ACC_KEYS.hash); localStorage.removeItem(ACC_KEYS.old); localStorage.removeItem(ACC_KEYS.single); } catch (e) { hud._accBusy = false; hud.warn('add account', e); return; }
+  ipcRenderer.send('tk:log', 'accounts: adding an account (login screen)');
+  setTimeout(() => location.reload(), 150);
+}
+
+/* ------------------------------------------------------------------ Spotify panel
+ * F9 (settings.spotifyKey, caught in main.js) opens a small panel: the song playing on your Spotify
+ * (cover, title, artists), time played / left (click the bar to jump), previous / play-pause / next,
+ * shuffle, repeat (off, playlist, song) and the volume. Login and every Spotify call are in main.js
+ * (spotify.js); this page only asks ('tk:spotify') and shows the answer. Draggable by its top bar
+ * (settings.spotifyPos). Spotify is asked once a second while it's open; the bar runs on in between.
+ */
+const SP_ICON = {
+  note: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z"/></svg>',
+  prev: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zM9.5 12 18 6v12z"/></svg>',
+  next: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg>',
+  play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6.5 5h4v14h-4zM13.5 5h4v14h-4z"/></svg>',
+  shuffle: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M10.59 9.17 5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg>',
+  repeat: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg>',
+  vol: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>',
+  mute: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 9v6h4l5 5V4L7 9H3zm13.59 3L19 9.59 17.59 8.17 15.17 10.6 12.76 8.17 11.34 9.59 13.76 12l-2.42 2.41 1.42 1.42 2.41-2.42 2.42 2.42L19 14.41z"/></svg>',
+};
+const SP_CSS = `
+[data-tk-spotify] { position: fixed; z-index: 2147480500; width: 340px; border-radius: 10px; overflow: hidden; font-family: RubikRegular, sans-serif;
+  font-size: 13px; color: #fff; background: linear-gradient(180deg, #0f2533 0%, #08151d 100%); border: 1px solid rgba(255,255,255,.12);
+  box-shadow: 0 14px 40px rgba(0,0,0,.6); user-select: none; opacity: 0; translate: 0 14px; transition: opacity .2s ease, translate .2s ease; }
+[data-tk-spotify].tks-in { opacity: 1; translate: 0 0; }
+[data-tk-spotify] * { box-sizing: border-box; }
+[data-tk-spotify] svg { display: block; }
+.tks-head { display: flex; align-items: center; gap: 8px; padding: 9px 10px 9px 12px; background: rgba(255,255,255,.04); cursor: move; }
+.tks-head .tks-logo { flex: none; display: flex; width: 16px; height: 16px; color: #1ed760; }
+.tks-head .tks-logo svg { width: 16px; height: 16px; }
+.tks-head .tks-name { font-weight: 700; letter-spacing: .08em; font-size: 12px; }
+.tks-head .tks-dev { flex: 1; min-width: 0; color: rgba(255,255,255,.45); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tks-x { border: 0; background: transparent; color: rgba(255,255,255,.55); cursor: pointer; font: inherit; font-size: 15px; line-height: 1; padding: 3px 5px; border-radius: 4px; }
+.tks-x:hover { color: #fff; background: rgba(255,255,255,.08); }
+.tks-body { padding: 14px; }
+.tks-song { display: flex; gap: 12px; align-items: center; }
+.tks-cover { flex: none; width: 56px; height: 56px; border-radius: 5px; background: rgba(255,255,255,.06) center/cover no-repeat; display: flex; align-items: center; justify-content: center; color: rgba(255,255,255,.25); }
+.tks-cover svg { width: 26px; height: 26px; }
+.tks-title { font-weight: 700; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tks-artist { margin-top: 3px; color: rgba(255,255,255,.55); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tks-bar { position: relative; height: 14px; margin-top: 14px; cursor: pointer; }
+.tks-bar::before { content: ""; position: absolute; left: 0; right: 0; top: 5px; height: 4px; border-radius: 2px; background: rgba(255,255,255,.14); }
+.tks-fill { position: absolute; left: 0; top: 5px; height: 4px; border-radius: 2px; background: #fff; }
+.tks-bar:hover .tks-fill { background: #1ed760; }
+.tks-dot { position: absolute; top: 2px; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; background: #fff; opacity: 0; transition: opacity .12s; }
+.tks-bar:hover .tks-dot { opacity: 1; }
+.tks-times { display: flex; justify-content: space-between; font-size: 11px; color: rgba(255,255,255,.5); margin-top: 2px; }
+.tks-ctrl { display: flex; align-items: center; justify-content: center; gap: 14px; margin-top: 8px; }
+.tks-b { position: relative; border: 0; background: transparent; color: rgba(255,255,255,.75); cursor: pointer; padding: 4px; border-radius: 50%; display: flex; transition: color .12s, transform .12s; }
+.tks-b svg { width: 22px; height: 22px; }
+.tks-b:hover { color: #fff; transform: scale(1.08); }
+.tks-b.tks-sm svg { width: 18px; height: 18px; }
+.tks-b.tks-on { color: #1ed760; }
+.tks-b.tks-on::after { content: ""; position: absolute; left: 50%; bottom: -3px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: #1ed760; }
+.tks-b .tks-one { position: absolute; right: -1px; top: 0; font-size: 8px; font-weight: 700; background: #1ed760; color: #08151d; border-radius: 99px; padding: 0 3px; line-height: 11px; }
+.tks-b.tks-big { width: 42px; height: 42px; align-items: center; justify-content: center; background: #fff; color: #08151d; }
+.tks-b.tks-big:hover { background: #fff; color: #08151d; transform: scale(1.06); }
+.tks-b.tks-big svg { width: 24px; height: 24px; }
+.tks-vol { display: flex; align-items: center; gap: 8px; margin-top: 12px; color: rgba(255,255,255,.65); }
+.tks-vol svg { width: 18px; height: 18px; flex: none; cursor: pointer; }
+.tks-vol input { flex: 1; accent-color: #1ed760; cursor: pointer; height: 4px; }
+.tks-vol .tks-pct { width: 30px; text-align: right; font-size: 11px; color: rgba(255,255,255,.5); }
+.tks-msg { color: rgba(255,255,255,.7); line-height: 1.45; }
+.tks-err { margin-top: 10px; font-size: 12px; color: rgb(255,140,140); min-height: 0; }
+.tks-login { margin-top: 12px; width: 100%; border: 0; border-radius: 99px; padding: 10px; font: inherit; font-weight: 700; letter-spacing: .04em; cursor: pointer;
+  background: #1ed760; color: #08151d; }
+.tks-login:hover { background: #3be477; }
+.tks-login:disabled { opacity: .6; cursor: default; }
+.tks-link { margin-top: 10px; font-size: 11px; color: rgba(255,255,255,.45); cursor: pointer; text-decoration: underline; }
+.tks-id { margin-top: 8px; width: 100%; padding: 7px 9px; border-radius: 6px; border: 1px solid rgba(255,255,255,.18); background: rgba(0,0,0,.25); color: #fff; font: inherit; font-size: 12px; outline: 0; user-select: text; }
+.tks-foot { display: flex; justify-content: flex-end; margin-top: 10px; }
+.tks-foot span { font-size: 11px; color: rgba(255,255,255,.35); cursor: pointer; }
+.tks-foot span:hover { color: rgba(255,255,255,.7); text-decoration: underline; }
+`;
+const sp = { el: null, state: null, at: 0, timer: null, tick: null, busy: false, volUntil: 0, waiting: false, err: '', showId: false, coverFor: null };
+const spCall = (action, value) => ipcRenderer.invoke('tk:spotify', { action, value }).catch((e) => ({ error: String(e && e.message || e) }));
+const spTime = (ms) => { const s = Math.max(0, Math.floor((ms || 0) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+function toggleSpotify() { if (sp.el) closeSpotify(); else openSpotify(); }
+/*
+ * In battle with mouse controls the game holds the mouse (the browser's pointer lock): the panel lets
+ * it go while it's open (you get a pointer) and gives it back when it's closed with F9 / ✕. Clicking
+ * outside the panel gives it back to the game as before: then the panel closes too.
+ */
+document.addEventListener('pointerlockchange', () => {
+  if (sp.el && sp.lockEl && document.pointerLockElement) { sp.lockEl = null; closeSpotify(); }
+});
+function openSpotify() {
+  if (sp.el || settings.spotify === false) return;
+  sp.lockEl = null;
+  const held = document.pointerLockElement;
+  if (held) { sp.lockEl = held; try { document.exitPointerLock(); } catch (e) { /* nothing held */ } }
+  if (!document.getElementById('tk-spotify-css')) { const st = document.createElement('style'); st.id = 'tk-spotify-css'; st.textContent = SP_CSS; document.head.append(st); }
+  const el = document.createElement('div');
+  el.setAttribute('data-tk-spotify', '');
+  el.innerHTML = `<div class="tks-head"><span class="tks-logo">${SP_ICON.note}</span><span class="tks-name">SPOTIFY</span><span class="tks-dev"></span>`
+    + '<button type="button" class="tks-x" title="Close (F9)">✕</button></div><div class="tks-body"></div>';
+  // (the game below gets none of the panel's clicks, wheel or typing)
+  for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'wheel', 'contextmenu', 'keydown', 'keyup', 'keypress']) el.addEventListener(t, (e) => e.stopPropagation());
+  el.querySelector('.tks-x').addEventListener('click', closeSpotify);
+  // dragged by its top bar; the place is kept
+  const head = el.querySelector('.tks-head');
+  head.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button')) return;
+    const r = el.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
+    const move = (ev) => { el.style.left = `${Math.max(0, Math.min(innerWidth - r.width, ev.clientX - dx))}px`; el.style.top = `${Math.max(0, Math.min(innerHeight - 40, ev.clientY - dy))}px`; el.style.bottom = 'auto'; };
+    const up = () => { window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true); settings.spotifyPos = { x: parseFloat(el.style.left), y: parseFloat(el.style.top) }; save(); };
+    window.addEventListener('pointermove', move, true);
+    window.addEventListener('pointerup', up, true);
+  });
+  // where it was dragged to; else at the bottom in the middle (above the game's info line)
+  const pos = settings.spotifyPos;
+  if (pos && pos.x >= 0 && pos.x < innerWidth - 60 && pos.y >= 0 && pos.y < innerHeight - 40) { el.style.left = `${pos.x}px`; el.style.top = `${pos.y}px`; }
+  else { el.style.left = `${Math.round((innerWidth - 340) / 2)}px`; el.style.bottom = '40px'; }
+  document.body.append(el);
+  // (slides up and fades in)
+  requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('tks-in')));
+  sp.el = el;
+  sp.err = '';
+  spRender();
+  spPoll();
+  sp.tick = setInterval(spProgress, 250);
+}
+function closeSpotify() {
+  clearTimeout(sp.timer); clearInterval(sp.tick);
+  // the mouse back to the game (it held it when the panel opened)
+  const lockEl = sp.lockEl;
+  sp.lockEl = null;
+  if (lockEl && lockEl.isConnected && !document.pointerLockElement) {
+    try {
+      const r = lockEl.requestPointerLock();
+      if (r && r.catch) r.catch((e) => ipcRenderer.send('tk:log', `spotify: mouse back to the game refused: ${e && e.message}`));
+    } catch (e) { ipcRenderer.send('tk:log', `spotify: mouse back to the game failed: ${e && e.message}`); }
+  }
+  // (slides down and fades out, then goes)
+  const el = sp.el;
+  if (el) { el.classList.remove('tks-in'); el.style.pointerEvents = 'none'; setTimeout(() => el.remove(), 220); }
+  sp.el = null;
+}
+async function spPoll() {
+  clearTimeout(sp.timer);
+  if (!sp.el) return;
+  const s = await spCall('state');
+  if (!sp.el) return;
+  let wait = 1000;
+  if (s && s.retryAfter) wait = Math.max(1000, s.retryAfter * 1000);
+  if (s && !s.error) { sp.state = s; sp.at = Date.now(); sp.err = ''; } else if (s && s.error) { sp.state = { ...(sp.state || {}), loggedIn: s.loggedIn !== false }; sp.err = s.error; }
+  spRender();
+  sp.timer = setTimeout(spPoll, wait);
+}
+/** A button's action, then the state again soon (Spotify needs a moment). */
+async function spDo(action, value, optimistic) {
+  if (optimistic && sp.state) { optimistic(sp.state); sp.at = Date.now(); spRender(); }
+  const r = await spCall(action, value);
+  if (r && r.error) { sp.err = r.error; spRender(); }
+  clearTimeout(sp.timer);
+  sp.timer = setTimeout(spPoll, 350);
+}
+function spProgress() {
+  const s = sp.state;
+  if (!sp.el || !s || !s.active || !s.duration) return;
+  const now = Math.min(s.duration, s.progress + (s.playing ? Date.now() - sp.at : 0));
+  const fill = sp.el.querySelector('.tks-fill'), dot = sp.el.querySelector('.tks-dot'), t = sp.el.querySelectorAll('.tks-times span');
+  const pct = `${(100 * now) / s.duration}%`;
+  if (fill) fill.style.width = pct;
+  if (dot) dot.style.left = pct;
+  if (t.length === 2) { t[0].textContent = spTime(now); t[1].textContent = `-${spTime(s.duration - now)}`; }
+}
+function spRender() {
+  const el = sp.el;
+  if (!el) return;
+  const body = el.querySelector('.tks-body');
+  const s = sp.state;
+  el.querySelector('.tks-dev').textContent = s && s.device ? `· ${s.device}` : '';
+  const err = sp.err ? `<div class="tks-err">${histEsc(sp.err)}</div>` : '';
+  // not logged in: the login (with your own app's Client ID if you want)
+  if (s && s.loggedIn === false) {
+    const key = `login|${sp.waiting}|${sp.showId}|${sp.err}`;
+    if (body._key === key) return;
+    body._key = key;
+    body.innerHTML = `<div class="tks-msg">${sp.waiting ? 'Log in on the Spotify page that opened in your browser, then come back here.' : 'Show and control what you play on Spotify (Premium) right here in the game.'}</div>`
+      + `<button type="button" class="tks-login"${sp.waiting ? ' disabled' : ''}>${sp.waiting ? 'Waiting for the login…' : 'Log in with Spotify'}</button>`
+      + (sp.showId ? `<input class="tks-id" data-tk-input spellcheck="false" placeholder="Client ID of your own Spotify app" value="${histEsc(s.clientId || '')}">`
+        : '<div class="tks-link">Use your own Spotify app (Client ID)</div>') + err;
+    body.querySelector('.tks-login').addEventListener('click', async () => {
+      const id = body.querySelector('.tks-id');
+      sp.waiting = true; sp.err = ''; spRender();
+      const r = await spCall('login', id ? id.value : null);
+      sp.waiting = false;
+      if (r && r.error) sp.err = r.error;
+      spPoll();
+    });
+    const link = body.querySelector('.tks-link');
+    if (link) link.addEventListener('click', () => { sp.showId = true; spRender(); });
+    return;
+  }
+  if (!s) { if (body._key !== 'wait') { body._key = 'wait'; body.innerHTML = '<div class="tks-msg">Asking Spotify…</div>'; } return; }
+  if (!s.active || !s.title) {
+    const key = `idle|${sp.err}`;
+    if (body._key === key) return;
+    body._key = key;
+    body.innerHTML = '<div class="tks-msg">Nothing is playing. Start a song in the Spotify app (PC or phone), then it shows up here.</div>' + err
+      + '<div class="tks-foot"><span data-out>Log out</span></div>';
+    body.querySelector('[data-out]').addEventListener('click', async () => { await spCall('logout'); sp.state = null; spPoll(); });
+    return;
+  }
+  // the player (built once, then only updated)
+  if (body._key !== 'player') {
+    body._key = 'player';
+    body.innerHTML = '<div class="tks-song"><div class="tks-cover"></div><div style="min-width:0;flex:1"><div class="tks-title"></div><div class="tks-artist"></div></div></div>'
+      + '<div class="tks-bar"><div class="tks-fill"></div><div class="tks-dot"></div></div><div class="tks-times"><span></span><span></span></div>'
+      + `<div class="tks-ctrl"><button type="button" class="tks-b tks-sm" data-a="shuffle" title="Shuffle">${SP_ICON.shuffle}</button>`
+      + `<button type="button" class="tks-b" data-a="prev" title="Previous">${SP_ICON.prev}</button>`
+      + '<button type="button" class="tks-b tks-big" data-a="play"></button>'
+      + `<button type="button" class="tks-b" data-a="next" title="Next">${SP_ICON.next}</button>`
+      + `<button type="button" class="tks-b tks-sm" data-a="repeat" title="Repeat">${SP_ICON.repeat}</button></div>`
+      + `<div class="tks-vol"><span data-mute></span><input type="range" min="0" max="100" step="1" data-tk-input><span class="tks-pct"></span></div>`
+      + '<div class="tks-err"></div><div class="tks-foot"><span data-out>Log out</span></div>';
+    body.querySelector('.tks-bar').addEventListener('click', (e) => {
+      const st = sp.state; if (!st || !st.duration) return;
+      const r = e.currentTarget.getBoundingClientRect();
+      const ms = Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * st.duration);
+      spDo('seek', ms, (x) => { x.progress = ms; });
+    });
+    body.querySelector('[data-a="play"]').addEventListener('click', () => { const p = sp.state && sp.state.playing; spDo(p ? 'pause' : 'play', null, (x) => { x.progress = x.progress + (x.playing ? Date.now() - sp.at : 0); x.playing = !p; }); });
+    body.querySelector('[data-a="prev"]').addEventListener('click', () => spDo('prev'));
+    body.querySelector('[data-a="next"]').addEventListener('click', () => spDo('next'));
+    body.querySelector('[data-a="shuffle"]').addEventListener('click', () => { const v = !(sp.state && sp.state.shuffle); spDo('shuffle', v, (x) => { x.shuffle = v; }); });
+    // repeat: off -> the playlist -> this song -> off (as in Spotify)
+    body.querySelector('[data-a="repeat"]').addEventListener('click', () => { const order = ['off', 'context', 'track']; const v = order[(order.indexOf(sp.state && sp.state.repeat) + 1) % 3]; spDo('repeat', v, (x) => { x.repeat = v; }); });
+    const vol = body.querySelector('.tks-vol input');
+    let volTimer = null;
+    vol.addEventListener('input', () => {
+      sp.volUntil = Date.now() + 2000;
+      body.querySelector('.tks-vol .tks-pct').textContent = `${vol.value}%`;
+      if (sp.state) sp.state.volume = +vol.value;
+      clearTimeout(volTimer);
+      volTimer = setTimeout(() => spDo('volume', +vol.value), 200);
+    });
+    // the speaker: mute, and back to the volume before
+    body.querySelector('[data-mute]').addEventListener('click', () => {
+      const cur = sp.state ? sp.state.volume : 0;
+      const v = cur > 0 ? 0 : (sp.lastVol || 50);
+      if (cur > 0) sp.lastVol = cur;
+      sp.volUntil = Date.now() + 2000;
+      spDo('volume', v, (x) => { x.volume = v; });
+    });
+    body.querySelector('[data-out]').addEventListener('click', async () => { await spCall('logout'); sp.state = null; spPoll(); });
+  }
+  body.querySelector('.tks-title').textContent = s.title;
+  body.querySelector('.tks-title').title = s.title;
+  body.querySelector('.tks-artist').textContent = s.artists;
+  // the cover: Spotify's picture; if the page can't load it, fetched by main.js. (Kept per cover box:
+  // a reopened panel has a new, empty one)
+  const cv = body.querySelector('.tks-cover');
+  if (cv._for !== s.cover) {
+    cv._for = s.cover;
+    cv.innerHTML = SP_ICON.note;
+    cv.style.backgroundImage = '';
+    if (s.cover) {
+      const want = s.cover;
+      const img = new Image();
+      img.onload = () => { if (cv._for === want) { cv.innerHTML = ''; cv.style.backgroundImage = `url("${want}")`; } };
+      img.onerror = async () => {
+        const r = await spCall('cover', want);
+        if (r && r.data && cv._for === want) { cv.innerHTML = ''; cv.style.backgroundImage = `url("${r.data}")`; }
+        else if (cv._for === want) ipcRenderer.send('tk:log', `spotify: cover failed ${want} ${r && r.error}`);
+      };
+      img.src = want;
+    }
+  }
+  const play = body.querySelector('[data-a="play"]');
+  const pk = s.playing ? 'pause' : 'play';
+  if (play._k !== pk) { play._k = pk; play.innerHTML = SP_ICON[pk]; play.title = s.playing ? 'Pause' : 'Play'; }
+  body.querySelector('[data-a="shuffle"]').classList.toggle('tks-on', !!s.shuffle);
+  const rep = body.querySelector('[data-a="repeat"]');
+  rep.classList.toggle('tks-on', s.repeat !== 'off');
+  const one = rep.querySelector('.tks-one');
+  if (s.repeat === 'track' && !one) rep.insertAdjacentHTML('beforeend', '<span class="tks-one">1</span>');
+  if (s.repeat !== 'track' && one) one.remove();
+  rep.title = s.repeat === 'track' ? 'Repeat: this song' : s.repeat === 'context' ? 'Repeat: playlist' : 'Repeat: off';
+  const volBox = body.querySelector('.tks-vol');
+  volBox.style.display = s.canVolume && s.volume != null ? '' : 'none';
+  if (s.volume != null && Date.now() > sp.volUntil) {
+    const vol = volBox.querySelector('input');
+    if (+vol.value !== s.volume) vol.value = s.volume;
+    volBox.querySelector('.tks-pct').textContent = `${s.volume}%`;
+  }
+  const mk = s.volume === 0 ? 'mute' : 'vol';
+  const mute = volBox.querySelector('[data-mute]');
+  if (mute._k !== mk) { mute._k = mk; mute.innerHTML = SP_ICON[mk]; mute.title = s.volume === 0 ? 'Unmute' : 'Mute'; }
+  body.querySelector('.tks-err').textContent = sp.err || '';
+  spProgress();
+}
+ipcRenderer.on('tk:toggle-spotify', () => { try { toggleSpotify(); } catch (e) { hud.warn('spotify panel', e); } });
+
+ipcRenderer.on('tk:toggle-menu', () => {
+  if (editLayer) { closeEditor(); openMenu('hud'); return; }
+  if (panel) closeMenu();
+  else openMenu('home');
+});
+
+for (const type of ['keydown', 'keyup', 'keypress']) {
+  window.addEventListener(type, (e) => {
+    const t = e.composedPath && e.composedPath()[0];
+    if (!t || t.tagName !== 'INPUT') return;
+    // (the client's fields: in its own layer, or marked data-tk-input in the game's page)
+    if (!t.hasAttribute('data-tk-input') && (!host || !host.shadowRoot || t.getRootNode() !== host.shadowRoot)) return;
+    // our own text field: the game must not see these keys (the text still goes into the field)
+    e.stopImmediatePropagation();
+    if (type === 'keydown' && e.key === 'Enter' && t._onEnter) { e.preventDefault(); t._onEnter(); }
+    if (type === 'keydown' && e.key === 'Escape' && t._onEscape) { e.preventDefault(); t._onEscape(); }
+    if (type === 'keydown' && t._onKey) t._onKey(e); // (e.g. arrow keys through suggestions)
+  }, true);
+}
+
+const blKeysDown = new Set(); // arrows the battle list took (their keyup is the list's too)
+window.addEventListener('keydown', (e) => {
+  if (!/^Arrow(Up|Down|Left|Right)$/.test(e.key)) return;
+  let took = false;
+  try { took = blArrowKey(e); } catch (err) { hud.warn('battle list keys', err); }
+  if (!took) return;
+  blKeysDown.add(e.code);
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}, true);
+window.addEventListener('keyup', (e) => {
+  if (!blKeysDown.delete(e.code)) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}, true);
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && editLayer) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    closeEditor();
+  }
+}, true);
+
+let resizeTimer = null;
+window.addEventListener('resize', () => {
+  remCache = 0;
+  viewCache = null;
+  applyCss(); // HTML parts follow by themselves (CSS calc); this re-reads the size
+  requestAnimationFrame(trimHtml);
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => { if (settings.custom) hud.requestRebuild(); trimHtml(); }, 150); // radar etc.
+});
+
+
+window.addEventListener('DOMContentLoaded', () => {
+  setTimeout(copyTick, 1000);
+  setTimeout(tabFitTick, 1000);
+  setTimeout(controlsTick, 1000);
+  setTimeout(friendsTick, 1000);
+  watchList();
+  applyCss();
+  lockGameToggle();
+  // Re-attach our stylesheet if the page ever drops it.
+  new MutationObserver(() => { if (styleEl && !styleEl.isConnected) applyCss(); })
+    .observe(document.head, { childList: true });
+  let lockTimer = null;
+  new MutationObserver(() => {
+    if (!settings.custom || lockTimer) return;
+    lockTimer = setTimeout(() => { lockTimer = null; lockGameToggle(); adoptHtmlPins(); trimHtml(); }, 300);
+  }).observe(document.body, { childList: true, subtree: true });
+});
+
+// Exposed for testing in DevTools: __tkHudDebug.openMenu() etc.
+window.__tkHudDebug = { openMenu, openEditor, closeEditor, settings, hud, radarToScreen, screenToRadar, applyCss };

@@ -1,0 +1,1161 @@
+'use strict';
+
+/**
+ * Patches for the game's own script (main.<hash>.js).
+ *
+ * The game draws the radar, supplies and most of the HUD onto a canvas, so
+ * CSS can't reach them. Instead we change a few numbers in the game code as
+ * it loads. Every patch:
+ *   - finds its spot by numbers/structure, not by the scrambled names
+ *     (those change with every game update),
+ *   - must match EXACTLY once, otherwise it is skipped and reported,
+ *   - replaces fixed numbers with a call into window.__tkHud (set up by
+ *     preload.js), falling back to the original number if that is missing.
+ *
+ * Nothing here changes gameplay: only where/how big HUD pieces are drawn.
+ */
+
+// `(window.__tkHud ? window.__tkHud.radar(mode, key, def) : def)`
+function radarValue(mode, key, def) {
+  return `(window.__tkHud?window.__tkHud.radar(${JSON.stringify(mode)},${JSON.stringify(key)},${def}):${def})`;
+}
+
+// Wraps an object so preload can hook it: `(window.__tkHud ? __tkHud.fn(obj) : obj)`
+function wrap(fn, expr) {
+  return `(function(o){return window.__tkHud?window.__tkHud.${fn}(o):o})(${expr})`;
+}
+
+// Filled in by `prepare` steps below (names differ in every game build).
+let rebuildVia = null;   // the game's "recompute HUD type and rebuild" function
+let layoutField = null;  // BattleSettings field for "centered interface"
+
+const PATCHES = [
+  {
+    id: 'radarCentered',
+    label: 'Radar position/size (centered interface)',
+    // Game: anchor bottom-center, offset (300, -20), size 120x120
+    find: /new ([\w$]+)\(300,-20\),new ([\w$]+)\(120,120\)/g,
+    replace: (m, Pos, Size) =>
+      `new ${Pos}(${radarValue('centered', 'x', 300)},${radarValue('centered', 'y', -20)}),` +
+      `new ${Size}(${radarValue('centered', 'size', 120)},${radarValue('centered', 'size', 120)})`,
+  },
+  {
+    id: 'radarNormal',
+    label: 'Radar position/size (normal interface)',
+    // Game: anchor top-left, offset (24, 100), size 150x150
+    find: /new ([\w$]+)\(24,100\),new ([\w$]+)\(150,150\)/g,
+    replace: (m, Pos, Size) =>
+      `new ${Pos}(${radarValue('normal', 'x', 24)},${radarValue('normal', 'y', 100)}),` +
+      `new ${Size}(${radarValue('normal', 'size', 150)},${radarValue('normal', 'size', 150)})`,
+  },
+  {
+    id: 'supplies',
+    label: 'Supplies (hide)',
+    // Game: three anchors for the supply bar: bottom-left (0,1),
+    // bottom-right (1,1) and bottom-center (.5,1) for the centered interface.
+    find: /new ([\w$]+)\(([\w$]+),0,1\),(this\.[\w$]+)=new \1\(([\w$]+),1,1\),(this\.[\w$]+)=new \1\(([\w$]+),\.5,1\)/g,
+    replace: (m, Cls, k1, f2, k2, f3, k3) =>
+      `${wrap('supplyAnchor', `new ${Cls}(${k1},0,1)`)},` +
+      `${f2}=${wrap('supplyAnchor', `new ${Cls}(${k2},1,1)`)},` +
+      `${f3}=${wrap('supplyAnchor', `new ${Cls}(${k3},.5,1)`)}`,
+  },
+  {
+    id: 'hudRebuild',
+    label: 'Live HUD updates',
+    // The game's own "build the battle HUD" function (it logs "HUD create …").
+    // The game calls it itself mid-battle, e.g. when you switch the centered
+    // interface on/off. We keep a handle so edits show immediately. If found,
+    // we use the game's "work out the HUD type, then rebuild" function, so a
+    // preset switch (normal <-> centered) also applies immediately.
+    prepare(code) {
+      const re = /function ([\w$]+)\(([\w$]+),([\w$]+)\)\{(?=var [\w$]+;switch\([\w$]+\("HUD create "\+\3\.toString\(\))/g;
+      const m = /function ([\w$]+)\(([\w$]+),([\w$]+)\)\{(?=var [\w$]+;switch\([\w$]+\("HUD create "\+\3\.toString\(\))/.exec(code);
+      rebuildVia = null;
+      if (m) {
+        const dut = m[1].replace(/\$/g, '\\$');
+        const g = new RegExp(`function ([\\w$]+)\\(t\\)\\{var n=[^{}]{0,120}?\\.aqd\\(i,r\\);t\\.[\\w$]+=e;var u=e;null!=t\\.[\\w$]+&&${dut}\\(t,u\\)\\}`).exec(code);
+        if (g) rebuildVia = g[1];
+      }
+      return re;
+    },
+    replace: (m, fn, a, b) =>
+      `function ${fn}(${a},${b}){try{window.__tkHud&&window.__tkHud.onHudCreate(function(){${rebuildVia ? `${rebuildVia}(${a})` : `${fn}(${a},${b})`}})}catch(e){}`,
+  },
+  {
+    id: 'layoutLock',
+    label: 'Custom interface: normal/centered choice',
+    // BattleSettings.isCenteredLayout – the game's "Battle interface in the
+    // center of the screen" option. Wrapped where it's created, so the custom
+    // interface's preset can decide it while it's switched on.
+    prepare(code) {
+      const f = /return"BattleSettings\(.{0,400}?isCenteredLayout="\+this\.([\w$]+)\+/.exec(code);
+      if (!f) return null;
+      layoutField = f[1];
+      return new RegExp(`this\\.${f[1].replace(/\$/g, '\\$')}=([\\w$]+)(?=,this\\.)`, 'g');
+    },
+    replace: (m, v) =>
+      `(window.__tkHud?window.__tkHud.centeredSetting(this,${JSON.stringify(layoutField)},${v}):this.${layoutField}=${v})`,
+  },
+  {
+    id: 'uiScale',
+    label: 'UI scale reading (for the editor)',
+    // The game's console command "setUIScale" tells us the scale setter's
+    // name; we hook that setter to learn the current HUD scale.
+    prepare(code) {
+      const m = /([\w$]+)\.([\w$]+)\(n\),t\.[\w$]+\("New UI scale: "\+\1\.[\w$]+\(\)\)/.exec(code);
+      if (!m) return null;
+      const setter = m[2].replace(/\$/g, '\\$');
+      return new RegExp(`\\.${setter}=function\\(([\\w$]+)\\)\\{`, 'g');
+    },
+    replace: (m, arg) =>
+      `${m}try{window.__tkHud&&window.__tkHud.onScale(${arg})}catch(e){}`,
+  },
+];
+
+// ------------------------------------------------- visibility patches (0.1.4)
+//
+// For HUD objects that are simply shown or hidden (own HP/reload bar, the
+// nickname and HP bar above other tanks) we don't change any numbers: we wrap
+// the object right after the game creates it, so preload.js can keep it hidden
+// while your toggle is off. It can only ever hide – never show something the
+// game itself hides (e.g. enemy HP bars stay hidden).
+
+/** Name of the game's "set visible" method, read from the code that shows
+ *  the HP bar above a tank. */
+function visibilityMethod(code) {
+  const f = /return"UserTitleBarConfiguration\(showHealthBar="\+this\.([\w$]+)\+/.exec(code);
+  if (!f) return null;
+  const m = new RegExp(`null==([\\w$]+)\\|\\|\\1\\.([\\w$]+)\\([\\w$]+\\.[\\w$]+\\.${f[1].replace(/\$/g, '\\$')}\\)`).exec(code);
+  return m ? m[2] : null;
+}
+
+const hookVisible = (expr, method, id) =>
+  `(function(o){return window.__tkHud?window.__tkHud.hookVisible(o,${JSON.stringify(method)},${JSON.stringify(id)}):o})(${expr})`;
+
+/** Replaces exactly one match of `re` inside code[from, to). Returns null if not exactly one. */
+function replaceOnceIn(code, from, to, re, fn) {
+  if (from < 0 || to <= from) return null;
+  const part = code.slice(from, to);
+  const all = part.match(new RegExp(re.source, 'g')) || [];
+  if (all.length !== 1) return { matches: all.length };
+  return { matches: 1, code: code.slice(0, from) + part.replace(re, fn) + code.slice(to) };
+}
+
+const VISIBILITY_PATCHES = [
+  {
+    id: 'ownBars',
+    label: 'Own HP & reload bar (hide)',
+    // Two progress bars with a bottom-center (normal) and an on-tank (centered) layout.
+    apply(code, vis) {
+      const a = replaceOnceIn(code, 0, code.length,
+        /(=)(new [\w$]+\([\w$]+\.[\w$]+\(\),[\w$]+\.[\w$]+\(\),function\(t\)\{var n=t\.[\w$]+;if\(null!=n\)return n;[\w$]+\("progressBarMaterial"\)\}\(t\),[\w$]+\(\)\))/,
+        (m, eq, expr) => eq + hookVisible(expr, vis, 'ownBars'));
+      if (!a.code) return { matches: a.matches };
+      const b = replaceOnceIn(a.code, 0, a.code.length,
+        /(\.ab\(\),([\w$]+)=([\w$]+)\.bb\(\),([\w$]+)=\3\.un\(\),[\w$]+\.[\w$]+=)(new [\w$]+\(\2,\4,[\w$]+,[\w$]+\(\)\))/,
+        (m, pre, e, i, u, expr) => pre + hookVisible(expr, vis, 'ownBars'));
+      if (!b.code) return { matches: b.matches };
+      return { matches: 1, code: b.code };
+    },
+  },
+  {
+    id: 'titleNames',
+    label: 'Nicknames above tanks (hide)',
+    // The label (rank icon, clan, name) built in the title's "configure" handler.
+    apply(code, vis) {
+      const end = code.indexOf('callableName="configure",');
+      return replaceOnceIn(code, end - 800, end,
+        /=(new [\w$]+\([\w$]+\(n\),[\w$]+\(\)\))/,
+        (m, expr) => '=' + hookVisible(expr, vis, 'titleNames'));
+    },
+  },
+  {
+    id: 'titleHp',
+    label: 'Teammates\' HP bars (hide)',
+    // The HP bar built in the title's "configureBars" handler (not the weapon bar).
+    apply(code, vis) {
+      const end = code.indexOf('callableName="configureBars"');
+      const start = code.lastIndexOf('callableName="configure",', end);
+      return replaceOnceIn(code, start, end,
+        /(new [\w$]+\([\w$]+\(\),[\w$]+\(\),r\))(;return u\.)/,
+        (m, expr, rest) => hookVisible(expr, vis, 'titleHp') + rest);
+    },
+  },
+];
+
+// ------------------------------------------------- team score panel (0.1.7)
+//
+// The team score at the top (flags/points of both teams and the number in the
+// middle) is one panel. Each game mode has its own component that creates the
+// panel's anchor (top center) once; we wrap that anchor so preload.js can move
+// it and give the panel its own size factor. A hook in the panel's layout
+// method lets the editor read the panel's real position and size.
+
+/** Names the game uses in its layout math: the layout method, the UI-scale
+ *  field, and x / y / width / height getters and setters. */
+function layoutNames(code) {
+  const m = /\.([\w$]+)=function\(t,n,i\)\{i\.([\w$]+)\(\(1-this\.([\w$]+)\)\*t\.([\w$]+)\(\)\*n\.[\w$]+\+this\.\3\*n\.([\w$]+)\(\)\),i\.([\w$]+)\(\(1-this\.\3\)\*t\.([\w$]+)\(\)\*n\.[\w$]+\+this\.\3\*n\.([\w$]+)\(\)\)/.exec(code);
+  if (!m) return null;
+  const names = { layout: m[1], setX: m[2], scale: m[3], w: m[4], x: m[5], setY: m[6], h: m[7], y: m[8] };
+  // width/height setters (end of the same method)
+  const tail = new RegExp(`i\\.([\\w$]+)\\(this\\.${m[3].replace(/\$/g, '\\$')}\\*n\\.${m[4].replace(/\$/g, '\\$')}\\(\\)\\),i\\.([\\w$]+)\\(this\\.${m[3].replace(/\$/g, '\\$')}\\*n\\.${m[7].replace(/\$/g, '\\$')}\\(\\)\\)`).exec(code.slice(m.index, m.index + 600));
+  // the method every element uses to get its on-screen rectangle: X(view,out){this.<scaling>.<layout>(view,this,out)}
+  const place = new RegExp(`\\.([\\w$]+)=function\\(t,n\\)\\{this\\.([\\w$]+)\\.${m[1].replace(/\$/g, '\\$')}\\(t,this,n\\)\\}`).exec(code);
+  if (!tail || !place) return null;
+  return { ...names, setW: tail[1], setH: tail[2], place: place[1], sc: place[2] };
+}
+
+const SCORE_PATCHES = [
+  {
+    id: 'chatHistory',
+    label: 'Chat history position (follows the chat box)',
+    // The in-battle chat lines are drawn on the canvas by their own element,
+    // which sets its scaling/anchor in its constructor: _I(this,u,0,1).
+    // We wrap that scaling object so the lines can be shifted per frame.
+    apply(code, names) {
+      const re = /(case 0:case 1:var ([\w$]+)=[\w$]+\([\w$]+\(\)\)\.[\w$]+\([\w$]+\);)([\w$]+)\(this,\2,0,1\)/g;
+      const found = [...code.matchAll(re)];
+      if (found.length !== 1) return { matches: found.length };
+      const m = found[0];
+      const N = JSON.stringify(names);
+      const rep = `${m[1]}${m[3]}(this,(window.__tkHud?window.__tkHud.scalingHook(${m[2]},"chatHistory",${N},this):${m[2]}),0,1)`;
+      return { matches: 1, code: code.slice(0, m.index) + rep + code.slice(m.index + m[0].length) };
+    },
+  },
+  {
+    id: 'radarAnchor',
+    label: 'Radar keeps its place when the window size changes',
+    // Wrap the radar's anchor (like the score's) so the client can shift it
+    // per frame. Runs after the radar position patches.
+    apply(code, names) {
+      const re = /([\w$]+\([\w$]+\(\)\)\.r12q\([\w$]+,(?:\.5,1|0,0)\))(;[\w$]+=new [\w$]+\([\w$]+,new [\w$]+\(new [\w$]+\(\(window\.__tkHud\?window\.__tkHud\.radar\()/g;
+      const found = [...code.matchAll(re)];
+      if (found.length !== 2) return { matches: found.length };
+      const N = JSON.stringify(names);
+      for (const m of found.reverse()) {
+        code = code.slice(0, m.index) + `(function(o){return window.__tkHud?window.__tkHud.anchorHook(o,"radar",${N}):o})(${m[1]})` + code.slice(m.index + m[1].length);
+      }
+      return { matches: 1, code };
+    },
+  },
+  {
+    id: 'scoreAnchor',
+    label: 'Team score position/size (all modes)',
+    // Every team score panel (CTF, TDM, ...) gets its anchor (top center) the
+    // same way: X(Y()).r12q(K,.5,0). We learn K from the panels that handle
+    // ChangeTeamScoreHudMessage, then wrap all panels that use it, so one
+    // "Team score" layout applies in every mode.
+    apply(code, names) {
+      const cls = /Zq\(([\w$]+)\)\.toString=function\(\)\{return"ChangeTeamScoreHudMessage\(/.exec(code);
+      if (!cls) return { matches: 0 };
+      const h = new RegExp(`Bq\\(${cls[1].replace(/\$/g, '\\$')}\\)`).exec(code);
+      if (!h) return { matches: 0 };
+      const start = code.lastIndexOf('.bz4=function(){', h.index);
+      const k = /=[\w$]+\([\w$]+\(\)\)\.r12q\(([\w$]+),\.5,0\)/.exec(code.slice(start, h.index));
+      if (!k) return { matches: 0 };
+      const re = new RegExp(`=([\\w$]+\\([\\w$]+\\(\\)\\)\\.r12q\\(${k[1].replace(/\$/g, '\\$')},\\.5,0\\))`, 'g');
+      const found = [...code.matchAll(re)];
+      if (!found.length) return { matches: 0 };
+      const N = JSON.stringify(names);
+      for (const m of found.reverse()) {
+        const at = m.index + 1;
+        code = code.slice(0, at) + `(function(o){return window.__tkHud?window.__tkHud.anchorHook(o,"score",${N}):o})(${m[1]})` + code.slice(at + m[1].length);
+      }
+      return { matches: 1, code };
+    },
+  },
+  {
+    id: 'scorePanel',
+    label: 'Team score box in the editor',
+    // In the panel's layout method, right after the game computed the panel's
+    // on-screen rectangle, report that rectangle (it's what gets drawn).
+    apply(code, names) {
+      const getters = JSON.stringify([names.x, names.y, names.w, names.h]);
+      return replaceOnceIn(code, 0, code.length,
+        /(Zq\([\w$]+\)\.s4o=function\(t,n\)\{this\.[\w$]+=t;var i=this\.[\w$]+\.[\w$]+\(t\);this\.[\w$]+\.[\w$]+\(i\),this\.[\w$]+\.[\w$]+\(i\),this\.[\w$]+\(n,([\w$]+\(\)\.[\w$]+)\));/,
+        (m, head, rect) => `${head},window.__tkHud&&window.__tkHud.laidOut("score",${rect},${getters});`);
+    },
+  },
+  {
+    id: 'fund',
+    label: 'Battle fund position',
+    // The fund (crystal counter, bottom right) gets its anchor (bottom right)
+    // right before it is created; we wrap it like the score's, so it moves in
+    // screen pixels. In its layout method we report where its background box
+    // is really drawn (the game scales the whole fund around the corner).
+    apply(code, names) {
+      const lay = /(Zq\(([\w$]+)\)\.s4o=function\(t,n\)\{switch\(this\.[\w$]+\.k3_1\)\{case 0:([\w$]+)\(this,t,-this\.([\w$]+)\.[\w$]+\),([\w$]+)\(this,t,-this\.\4\.[\w$]+\);break;case 1:\3\(this,t,-this\.\4\.[\w$]+\),\5\(this,t,-this\.\4\.[\w$]+\);break;case 2:[^{}]*?default:[\w$]+\(\)\}\3\(this\.([\w$]+),this\),\5\(this\.\6,this\),)/.exec(code);
+      if (!lay) return { matches: 0 };
+      const cls = lay[2].replace(/\$/g, '\\$');
+      const news = [...code.matchAll(new RegExp(`new ${cls}\\(`, 'g'))];
+      if (news.length !== 1) return { matches: news.length };
+      const at = news[0].index;
+      const win = code.slice(Math.max(0, at - 300), at);
+      const anchors = [...win.matchAll(/[\w$]+\.r12q\([\w$]+,[^()]*\)/g)];
+      if (!anchors.length) return { matches: 0 };
+      const N = JSON.stringify(names);
+      // edits: report the drawn box after alignment, and wrap the anchors;
+      // applied back to front so earlier offsets stay valid
+      const edits = [{ at: lay.index + lay[0].length, len: 0, text: `(window.__tkHud&&window.__tkHud.drawn("fund",this.${lay[6]},n,${N})),` }];
+      const base = Math.max(0, at - 300);
+      for (const m of anchors) {
+        edits.push({ at: base + m.index, len: m[0].length, text: `(function(o){return window.__tkHud?window.__tkHud.anchorHook(o,"fund",${N}):o})(${m[0]})` });
+      }
+      for (const e of edits.sort((a, b) => b.at - a.at)) code = code.slice(0, e.at) + e.text + code.slice(e.at + e.len);
+      return { matches: 1, code };
+    },
+  },
+  {
+    id: 'overdriveAnchor',
+    label: 'Overdrive position',
+    // The overdrive button gets its anchor right where it's created:
+    // normal interface bottom-left, centered interface bottom-center.
+    apply(code, names) {
+      const re = /(var _,h=[\w$]+\([\w$]+\([\w$]+\)\);switch\(t\.k3_1\)\{case 0:_=)(h\.r12q\([\w$]+,0,1\))(;break;case 1:_=)(h\.r12q\([\w$]+,\.5,1\))(;break;case 2:)/g;
+      const found = [...code.matchAll(re)];
+      if (found.length !== 1) return { matches: found.length };
+      const m = found[0];
+      const N = JSON.stringify(names);
+      const w = (e) => `(window.__tkHud?window.__tkHud.anchorHook(${e},"overdrive",${N}):${e})`;
+      return { matches: 1, code: code.slice(0, m.index) + m[1] + w(m[2]) + m[3] + w(m[4]) + m[5] + code.slice(m.index + m[0].length) };
+    },
+  },
+  {
+    id: 'overdriveText',
+    label: 'Overdrive time display',
+    // The overdrive shows "<percent>%". Let the client choose the text (time left).
+    apply(code) {
+      const re = /(t\.[\w$]+\.r5y_1=i\/100,t\.[\w$]+\.p3k\(!\(100===i\)\),)t\.([\w$]+)\.t66\(i\+"%"\)/g;
+      const found = [...code.matchAll(re)];
+      if (found.length !== 1) return { matches: found.length };
+      const m = found[0];
+      const rep = `${m[1]}t.${m[2]}.t66(window.__tkHud?window.__tkHud.odText(i,t,${JSON.stringify(m[2])}):i+"%")`;
+      return { matches: 1, code: code.slice(0, m.index) + rep + code.slice(m.index + m[0].length) };
+    },
+  },
+  {
+    id: 'supplyButtons',
+    label: 'Supplies & nuclear/alteration buttons position',
+    // The supply bar lays out its buttons and gives each one its anchor (m3l):
+    //  normal interface: regular supplies bottom right, nuclear / grenade /
+    //  weapon & hull devices / flag bottom left; centered: all in one bar.
+    // We wrap the scaling object handed out there, per group.
+    apply(code, names) {
+      const N = JSON.stringify(names);
+      const normal = [...code.matchAll(/(var z=w,m=d\.([\w$]+),k=[^;]*?,b=[\w$]+\([\w$]+\(\)\)\.[\w$]+\(z\.[\w$]+\);g\.m3l\()([\w$]+)\(b,z\)\)/g)];
+      const centered = [...code.matchAll(/v\.m3l\(([\w$]+)\(o,s\)\),v\.s4o\(t,n\)/g)];
+      if (normal.length !== 1 || centered.length !== 1) return { matches: normal.length + centered.length };
+      const dev = /case 3:E=new ([\w$]+)\(e,A,I\);break;case 4:/.exec(code); // weapon/hull device button class
+      const hook = (e, id) => `(window.__tkHud?window.__tkHud.scalingHook(${e},${id},${N}):${e})`;
+      const edits = [
+        { at: normal[0].index, len: normal[0][0].length,
+          text: `${normal[0][1]}${normal[0][3]}(${hook('b', `0===d.${normal[0][2]}.k3_1?"supplies":"sideButtons"`)},z))` },
+        { at: centered[0].index, len: centered[0][0].length,
+          text: `v.m3l(${centered[0][1]}(${hook('o', dev ? `v instanceof ${dev[1]}?"sideButtons":"supplies"` : '"supplies"')},s)),v.s4o(t,n)` },
+      ];
+      for (const e of edits.sort((x, y) => y.at - x.at)) code = code.slice(0, e.at) + e.text + code.slice(e.at + e.len);
+      return { matches: 1, code };
+    },
+  },
+  {
+    id: 'devicesCentered',
+    label: 'Alteration buttons in the centered interface',
+    // The supply bar hides the weapon/hull device buttons when the interface
+    // is centered: j123(type, !centered). Let the client allow them.
+    apply(code) {
+      const re = /\.([\w$]+)\(([\w$]+)\(\),!t\.([\w$]+)\),([\w$]+)\.\1\(([\w$]+)\(\),!t\.\3\)\}/g;
+      const found = [...code.matchAll(re)];
+      if (found.length !== 1) return { matches: found.length };
+      const m = found[0];
+      const v = `(!t.${m[3]}||!!(window.__tkHud&&window.__tkHud.devicesCentered()))`;
+      const rep = `.${m[1]}(${m[2]}(),${v}),${m[4]}.${m[1]}(${m[5]}(),${v})}`;
+      return { matches: 1, code: code.slice(0, m.index) + rep + code.slice(m.index + m[0].length) };
+    },
+  },
+  {
+    id: 'effects',
+    label: 'Supply effect icons',
+    // Your own status icons (double armor, speed, ...) at the HP/reload bar get
+    // one anchor when they're created; wrap it so they can be hidden.
+    apply(code, names) {
+      const re = /(for\(var n=)([\w$]+\([\w$]+\(\)\)\.r12q\(([\w$]+),0,0\))(,i=function\(t\)\{for\(var n=[\w$]+\(\[[\w$]+\()/g;
+      const found = [...code.matchAll(re)];
+      if (found.length !== 1) return { matches: found.length };
+      const m = found[0];
+      const at = m.index + m[1].length;
+      const w = `(window.__tkHud?window.__tkHud.anchorHook(${m[2]},"effects",${JSON.stringify(names)}):${m[2]})`;
+      return { matches: 1, code: code.slice(0, at) + w + code.slice(at + m[2].length) };
+    },
+  },
+  {
+    id: 'overdriveCharge',
+    label: 'Overdrive exact time',
+    // The overdrive keeps its charge and a charge rate (set per turret by the
+    // server) and adds rate x frame time every frame. Report both, so the
+    // client can show the exact time left.
+    apply(code) {
+      const mam = /var i=t\.([\w$]+)\+n;([\w$]+)\(t,[\w$]+\(i,99\)\)\}\}\(this,[\w$]+\(this\.([\w$]+),n\)\)/.exec(code);
+      if (!mam) return { matches: 0 };
+      const [, charge, fn, rate] = mam;
+      const head = `function ${fn}(t,n){t.${charge}=n,`;
+      const n = code.split(head).length - 1;
+      if (n !== 1) return { matches: n };
+      return { matches: 1, code: code.replace(head, `function ${fn}(t,n){window.__tkHud&&window.__tkHud.odCharge(n,t.${rate}),t.${charge}=n,`) };
+    },
+  },
+  {
+    id: 'chatSetting',
+    label: 'Show chat (game setting) in the F8 menu',
+    // Two small hooks: the battle HUD reads "show chat" from the store (we
+    // keep a reference to the store), and the game settings' UpdateSettings
+    // action class (to change the setting the same way the settings screen does).
+    apply(code) {
+      const store = [...code.matchAll(/i\.showChatEnabled=t\.([\w$]+)\.([\w$]+)\.([\w$]+)/g)];
+      const red = /instanceof ([\w$]+)\)\{var s=t\.[\w$]+;!function\(t,n\)\{var i=[\w$]+\(t\)\.[\w$]+\(\);i\.[\w$]+\("settings\.game\.\.show_drop_zone"/.exec(code);
+      const gs = /return"GameSettings\(([^)]*?)\)"\}/.exec(code);
+      const disp = {};
+      for (const m of code.matchAll(/\.aar\(\)\.([\w$]+)\(/g)) disp[m[1]] = (disp[m[1]] || 0) + 1;
+      const dispatch = Object.entries(disp).sort((a, b) => b[1] - a[1])[0];
+      if (store.length !== 1 || !red || !gs || !dispatch) return { matches: 0 };
+      const fields = [...gs[1].matchAll(/([A-Za-z]+)="\+this\.([\w$]+)/g)].map((m) => [m[1], m[2]]);
+      const chatField = (fields.find((f) => f[0] === 'showChat') || [])[1];
+      const cls = red[1].replace(/\$/g, '\\$');
+      const tsAt = code.search(new RegExp(`\\},ld\\(${cls}\\)\\.toString=function\\(\\)\\{return"UpdateSettings\\(settings="`));
+      if (!chatField || tsAt < 0) return { matches: 0 };
+      const info = JSON.stringify({ fields: fields.map((f) => f[1]), chat: chatField, dispatch: dispatch[0] });
+      // 1) the action class (later in the file? patch the later one first)
+      const s1 = { at: tsAt + 2, text: `window.__tkHud&&window.__tkHud.settingsAction(${red[1]},${info}),` };
+      const m = store[0];
+      const s2 = { at: m.index, len: m[0].length, text: `i.showChatEnabled=(window.__tkHud&&window.__tkHud.chatStore(t,${JSON.stringify([m[1], m[2], m[3]])}),t.${m[1]}.${m[2]}.${m[3]})` };
+      for (const e of [s1, s2].sort((a, b) => b.at - a.at)) code = code.slice(0, e.at) + e.text + code.slice(e.at + (e.len || 0));
+      return { matches: 1, code };
+    },
+  },
+  {
+    id: 'flagMessages',
+    label: 'Flag messages (taken, dropped, returned)',
+    // The game shows a battle message only when a flag is captured; for
+    // taken / dropped / returned it just plays a sound. We add messages there,
+    // through the game's own plain-text battle message (same look, same
+    // stacking and fading). Two edits:
+    //  1) the text-message helper accepts a function for the text, called
+    //     with the game's state when shown (to build "[clan] name" like the
+    //     game does for the capture message);
+    //  2) the CTF notifier's taken / dropped / returned handlers post one.
+    apply(code) {
+      const N = '[\\w$]+';
+      const esc = (x) => x.replace(/\$/g, '\\$');
+      const one = (re) => { const m = [...code.matchAll(new RegExp(re.source, 'g'))]; return m.length === 1 ? m[0] : null; };
+      const text = one(new RegExp(`function (${N})\\(t,n,i\\)\\{var r,e,u;i=i===${N}\\?new ${N}\\(4e3,0\\):i,${N}\\.call\\(this,\\(r=i,e=t,u=n,function\\(t\\)\\{var n=${N}\\(${N}\\(\\)\\.${N}\\(\\),r\\);return t\\.(${N})\\(new (${N})\\(e,n,u\\)\\)`));
+      const label = one(new RegExp(`i=t\\.(${N})\\.(${N})\\.(${N})\\.(${N})\\(u\\),r=${N}\\(null==i\\?"Unknown":i,t\\.\\1\\.\\2\\.(${N})\\.\\4\\(u\\)\\)`));
+      const del = one(new RegExp(`Zq\\((${N})\\)\\.${N}=function\\(t,n\\)\\{var i=(${N})\\((${N})\\(this\\),t\\.(${N})\\);if\\(null==i\\)return ${N};var r=i,e=(${N})\\.(${N})\\(r,!1\\);!function\\(t,n,i,r\\)\\{var e=(${N})\\(t\\.(${N}),i\\)\\.(${N});(${N})\\(t\\)\\.(${N})\\(new (${N})\\(r,n,e\\)\\)\\}\\(this,${N}\\(\\),n,e\\)`));
+      if (!text || !label || !del) return { matches: 0 };
+      const [, nT, gaq, aT] = text;
+      const [, f1, f2, names, get, clans] = label;
+      const [, cls, mct, rpt, team, VP, xq9, gs, comp, uidF, gw, kar, WP] = del;
+      // where the message module is imported in the CTF module (the alias WP comes from)
+      const imp = [...code.slice(0, del.index).matchAll(new RegExp(`[,{ ]${esc(WP)}=(${N})\\.\\$_\\$\\.(${N})[,;]`, 'g'))].pop();
+      if (!imp) return { matches: 0 };
+      const [, mod, wpKey] = imp;
+      // the text helper's export key in that module (the export list that has WP's key)
+      const exAt = [...code.matchAll(new RegExp(`t\\.\\$_\\$\\.${esc(wpKey)}=(${N})[,;}]`, 'g'))];
+      const keys = [...code.matchAll(new RegExp(`t\\.\\$_\\$\\.(${N})=${esc(nT)}[,;}]`, 'g'))];
+      if (!exAt.length || !keys.length) return { matches: 0 };
+      const near = keys.sort((a, b) => Math.abs(a.index - exAt[0].index) - Math.abs(b.index - exAt[0].index))[0][1];
+      // the three handlers of the CTF notifier, found by the sound they play
+      const handler = (sound) => {
+        const hits = [];
+        for (const m of code.matchAll(new RegExp(`Zq\\(${esc(cls)}\\)\\.(${N})=function\\(t,n\\)\\{`, 'g'))) {
+          const end = code.indexOf('},Zq(', m.index);
+          if (end > 0 && code.slice(m.index, end).includes(`"${sound}"`)) hits.push(m);
+        }
+        return hits.length === 1 ? hits[0] : null;
+      };
+      const hs = [['taken', handler('flagTakeSoundPool')], ['dropped', handler('flagDropSoundPool')], ['returned', handler('flagReturnSoundPool')]];
+      if (hs.some((x) => !x[1])) return { matches: 0 };
+      const post = (kind) => `(function(self,f,tank){try{var H=window.__tkHud,tm=H&&H.flagText&&H.flagText("${kind}",!!tank);if(!tm)return;var rel=${mct}(${rpt}(self),f.${team});if(null==rel)return;var st=${VP}.${xq9}(rel,${kind === 'returned' ? '!0' : '!1'}),uid=tank?${gs}(self.${comp},tank).${uidF}:null;var fn=function(s){var nm=null==uid?null:s.${f1}.${f2}.${names}.${get}(uid),cl=null==uid?null:s.${f1}.${f2}.${clans}.${get}(uid);return H.flagFormat(tm,null==nm?"Unknown":nm,cl)};fn.__tkMs=H.flagMs?H.flagMs("${kind}"):0;${gw}(self).${kar}(new ${mod}.$_$.${near}(st,fn))}catch(e){window.__tkHud&&window.__tkHud.warn&&window.__tkHud.warn("flag message",e)}})(this,t,n);`;
+      const edits = hs.map(([kind, m]) => ({ at: m.index + m[0].length, len: 0, text: post(kind) }));
+      // A plain white battle message for the client (window.__tkMsg(store, text)), e.g.
+      // "Loading battles…", in the game's WHITE message colour. That colour has no export,
+      // so a small accessor goes right after the colour list's own set-up function.
+      const white = one(new RegExp(`function (${N})\\(\\)\\{if\\(${N}\\)return ${N};${N}=!0,${N}=new (${N})\\("NEGATIVE",0\\),${N}=new \\2\\("POSITIVE",1\\)[^}]*?(${N})=new \\2\\("WHITE",\\d+\\)\\}`));
+      const first = hs[0][1];
+      if (white && /[;}]/.test(code[white.index - 1]) && code[first.index - 1] === ',') {
+        edits.push({ at: white.index + white[0].length, len: 0, text: `;window.__tkWhite=function(){return ${white[1]}(),${white[3]}};` });
+        edits.push({ at: first.index, len: 0,
+          text: `(window.__tkMsg=function(s,x){try{return s.gaq(new ${mod}.$_$.${near}(window.__tkWhite(),x)),!0}catch(e){return window.__tkHud&&window.__tkHud.warn&&window.__tkHud.warn("battle message",e),!1}}),` });
+      }
+      // 1c) the game's own "has captured the flag" (the named-message helper the delivered
+      //     handler uses): its 4 s default asks the client per message type
+      const named = exAt[0][1];
+      const nd = [...code.matchAll(new RegExp(`function ${esc(named)}\\(t,n,i,r\\)\\{var e,u,s,o;r=r===${N}\\?new ${N}\\(4e3,0\\):r,`, 'g'))]
+        .filter((m) => m.index < exAt[0].index).pop();
+      if (nd) {
+        const at = nd.index + nd[0].indexOf('(4e3,0)') + 1;
+        edits.push({ at, len: 3, text: 'window.__tkHud&&window.__tkHud.msgMs&&window.__tkHud.msgMs(n)||4e3' });
+      }
+      // 1b) ...and say how long it stays (the helper's default is 4 s)
+      const def = text[0].indexOf('(4e3,0)');
+      edits.push({ at: text.index + def + 1, len: 3, text: `"function"==typeof n&&n.__tkMs||4e3` });
+      // 1) text may be a function of the game state
+      const callAt = text.index + text[0].length - `t.${gaq}(new ${aT}(e,n,u))`.length;
+      edits.push({ at: callAt, len: `t.${gaq}(new ${aT}(e,n,u))`.length, text: `t.${gaq}(new ${aT}(e,n,"function"==typeof u?u(t):u))` });
+      for (const e of edits.sort((x, y) => y.at - x.at)) code = code.slice(0, e.at) + e.text + code.slice(e.at + e.len);
+      return { matches: 1, code };
+    },
+  },
+  {
+    id: 'ctfBlink',
+    label: 'Stronger flag blink on the CTF score',
+    // Each side's score box blinks a white copy of its flag with a value the
+    // game computes every frame (fast while carried, slow while dropped). We
+    // hand that same value to the client, with the box's background sprite and
+    // score text, so number and box blink in step with the flag.
+    apply(code, names) {
+      const N = '[\\w$]+';
+      const esc = (x) => x.replace(/\$/g, '\\$');
+      const all = (re) => [...code.matchAll(new RegExp(re.source || re, 'g'))];
+      const tick = all(new RegExp(`Zq\\((${N})\\)\\.${N}=function\\(t\\)\\{var n=this\\.(${N});null==n\\|\\|n\\.(${N})\\((function\\(t,n\\)\\{var i;switch\\(t\\.(${N})\\.k3_1\\)\\{case 3:switch\\(t\\.(${N})\\.k3_1\\)\\{case 2:i=(${N})\\(0,n,2\\);break;case 1:i=\\7\\(0,n,\\.5\\).*?return i\\}\\(this,t\\))\\)\\}`));
+      if (tick.length !== 1) return { matches: tick.length };
+      // state: the flag of this side (2 carried, 1 dropped, else at base)
+      const [whole, cls, , setA, blink, mode, state] = tick[0];
+      const lay = all(`Zq\\(${esc(cls)}\\)\\.${N}=function\\(t\\)\\{(${N})\\(this\\.(${N}),t\\),${N}\\(this\\.(${N}),this\\.\\2\\),\\1\\(this\\.(${N}),this\\.\\2\\),\\1\\(this\\.(${N}),this\\.\\2\\)`);
+      if (lay.length !== 1) return { matches: 0 };
+      const bg = lay[0][2], text = lay[0][5];
+      const col = all(`this\\.${esc(text)}\\.(${N})=${N}\\(this\\)`);
+      if (col.length !== 1) return { matches: 0 };
+      const field = col[0][1];
+      const from = whole.indexOf('null==n||');
+      const body = `var __tkB=${blink};null==n||n.${setA}(__tkB);window.__tkHud&&window.__tkHud.ctfBlink(this,__tkB,this.${bg},this.${text},"${field}",this.${mode}.k3_1,${JSON.stringify(names)},this.${state}.k3_1)}`;
+      const at = tick[0].index + from;
+      code = code.slice(0, at) + body + code.slice(tick[0].index + whole.length);
+      return { matches: 1, code };
+    },
+  },
+  {
+    id: 'battleList',
+    label: 'Battle list during a battle (pause menu)',
+    // During a battle the game only shows a few of its lobby screens on top
+    // (settings, invite friends, shop). The shop goes through the lobby's own
+    // screen router, which also knows the battle list. Three edits:
+    //  1) that router is also used for the battle list's screens;
+    //  2) a "Battle list" item in the pause menu (between invite friends and
+    //     options) goes there, the way "options" goes to the settings;
+    //  3) the client is told when that screen is up (for its "back to the
+    //     battle" button) and gets the game's own "back" action;
+    //  4) the list is requested from the server if it isn't loaded (it's dropped
+    //     when a battle starts), the way the game's Pro Battles screen does it.
+    apply(code) {
+      const N = '[\\w$]+';
+      const esc = (x) => x.replace(/\$/g, '\\$');
+      const all = (re) => [...code.matchAll(new RegExp(re, 'g'))];
+      const one = (re) => { const m = all(re); return m.length === 1 ? m[0] : null; };
+      const keyOf = (cls) => { const m = all(`t\\.\\$_\\$\\.(${N})=${esc(cls)}[,;}]`); return m.length === 1 ? m[0][1] : null; };
+      const keyOfFn = (re) => { const m = all(`t\\.\\$_\\$\\.(${N})=${re}[,;}]`); return m.length === 1 ? m[0][1] : null; };
+      // screen classes (module of screens): battle list + its section, and the shop
+      const list = one(`function (${N})\\(\\)\\{(${N})\\.call\\(this\\),this\\.${N}="Lobby\\.Battles\\.List"\\}`);
+      const shop = one(`function (${N})\\([^)]*\\)\\{[^{}]*?="Shop"`);
+      if (!list || !shop) return { matches: 0 };
+      const listKey = keyOf(list[1]), sectionKey = keyOf(list[2]), shopKey = keyOf(shop[1]);
+      if (!listKey || !sectionKey || !shopKey) return { matches: 0 };
+      // the in-battle screen router
+      const router = one(`(${N})\\((${N})\\)\\.jap=function\\(t\\)\\{if\\(this\\.pas_1\\.${N}\\)return ${N};var n,i=this\\.pas_1\\.${N};if\\(i instanceof`);
+      if (!router) return { matches: 0 };
+      const head = code.slice(Math.max(0, router.index - 3000000), router.index);
+      const bindingOf = (local) => { const m = [...head.matchAll(new RegExp(`[,{ ]${esc(local)}=(${N})\\.\\$_\\$\\.(${N})[,;]`, 'g'))].pop(); return m ? { alias: m[1], key: m[2] } : null; };
+      // its branches: if(i instanceof <Screen>){var x=<Ln>(<Component>);t.yao(x,<props>)}
+      const body = code.slice(router.index, router.index + 3000);
+      const branches = [...body.matchAll(new RegExp(`instanceof (${N})\\)\\{var (${N})=(${N})\\((${N})\\);t\\.yao\\(\\2,(${N})\\)\\}`, 'g'))];
+      const shopBranch = branches.find((b) => { const bd = bindingOf(b[1]); return bd && bd.key === shopKey; });
+      if (!shopBranch) return { matches: 0 };
+      const S = bindingOf(shopBranch[1]).alias; // the screens module, as this module calls it
+      // the pause menu: the "options" item goes to the settings screen with GoTo(new Settings)
+      const opt = one(`(${N})=new (${N})\\(t\\.mat\\(${N}\\(\\)\\.${N}\\(\\)\\),(${N}),\\3,function\\(t\\)\\{return function\\(\\)\\{return t\\.aar\\(\\)\\.gaq\\(new (${N})\\(new (${N})\\)\\),(${N})\\}\\}\\(t\\)\\)`);
+      if (!opt) return { matches: 0 };
+      const [, optVar, Item, none, GoTo, , On] = opt;
+      const items = one(`=${N}\\(\\[(${N}),(${N}),${esc(optVar)},`);
+      if (!items) return { matches: 0 };
+      // the game's "back" (in-battle overlays close with it)
+      // the game's own "send me the battle list" request: the server drops the list when a
+      // battle starts, and the Pro Battles screen asks for it again when it isn't loaded,
+      // with this action (it goes to the lobby layout model, which the in-battle garage
+      // button uses too). Also where the "loaded" flag lives.
+      const req = one(`\\(e=t,function\\(\\)\\{return e\\.aar\\(\\)\\.gaq\\((${N})\\),${N}\\}\\);n\\.gaq\\(new ${N}\\(i,r,function\\(t\\)\\{return function\\(\\)\\{return t\\.aar\\(\\)\\.faq_1\\.(${N})\\.(${N})\\}\\}\\(t\\)\\)\\)`);
+      if (!req) return { matches: 0 };
+      const reqHead = code.slice(Math.max(0, req.index - 3000000), req.index);
+      const reqBind = [...reqHead.matchAll(new RegExp(`[,{ ]${esc(req[1])}=(${N})\\.\\$_\\$\\.(${N})[,;]`, 'g'))].pop();
+      // (must be the screens module: the same name there also gives the battle section)
+      if (!reqBind || !new RegExp(`=${esc(reqBind[1])}\\.\\$_\\$\\.${esc(sectionKey)}[,;]`).test(reqHead.slice(Math.max(0, reqBind.index - 200000)))) return { matches: 0 };
+      const [, , loadedA, loadedB] = req;
+      const reqKey = reqBind[2];
+      // the lobby's back action: goes to the previous screen, and when that's the battle it
+      // sends the game's "return to battle" (the back the battle list's own header would do)
+      const battle = one(`function (${N})\\(\\)\\{${N}=this,${N}\\.call\\(this\\),this\\.${N}="Battle"\\}`);
+      if (!battle) return { matches: 0 };
+      const vk = one(`function (${N})\\(t\\)\\{var n=t\\.faq_1\\.${N};if\\(n\\.${N}\\)\\{var i=${N}\\(n\\.${N}\\);t\\.faq_1\\.(${N})\\.(${N})\\(\\)&&i instanceof ${esc(battle[1])}\\?t\\.gaq\\((${N})\\(\\)\\)`);
+      if (!vk) return { matches: 0 };
+      const thunk = one(`function (${N})\\(\\)\\{(${N})=this,${N}\\.call\\(this,${esc(vk[1])}\\)\\}`);
+      if (!thunk) return { matches: 0 };
+      const backKey = keyOfFn(`function\\(\\)\\{return null==${esc(thunk[2])}&&new ${esc(thunk[1])},${esc(thunk[2])}\\}`);
+      const toBattleKey = keyOf(vk[4]);
+      const [, , inA, inB] = vk; // state.<inA>.<inB>(): in a battle
+      if (!backKey || !toBattleKey) return { matches: 0 };
+      // the pause menu's AFK countdown ("your tank is waiting for you"): its end time
+      const pst = all(`var r=t\\.faq_1,[^{}]{0,800}?return new (${N})\\(r\\.(${N})\\.(${N}),`)
+        .filter((m) => Math.abs(m.index - router.index) < 3000000)
+        .filter((m) => all(`function ${esc(m[1])}\\(t,[^)]*\\)\\{this\\.(${N})=t`).some((c) => code.includes(`endTime=`) && new RegExp(`n\\.endTime=${N}\\(t\\.pas_1\\.${esc(c[1])}\\)`).test(code)));
+      const afk = pst.length === 1 ? `s.faq_1.${pst[0][2]}.${pst[0][3]}` : 'null';
+      // joining: the game's Fight(battleId, team) is refused by the server during a battle, so the
+      // client leaves first with the pause menu's ExitFromBattleAndGoToLobby, then sends it again
+      const fight = one(`\\((${N})\\)\\.toString=function\\(\\)\\{return"Fight\\(battleId="\\+[^+]*?this\\.(${N})`);
+      const exit = one(`\\((${N})\\)\\.toString=function\\(\\)\\{return"ExitFromBattleAndGoToLobby\\(`);
+      const bmap = one(`return"BattlesSelect\\(loaded="\\+this\\.${esc(loadedB)}\\+", battles="\\+${N}\\(this\\.(${N})\\)`);
+      // (export keys from the screens module: the one nearest the battle list's export)
+      const listExp = all(`t\\.\\$_\\$\\.${esc(listKey)}=${esc(list[1])}[,;}]`)[0];
+      const keyNear = (cls) => { const m = all(`t\\.\\$_\\$\\.(${N})=${esc(cls)}[,;}]`); return m.length && listExp ? m.sort((a, b) => Math.abs(a.index - listExp.index) - Math.abs(b.index - listExp.index))[0][1] : null; };
+      const fightKey = fight && keyNear(fight[1]), exitKey = exit && keyNear(exit[1]);
+      const mapGet = bmap && all(`\\.${esc(bmap[1])}\\.(${N})\\(n\\.battleId\\)`)[0];
+      // the lobby's selected battle (after leaving, the game selects the battle you left)
+      const search = one(`\\((${N})\\)\\.toString=function\\(\\)\\{return"BattleSearchState\\(filter="\\+${N}\\(this\\.(${N})\\)[^;]*?selectedBattleId="\\+${N}\\(this\\.(${N})\\)`);
+      const slot = search && all(`([a-z])=t\\.faq_1\\.(${N}),[^;]{0,200}?\\1\\.${esc(search[2])}(?![\\w$])`);
+      const sel = one(`\\((${N})\\)\\.toString=function\\(\\)\\{return"SelectBattle\\(battleId=`);
+      const selKey = sel && keyNear(sel[1]);
+      const selField = sel && one(`function ${esc(sel[1])}\\(t\\)\\{this\\.(${N})=t\\}`);
+      const selectApi = slot && slot.length === 1 && selKey && selField
+        ? `select:function(id){return new X.${selKey}(id)},selectId:function(a){return a instanceof X.${selKey}?a.${selField[1]}:null},`
+          + `sameId:function(a,b){return a===b||!!(a&&a.equals&&a.equals(b))},selected:function(s,id){var v=s.faq_1.${slot[0][2]}.${search[3]};return null!=v&&(v===id||!!(v.equals&&v.equals(id)))},`
+        : '';
+      const joinApi = fightKey && exitKey && mapGet
+        ? `fightId:function(a){return a instanceof X.${fightKey}?a.${fight[2]}:null},leave:function(){return new X.${exitKey}(!1)},`
+          + `inBattle:function(s){return!!s.faq_1.${inA}.${inB}()},hasBattle:function(s,id){return null!=s.faq_1.${loadedA}.${bmap[1]}.${mapGet[1]}(id)},`
+        : '';
+      const friendsApi = battleOfApi(code, { N, esc, all, one, keyNear, slotBattles: loadedA, loaded: loadedB });
+      const edits = [];
+      // 1) router: battle list screens through the lobby router (like the shop), as a branch of
+      //    its own just before the fallback, so the game's own branches (invite friends is a
+      //    battle list screen too) keep going where they went. Tell the client when it's up.
+      const fallback = new RegExp(`\\}else\\{var (${N})=${esc(shopBranch[3])}\\((${N})\\);t\\.yao\\(\\1,(${N})\\)\\}`).exec(body);
+      if (!fallback) return { matches: 0 };
+      const tell = (v) => `window.__tkHud&&window.__tkHud.battleScreen&&window.__tkHud.battleScreen(${v})`;
+      // (classes taken from window.__tkNav, set up at module level: function scopes can
+      //  have their own variable with the module's name, the pause menu does)
+      edits.push({ at: router.index + fallback.index + 1, len: 0,
+        text: `else if(window.__tkNav&&i instanceof window.__tkNav.section){${tell('!0')};var __tkL=${shopBranch[3]}(${shopBranch[4]});t.yao(__tkL,${shopBranch[5]})}` });
+      const afterVars = router.index + router[0].length - 'if(i instanceof'.length;
+      edits.push({ at: afterVars, len: 0, text: `${tell('!1')};` });
+      // 3) actions for the client
+      edits.push({ at: router.index, len: 0,
+        text: `(window.__tkNav=function(L,P,G,X){return{section:P,list:function(){return new G(new L)},`
+          + `back:function(){return X.${backKey}()},toBattle:function(){return X.${toBattleKey}()},`
+          + `loaded:function(s){return!!s.faq_1.${loadedA}.${loadedB}},request:function(s){s.gaq(X.${reqKey})},`
+          + joinApi + selectApi + friendsApi
+          + `afk:function(s){return ${afk}}}}(${S}.$_$.${listKey},${S}.$_$.${sectionKey},${GoTo},${S}.$_$)),` });
+      // 2) pause menu item
+      const insAt = items.index + items[0].length - `${optVar},`.length;
+      edits.push({ at: insAt, len: 0,
+        text: `...(window.__tkHud&&window.__tkHud.battleListEnabled&&!window.__tkHud.battleListEnabled()?[]:[new ${Item}(window.__tkHud&&window.__tkHud.battleListLabel?window.__tkHud.battleListLabel():"Battle list",${none},${none},function(t){return function(){return window.__tkHud&&window.__tkHud.openBattleList?window.__tkHud.openBattleList(t.aar()):window.__tkNav&&t.aar().gaq(window.__tkNav.list()),${On}}}(t))]),` });
+      for (const e of edits.sort((x, y) => y.at - x.at)) code = code.slice(0, e.at) + e.text + code.slice(e.at + e.len);
+      return { matches: 1, code };
+    },
+  },
+  {
+    id: 'settingLabels',
+    label: 'Lock game settings in any language',
+    // Record the (translated) labels of "battle interface in the center" and
+    // "battle interface size" as the settings screen shows them.
+    apply(code) {
+      const a = [...code.matchAll(/i\.label=(t\.mat\([\w$]+\(\)\.[\w$]+\(\)\)),(i\.description=t\.mat\([\w$]+\(\)\.[\w$]+\(\)\),i\.checked=n\.tso_1)/g)];
+      const b = [...code.matchAll(/var ([\w$]+)=([\w$]+\(\)\.[\w$]+\(\)),([\w$]+)=\(([\w$]+)=function\(t\)\{var n;return n=t,[^}]*\},\4\.callableName="getBattleUISizeRangeText"/g)];
+      if (a.length !== 1 || b.length !== 1) return { matches: a.length + b.length };
+      const edits = [
+        { at: a[0].index, len: a[0][0].length, text: `i.label=(window.__tkHud?window.__tkHud.label("centered",${a[0][1]}):${a[0][1]}),${a[0][2]}` },
+        { at: b[0].index, len: b[0][1].length + b[0][2].length + 6,
+          text: `var ${b[0][1]}=${b[0][2]},__tkL=window.__tkHud&&window.__tkHud.label("uiSize",this.mat(${b[0][1]})),` },
+      ];
+      for (const e of edits.sort((x, y) => y.at - x.at)) code = code.slice(0, e.at) + e.text + code.slice(e.at + e.len);
+      return { matches: 1, code };
+    },
+  },
+];
+
+/*
+ * Who is in which battle, for the friends list and the players' context menu (added to
+ * window.__tkNav by the battleList patch). The server never sends a player's battle; the
+ * battle list does: per battle its params (name, map, format, limits), its score and the ids
+ * of everyone in it (what its "friends in this battle" count uses). Field and collection method
+ * names are read from the game's own code: data class toStrings, and the places that read them
+ * (the friends count of a battle row, the battle counts of the format tabs). Empty string when
+ * anything isn't found (the battle list itself keeps working).
+ */
+function battleOfApi(code, { N, esc, all, one, keyNear, slotBattles, loaded }) {
+  // every match the same in the given groups (the game has some code twice)
+  const same = (re, gs) => {
+    const m = all(re);
+    const k = (x) => gs.map((g) => x[g]).join('|');
+    return m.length && m.every((x) => k(x) === k(m[0])) ? m[0] : null;
+  };
+  const uniq = (re) => { const s = new Set(all(re).map((m) => m[1])); return s.size === 1 ? [...s][0] : null; };
+  // (score: battle -> team -> score; usersTeam / userScore: player -> team / points)
+  const bs = one(`return"BattlesSelect\\(loaded="\\+this\\.${esc(loaded)}\\+", battles="\\+${N}\\(this\\.(${N})\\)\\+", score="\\+${N}\\(this\\.(${N})\\)\\+", users="\\+${N}\\(this\\.(${N})\\)\\+", creators="\\+${N}\\(this\\.${N}\\)\\+", usersTeam="\\+${N}\\(this\\.(${N})\\)\\+", userScore="\\+${N}\\(this\\.(${N})\\)`);
+  const bp = one(`return"BattleParams\\(map="\\+this\\.${N}\\.toString\\(\\)\\+", battleMode="\\+this\\.(${N})\\.toString\\(\\)\\+", format="\\+this\\.(${N})\\.toString\\(\\)\\+", limits="\\+this\\.(${N})\\.toString\\(\\)\\+", mapId="\\+this\\.(${N})\\.toString\\(\\)\\+", maxPeopleCount="\\+this\\.${N}\\+", name="\\+this\\.(${N})\\+"[^;]*?, privateBattle="\\+this\\.(${N})\\+", proBattle="\\+this\\.(${N})\\+"`);
+  const lim = one(`"scoreLimit = "\\+this\\.(${N})\\+`);
+  const md = one(`return"MapDescription\\(mapId="\\+this\\.${N}\\.toString\\(\\)\\+", name="\\+this\\.(${N})\\+`);
+  const maps = one(`return"Maps\\(mapDescriptionsById="\\+${N}\\(this\\.(${N})\\)`);
+  const fr = one(`return"Friends\\([^;]*?, accepted="\\+${N}\\(this\\.(${N})\\)`);
+  const fmt = one(`\\((${N})\\)\\.toString=function\\(\\)\\{return"SelectBattleFormat\\(format=`);
+  // the format (Pro Battles, Railgun Master, ...): id like "RAIL_MASTERS" and its shown name
+  const bf = one(`return"BattleFormat\\(id="\\+this\\.(${N})\\+", name="\\+this\\.(${N})\\+"`);
+  if (!bs || !bp || !lim || !md || !maps || !fr || !fmt || !bf) return '';
+  const [, battles, score, users, usersTeam, userScore] = bs;
+  const [, mode, format, limits, mapId, name, priv, pro] = bp;
+  // root state slots, as the game's code reads them
+  const slotFriends = uniq(`\\.faq_1\\.(${N})\\.${esc(fr[1])}\\.`);
+  const slotMaps = uniq(`\\.faq_1\\.(${N})\\.${esc(maps[1])}\\.`);
+  if (!slotFriends || !slotMaps || uniq(`\\.faq_1\\.(${N})\\.${esc(battles)}\\.`) !== slotBattles) return '';
+  // collection methods: a battle row's friends count iterates its players and asks the friends set
+  const fc = one(`for\\(var ${N}=0,(${N})=${N}\\.(${N})\\(\\);\\1\\.(${N})\\(\\);\\)\\{var (${N})=\\1\\.(${N})\\(\\);t\\.faq_1\\.${esc(slotFriends)}\\.${esc(fr[1])}\\.(${N})\\(\\4\\)`);
+  const get = uniq(`=${N}\\.${esc(users)}\\.(${N})\\(`);
+  if (!fc || !get) return '';
+  const [, , iter, hasNext, , next, contains] = fc;
+  // map entries and their value: the format tabs count battles per format
+  const en = same(`faq_1\\.${esc(slotBattles)}\\.${esc(battles)}\\.(${N})\\(\\);[^{}]{0,80}?\\{for\\(var ${N}=0,(${N})=${N}\\.${esc(iter)}\\(\\);\\2\\.${esc(hasNext)}\\(\\);\\)\\2\\.${esc(next)}\\(\\)\\.(${N})\\(\\)\\.${esc(format)}\\.equals`, [1, 3]);
+  if (!en) return '';
+  const [, entries, , value] = en;
+  // an entry's key: "var e=it.next(),k=e.<key>(),v=e.<value>()" (the one name used that way)
+  const keys = new Set(all(`var (${N})=${N}\\.${esc(next)}\\(\\),${N}=\\1\\.(${N})\\(\\),${N}=\\1\\.${esc(value)}\\(\\)`).map((x) => x[2]));
+  const key = keys.size === 1 ? [...keys][0] : null;
+  const enumName = uniq(`switch\\(${N}\\.${esc(mode)}\\.(${N})\\)\\{case"RUGBY"`);
+  const fmtKey = keyNear(fmt[1]);
+  if (!key || !enumName || !fmtKey) return '';
+  // info about battle <id> (params p) for player u: map, the score of u's team and of the other
+  // team (without teams: u's points and the best of the others)
+  const loop = (v, of, body) => `for(var ${v}it=${of}.${iter}();${v}it.${hasNext}();){var ${v}=${v}it.${next}();${body}}`;
+  const info = `function(F,B,id,p,u){var m=F.${slotMaps}.${maps[1]}.${get}(p.${mapId}),l=p.${limits},tm=B.${usersTeam}.${get}(u),`
+    + `ts=B.${score}.${get}(id),team=!!tm&&"NONE"!==tm.${enumName},mine=0,other=0,a=0,b=0;`
+    + `if(team){if(ts){${loop('x', `ts.${entries}()`, `var k=x.${key}(),v=+x.${value}()||0;if("TEAM_A"===k.${enumName})a=v;else if("TEAM_B"===k.${enumName})b=v;if(k===tm||k.equals&&k.equals(tm))mine=v;else other=Math.max(other,v)`)}}}`
+    + `else{var us=B.${users}.${get}(id);if(us){${loop('y', 'us', `var w=B.${userScore}.${get}(y),pts=null==w?0:+w||0;if(y===u||y.equals&&y.equals(u))mine=pts;else other=Math.max(other,pts)`)}}}`
+    + `return{user:u,battle:id,name:p.${name},map:m?m.${md[1]}:null,mine:mine,other:other,a:a,b:b,side:team?tm.${enumName}:null,limit:l?+l.${lim[1]}:0,teams:team,`
+    + `pro:!!p.${pro},priv:!!p.${priv},mode:p.${mode}?p.${mode}.${enumName}:null,format:p.${format},`
+    + `formatId:p.${format}?p.${format}.${bf[1]}:null,formatName:p.${format}?p.${format}.${bf[2]}:null}}`;
+  return `battleOf:function(s,u){var F=s.faq_1,B=F.${slotBattles};if(!B.${loaded}||null==u)return null;`
+    + `for(var it=B.${users}.${entries}().${iter}();it.${hasNext}();){var e=it.${next}(),id=e.${key}(),p=B.${battles}.${get}(id);if(!p)continue;`
+    + `if(e.${value}().${contains}(u))return(${info})(F,B,id,p,u)}return null},`
+    + `friendBattles:function(s){var F=s.faq_1,B=F.${slotBattles};if(!B.${loaded})return null;var fr=F.${slotFriends}.${fr[1]},out=[];`
+    + `for(var it=B.${users}.${entries}().${iter}();it.${hasNext}();){var e=it.${next}(),id=e.${key}(),p=B.${battles}.${get}(id);if(!p)continue;`
+    + `for(var j=e.${value}().${iter}();j.${hasNext}();){var u=j.${next}();if(fr.${contains}(u))out.push((${info})(F,B,id,p,u))}}return out},`
+    + `selectFormat:function(f){return new X.${fmtKey}(f)},`
+    // every battle of the list with its format (battle links): [{battle, format}]
+    + `allBattles:function(s){var B=s.faq_1.${slotBattles};if(!B.${loaded})return null;var out=[];`
+    + `for(var it=B.${battles}.${entries}().${iter}();it.${hasNext}();){var e=it.${next}(),p=e.${value}(),f=p?p.${format}:null;out.push({battle:e.${key}(),format:f,formatName:f?f.${bf[2]}:null})}return out},`
+    + garageApi(code, { N, esc, all, one, keyNear, iter, hasNext, next, enumName, entries, value })
+    + matchApi(code, { N, esc, all, one, iter, hasNext, next, enumName, entries, key, value, get, bf })
+    // a battle's map name (the game's language), for the battle list's map column
+    + `battleMap:function(s,id){var F=s.faq_1,p=F.${slotBattles}.${battles}.${get}(id);if(!p)return null;var m=F.${slotMaps}.${maps[1]}.${get}(p.${mapId});return m?m.${md[1]}:null},`
+    // friends per battle and team, for the battle list: [{battle, a, b, none}]
+    + `friendTeams:function(s){var F=s.faq_1,B=F.${slotBattles};if(!B.${loaded})return null;var fr=F.${slotFriends}.${fr[1]},out=[];`
+    + `for(var it=B.${users}.${entries}().${iter}();it.${hasNext}();){var e=it.${next}(),r=null;`
+    + `for(var j=e.${value}().${iter}();j.${hasNext}();){var u=j.${next}();if(!fr.${contains}(u))continue;r=r||{battle:e.${key}(),a:0,b:0,none:0};`
+    + `var tm=B.${usersTeam}.${get}(u),n=tm?tm.${enumName}:null;"TEAM_A"===n?r.a++:"TEAM_B"===n?r.b++:r.none++}if(r)out.push(r)}return out},`
+    // (diagnostics for the log: battles with players, players in them, friends)
+    + `battleStats:function(s){var F=s.faq_1,B=F.${slotBattles},r={loaded:!!B.${loaded},battles:0,players:0,friends:0,sample:null};`
+    + `for(var it=B.${users}.${entries}().${iter}();it.${hasNext}();){var e=it.${next}();r.battles++;for(var j=e.${value}().${iter}();j.${hasNext}();){var u=j.${next}();r.players++;if(!r.sample)r.sample=u}}`
+    + `for(var k=F.${slotFriends}.${fr[1]}.${iter}();k.${hasNext}();){var f=k.${next}();r.friends++;if(!r.friend)r.friend=f}return r},`;
+}
+
+/*
+ * The garage's items for the client (garage search, the Paints card): Garage(itemsOnDepot = owned,
+ * itemsOnMarket = buyable, ...) of GarageItem(id, name, category, ...), and the game's own
+ * GoToGarageAndSelectItem(category, itemId). Names read from the toStrings; '' if anything is missing.
+ */
+function garageApi(code, { N, esc, all, one, keyNear, iter, hasNext, next, enumName, entries, value }) {
+  // (Garage.items = GarageItemsState(itemsByBase): the garage screen's own GarageItems, by base item)
+  const g = one(`return"Garage\\(itemsOnDepot="\\+${N}\\(this\\.(${N})\\)\\+", itemsOnMarket="\\+${N}\\(this\\.(${N})\\)[^;]*?, items="\\+this\\.(${N})\\.toString\\(\\)`);
+  const gs = one(`return"GarageItemsState\\(itemsByBase="\\+${N}\\(this\\.(${N})\\)`);
+  const gi = code.indexOf('return"GarageItem(id=');
+  const go = one(`\\((${N})\\)\\.toString=function\\(\\)\\{return"GoToGarageAndSelectItem\\(category=`);
+  if (!g || !gs || gi < 0 || !go) return '';
+  // an itemsByBase entry is a group: its list of GarageItems (the modifications), as the game reads it
+  const grp = one(`${N}\\(this\\.${esc(gs[1])},t\\.${N}\\)\\.(${N})(?![\\w$(])`);
+  if (!grp) return '';
+  const slots = new Set(all(`\\.faq_1\\.(${N})\\.${esc(g[1])}[^\\w$]`).map((m) => m[1]));
+  if (slots.size !== 1) return '';
+  const slot = [...slots][0];
+  // GarageItem's fields by their labels
+  const ts = code.slice(gi, code.indexOf('"}', gi));
+  const f = {};
+  for (const m of ts.matchAll(new RegExp(`(?:\\(|, )(\\w+)="\\+(?:${N}\\()?this\\.(${N})`, 'g'))) f[m[1]] = m[2];
+  const need = ['id', 'name', 'category', 'viewCategory', 'preview', 'owned', 'mounted', 'description', 'properties', 'rarity', 'visible', 'secret'];
+  if (need.some((k) => !f[k])) return '';
+  const goKey = keyNear(go[1]);
+  if (!goKey) return '';
+  const en = (v) => `(${v}?${v}.${enumName}:null)`;
+  // A protection's type ("Mine resistance"), as its garage screen reads it: GarageItem.upgradeableParams
+  // (UpgradableItemParams) -> its properties -> each one's key -> itemPropertyParams.get(key)
+  // (ItemPropertyParams).name. Optional: without it the search goes by name only.
+  let types = '[]';
+  const tp = one(`var (${N})=t\\.${N}\\.${N}\\.(${N}),(${N})=${N}\\(\\1\\.(${N})\\),(${N})=null==\\3\\?null:\\3\\.(${N})\\(\\);if\\(null==\\5\\);else\\{var ${N}=\\1\\.(${N})\\.(${N})\\(\\5\\)`);
+  const ipName = one(`return"ItemPropertyParams\\(sortIndex="\\+this\\.${N}\\+", name="\\+this\\.(${N})\\+`);
+  if (tp && ipName && f.upgradeableParams === tp[2]) {
+    types = `(function(p){var o=[];if(!p||${en(`x.${f.category}`)}!=="RESISTANCE_MODULE")return o;try{for(var it=p.${tp[4]}.${iter}();it.${hasNext}();){`
+      + `var q=p.${tp[7]}.${tp[8]}(it.${next}().${tp[6]}());if(q&&q.${ipName[1]})o.push(q.${ipName[1]})}}catch(e){}return o})(x.${f.upgradeableParams})`;
+  }
+  // Level as the carousel card shows it ("MK1-0", "LVL-16", "MAX"): the card's own code right around
+  // its "MAX": upgradeableParams.<isMax>(), else modification.<index> (0 = MK1) and upgradeableParams.<currentLevel>.
+  // Optional: without it the suggestions show no level.
+  let lvl = '';
+  const lv = one(`if\\(${N}\\.(${N})\\.(${N})\\(\\)&&null==t\\.${N}\\.${N}\\.${N}\\(\\)\\)\\{[^{}]*?\\.tao\\("MAX"\\)\\}else\\{[^{}]*?var (${N})=${N}\\.(${N}),(${N})=null==\\3\\?null:\\3\\.(${N}),(${N})=null==\\5\\?0:\\5,${N}=${N}\\.\\1\\.(${N});`);
+  if (lv && lv[1] === f.upgradeableParams && lv[4] === f.modification) {
+    lvl = `,level:(function(p){try{return p?p.${lv[8]}:null}catch(e){return null}})(x.${f.upgradeableParams})`
+      + `,maxLevel:(function(p){try{return p?!!p.${lv[2]}():false}catch(e){return false}})(x.${f.upgradeableParams})`
+      + `,mod:(x.${f.modification}?x.${f.modification}.${lv[6]}:null)`;
+  }
+  const item = `{item:x,id:x.${f.id},name:x.${f.name},category:${en(`x.${f.category}`)},owned:!!x.${f.owned},mounted:!!x.${f.mounted},`
+    + `preview:x.${f.preview},description:x.${f.description},properties:x.${f.properties},rarity:${en(`x.${f.rarity}`)},visible:x.${f.visible},secret:!!x.${f.secret},types:${types}${lvl}}`;
+  // itemsByBase: base -> a GarageItem or a list of them (modifications)
+  return `garageItems:function(s){var G=s.faq_1.${slot},S=G&&G.${g[3]},M=S&&S.${gs[1]};if(!M)return null;var out=[],add=function(x){if(x&&x.${f.id}!==undefined)out.push(${item})};`
+    + `for(var it=M.${entries}().${iter}();it.${hasNext}();){var v=it.${next}().${value}(),l=v&&v.${grp[1]};if(l&&typeof l.${iter}==="function"){for(var j=l.${iter}();j.${hasNext}();)add(j.${next}())}else add(v)}return out},`
+    + `garageGo:function(it){return new X.${goKey}(it.${f.viewCategory},it.${f.id})},`
+    + `garageDebug:function(s){var G=s.faq_1.${slot},S=G&&G.${g[3]};return{g:G,items:S,map:S&&S.${gs[1]}}},`;
+}
+
+/*
+ * The current battle for the match history (window.__tkNav.matchSnap(store)): BattleStatistics (map,
+ * mode, format, team scores, limit), BattleUsers (per player: name, clan, rank, team, GS and the
+ * score / kills / deaths stats) and BattleResult (the end: rewards per player). Everything is read
+ * the way the game's own end-of-battle table reads it (its builder: "for(var r=t.faq_1.<users>.<uids>,
+ * ...,f=t.faq_1.<result>.<rewards>...)"), and each slot is checked against its class's toString.
+ * Ids, Longs and enums come back raw; the page turns them into text and numbers. '' if anything is
+ * missing (no history then).
+ */
+function matchApi(code, { N, esc, all, one, iter, hasNext, next, enumName, entries, key, value, get, bf }) {
+  const fields = (cls) => {
+    const i = code.indexOf(`return"${cls}(`);
+    if (i < 0) return null;
+    const ts = code.slice(i, code.indexOf('"}', i));
+    const f = {};
+    for (const m of ts.matchAll(new RegExp(`(?:\\(|, )(\\w+)="\\+(?:${N}\\()?this\\.(${N})`, 'g'))) f[m[1]] = m[2];
+    return f;
+  };
+  const S = fields('BattleStatistics'), U = fields('BattleUsers'), R = fields('BattleResult');
+  if (!S || !U || !R) return '';
+  const t = one(`for\\(var r=t\\.faq_1\\.(${N})\\.(${N}),e=t\\.faq_1\\.\\1\\.(${N}),u=t\\.faq_1\\.\\1\\.(${N}),s=t\\.faq_1\\.\\1\\.(${N}),o=t\\.faq_1\\.\\1\\.(${N}),_=t\\.faq_1\\.\\1\\.(${N}),h=t\\.faq_1\\.\\1\\.${N},a=t\\.faq_1\\.(${N})\\.(${N}),c=t\\.faq_1\\.${N}\\.${N}\\(\\),l=t\\.faq_1\\.(${N})\\.${N},f=t\\.faq_1\\.(${N})\\.(${N}),v=${N}\\(${N}\\(f,10\\)\\),w=f\\.${N}\\(\\);w\\.${N}\\(\\);\\)\\{var p=w\\.${N}\\(\\),d=${N}\\(s,p\\.(${N})\\),g=d\\.(${N}),z=d\\.(${N}),m=[^,]*?,k=p\\.\\13,b=${N}\\(r,p\\.\\13\\),y=p\\.(${N})\\+p\\.(${N})\\|0,q=d\\.(${N}),\\$=o\\.${N}\\(p\\.\\13\\),j=null==\\$\\?0:\\$,x=p\\.(${N}),[^;]*?,P=${N}\\(p\\.\\13,t\\.faq_1\\.\\10\\.(${N})\\)`);
+  if (!t) return '';
+  const [, slotU, uids, clans, teams, stats, gs, ranks, slotS, isMM, slotMe, slotR, rewards, rid, deaths, kills, cr1, cr2, score, stars, meId] = t;
+  // (each slot is what it should be: its fields as its class's toString names them)
+  if (U.uids !== uids || U.clanTags !== clans || U.teams !== teams || U.stats !== stats || U.gearScores !== gs || U.ranks !== ranks) return '';
+  if (S.isMMBattle !== isMM || R.rewards !== rewards) return '';
+  const need = ['battleId', 'mapName', 'mode', 'score', 'fund', 'scoreLimit', 'remainingTimeInSec', 'roundStarted', 'customBattleName', 'battleFormat', 'mapNameWithoutMode'];
+  if (need.some((k) => !S[k]) || !U.onlineUsers || !R.hasBattleResult) return '';
+  // is a player still in the battle: the game's own check on onlineUsers
+  const onl = all(`t\\.faq_1\\.${esc(slotU)}\\.${esc(U.onlineUsers)}\\.(${N})\\(`);
+  const has = onl.length && onl.every((m) => m[1] === onl[0][1]) ? onl[0][1] : null;
+  const en = (v) => `(${v}&&${v}.${enumName}!==undefined?${v}.${enumName}:${v})`;
+  const loop = (v, of, body) => `for(var ${v}i=${of}.${iter}();${v}i.${hasNext}();){var ${v}=${v}i.${next}();${body}}`;
+  // you (the account switcher): the game's User (id, uid = your name, clan tag, rank) in the same slot
+  const Me = fields('User');
+  const meApi = Me && Me.id === meId && Me.uid && Me.clanTag && Me.rank
+    ? `me:function(s){var u=s.faq_1.${slotMe};return u&&null!=u.${Me.id}&&u.${Me.uid}?{id:u.${Me.id},name:u.${Me.uid},clan:u.${Me.clanTag},rank:u.${Me.rank}}:null},`
+    : '';
+  return meApi + `matchSnap:function(s){var F=s.faq_1,S=F.${slotS},U=F.${slotU},W=F.${slotR};if(!S||!U||null==S.${S.battleId})return null;`
+    + `var me=F.${slotMe}.${meId},done=!!(W&&W.${R.hasBattleResult}),rw={},pl=[],ts={};`
+    + `if(done&&W.${rewards}){${loop('p', `W.${rewards}`, `rw[String(p.${rid})]={cr:(+p.${cr1}||0)+(+p.${cr2}||0),stars:p.${stars}}`)}}`
+    + `if(S.${S.score}){${loop('e', `S.${S.score}.${entries}()`, `ts[String(${en(`e.${key}()`)})]=e.${value}()`)}}`
+    + `${loop('e', `U.${stats}.${entries}()`, `var k=e.${key}(),d=e.${value}(),r=rw[String(k)];`
+      + `pl.push({id:k,name:U.${uids}.${get}(k),clan:U.${clans}.${get}(k),rank:U.${ranks}.${get}(k),team:${en(`U.${teams}.${get}(k)`)},gs:U.${gs}.${get}(k),`
+      + `score:d?d.${score}:0,kills:d?d.${kills}:0,deaths:d?d.${deaths}:0,cr:r?r.cr:null,stars:r?r.stars:null,`
+      + `me:k===me||!!(k&&k.equals&&k.equals(me)),online:${has ? `!!U.${U.onlineUsers}.${has}(k)` : '!0'}})`)}`
+    + `var fm=S.${S.battleFormat};`
+    + `return{battle:S.${S.battleId},map:S.${S.mapName},mapShort:S.${S.mapNameWithoutMode},mode:${en(`S.${S.mode}`)},mm:!!S.${isMM},`
+    // (in a battle the format is its name as text, e.g. "Railgun Master"; a BattleFormat object elsewhere)
+    + `custom:S.${S.customBattleName},formatId:fm&&typeof fm==="object"?fm.${bf[1]}:null,formatName:typeof fm==="string"?fm:fm?fm.${bf[2]}:null,limit:S.${S.scoreLimit},`
+    + `timeLeft:S.${S.remainingTimeInSec},started:!!S.${S.roundStarted},fund:S.${S.fund},done:done,teams:ts,players:pl}},`;
+}
+
+/*
+ * The players' context menu (right-click on a name: friends list, chat, ...): a "Go to battle"
+ * item first, under the name, when the client knows that player's battle
+ * (window.__tkHud.menuBattle(userId) returns { text, click } or nothing).
+ */
+const FRIEND_MENU_PATCHES = [{
+  /*
+   * The rank pictures for the client (match history): the game's own list of them, 6 sets of 31 ranks
+   * (Recruit .. Legend; set 1 = the normal small ones, as the rank dropdowns use). The pictures are
+   * modules "static/images/NN.<hash>.webp" (hashes change with game updates), handed to one module as
+   * parameters and put in one array there: the same list, as paths, goes to window.__tkRankPics.
+   */
+  id: 'rankPics',
+  label: 'Rank pictures (match history)',
+  apply(code) {
+    if (code.includes('window.__tkRankPics=')) return { matches: 0 };
+    const file = new Map();
+    for (const m of code.matchAll(/(\d+):\(t,n,i\)=>\{"use strict";t\.exports=i\.p\+"(static\/images\/\d{2}\.[0-9a-f]{8}\.webp)"\}/g)) file.set(m[1], m[2]);
+    if (file.size < 31) return { matches: 0 };
+    // the module that gets most of them as parameters: its call "}(t.exports,i(..),...)" and its head
+    // "ID:(t,n,i)=>{...function(params)"
+    let best = null;
+    let from = 0;
+    for (;;) {
+      const at = code.indexOf('}(t.exports,', from);
+      if (at < 0) break;
+      from = at + 12;
+      const end = code.indexOf(')}', at);
+      const args = code.slice(at + 2, end).split(',');
+      const n = args.filter((a) => file.has((a.match(/^i\((\d+)\)$/) || [])[1])).length;
+      if (n >= 31 && (!best || n > best.n)) best = { n, args, at };
+    }
+    if (!best) return { matches: 0 };
+    const starts = [...code.slice(Math.max(0, best.at - 4000000), best.at).matchAll(/[,{]\d+:\((?:t|e)[,)][^]{0,40}?=>\{/g)];
+    if (!starts.length) return { matches: 0 };
+    const start = Math.max(0, best.at - 4000000) + starts[starts.length - 1].index;
+    const head = code.slice(start, start + 20000).match(/function\(([^)]*)\)/);
+    if (!head) return { matches: 0 };
+    const params = head[1].split(',');
+    const pic = new Map();
+    best.args.forEach((a, i) => { const id = (a.match(/^i\((\d+)\)$/) || [])[1]; if (id && file.has(id) && params[i]) pic.set(params[i], file.get(id)); });
+    const end = best.at;
+    // the array of them in that module (31 or more of those parameters in a row)
+    const P = [...pic.keys()].map((x) => x.replace(/\$/g, '\\$')).join('|');
+    const arr = [...code.slice(start, end).matchAll(new RegExp(`\\[((?:(?:${P}),){30,}(?:${P}))\\]`, 'g'))];
+    if (arr.length !== 1) return { matches: arr.length };
+    const list = arr[0][1].split(',').map((x) => pic.get(x));
+    if (list.length % 31 !== 0) return { matches: 0 };
+    return { matches: 1, code: `window.__tkRankPics=${JSON.stringify(list)};${code}` };
+  },
+}, {
+  /*
+   * The lobby chat's Tab key never in a battle. The chat's hotkey component (always mounted at the app's
+   * root) registers Tab with the game's keyboard service whenever its state says "chat available"; the
+   * service gives a key to the NEWEST registration. In a battle the battle's Tab (statistics) normally is
+   * the newest, but the lobby chat registers again when it's (re)loaded during a battle: opening the
+   * battle list from the pause menu (or the list's answer arriving in a battle) did that, and Tab then
+   * opened the lobby chat. Patch: its "chat available" is false while a battle is running (the game's own
+   * check, as the lobby's back action uses it), so it lets go of Tab in battle and takes it again after.
+   */
+  id: 'chatTabBattle',
+  label: 'Tab in battle: statistics, never the lobby chat',
+  apply(code) {
+    const N = '[\\w$]+';
+    const all = (re) => [...code.matchAll(new RegExp(re, 'g'))];
+    // the component's state: new State(userLoaded && chatLoaded && chatOn, open)
+    const st = all(`function (${N})\\(t,n,i\\)\\{var r=t\\.faq_1,e=!\\(null==r\\.(${N})\\.(${N})\\|\\|null==r\\.(${N})\\.(${N})\\),u=r\\.\\2\\.\\3,s=!0===\\(null==u\\?null:u\\.(${N})\\)&&r\\.(${N})\\.(${N});return new (${N})\\(r\\.(${N})\\.(${N})&&e&&s,r\\.\\2\\.(${N})\\)\\}`);
+    if (st.length !== 1) return { matches: st.length };
+    // ... and it must be the one whose state class is "State(isChatAvailable=...)"
+    const cls = st[0][9].replace(/\$/g, '\\$');
+    if (!new RegExp(`\\(${cls}\\)\\.toString=function\\(\\)\\{return"State\\(isChatAvailable="`).test(code)) return { matches: 0 };
+    // the game's "a battle is running" (the lobby's back action: state.<a>.<b>() && screen is Battle)
+    const battle = all(`function (${N})\\(\\)\\{${N}=this,${N}\\.call\\(this\\),this\\.${N}="Battle"\\}`);
+    if (battle.length !== 1) return { matches: 0 };
+    const vk = all(`function ${N}\\(t\\)\\{var n=t\\.faq_1\\.${N};if\\(n\\.${N}\\)\\{var i=${N}\\(n\\.${N}\\);t\\.faq_1\\.(${N})\\.(${N})\\(\\)&&i instanceof ${battle[0][1].replace(/\$/g, '\\$')}\\?`);
+    if (vk.length !== 1) return { matches: 0 };
+    const [, a, b] = vk[0];
+    const m = st[0];
+    const from = `&&e&&s,r.${m[2]}.${m[12]})}`;
+    const at = m.index + m[0].length - from.length;
+    if (code.slice(at, at + from.length) !== from) return { matches: 0 };
+    const to = `&&e&&s&&!(r.${a}&&r.${a}.${b}()),r.${m[2]}.${m[12]})}`;
+    return { matches: 1, code: code.slice(0, at) + to + code.slice(at + from.length) };
+  },
+}, {
+  /*
+   * Battle creation: the option switches (private, bonus boxes, ...) toggle right where they are. The
+   * game puts a click on the whole collapsed list that opens its "Custom options" view (onExpand(true)),
+   * so any click on a switch opened that view; the switches themselves work (onChangeOption). The
+   * list's click is left out while window.__tkHud.createInline() says so.
+   */
+  id: 'createInline',
+  label: 'Battle creation: option switches toggle in the list',
+  apply(code) {
+    const N = '[\\w$]+';
+    const m = [...code.matchAll(new RegExp(`var (${N})=(${N})\\.aap\\(\\);(${N})\\(\\1,\\((${N})=this,function\\(t\\)\\{return \\4\\.props\\.onExpand\\(!0\\),(${N})\\}\\)\\),(${N})\\(this,\\2\\)`, 'g'))];
+    if (m.length !== 1) return { matches: m.length };
+    const [all, el, block, onClick, self, unit, rows] = m[0];
+    const text = `var ${el}=${block}.aap();window.__tkHud&&window.__tkHud.createInline&&window.__tkHud.createInline()||${onClick}(${el},(${self}=this,function(t){return ${self}.props.onExpand(!0),${unit}})),${rows}(this,${block})`;
+    return { matches: 1, code: code.slice(0, m[0].index) + text + code.slice(m[0].index + all.length) };
+  },
+}, {
+  /*
+   * Battle presets: window.__tkCreateApi() in the battle creation module (82347), made only of the game's
+   * own pieces there, each found structurally:
+   *  - snap(screenState, panelState): a preset from the battle creation screen (format id, mode, map id +
+   *    theme, name, players, time, score, ranks, option names), plain JSON;
+   *  - create(store, preset): the game's objects again (format from the format registry, mode from the
+   *    GAME MODE tab's list, map from the store's maps by id + theme, options from the format's own list)
+   *    and exactly what START sends: CreateBattle(BattleOpt(...)) and the mode action after it.
+   */
+  id: 'battlePresets',
+  label: 'Battle presets (one-click battle creation)',
+  apply(code) {
+    if (code.includes('window.__tkCreateApi=')) return { matches: 0 }; // (already there)
+    const N = '[\\w$]+';
+    const e = (x) => x.replace(/\$/g, '\\$');
+    const all = (re) => [...code.matchAll(new RegExp(re, 'g'))];
+    const one = (re) => { const m = all(re); return m.length === 1 ? m[0] : null; };
+    // START: new BattleOpt(screen's format, mode, map, ...), dispatched as CreateBattle, then the mode action
+    const launch = one(`var _=new (${N})\\(t\\.state\\.activeFormat,t\\.state\\.activeMode,t\\.state\\.activeMap,n,i,r,e,u,s,o\\);(${N})\\(\\)\\.aar\\(\\)\\.gaq\\(new (${N})\\(_\\)\\),\\2\\(\\)\\.aar\\(\\)\\.gaq\\(new (${N})\\(t\\.state\\.activeMode\\)\\)`);
+    if (!launch) return { matches: 0 };
+    const [, Opt, , Create, After] = launch;
+    // module bounds: everything else must be in the same module
+    const modStart = code.lastIndexOf('=>{', launch.index);
+    const ends = [...code.slice(launch.index).matchAll(/[,{](\d+):\((t|e)[,)]/g)];
+    const modEnd = ends.length ? launch.index + ends[0].index : code.length;
+    const inMod = (m) => m && m.index > modStart && m.index < modEnd;
+    // default options: list (new ArrayList), add, toSet, iterator names, the format's options field
+    const wht = one(`for\\(var e=n\\.(${N}),u=(${N})\\(\\),s=e\\.(${N})\\(\\);s\\.(${N})\\(\\);\\)\\{var o=s\\.(${N})\\(\\);(${N})\\(o,i,r,n\\.\\1,n\\.(${N})\\)&&u\\.(${N})\\(o\\)\\}for\\(var _=\\2\\(\\),h=u\\.\\3\\(\\);h\\.\\4\\(\\);\\)\\{var a=h\\.\\5\\(\\);${N}\\(a,i,n\\.\\7\\)&&_\\.\\8\\(a\\)\\}return (${N})\\(_\\)\\}`);
+    // an option's shown name (the option rows' label: the game's text in your language)
+    // (the game renders option rows like this twice; both use the same label function: the nearest)
+    const lbls = all(`return i\\.key=t\\.${N},i\\.label=(${N})\\(t\\),i\\.description="",i\\.checked=n\\.props\\.selectedOptions`);
+    const lbl = lbls.length && lbls.every((x) => x[1] === lbls[0][1]) ? lbls.sort((a, b) => Math.abs(a.index - launch.index) - Math.abs(b.index - launch.index))[0] : null;
+    // START's number parsing (players / time / score)
+    const zht = one(`t\\.props\\.launchFun\\(t\\.state\\.name,(${N})\\(t\\.state\\.maxPlayers\\)`);
+    // the format registry and its default: L_t (default name) and the FORMAT cards
+    const lt = one(`function ${N}\\(t,n,i\\)\\{return i\\.(${N})\\+\\(n\\.equals\\((${N})\\(\\)\\.(${N})\\(\\)\\)\\?"":" \\("\\+n\\.(${N})\\+"\\)"\\)\\}`);
+    const cards = lt && one(`\\.jap=function\\(t\\)\\{for\\(var n=${e(lt[2])}\\(\\)\\.(${N})\\.${N}\\(\\);n\\.${N}\\(\\);\\)${N}\\(this,t,n\\.${N}\\(\\)\\)\\}`);
+    // the GAME MODE tab's modes (the game's own list expression)
+    const modes = one(`\\.jap=function\\(t\\)\\{var n=(${N}\\(\\[(?:${N}\\(\\),?)+\\]\\)),i=n\\.${N}\\(\\)-1\\|0,r=0,e=`);
+    // maps: the store slot, map groups by id and their themes (the screen's map filter), a map's id / theme
+    const maps = one(`function ${N}\\(t,n,i,r\\)\\{i\\.maps=t\\.faq_1\\.(${N});`);
+    const filt = one(`${N}=${N}\\(e\\.(${N})\\.(${N})\\(\\)\\),a=${N}\\(h,\\(u=_,function\\(t\\)\\{return ${N}\\(t,u\\)\\}\\)\\),c=${N}\\(a,\\(s=i,function\\(t\\)\\{return t\\.(${N})\\.${N}\\(\\)\\.${N}\\(s\\)\\}\\)\\)`);
+    // (and the map's picture: the creation card's mapUrl = group.themes.get(theme).<picture>.<url>())
+    const nht = one(`var i=${N}\\(t\\.state\\.maps\\.${N},t\\.state\\.activeMap\\.(${N})\\),r=t\\.state\\.activeMode\\.${N},e=t\\.state\\.config\\.${N}\\(\\)\\.${N}\\(r\\)\\.${N}\\/60\\|0;return n\\.bap\\(function\\(t,n,i,r\\)\\{return function\\(e\\)\\{e\\.name=t\\.state\\.defaultName,e\\.activeMap=t\\.state\\.activeMap;var u=${N}\\(n\\.${N},t\\.state\\.activeMap\\.(${N})\\)\\.(${N}),s=null==u\\?null:u\\.(${N})\\(\\);e\\.mapUrl=`);
+    // players: the map's maximum, halved for team modes (the screen's own: mode is DM ? max : max/2), and
+    // the screen reads it from the map with that field
+    const per = one(`function (${N})\\(t,n,i\\)\\{return i\\.equals\\((${N})\\(\\)\\)\\?n:n\\/2\\|0\\}`);
+    const mapMax = per && one(`=${per[1].replace(/\$/g, '\\$')}\\(0,n\\.activeMap\\.(${N}),n\\.activeMode\\)`);
+    // the enum name field (the option change handler compares it) and the format's id field
+    const en = one(`if\\(!i&&"Ultimates"===n\\.(${N})\\)`);
+    const bf = one(`return"BattleFormat\\(id="\\+this\\.(${N})\\+", name="\\+this\\.(${N})\\+"`);
+    const parts = { wht, zht, lt, cards, modes, maps, filt, nht, en, bf, lbl, per, mapMax };
+    for (const [k, v] of Object.entries(parts)) if (!v) return { matches: 0, missing: k };
+    if (![wht, zht, lt, cards, modes, filt, nht, lbl].every(inMod)) return { matches: 0, missing: 'same module' };
+    const [, fOpts, List, iter, hasNext, next, allowed, fOpts2, add, toSet] = wht;
+    const label = lbl[1];
+    const num = zht[1];
+    const [, mapName, Reg, regDefault, fName] = lt;
+    const fId = bf[1];
+    const [, groupsF, valuesF, themesF] = filt;
+    const mapId = nht[1], mapTheme = nht[2], picF = nht[3], urlF = nht[4];
+    const E = en[1];
+    const api = `window.__tkCreateApi=function(){var L=function(c){var a=[];if(c)for(var it=c.${iter}();it.${hasNext}();)a.push(it.${next}());return a};`
+      + `var nm=function(x){x=null==x?"":String(x);return""===x||"\\u221e"===x?0:${num}(x)};`
+      + 'return{'
+      + `snap:function(cs,ls){var o=[];L(ls.selectedOptions).forEach(function(x){o.push(x.${E})});var m=cs.activeMap,f=cs.activeFormat;`
+      + `return{format:f?f.${fId}:null,formatName:f&&f.${fName}?f.${fName}:null,mode:cs.activeMode?cs.activeMode.${E}:null,map:m?String(m.${mapId}):null,`
+      + `mapName:m?m.${mapName}:null,theme:m&&m.${mapTheme}?m.${mapTheme}.${E}:null,name:ls.name,maxPlayers:ls.maxPlayers,timeLimit:ls.timeLimit,`
+      + 'scoreLimit:ls.scoreLimit,minRank:ls.selectedMinUserRank,maxRank:ls.selectedMaxUserRank,options:o}},'
+      // the preset's map picture (as the creation card shows it), or null
+      + `image:function(s,p){var P=null;try{L(s.faq_1.${maps[1]}.${groupsF}.${valuesF}()).forEach(function(g){L(g.${themesF}.${valuesF}()).forEach(function(v){String(v.${mapId})===p.map&&(!p.theme||v.${mapTheme}&&v.${mapTheme}.${E}===p.theme)&&(P=v)})});`
+      + `var u=P&&P.${picF};return u?u.${urlF}():null}catch(e){return null}},`
+      // the options shown for a preset, as the creation screen shows them: its format's, as far as the game
+      // allows them for its mode, your clan membership and the options already on (on: names): name + shown name
+      + `options:function(p,on,clan){var F=null,M=null;L(${Reg}().${cards[1]}).forEach(function(f){f.${fId}===p.format&&(F=f)});`
+      + `if(!F){var d=${Reg}().${regDefault}();d&&d.${fId}===p.format&&(F=d)}L(${modes[1]}).forEach(function(x){x.${E}===p.mode&&(M=x)});`
+      + `if(!F||!M)return null;var S=${List}(),A=${List}();L(F.${fOpts}).forEach(function(x){A.${add}(x);(on||[]).indexOf(x.${E})>=0&&S.${add}(x)});S=${toSet}(S);A=${toSet}(A);`
+      // every option that can show at all (with everything on), and whether it shows with the options on now
+      + `var o=[];L(F.${fOpts}).forEach(function(x){try{if(${allowed}(x,M,!!clan,F.${fOpts},A))o.push({name:x.${E},label:String(${label}(x)),available:!!${allowed}(x,M,!!clan,F.${fOpts},S)})}catch(e){}});return o},`
+      // the most players for a preset's map and mode (per team in team modes), or null
+      + `maxPlayers:function(s,p){var P=null,M=null;try{L(s.faq_1.${maps[1]}.${groupsF}.${valuesF}()).forEach(function(g){L(g.${themesF}.${valuesF}()).forEach(function(v){String(v.${mapId})===p.map&&(!p.theme||v.${mapTheme}&&v.${mapTheme}.${E}===p.theme)&&(P=v)})});`
+      + `L(${modes[1]}).forEach(function(x){x.${E}===p.mode&&(M=x)});return P&&M?${per[1]}(0,P.${mapMax[1]},M):null}catch(e){return null}},`
+      // team mode? (players then count per team)
+      + `teams:function(p){return p.mode!==${per[2]}().${E}},`
+      + `create:function(s,p){var F=null,M=null,P=null;L(${Reg}().${cards[1]}).forEach(function(f){f.${fId}===p.format&&(F=f)});`
+      + `if(!F){var d=${Reg}().${regDefault}();d&&d.${fId}===p.format&&(F=d)}`
+      + `L(${modes[1]}).forEach(function(x){x.${E}===p.mode&&(M=x)});`
+      + `L(s.faq_1.${maps[1]}.${groupsF}.${valuesF}()).forEach(function(g){L(g.${themesF}.${valuesF}()).forEach(function(v){String(v.${mapId})===p.map&&(!p.theme||v.${mapTheme}&&v.${mapTheme}.${E}===p.theme)&&(P=v)})});`
+      + 'if(!F)return"format "+p.format+" not found";if(!M)return"mode "+p.mode+" not found";if(!P)return"map "+(p.mapName||p.map)+" not found";'
+      + `var O=${List}();L(F.${fOpts}).forEach(function(x){(p.options||[]).indexOf(x.${E})>=0&&O.${add}(x)});`
+      + `s.gaq(new ${Create}(new ${Opt}(F,M,P,String(p.name||P.${mapName}),nm(p.maxPlayers),nm(p.timeLimit),nm(p.scoreLimit),p.maxRank,p.minRank,${toSet}(O))));`
+      + `s.gaq(new ${After}(M));return null}}};`;
+    // at the module's top level: right before the last function declaration ahead of START's launch
+    const decl = [...code.slice(modStart, launch.index).matchAll(/}function [\w$]+\(/g)].pop();
+    if (!decl) return { matches: 0, missing: 'declaration' };
+    const at = modStart + decl.index + 1;
+    return { matches: 1, code: code.slice(0, at) + api + code.slice(at) };
+  },
+}, {
+  id: 'friendMenu',
+  label: 'Go to battle in the players\' menu',
+  apply(code) {
+    const N = '[\\w$]+';
+    // the first item after the header: "write publicly" (not for yourself, not in a battle)
+    const re = new RegExp(`!this\\.pas_1\\.${N}&&this\\.pas_1\\.${N}&&\\(function\\(t,n\\)\\{if\\(!t\\.pas_1\\.${N}\\)\\{var i=(${N})\\((${N})\\);n\\.yao\\(i,\\(r=t,function\\(t\\)\\{return t\\.bap\\(function\\(t\\)\\{return function\\(n\\)\\{return n\\.content=t\\.mat\\([^;]*?,(${N})\\}\\}\\(r\\)\\),\\3\\}\\)\\)\\}var r\\}\\(this,t\\)`, 'g');
+    const m = [...code.matchAll(re)];
+    if (m.length !== 1) return { matches: m.length };
+    // the whole render must be the players' menu: its props carry the userId the state is built from
+    const at = m[0].index;
+    const head = code.slice(Math.max(0, at - 4000), at);
+    if (!/\.jap=function\(t\)\{var n=!!this\.pas_1\.[\w$]+&&/.test(head)) return { matches: 0 };
+    if (code.includes('window.__tkHud.menuBattle')) return { matches: 0 }; // (already patched)
+    const [, Ny, Item, Unit] = m[0];
+    const add = `(window.__tkHud&&window.__tkHud.menuBattle&&function(t,n){var b=window.__tkHud.menuBattle(t.props.userId,t.aar());if(!b)return;`
+      + `n.yao(${Ny}(${Item}),function(r){return r.bap(function(n){return n.content=b.text,n.onClick=b.click,${Unit}}),${Unit}})}(this,t)),`;
+    return { matches: 1, code: code.slice(0, at) + add + code.slice(at) };
+  },
+}, {
+  // Battle links (#/battle=<hex id>): the game reads the address only when the page loads; its
+  // handler parses the id with its own hex-to-Long and sends GoToBattleInfoByBattleId (the server
+  // answers; that's how private battles open). window.__tkLink(store, hex) does the same.
+  id: 'battleLink',
+  label: 'Battle links (private battles too)',
+  apply(code) {
+    const N = '[\\w$]+';
+    const m = [...code.matchAll(new RegExp(`function (${N})\\(t\\)\\{var n=${N}\\.u7r\\(\\),i=(${N})\\(\\)\\.x7r_1;if\\(\\(${N}\\(n,${N}\\)\\?n:${N}\\(\\)\\)\\.x2\\(i\\)\\)\\{var r=${N}\\(n,\\2\\(\\)\\.x7r_1\\),e=(${N})\\(r,16\\);null==e\\|\\|t\\.gaq\\(new (${N})\\(e\\)\\)\\}return ${N}\\}`, 'g'))];
+    if (m.length !== 1) return { matches: m.length };
+    const [whole, , , hexToLong, Go] = m[0];
+    // (it must be GoToBattleInfoByBattleId)
+    if (!new RegExp(`\\(${Go.replace(/\$/g, '\\$')}\\)\\.toString=function\\(\\)\\{return"GoToBattleInfoByBattleId\\(`).test(code)) return { matches: 0 };
+    if (code.includes('window.__tkLink=')) return { matches: 0 }; // (already patched)
+    const at = m[0].index + whole.length;
+    const add = `window.__tkLink=function(s,h){var e=${hexToLong}(h,16);return null!=e&&(s.gaq(new ${Go}(e)),!0)};`;
+    return { matches: 1, code: code.slice(0, at) + add + code.slice(at) };
+  },
+}, {
+  // The game's store as soon as it exists (the chatSetting patch only sees it from the battle
+  // HUD, so not in the lobby before the first battle): its constructor ends with the state.
+  id: 'gameStore',
+  label: 'Game store (friends\' battles in the lobby)',
+  apply(code) {
+    const m = [...code.matchAll(/this\.([\w$]+)=u,this\.faq_1=t\}function /g)];
+    if (m.length !== 1) return { matches: m.length };
+    if (code.includes('__tkHud.gameStore')) return { matches: 0 }; // (already patched)
+    const at = m[0].index + m[0][0].length - '}function '.length;
+    return { matches: 1, code: code.slice(0, at) + ',window.__tkHud&&window.__tkHud.gameStore&&window.__tkHud.gameStore(this)' + code.slice(at) };
+  },
+}];
+
+/**
+ * Applies all patches. Returns the new code and a report like
+ * [{ id, label, ok: true|false, matches: 1 }].
+ */
+function applyPatches(code) {
+  const report = [];
+  const vis = visibilityMethod(code); // read before anything changes
+  const names = layoutNames(code);
+  for (const p of PATCHES) {
+    const find = p.prepare ? p.prepare(code) : p.find;
+    const matches = find ? (code.match(find) || []).length : 0;
+    const ok = matches === 1;
+    if (ok) code = code.replace(find, p.replace);
+    report.push({ id: p.id, label: p.label, ok, matches });
+  }
+  for (const p of VISIBILITY_PATCHES) {
+    const r = vis ? p.apply(code, vis) : { matches: 0 };
+    const ok = !!(r && r.code);
+    if (ok) code = r.code;
+    report.push({ id: p.id, label: p.label, ok, matches: r ? r.matches : 0 });
+  }
+  for (const p of FRIEND_MENU_PATCHES) {
+    const r = p.apply(code);
+    const ok = !!(r && r.code);
+    if (ok) code = r.code;
+    report.push({ id: p.id, label: p.label, ok, matches: r ? r.matches : 0 });
+  }
+  for (const p of SCORE_PATCHES) {
+    const r = names ? p.apply(code, names) : { matches: 0 };
+    const ok = !!(r && r.code);
+    if (ok) code = r.code;
+    report.push({ id: p.id, label: p.label, ok, matches: r ? r.matches : 0 });
+  }
+  return { code, report };
+}
+
+module.exports = { applyPatches, PATCHES };

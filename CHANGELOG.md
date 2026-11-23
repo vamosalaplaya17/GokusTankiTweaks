@@ -1,0 +1,591 @@
+# Changelog
+
+## 0.1.167
+- Main menu: the PLAY block's tiles no longer flicker when they grow under the mouse; the green frame of a hovered tile is 1px thicker.
+
+## 0.1.166
+- Match history: each player's rank picture in front of the name in the scoreboard (the game's own pictures).
+
+## 0.1.165
+- Match history: the teams in the old Tanki colours, ALFA red and BRAVO blue (scoreboard panels and the team names at the score).
+
+## 0.1.164
+- Main menu: a tile of the PLAY block keeps its thin light border after it was hovered (it turned dark and thick).
+
+## 0.1.163
+- Main menu: a hovered tile of the PLAY block grows over the Quick access row (it went under it), with its outer corner round (the bottom tiles too).
+
+## 0.1.162
+- Start screen: "press any button to start" is skipped at most 3 times in a row; with the servers down it then waits for a key instead of trying forever. The 3 tries are back once you reach the main menu.
+
+## 0.1.161
+- Main menu: the PLAY block a little bigger, "Quick access" right under it (one panel). When the game lays a see-through layer over the menu (e.g. "servers restart"), the block, Quick access and the link field dim along with it instead of vanishing; under a real window they still hide.
+
+## 0.1.160
+- Battle list: names come back after quick mouse sweeps (the game sometimes misses the mouse leaving a row and keeps showing its option icons, the official client too; the client now clears that).
+
+## 0.1.159
+- Battle list: a hovered battle shows the game's option icons in its name cell again (it was empty), and names no longer stay hidden after moving the mouse quickly over the list. (The client took those icons for the fund it moves to its own column.)
+
+## 0.1.158
+- Main menu: the news banner (bottom right) has round corners at the bottom too.
+
+## 0.1.157
+- Main menu: a tile of the PLAY block keeps only its outer corner round under the mouse.
+
+## 0.1.156
+- Main menu: "Quick access" and the battle link field are back (the hangar's 3D view counted as lying over the menu). The PRESETS button stays hidden in a battle unless its battle list is open.
+
+## 0.1.155
+- Main menu: "Quick access" and the battle link field show again (0.1.154 took the hidden battle view for something lying over the menu).
+
+## 0.1.154
+- Main menu: the PLAY block, "Quick access" and the link field in the game's own fonts and one look; the favourite is a clean field with a chevron to choose another.
+- Account switcher: locked while a battle runs (also from the battle list in the pause menu): greyed out, a click says so. The double line next to the fullscreen button is gone.
+- Battle presets: the PRESETS button no longer shows in a battle after going back from the battle list.
+
+## 0.1.153
+- Main menu: the PLAY block is exactly as big as PLAY was, its four tiles touch (one thin line between them, round outer corners). A second click on ▾ in "Quick access" closes the list.
+
+## 0.1.152
+- Main menu: PLAY is replaced by one block in four: Quick battle, Pro battles, Modes, the event. Under the mouse a tile grows outwards from the block's centre (it never covers the others). Under the block: "Quick access" with the favourite's dropdown, then the battle link field.
+
+## 0.1.151
+- Battle presets, editing: the options in a sensible order, column by column: rules (private, clan war, autobalance, friendly fire), boxes, equipment, then supplies with what needs them right below.
+- Favourite in PLAY: the matchmaking modes in normal case ("Team deathmatch" instead of "TEAM DEATHMATCH").
+
+## 0.1.150
+- Battle presets, editing: the switches keep their places. Every option that is possible at all for the preset is listed; one that isn't available with the current choice (e.g. grenades without supplies) is greyed out instead of hidden.
+
+## 0.1.149
+- Battle presets, editing: the options come and go while you switch, exactly as in battle creation (e.g. drones, grenades, nuclear only with supplies on), clan-only options for clan members. Players are per team in team modes (cards show "4v4"), checked against the map's maximum. New "+" next to Save: saves the changes as a new preset (asks for its name).
+
+## 0.1.148
+- Battle presets: ✎ (next to ✕) edits a preset right in the list: name, players, time, score (empty = ∞) and all its options as switches (the game's names, only those allowed for its type and mode). Map, mode and type: change them in battle creation and save under the same name.
+
+## 0.1.147
+- Battle presets: each preset is a row with a small map picture on the left and the details to its right (name, mode, private lock, type and map, players / time / score).
+
+## 0.1.146
+- Battle presets: the presets are a list, one under the other.
+
+## 0.1.145
+- Battle presets: a panel in the middle of the screen with a search field (name, map, mode, type) and cards: the map's picture, name, mode badge, type and map, and the limits as icons (players, time, score); a lock for private battles. Enter creates the first one found, Esc clears the search / closes. Messages appear further down.
+
+## 0.1.144
+- Battle presets: a nicer PRESETS button (its icon grows a little under the mouse), the "Alt + C" label in the look of the game's key labels, and messages at the top like the battle messages: "Saved preset: ..." and, with a green check, "Created battle with preset: ...".
+
+## 0.1.143
+- Battle presets: the PRESETS button is as tall as the create button, and its key label "Alt + C" looks like the game's own "C" (white box, same spot).
+
+## 0.1.142
+- Battle presets: the PRESETS button reacts to clicks (the battle list lay over it), and Alt+C opens it (shown on the button like the game's own key labels).
+
+## 0.1.141
+- New: battle presets. In battle creation, "Save preset" (next to All on / All off) keeps the whole setup: format, mode, map, name, players, time, score, ranks and options. In the battle list, the new PRESETS button above the create button (+) lists them; a click creates that battle right away. ✕ deletes one (click twice). Switch: F8, Extras, Lobby.
+
+## 0.1.140
+- Battle creation: only the words "reset all" reset the options (the whole row did), and only they light up under the mouse.
+
+## 0.1.139
+- Battle creation: "All on" / "All off" fixed: on one line at the left of "reset all", clickable, no more blinking, and "reset all" no longer lights up the whole row.
+
+## 0.1.138
+- Battle creation: "All on" and "All off" next to "reset all" switch all options at once ("All on" leaves Private as it is). The game's own rules still apply (no supplies also means no drones, grenades, nuclear).
+
+## 0.1.137
+- Battle creation: the option switches on the right (private, bonus boxes, supplies ...) toggle right where they are; clicking one no longer opens the "Custom options" view. Switch: F8, Extras, Lobby.
+
+## 0.1.136
+- Fix: after opening the battle list from the pause menu and going back to the battle, Tab opened the lobby chat instead of the statistics. The lobby chat now lets go of the Tab key for as long as a battle is running (it takes it back in the lobby).
+
+## 0.1.135
+- Tab in battle (lobby chat): the fix from 0.1.132 made watertight. The client never asks for the battle list while a battle is starting or loading: not for 15 s after the list was dropped (that happens when a battle starts), and only while a lobby screen is really visible (not under the loading screen).
+
+## 0.1.134
+- Clean-up: the temporary test logging (garage, match history, battle list, accounts) is gone; nothing changes for you.
+
+## 0.1.133
+- Account switcher fix: switching could save the account you came from with the new account's login (a split-second race), so switching later led back to the same account. That can't happen any more, and an account broken that way is marked "Needs a new login": add it once more with "+ Add account".
+
+## 0.1.132
+- Fix (probably): Tab in a battle no longer opens the lobby chat. The client asked for the battle list while a battle was still loading, which woke up the game's lobby layer inside the battle; it now only asks while a lobby screen (main menu, battle list, garage, friends) is showing.
+
+## 0.1.131
+- Controls settings, Tanki Tweaks group: a proper info icon (circle with an i) and the icons of both rows stand in one column.
+
+## 0.1.130
+- Controls settings, Tanki Tweaks group: the explanation moved into a small "i" icon next to the name (hover it); the key boxes have no tooltip any more. A greyed-out Spotify key no longer highlights under the mouse.
+
+## 0.1.129
+- Controls settings: new group "Tanki Tweaks" with the menu key (F8) and the Spotify panel key (F9), both changeable (the ↻ icon goes back to the default). The Spotify row is greyed out while the panel is switched off (F8, Extras, Music); switching it off also closes the panel.
+- Account switcher: the button shows up right away with the top bar.
+
+## 0.1.128
+- New: account switcher. A button with a person icon in the top bar (between fullscreen and log out) opens your accounts: click one to switch (the game starts again logged in as it), ✕ removes one (click twice), "Add account" opens the game's login screen (log in with "Remember me"; 2FA as always). The account you play on is saved by itself. No passwords are stored: only the game's own "remember me" login, encrypted. Do not use the game's Log out for accounts you want to keep. Switch: F8, Extras, Lobby.
+
+## 0.1.127
+- Spotify panel in battle with mouse controls: F9 frees the mouse so you can use the panel; F9 again (or ✕) closes it and gives the mouse back to the game. Clicking outside the panel goes back to the game and closes the panel.
+- Spotify panel: the stray green note is really gone (a game style moved it into the middle).
+
+## 0.1.126
+- Spotify panel: opens at the bottom in the middle (until you drag it elsewhere), slides in and out smoothly; the stray green note is gone (it is the small icon in the top bar again); the cover shows after closing and reopening the panel too.
+
+## 0.1.125
+- New: Spotify panel. F9 opens a small panel (in the menus and in battle) with the song playing on your Spotify: cover, title, artist, time played / left (click the bar to jump), previous, play / pause, next, shuffle, repeat (off / playlist / song) and a volume slider (the speaker mutes). Log in once with "Log in with Spotify" (Spotify Premium). Drag it by its top bar. Switch: F8, Extras, Music.
+
+## 0.1.124
+- Match history: choose a category at the top ("All battles", Matchmaking, Pro battles, Railgun Master ...: the types you played, with the number of battles). The list, the battle count and the win rate follow the choice. A click on the win rate shows won / lost / draws / left.
+
+## 0.1.123
+- Match history: only one scoreboard is open at a time (opening one closes the other); an empty team shows "–".
+
+## 0.1.122
+- Match history: new look. Each battle has a coloured result strip, the score as the game shows it (ALFA left, BRAVO right, your team white), and labelled boxes for your score, K/D, place, crystals and time. The scoreboard shows ALFA and BRAVO side by side with "YOUR TEAM" on yours. The header shows won / lost / draws / left and your win rate.
+- Match history: the battle type (e.g. Railgun Master) is shown; the map name has no stray space.
+
+## 0.1.121
+- Main menu: the four quick buttons (Quick battle, Pro battles, Modes, event) are squares right of PLAY now (2 x 2, as tall as PLAY); the battle link field is right under PLAY, so the menu entries stay higher up.
+
+## 0.1.120
+- Main menu: the "Match history" icon is as big as the other icons.
+
+## 0.1.119
+- Main menu: the "Match history" icon shows (0.1.118 showed none).
+
+## 0.1.118
+- Main menu: "Match history" has its own icon (a clock with an arrow) instead of the Settings cog.
+
+## 0.1.117
+- Main menu: "Match history" is an entry of the main menu now, after Settings, in the same style (no button above the news any more).
+- Main menu: the battle link field is solid (the hangar no longer shows through).
+
+## 0.1.116
+- Main menu: the battle link field is under the quick buttons now (below PLAY).
+- Main menu: new "Match history" button above the news. Every battle you play is recorded: map and mode, battle type, result (win / loss / draw, in DM your place), score, your score, K/D, place in your team, crystals and how long you played. A click on a battle shows the full scoreboard. Battles you left are kept with a grey LEFT and the score from when you left ("Show left battles" switches them off). Only battles from now on, the last 300. Switch: F8, Extras, Lobby, "Match history".
+
+## 0.1.115
+- Friends list: the battle type ("Railgun Master", "PRO battles") is in the same font as the map line under it.
+
+## 0.1.114
+- Friends list: map and mode in normal weight (like the type above), only the score stays bold.
+
+## 0.1.113
+- Friends list: the battle type ("Railgun Master", "PRO battles") is as big as the map line under it.
+- Friends list: after starting, the client asks for the battle list every 1.5 s until the lobby answers (the lines show up a few seconds sooner).
+
+## 0.1.112
+- Friends list: the battle lines should show up sooner after starting (the client asks for the battle list again after 2 s instead of 15 s if the first ask goes unanswered).
+
+## 0.1.111
+- Friends list: modes as players say them: DM, TDM, CTF, CP, ASL, RGB, SGE, JGR, TJR.
+
+## 0.1.110
+- Friends list: the battle line shows the mode after the map, e.g. "Sandbox CTF – 2:3" (DM, TDM, CTF, CP, AS, RGB, JGR, SGE ...).
+
+## 0.1.109
+- Garage, main screen: the paint box grows a little under the mouse (smoothly in and out).
+
+## 0.1.108
+- Garage, main screen: the paint box gets the same yellow frame under the mouse as the game's cards (was green).
+
+## 0.1.107
+- Garage, main screen: the paint box in the Hulls card is filled by the paint and framed like the device icons; it glows green under the mouse.
+
+## 0.1.106
+- Garage, main screen: instead of the Paints card, your paint is a small box in the top right of the Hulls card (like the favourite in PLAY); a click opens the paints with yours selected.
+
+## 0.1.105
+- Garage, main screen: the Paints card is the size of the Drones / Grenades cards now, with the paint centered in it.
+
+## 0.1.104
+- Garage search: the suggestions show your level like the item cards: "MK1-0" for turrets and hulls, "LVL-16" for protection, a green "MAX" when fully upgraded. With several modifications of a turret or hull, the highest one you own is suggested.
+
+## 0.1.103
+- Garage search, Protection: finds modules by what they protect against ("freeze" finds Badger), and the suggestions show it, e.g. "Badger (Freeze)".
+
+## 0.1.102
+- Garage, Protection: the protection slots and "Unequip all" move up with the items, so they no longer lie over them.
+
+## 0.1.101
+- Garage search: choosing a turret or hull selects it again (the game's cards react to a press and release, not a click).
+
+## 0.1.100
+- Garage search: the suggestions show the items' pictures; a turret or hull chosen in the search is marked in the carousel like a click on it.
+
+## 0.1.99
+- Garage search: a result opens in its own tab as a preview (it always went to Protection). The items row is clickable again (the tank preview's area lay over it) and no longer slides in when switching tabs.
+
+## 0.1.98
+- Garage search finds items (it read the game's item groups one level too high). Switching tabs no longer makes the items jump (they're moved up from the start), and the search field stays with them.
+
+## 0.1.97
+- Garage: the tab bar is only at the bottom now (the top one is hidden), between the items and the info line; the items move up for it. The search field finds its place after switching tabs too. (Search: still finding where the game keeps its items.)
+
+## 0.1.96
+- Garage, main screen: a Paints card under the GS box (looks like the Turrets card, shows your paint); a click opens the paints with yours selected.
+- Garage, item views: the tab bar (Q, Turrets ... Paints, E) also right under the items, where the mouse is.
+- Garage, Turrets / Hulls / Protection / Paints: a search field above the items (right) with a scrollable list of suggestions; paints of any rarity, protection by name or type; turrets and hulls you don't have say so. Arrow keys and Enter work in it. Switch: F8, Extras, Lobby, "Garage tools".
+
+## 0.1.95
+- Groundwork for the garage (Paints card, bottom tab bar, search): the client reads the garage's items (no visible change yet).
+
+## 0.1.94
+- Favourite in PLAY: matchmaking modes too (Team deathmatch, Control points, Capture the flag, Siege, Juggernaut, Rugby, Assault), besides the battle list tabs. The picker is titled "Choose your favourite mode for quick access" and has the two groups. A mode opens as if chosen on the game's Modes page.
+
+## 0.1.93
+- Main menu: a favourite in the PLAY tile (bottom right): "★ Railgun Master ▾". A click opens the battle list on that tab; ▾ or a right click picks it (Pro battles, Railgun Master, Sport, Parkour, Hyper, named as the battle list names them once you've opened it).
+- Friends list: friends' battles show up faster (the battle list is fetched as soon as you're in the lobby, and the client looks several times a second while it's coming).
+
+## 0.1.92
+- Main menu: the icons at the bottom left are clickable everywhere (the menu list is a tall box reaching over them, moved down for the quick buttons: now only its entries take the mouse; the client info line at the bottom lets clicks through too).
+
+## 0.1.91
+- Main menu: the four icons at the bottom left are clickable everywhere again (the menu list, moved down for the quick buttons, reached over them with its empty box).
+
+## 0.1.90
+- Fixed: since the quick buttons under PLAY, PLAY seemed to do nothing, the friends' menu didn't open, Pro battles closed right after opening and the icons at the bottom left were hard to click. The client hid the game's pop-up layer for good and closed a window that wasn't its own; now the Play window is only hidden for the moment the client clicks a tile, and the client never closes anything.
+- The quick buttons take their names and pictures from the Play window whenever you open it (kept for the next start); until then they show "Quick battle", "Pro battles", "Modes".
+
+## 0.1.89
+- Main menu quick buttons: mini versions of the Play window tiles, with their pictures, a dark fade and the name at the bottom left; on hover the picture lightens and zooms slightly and the border turns green (no glow). A little taller.
+
+## 0.1.88
+- Main menu: a row of quick buttons under PLAY with the Play window's choices (Quick battle, Pro battles, Modes and the current event, named as the game names them). One click goes straight there; the game does exactly what its own tile does (rank, group and event checks included). A locked choice is dimmed. The menu list below moves down a little to make room. Switch: F8, Extras, Lobby.
+
+## 0.1.87
+- Main menu: the battle link field says what it's for: "Got a battle link? Paste it here to join".
+
+## 0.1.86
+- Main menu: a "Paste battle link" field right above the announcements banner (bottom right), as wide as the banner, in the menu's dark panel look. Same as in the battle list: Enter or the magnifier opens the battle, right click has "Paste and go". Hidden while something covers the banner.
+
+## 0.1.85
+- Battle link field: the message for an id that can't be opened is just "Battle not found" (ended battles get the game's own "Battle has ended").
+
+## 0.1.84
+- Battle link field: right click "Paste" / "Paste and go" work (they failed reading the clipboard). An empty field doesn't search. When a link can't be opened, the field shakes briefly besides turning red.
+
+## 0.1.83
+- Battle link field: right click shows "Paste and go" (pastes the link and opens the battle) and "Paste".
+
+## 0.1.82
+- Battle link field: private battles (and others not in the list) open too, through the game's own link handling, as when the link is opened in a browser. The field sits in the middle between V and Q and moves smoothly while the window is resized (also the battle list's other client parts).
+
+## 0.1.81
+- Battle list: the battle link field shows up (the tab strip has empty parts far to the left; the room is now measured up to the Q hint).
+
+## 0.1.80
+- Battle list: the battle link field shows up (it measured the room up to the tabs wrongly and hid itself).
+
+## 0.1.79
+- Battle list: a "Battle link" field between the V and Q hints. Paste a battle link (e.g. ...#/battle=2aaaaabafedcff8b, or just the id) and press Enter or the magnifier: the battle opens in the list, on its tab, selected, ready to join. If the battle isn't there (over, private) the field says so. Typing in it doesn't trigger the game's shortcuts (V, Q, E...). Switch: F8, Extras, Lobby.
+
+## 0.1.78
+- Battle list: the fund no longer jumps to the left now and then; it ends at a fixed distance from the right edge (about 16 px).
+
+## 0.1.77
+- Battle list: between the name and the map a short line with space above and below; the fund sits further right (as far from the right edge as the row's star is from the left).
+
+## 0.1.76
+- Battle list: the name column is wider (44%), the fund column narrower. The line between the name and the map is short again, like the other column lines.
+
+## 0.1.75
+- Battle list: in a very small window, where there's no room beside the team sizes, the friend counts are left out instead of overlapping them.
+
+## 0.1.74
+- Battle list: the friend counts, the fund column's crystal and the map pin scale with the game's interface (smaller windows), instead of keeping a fixed pixel size. The same for the map & score line in the friends list.
+
+## 0.1.73
+- Battle list: a shortened map name ("Highland REMASTE…") has the same space on both sides of its cell.
+
+## 0.1.72
+- Battle list: a map name too long for its cell scrolls to its end and back while the mouse is on it (like the game's long nicknames, without the highlight). No hover text on map names and on the map / fund headers. The map pin sits as close to its arrows as the other icons.
+
+## 0.1.71
+- Battle list: the default order is map A to Z (down arrow green). Map: 1st click A to Z, 2nd Z to A, 3rd back to the default; fund: highest first, lowest first, default. The map pin is bigger and right next to its arrows, like the other icons.
+
+## 0.1.70
+- Battle list: sort by battle fund (click its header: highest first, lowest first, back to the default map sort). The map and fund header icons are the same size and as close to their arrows as the game's own.
+
+## 0.1.69
+- Battle list sorting: the list opens sorted by map, descending (Z to A). Map column: 1st click descending, 2nd ascending, 3rd back to the default. Other columns: the game's descending / ascending, and a 3rd click goes back to the default (map, descending). While the map sorts, the other columns' arrows are grey; the map's arrows are green / grey like the game's (the up arrow no longer disappears, no grey background). The list no longer jumps up a little when sorted by map. Header cells show a hand cursor.
+
+## 0.1.68
+- Battle list: the fund column fills the rest of the row and ends as far from the right edge as the name starts from the left.
+- Sorting: a third click on a column header goes back to the game's default order (the game only flipped between descending and ascending). The map column's arrows turn green like the others when it sorts. The map and fund headers no longer turn grey when another column is sorted.
+
+## 0.1.67
+- Battle list: no horizontal scroll bar any more (columns: name 38%, map 13%, team size 13%, duration 10%, score 10%, fund 11%). Sorting by map keeps the game's spacing between rows. The map and fund headers sit at the same height as the others; the map pin is the size and colour of the other header icons.
+
+## 0.1.66
+- Battle list: the map column is right after the name (the order is name | map | team size | duration | score | fund). Its header has a map pin and the sort arrows: click to sort by map A to Z, again Z to A, again back to the game's order (clicking one of the game's own headers also ends it). The arrow keys follow the sorted order.
+- Friend counts only in the battle list (list and tiles), no longer in the selected battle's preview on the right.
+
+## 0.1.65
+- Battle list (list view) columns: name | map | team size | duration | score | fund. The new map column shows the map in your game language (battles keep the name their creator gave them, e.g. a Russian default name); the battle fund moved from the name to its own column at the end. Name 40%, all other columns the same width (12%). Switch: F8, Extras, Lobby, "Battle list columns".
+
+## 0.1.64
+- Battle list friend counts: no glow around the pill.
+
+## 0.1.63
+- Battle list friend counts: the team sizes ("2 VS 2") stay centred whether there are friend counts on one side, both or none; more space between them; the count is a small green-bordered pill with the icon and a white number at the same height.
+
+## 0.1.62
+- Battle list: beside "4 VS 4", a green person icon with a number shows how many of your friends are in that team (left of it for the left team, right of it for the right team; nothing when there are none; in DM one count after the players). Also in the tile view and the preview on the right. Switch: F8, Extras, Friends.
+
+## 0.1.61
+- Friends list: back to the 0.1.58 layout (ONLINE and the battle type at the top right as the game places them, "Sandbox – 5:6" at the bottom right); the battle type is 1 px smaller.
+
+## 0.1.60
+- Friends list: ONLINE is back in its usual place at the top right (in a battle the game moves it up for PRO), and the battle type, map and score sit at the bottom right.
+
+## 0.1.59
+- Friends list, less crammed: ONLINE stays at the top right, and below it, in the middle of the row, one line with the battle type, map and score, e.g. "Railgun Master · Sandbox  5:6" ("PRO · …" for Pro Battles). The game's own PRO label is hidden meanwhile.
+
+## 0.1.58
+- Friends list: instead of "PRO", a friend in a battle shows the battle type: Railgun Master, Sport, Parkour or Hyper (as the battle list's tabs call them, in the game's language). Pro Battles stay "PRO", matchmaking stays "MM".
+
+## 0.1.57
+- Friends list: ONLINE and PRO are back where the game has them (top right); the map and score have their own place at the bottom right of the row, 1 px bigger.
+
+## 0.1.56
+- Friends list: the score under "PRO" is in the game's order (left team : right team, as in the battle preview), with the friend's team in white. The status box (ONLINE, PRO, map & score) sits in the middle of the row again.
+
+## 0.1.55
+- Friends list: the line under "PRO" now shows up in the lobby (it needed the game's data, which the client only found after a battle). It reads "Zone – 0:4": the map, the score of the friend's team in white and of the other team in grey (in DM: the friend's points and the best other player's).
+- The friend's menu item is just "Go to battle".
+
+## 0.1.54
+- Friends list: for a friend in a PRO (or other battle-list) battle, the map and score show under "PRO", e.g. "Sandbox · 3/8", kept up to date. Click it to open the battle list on that battle. The client loads the battle list in the background while the friends screen is open (the server doesn't tell a friend's battle otherwise). Matchmaking battles aren't in the battle list, so nothing more shows for those.
+- Right-click menu on a player (friends list, chat): "Go to battle · <map>" at the top when that player is in a battle of the battle list. It opens the battle list on their battle, on the right tab; during a battle it opens on top, and joining works as from the pause menu's battle list.
+- F8, Extras: new "Friends" group with a switch for this.
+
+## 0.1.53
+- New name: Goku's Tanki Tweaks. Your settings and game login stay as they are.
+- F8 menu: opens on an overview with two pages, "Battle HUD" (custom interface, presets, all HUD elements, Tab statistics, edit layout) and "Extras" (skip the start screen, arrow keys and battle list, chat copy buttons). The arrow in the title goes back. Coming back from the layout editor opens Battle HUD.
+
+## 0.1.52
+- The "Press any button to start" screen is skipped: after loading, the game goes straight on. Uses the game's own switch for it. Can be turned off in F8, Extras (takes effect the next time the client starts).
+
+## 0.1.51
+- Battle list: the arrow keys now work in the tile view too (the preview of the selected battle on the right confused it).
+
+## 0.1.50
+- Battle list: the arrow keys move the selection, the same as clicking a battle. Up/down in the list view; all four directions in the tile view (V switches views). Works in the lobby and in the battle list from the pause menu; not while typing in the search field or with a dialog open. Can be switched off in F8, Extras ("Arrow keys in the battle list").
+
+## 0.1.49
+- Flag return timer: background lightened to about 38% black, measured against the blue flag box.
+
+## 0.1.48
+- Flag return timer: same see-through black as the scoreboard's boxes (about 50%), without its own shadow and border.
+
+## 0.1.47
+- Battle messages: the flag sliders go from 0 to 5 s in half-second steps; 0 ("off") hides that message.
+- F8 menu: unticking "Flag messages" greys out the flag sliders (and the captured message goes back to the game's 4 s). Unticking an element with fold-out options (Battle messages, Scoreboard) greys out everything inside it.
+
+## 0.1.46
+- Battle messages: a slider for the game's own "has captured the flag" message too (default 4 s, the game's).
+- The flag message sliders move in half-second steps (1 to 5 s).
+
+## 0.1.45
+- F8 menu, Battle: "Battle messages" folds out (like Scoreboard) and holds the Flag messages switch plus a 1-5 second slider each for "flag taken", "flag dropped" and "flag returned" (defaults 2 / 2 / 4).
+
+## 0.1.44
+- Flag messages: "taken" and "dropped" stay for 2 seconds instead of the game's 4 (they come often and cluttered the screen); "returned" keeps 4.
+
+## 0.1.43
+- F8 menu, Extras: "Battle list in the pause menu" can be switched off (for players who only play matchmaking). Takes effect the next time the battle's pause menu is built (e.g. the next battle).
+
+## 0.1.42
+- Battle list during a battle: when joining another battle, the lobby no longer flashes the battle you're leaving (the game selects it once you're out). While the join is underway, that selection is swapped for the battle you're joining, so its preview stays up.
+
+## 0.1.41
+- Battle list during a battle: while the list loads, a small spinner turns on the pause menu's "Battle list" item (the battle message was hard to see under the darkened pause menu; it's still used when the menu isn't open).
+- Joining from it no longer shows "Leaving the battle…" / "Joining the battle…"; only a failure is reported.
+
+## 0.1.40
+- Battle list during a battle: joining another battle works. The server refuses a join while you're still in a battle ("Failed to join battle"), so the client now holds the game's join back, leaves the current battle the way the pause menu's "Leave the battle" does, waits until the lobby has that battle again, then sends the join. "Leaving the battle…" / "Joining the battle…" show in the middle of the screen meanwhile; if the lobby doesn't come back within 20 seconds it says so. Joins from the normal lobby are untouched.
+
+## 0.1.39
+- Battle list during a battle: the AFK countdown beside "Back to the battle" shows just the time, white, turning red in the last 10 seconds.
+
+## 0.1.38
+- Battle list during a battle:
+  - Fix: "Back to the battle" did nothing in the real game. It sent the battle's own "resume" signal, which doesn't change the screen. It now uses the game's "return to battle" (the one the garage uses), with the lobby's back action as a fallback.
+  - When the list isn't loaded yet, the battle stays on screen and "Loading battles…" shows as a white battle message; the list opens once it has arrived (not if the pause ended meanwhile). If the server doesn't send it within 10 seconds, a battle message says so.
+  - "Back to the battle" now sits at the bottom center and only shows once the list is up, with the pause menu's AFK countdown ("Your tank is waiting for you: 01:58") beside it.
+
+## 0.1.37
+- Battle list during a battle now loads its battles. The game drops the list when a battle starts, so opening it from the pause menu showed an empty screen. If the list isn't loaded, the client now asks the server for it with the game's own request (the one the Pro Battles screen uses, on the same lobby model the in-battle Garage button goes through).
+- "Loading battles…" shows under "Back to the battle" until the list arrives; if the server doesn't send it within 10 seconds, it says so.
+
+## 0.1.36
+- Fix: clicking "Battle list" in the pause menu threw an error (the pause menu code has a variable of its own with the same name as the one the patch used to reach the battle list screen). The screens are now picked up once where that name is right.
+
+## 0.1.35
+- Battle list during a battle (first version): the pause menu (Esc) has a "Battle list" item between "Invite friends" and "Options". It opens the game's own battle list on top of the battle, without leaving it (the same way the game shows the shop or the settings during a battle). A "Back to the battle" button at the top left returns to the battle.
+
+## 0.1.34
+- Fix: the score box blink and flag timers still showed through menus opened during a battle (those menus are part of the battle page, which the check treated as "battle visible"). Now only the battle itself counts: anything with a background over the spot hides them.
+- Score box blink fills the whole box, edge to edge, lined up on whole pixels like the game draws it (no more uneven dark edge).
+
+## 0.1.33
+- Fix: the score box blink and the flag timers showed through game screens opened during a battle (settings, garage, ...). They now only show where the battle is actually visible.
+- Score box blink: no glow anymore, and the colour fills more of the box (only a thin dark edge stays).
+
+## 0.1.32
+- "Team score" is now called "Scoreboard" (team scores & flags at the top).
+- Stronger flag blink: a soft glow around the score box, fading with the blink.
+- Fix: a running flag return timer disappeared when the scoreboard was hidden and shown again (the game rebuilds its score boxes then). The countdown is now kept per team, so it survives that.
+- Flag timers snap back into their own place beside the score box when you move them close to it in the editor (and are then exactly there again, following the scoreboard). Moved elsewhere, they still go along when the scoreboard is moved.
+
+## 0.1.31
+- Flag return timer (CTF): when a flag is dropped, a countdown (30 s) appears next to that team's score box, with a ring that runs down and the number blinking in the last 5 seconds. It disappears as soon as the flag is picked up or back at base. It only starts on a drop the client saw happen (joining with a flag already lying around shows nothing rather than a wrong time).
+- Both timers (blue / red) are HUD elements: move and resize them in the editor (they show as a preview there). By default they sit beside their score box and go along when you move the score panel.
+- Editor: elements now also snap to each other (edges and centers line up within 10 px, with a guide line), not only to the screen's center.
+- F8 menu: "Team score" folds out to "Stronger flag blink" and "Flag return timer" (the separate blink row is gone). Both work with the custom battle interface on or off.
+
+## 0.1.30
+- Stronger flag blink: back to a coloured layer over the score box (the in-game part from 0.1.29 didn't show in the real game). It now stays inside the box (slightly inset, rounded like it), uses the vivid colours, keeps the fix for the box blinking white, and hides while the game isn't drawing.
+- Controls settings: the game's list is grouped into Driving, Turret & shooting, Battle, Camera and Interface, with small headings (the overdrive & supplies block stays on top). The game's rows aren't moved, only laid out in that order, and they're recognised by the game's own order, so it works in every language.
+- The "HUD client menu" row has one key slot instead of three (a key you set in another slot is taken over). A new key works right away.
+
+## 0.1.29
+- Stronger flag blink: the CTF score box itself changes colour now. Instead of a layer on top, the box gets one more part of the game's own kind (the rounded shape its score progress line is made of), drawn right after the box's background and before the number and flag, the size of the box and rounded like it. So it never goes over the box's edges, and it moves and resizes with the score panel.
+- More vivid colours for that box (strong blue / strong red instead of the light team colours).
+- Fix: the box could blink white instead of the team colour after the game had briefly stopped drawing (alt-tab, a short freeze); the number's original colour is no longer lost.
+- The key that opens this menu can be changed in the game's own settings > Controls: a new row "HUD client menu" at the end (same look as the game's rows), up to three keys, with Ctrl/Alt/Shift if wanted. Click a slot and press a key; Esc cancels, Backspace or right-click clears, the reset icon brings back F8. A key the game also uses gets a red outline. A letter key still types normally in chat and text fields. Default stays F8.
+
+## 0.1.28
+- Fix: the blinking box behind the CTF score now follows the score panel when you moved or resized it (it stayed at the panel's original place at the top). It's now measured where the game really draws it, through the same placement that moves and sizes the panel.
+
+## 0.1.27
+- "Stronger flag blink" (Battle section, on by default): when a flag is carried or lying dropped, the CTF score box blinks along with the little flag. The score number goes from its team colour to white and the dark box behind it to the team colour, using the game's own blink (fast while carried, slow while dropped), so all three are always in step. The number is always lighter than the box, so it stays readable through the whole fade. Works with the custom battle interface on or off, and follows the score panel wherever you moved it.
+
+## 0.1.26
+- Tab statistics are fully modular: new F8 section "Tab statistics" with GS, Turret alteration, Hull alteration, Score and K/D; turn off any of them. The nickname column takes over the freed room, so the remaining stats stay at the right edge (no empty strip). Measured while the table is open, so it fits whatever widths the game uses. (The 0.1.25 "Alteration columns" setting is taken over.)
+- "Flag messages" moved to the Battle section. It works whether the custom battle interface is on or off (the row stays active when the rest of the section is greyed out).
+
+## 0.1.25
+- New F8 section "Tab & messages":
+  - "Alteration columns in Tab": untick to hide the turret and hull alteration columns in the Tab statistics table (header and rows, the other columns stay aligned).
+  - "Flag messages" (CTF): battle messages like in older versions when a flag is taken ("… has taken the flag"), dropped ("… has dropped the flag") or returned ("… has returned the flag" / "The flag has been returned"). They use the game's own battle messages, so they look the same, stack under the others and fade out after 4 seconds. Name and clan tag are taken from the game the same way as for "has captured the flag". Texts are English.
+- Copy buttons in the chat log a little bigger again (20px).
+
+## 0.1.24
+- Copy buttons in the chat log are quieter: a small grey icon without a box that becomes clearer when the pointer is over that message and turns into a blue button when you point at it. They're smaller and take less room (22px instead of 32px left of each message).
+
+## 0.1.23
+- F8 menu: the preset panels (share, new, rename, delete) now open over the menu instead of pushing the categories down. Clicking the same button again closes its panel (it stays highlighted while open); share and delete also close on a click elsewhere or Esc.
+- The note about the game's locked "center of the screen" / "interface size" options moved into the "Custom battle interface" card (the base interface is already shown on the preset's tag).
+
+## 0.1.22
+- Share codes: the share button next to the preset copies a code (TKHUD1.…) holding the preset's name, the game interface it builds on, hidden elements, and positions and sizes. Others paste it under + → Start from: Share code (or straight into the name field) to get the same HUD as a new preset. Positions are stored relative to the screen, so codes work on other window sizes too. Codes from others are checked: only known elements and plain values are taken over, and a damaged code says so.
+
+## 0.1.21
+- F8 menu: the preset list now drops down over the menu instead of pushing everything down, and closes when you click elsewhere (or Esc). Clicks in the menu no longer replay its pop-in animation or jump the scroll position.
+- Overdrive time: the game runs the charge ahead on its own and the server now and then sends the real value, which can be slightly lower. Instead of counting up by a second or two, the time now holds until it catches up. (Bigger changes, like using the overdrive, still show right away.)
+
+## 0.1.20
+- Your own presets: create (as a copy of the current one, or fresh from the game's normal or centered interface), name, rename, switch and delete them in the F8 menu. Each preset remembers which game interface it builds on, its hidden elements, positions and sizes. The two built-in presets (Normal, Centered) can be renamed and reset but not deleted. Existing settings are taken over.
+- Typing in the client's text fields (preset names) never reaches the game (no driving off or opening the chat while naming a preset).
+- F8 menu: every category can be folded by clicking its title (arrow on the right); the overdrive row folds out its display option (%, 1:23, 83s), which moved there from Extras. Folded/unfolded state is remembered.
+
+## 0.1.19
+- Chat: one "Show chat" switch in the F8 menu, linked to the game's own "Show Chat" setting both ways (it changes the setting exactly like the game's settings screen; the game then shows/hides chat box and chat history). Chat box / chat history no longer have separate hide switches. Shows "in battle" until the client has seen a battle HUD once.
+- The game's "Battle interface size" slider is now locked too while the custom interface is on. Both locked settings are found by the label the game itself shows (any language), with English as a fallback.
+- Overdrive time is now exact: the client reads the overdrive's charge and the charge rate the server sets for your turret (changes with boosts, other turrets) every frame, so 1:23 / 83s no longer stalls or jumps.
+- Centered preset: the alteration buttons (weapon/hull devices), which the game leaves out of the centered interface, can be turned on (off by default). In the centered preset the menu/editor entry is called "Alteration buttons"; the nuclear supply stays with the supplies there.
+- New: "Supply effect icons" (double armor, speed, ... at your HP/reload bar) can be hidden.
+
+## 0.1.18
+- Fix: the overdrive's box grew while dragging it. Moving rebuilt the HUD each time and the box briefly included the old copy; live elements (overdrive, buttons, supplies, chat history) no longer rebuild the HUD while moving, and the box only counts what was drawn in the latest frame.
+- Fix: "Nuclear & alteration buttons" did nothing. The supply bar gives every button its anchor again when it lays them out, replacing the one 0.1.17 hooked. The client now hooks that step: the nuclear / weapon & hull device buttons (and grenade/flag when present) can be moved, resized and hidden in the normal interface.
+- New: Supplies can be moved and resized (normal interface: the regular supplies at the bottom right; centered: the whole supply bar). Hiding supplies no longer hides the nuclear/alteration buttons too.
+
+## 0.1.17
+- Team score: now applies to every mode's score panel (TDM, CTF, ...), not just the flag ones. There are five panels in the game; all use the one "Team score" position, size and visibility.
+- New element "Overdrive" (the charge circle): move, resize, hide.
+- New: the overdrive can show the time left instead of the percentage: F8 › Extras › "Overdrive shows" % / 1:23 / 83s. The charge rate is learned from how fast it fills (jumps from kills etc. are left out) and the time counts down smoothly in between.
+- New element "Nuclear & alteration buttons" (nuclear supply + weapon/hull device buttons, bottom left in the normal interface): move, resize, hide.
+- Chat log: room left of each message for the copy buttons (they no longer hang out of the panel), and the buttons are easier to see.
+
+## 0.1.16
+- Copy buttons now sit to the left of each chat log message (inside the message only if it touches the left screen edge).
+
+## 0.1.15
+- Fix: in the editor, the chat history box sometimes stayed behind when you moved or resized the chat box. The game only draws the chat lines while there are lines to show, and the box waited for that; the editor now asks the game where the history would be, so the box always follows.
+- New: "Chat log button" (the red button next to the chat input that opens the chat log) can be moved, resized and hidden on its own. It lives inside the chat box, so it still moves and scales with it.
+- New: copy buttons next to every message in the chat log (also in the lobby chat). Click copies the message, Shift+click copies "name: message". F8 › Extras › "Copy buttons in chat log" turns them off; works with or without the custom interface. The buttons sit in the client's own overlay; nothing is added to the game's page.
+
+## 0.1.14
+- Fix: after a window size change the chat box could end up a little too close to the chat history (until you moved it in the editor). The position check measured the box on the side it was pinned to, so a box that had grown or shrunk since (chat open/closed) got "corrected" wrongly. It now measures at the corner the game anchors the box by, which doesn't move when the box changes size. Positions from 0.1.13 are converted automatically.
+
+## 0.1.13
+- Fix: moved elements drifted when the window size changed (dev tools docked, windowed/fullscreen, resizing). The game shrinks its whole HUD in narrow windows; offsets were kept in fixed pixels, so things slid apart (radar sinking onto the score, FPS leaving the screen). Now one rule for everything: each moved element keeps its spot relative to its pinned screen point, with the distance scaled exactly like the game scales the HUD. Canvas parts (radar, team score, battle fund, chat history) get it every frame from the game's own scale; HTML parts (chat box, FPS, buttons, ...) get it from the page's rem size and a measured correction after each window change.
+- Fix: the chat history still didn't follow the chat box. The game draws those chat lines on the canvas (not HTML, which is why the dev tools couldn't find them). The client now hooks that canvas element: it moves with the chat box, keeps its bottom-left corner lined up with it at any window size, can be hidden, and has its own box in the editor (dragging it moves the chat box too).
+- Positions set with 0.1.11/0.1.12 are taken over.
+
+## 0.1.12
+- Fix: the chat history didn't move with the chat box. 0.1.11 linked the wrong element (the battle messages list); the chat history is the game's own chat window that shows while you type. That one now sticks to the chat box.
+- "Battle messages" is its own element again (move/resize/hide on its own), as before 0.1.11.
+- Fix: the radar hopped when switching fullscreen/windowed. It now gets the same per-frame shift as the team score through its anchor, so it never jumps, also between game re-layouts. Radar positions from 0.1.11 are taken over automatically.
+- F8 menu: new "Chat" section (chat box, chat history).
+
+## 0.1.11
+- Fix: moved elements shifted a little when switching between fullscreen and windowed. Each moved element now remembers the part of the screen it belongs to (left/center/right, top/middle/bottom) and keeps its distance to that edge or center when the window size changes. Applies to radar, team score, battle fund and the HTML parts (chat, buttons, FPS, ...).
+- Chat history sticks to the chat box: dragging either one moves both, and resizing the chat box keeps the history lined up on its top-left corner. Only the chat box has resize handles. "Reset selected" on either resets both.
+- Menu/editor names: "Chat box" and "Chat history" (was "Chat" and "Battle messages").
+- Note: elements placed with older versions take the window size they are first seen at as their reference.
+
+## 0.1.10
+- Redesigned F8 menu: grouped by what you see in battle (Battle, Your tank, Other tanks, Screen) instead of how the game draws it.
+- "Info buttons" groups the fullscreen, pause and statistics buttons: one checkbox for all three, unfold it (arrow) to pick single ones. Shows a dash when only some are visible.
+- Visible drag grip in the menu's title bar (drag anywhere on the title, double-click it to put the menu back); close button (×) in the corner.
+- New look: frosted panel, custom checkboxes and switch, sliding Normal/Centered picker, shorter labels with details in grey, "next battle" / "unavailable" as small tags, key hints for the buttons. Scrolls on small windows.
+
+## 0.1.9
+- Fix: the battle fund's editor box sat above-left of the real counter. The game shrinks/grows the fund with the UI size around the screen corner; the box now shows where it is really drawn.
+- Team score and battle fund now move by exact screen pixels instead of being corrected step by step: no more lag, jumping or glitching while dragging.
+- Resizing the team score keeps the opposite corner exactly in place.
+- Note: positions of the score and fund from 0.1.8 are kept; a fund position set in 0.1.8 is reset (it used a different method).
+
+## 0.1.8
+- Fix: moving the team score. The panel now follows the mouse exactly and its editor box stays on it, at any UI scale (the client now reads where the game really draws it).
+- Battle fund (crystal counter, bottom right) can be moved and hidden; saved per preset.
+- The F8 menu can be dragged by its title; its spot is remembered. Double-click the title to put it back in the middle.
+- Editor toolbar: elements that aren't on screen are summarized (hover the note for the list).
+
+## 0.1.7
+- Team score at the top (both teams and the number in the middle) can be moved, resized and hidden as one piece. Works for all team modes; position, size and visibility are saved per preset.
+- Editor toolbar now sits a little lower by default, so it doesn't cover the team score.
+
+## 0.1.6
+- "Custom battle interface" switch at the top of the F8 menu. Off: the game's own interface, nothing hidden or moved. On: one of two presets applies.
+- Two presets, Normal and Centered, each starting from the game's layout of that name and keeping its own hidden elements, positions and radar.
+- While the custom interface is on, the preset decides the game's "Battle interface in the center of the screen" option, and that option is greyed out in the game's settings (English label). Switching presets applies immediately, also mid-battle.
+- Settings from earlier versions are moved into the presets automatically.
+
+## 0.1.5
+- Editor toolbar can be dragged out of the way (grab it anywhere except the buttons); its spot is remembered. Double-click it to put it back at the top.
+
+## 0.1.4
+- New toggles: own HP & reload bar (bottom bar in the normal interface, on-tank bar in the centered one), nicknames above tanks, teammates' HP bars. They switch instantly, also mid-battle.
+- These toggles can only hide: they never show anything the game itself hides (enemy HP bars stay hidden).
+
+## 0.1.3
+- Radar follows the mouse smoothly while dragging: the HUD is rebuilt up to once per frame (slower only if the game needs it).
+- The F8 menu shows the client version.
+
+## 0.1.2
+- Fix: radar and supplies options showed "unavailable" after the first launch. The game's service worker served the script from its own cache, past the patches; it is now removed and blocked.
+- Editor: smaller elements sit on top; screen-sized boxes (battle messages) are grabbed by their name tag; the messages box hugs the visible messages.
+- `hud-log.txt` in the settings folder for troubleshooting.
+
+## 0.1.1
+- Radar and supplies changes show live in battle (uses the game's own HUD rebuild).
+- F5 reloads the game.
+- Editor lists elements that aren't on screen.
+
+## 0.1.0
+- First version: F8 menu with tickboxes for HUD elements, layout editor (move, corner resize, center snapping), radar position/size and hiding supplies via game-script patches.
