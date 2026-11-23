@@ -4073,8 +4073,16 @@ function openPaints() {
 /*
  * C: item search above the carousel (right) for turrets, hulls, protection and paints: suggestions
  * in a scrollable list; paints of any rarity and protection by name or type (its text) too.
+ * Turrets and hulls are searched together (either tab; a tag says which, the open tab's first).
  * Turrets / hulls you don't have can't be opened (the game shows them as "?"): said so.
+ * Paints show their rarity (the game's filter colours) and the favourite star instead of a level.
  */
+// both turrets and hulls in either of their tabs
+const searchCats = (cat) => (cat === 'WEAPON' || cat === 'ARMOR' ? ['WEAPON', 'ARMOR'] : [cat]);
+// the paints' rarity filter colours (its diamonds), the favourite star's yellow
+const RARITY_COL = { COMMON: '#c9d6ff', UNCOMMON: '#76ff33', RARE: '#1cd3ff', EPIC: '#a97dff', LEGENDARY: '#ffc400', SPECIAL: '#ff4141', EXOTIC: '#ff4141' };
+const RARITY_ICON = (col) => `<svg viewBox="0 0 10 10" style="width:.8em;height:.8em;display:block"><path d="M5 0L10 5L5 10L0 5Z" fill="${col}"/></svg>`;
+const FAV_ICON = '<svg viewBox="0 0 24 24" style="width:.95em;height:.95em;display:block"><path d="M12 2.2l2.95 6.6 7.2.7-5.43 4.83 1.6 7.07L12 17.7l-6.32 3.7 1.6-7.07L1.85 9.5l7.2-.7z" fill="#ffb800"/></svg>';
 function garageSearch() {
   const list = document.querySelector('.ListItemsComponentStyle-itemsListContainer');
   const idx = garageTabIndex();
@@ -4112,8 +4120,11 @@ function garageSearch() {
     };
     document.body.append(box);
   }
-  if (box._cat !== cat) { box._cat = cat; box.querySelector('input').value = ''; closeSuggest(); }
-  const names = { WEAPON: 'turrets', ARMOR: 'hulls', RESISTANCE_MODULE: 'protection modules', PAINT: 'paints' };
+  // (the text stays when going between the turrets and hulls tabs: one search for both)
+  const grp = searchCats(cat).join();
+  if (box._grp !== grp) { box._grp = grp; box.querySelector('input').value = ''; closeSuggest(); }
+  box._cat = cat;
+  const names = { WEAPON: 'turrets and hulls', ARMOR: 'turrets and hulls', RESISTANCE_MODULE: 'protection modules', PAINT: 'paints' };
   const ph = `Search ${names[cat]}`;
   const input = box.querySelector('input');
   if (input.placeholder !== ph && !box._sayTimer) input.placeholder = ph;
@@ -4132,10 +4143,11 @@ function suggest(box) {
   const q = input.value.trim().toLowerCase();
   if (!q) return;
   const cat = box._cat;
+  const cats = searchCats(cat);
   const words = q.split(/\s+/);
   const textOf = (i) => {
     let t = String(i.name || '');
-    if (cat === 'RESISTANCE_MODULE') { try { t += ` ${(i.types || []).join(' ')} ${i.description || ''} ${String(i.properties || '')}`; } catch (e) { /* name only */ } }
+    if (i.category === 'RESISTANCE_MODULE') { try { t += ` ${(i.types || []).join(' ')} ${i.description || ''} ${String(i.properties || '')}`; } catch (e) { /* name only */ } }
     return t.toLowerCase();
   };
   // a protection's type for the suggestion: "Badger (Freeze)" (the game's "Freeze resistance", shortened)
@@ -4143,29 +4155,30 @@ function suggest(box) {
     const ty = (i.types || []).map((x) => String(x).replace(/\s+resistance$/i, '').trim()).filter(Boolean);
     return ty.length ? `${i.name} (${ty.join(', ')})` : String(i.name);
   };
-  // one per name: the equipped one, else the highest modification you own, else the first
+  // one per name (and kind): the equipped one, else the highest modification you own, else the first
+  const keyOf = (i) => `${i.category}|${String(i.name).toLowerCase()}`;
   const best = new Map(), topMod = new Map();
   for (const i of garageData() || []) {
-    if (i.category !== cat || !i.name || i.visible === false) continue;
-    const k = String(i.name).toLowerCase();
+    if (!cats.includes(i.category) || !i.name || i.visible === false) continue;
+    const k = keyOf(i);
     if (typeof i.mod === 'number') topMod.set(k, Math.max(topMod.get(k) ?? -1, i.mod));
     const b = best.get(k);
     const score = (x) => (x.mounted ? 2 : 0) + (x.owned ? 1 : 0);
     if (!b || score(i) > score(b) || (score(i) === score(b) && i.owned && (i.mod ?? 0) > (b.mod ?? 0))) best.set(k, i);
   }
   // the level as its card shows it: "MK1-0" (turrets, hulls), "LVL-16" (protection), "MAX" (top
-  // level of the last modification); only for items you own
+  // level of the last modification); only for items you own. Paints have none (they can't be upgraded).
   const levelOf = (i) => {
-    if (!i.owned || typeof i.level !== 'number') return null;
-    const k = String(i.name).toLowerCase();
-    const lastMod = typeof i.mod !== 'number' || i.mod >= (topMod.get(k) ?? -1);
+    if (!i.owned || typeof i.level !== 'number' || i.category === 'PAINT') return null;
+    const lastMod = typeof i.mod !== 'number' || i.mod >= (topMod.get(keyOf(i)) ?? -1);
     if (i.maxLevel && lastMod) return { text: 'MAX', max: true };
-    if (cat === 'WEAPON' || cat === 'ARMOR') return { text: `MK${(i.mod || 0) + 1}-${i.level}` };
+    if (i.category === 'WEAPON' || i.category === 'ARMOR') return { text: `MK${(i.mod || 0) + 1}-${i.level}` };
     return { text: `LVL-${i.level}` };
   };
+  // best match first; then the open tab's kind; then by name
   const hits = [...best.values()].filter((i) => { const t = textOf(i); return words.every((w) => t.includes(w)); })
-    .map((i) => { const n = String(i.name).toLowerCase(); return { i, r: n.startsWith(q) ? 0 : n.includes(q) ? 1 : 2 }; })
-    .sort((a, b) => a.r - b.r || String(a.i.name).localeCompare(String(b.i.name))).map((x) => x.i);
+    .map((i) => { const n = String(i.name).toLowerCase(); return { i, r: n.startsWith(q) ? 0 : n.includes(q) ? 1 : 2, o: i.category === cat ? 0 : 1 }; })
+    .sort((a, b) => a.r - b.r || a.o - b.o || String(a.i.name).localeCompare(String(b.i.name))).map((x) => x.i);
   const pane = document.createElement('div');
   pane.setAttribute('data-tk-gsuggest', '');
   const br = box.getBoundingClientRect();
@@ -4180,24 +4193,41 @@ function suggest(box) {
   }
   const rows = [];
   let at = 0;
-  const lockedKind = cat === 'WEAPON' || cat === 'ARMOR';
+  const lockedKind = (i) => i.category === 'WEAPON' || i.category === 'ARMOR';
   const pick = (i) => {
-    if (lockedKind && !i.owned) return;
+    if (lockedKind(i) && !i.owned) return;
     input.value = ''; input.blur(); closeSuggest();
+    const viaGame = () => {
+      const nav = window.__tkNav, store = lobbyStore();
+      try { store.gaq(nav.garageGo(i.item)); } catch (e) { hud.warn('garage search', e); return; }
+      centreCard(i.name);
+    };
     // turrets / hulls: their card in the carousel stands for one of several modifications, so the
-    // card itself is clicked (as by hand: selected and marked); the rest through the game's action
-    if (lockedKind) {
+    // card itself is clicked (as by hand: selected and marked); the rest through the game's action.
+    // The other kind's: its tab first (as by hand), then its card once that carousel is there.
+    if (lockedKind(i)) {
       const key = String(i.name).toLowerCase();
-      const card = [...document.querySelectorAll('.ListItemsComponentStyle-itemsListContainer .garage-item')]
+      const tabAt = i.category === 'WEAPON' ? 0 : 1;
+      const findCard = () => [...document.querySelectorAll('.ListItemsComponentStyle-itemsListContainer .garage-item')]
         .find((c) => c.textContent.trim().toLowerCase().startsWith(key));
-      if (card) { tapCard(card); return; }
+      if (garageTabIndex() === tabAt) { const card = findCard(); if (card) tapCard(card); else viaGame(); return; }
+      const tab = garageTabs()[tabAt];
+      if (!tab) { viaGame(); return; }
+      tab.click();
+      const started = Date.now();
+      clearInterval(hud._gsWait);
+      hud._gsWait = setInterval(() => {
+        const card = garageTabIndex() === tabAt && findCard();
+        if (card) { clearInterval(hud._gsWait); tapCard(card); } else if (Date.now() - started > 2500) { clearInterval(hud._gsWait); viaGame(); }
+      }, 50);
+      return;
     }
-    const nav = window.__tkNav, store = lobbyStore();
-    try { store.gaq(nav.garageGo(i.item)); } catch (e) { hud.warn('garage search', e); }
+    viaGame();
   };
+  const kindName = { WEAPON: 'Turret', ARMOR: 'Hull' };
   hits.slice(0, 80).forEach((i, n) => {
     const row = document.createElement('div');
-    const locked = lockedKind && !i.owned;
+    const locked = lockedKind(i) && !i.owned;
     row.style.cssText = `display:flex;align-items:center;gap:.6em;padding:.35em .8em;cursor:${locked ? 'default' : 'pointer'};${locked ? 'opacity:.55' : ''}`;
     const pic = document.createElement('span');
     const src = itemPic(i);
@@ -4214,11 +4244,40 @@ function suggest(box) {
       t.style.cssText = `font-weight:400;color:${lv.max ? 'rgb(118,255,51)' : 'rgba(255,255,255,.6)'}`;
       nm.append(t);
     }
+    // paints: the rarity diamond and, for favourites, the star right after the name
+    const col = i.category === 'PAINT' && RARITY_COL[String(i.rarity || '').toUpperCase()];
+    const head = document.createElement('span');
+    head.style.cssText = 'display:flex;align-items:center;gap:.35em;min-width:0';
+    head.append(nm);
+    nm.style.minWidth = '0';
+    if (col) {
+      const d = document.createElement('span');
+      d.style.cssText = 'flex:none';
+      d.title = String(i.rarity).charAt(0) + String(i.rarity).slice(1).toLowerCase();
+      d.innerHTML = RARITY_ICON(col);
+      head.append(d);
+    }
+    if (i.category === 'PAINT' && i.favorite) {
+      const s = document.createElement('span');
+      s.style.cssText = 'flex:none';
+      s.title = 'Favourite';
+      s.innerHTML = FAV_ICON;
+      head.append(s);
+    }
     const sub = document.createElement('span');
     sub.style.cssText = 'font-size:.8em;color:rgba(255,255,255,.55);white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
-    sub.textContent = locked ? 'You don’t have this item yet' : i.mounted ? 'Equipped' : i.owned ? 'Owned' : `Not owned${i.rarity ? ` · ${String(i.rarity).toLowerCase()}` : ''}`;
-    txt.append(nm, sub);
+    const rarityText = i.rarity && !col ? ` · ${String(i.rarity).toLowerCase()}` : '';
+    sub.textContent = locked ? 'You don’t have this item yet' : i.mounted ? 'Equipped' : i.owned ? 'Owned' : `Not owned${rarityText}`;
+    txt.append(head, sub);
     row.append(pic, txt);
+    // turrets and hulls searched together: which one it is, on the right
+    if (cats.length > 1 && kindName[i.category]) {
+      const tag = document.createElement('span');
+      tag.textContent = kindName[i.category];
+      tag.style.cssText = 'flex:none;font-size:.72em;letter-spacing:.04em;text-transform:uppercase;color:rgba(191,213,255,.75);'
+        + 'border:1px solid rgba(191,213,255,.25);border-radius:.3em;padding:.1em .45em';
+      row.append(tag);
+    }
     row.addEventListener('mouseenter', () => { at = n; mark(); });
     row.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
     row.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); pick(i); });
@@ -4231,6 +4290,28 @@ function suggest(box) {
   mark();
   for (const t of ['mousedown', 'pointerdown']) pane.addEventListener(t, (e) => e.stopPropagation());
   document.body.append(pane);
+}
+/**
+ * After the game's own "go to item" (paints, protection): it selects the item but doesn't scroll the
+ * carousel, so its card is scrolled to the middle, as a tapped card is. Found by its name (a text of
+ * its own equal to it: "Prodigi" isn't "Prodigy 2.0"), once the carousel shows it; once more a moment
+ * later in case the game was still settling its list.
+ */
+function centreCard(name) {
+  const key = String(name || '').trim().toLowerCase();
+  if (!key) return;
+  const find = () => [...document.querySelectorAll('.ListItemsComponentStyle-itemsListContainer .garage-item')]
+    .find((c) => [...c.querySelectorAll('*')].some((x) => !x.children.length && x.textContent.trim().toLowerCase() === key));
+  const started = Date.now();
+  clearInterval(hud._centreWait);
+  hud._centreWait = setInterval(() => {
+    const card = find();
+    if (card) {
+      clearInterval(hud._centreWait);
+      card.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'auto' });
+      setTimeout(() => { const again = find(); if (again) again.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'auto' }); }, 300);
+    } else if (Date.now() - started > 2500) clearInterval(hud._centreWait);
+  }, 50);
 }
 /**
  * A tap on a garage carousel card as by hand. The card doesn't use click: it counts its own

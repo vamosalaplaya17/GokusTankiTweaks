@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.169
+- Garage search: turrets and hulls are searched together, in either tab. A tag shows which one it is, the open tab's come first, and picking the other kind switches the tab for you.
+- Garage search, paints: no level any more (paints can't be upgraded); instead the paint's rarity diamond in the game's colours, and the star if it's one of your favourites. A picked paint (or protection module) is scrolled to the middle of the carousel, like turrets and hulls.
+
 ## 0.1.168
 - Battle list: the "Alt + C" label of the PRESETS button is a bit smaller and no longer touches the icon (the icon moves down if needed). The icon no longer grows under the mouse: only the highlight.
 - Battle list from the pause menu: back in the battle, the PRESETS button disappears right away (it stayed for a moment).

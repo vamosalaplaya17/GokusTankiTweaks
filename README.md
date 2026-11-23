@@ -25,7 +25,7 @@ Everything can be switched on and off in the **F8 menu**.
 - The battle list from the pause menu, to switch battles without going back to the lobby first.
 - Friends list: which map your friends play and the score (in Pro and custom battles: the server doesn't tell for matchmaking ones).
 - Battle creation: option switches right in the list, all on / all off, and **battle presets** that create a battle in one click.
-- Garage: an item search, a tab bar under the items, a Paints card.
+- Garage: an item search (turrets and hulls together; paints with their rarity and your favourites), a tab bar under the items, a Paints card.
 - **Match history**: your battles with result, scoreboard, ranks and win rate.
 - **Account switcher**: switch between your accounts from the top bar. Uses the game's own "remember me" login: no passwords are stored.
 - Skips "Press any button to start".

@@ -809,8 +809,10 @@ function garageApi(code, { N, esc, all, one, keyNear, iter, hasNext, next, enumN
       + `,maxLevel:(function(p){try{return p?!!p.${lv[2]}():false}catch(e){return false}})(x.${f.upgradeableParams})`
       + `,mod:(x.${f.modification}?x.${f.modification}.${lv[6]}:null)`;
   }
+  // (a paint marked with the star in the garage: GarageItem's "favorite"; optional)
+  const fav = f.favorite ? `,favorite:!!x.${f.favorite}` : '';
   const item = `{item:x,id:x.${f.id},name:x.${f.name},category:${en(`x.${f.category}`)},owned:!!x.${f.owned},mounted:!!x.${f.mounted},`
-    + `preview:x.${f.preview},description:x.${f.description},properties:x.${f.properties},rarity:${en(`x.${f.rarity}`)},visible:x.${f.visible},secret:!!x.${f.secret},types:${types}${lvl}}`;
+    + `preview:x.${f.preview},description:x.${f.description},properties:x.${f.properties},rarity:${en(`x.${f.rarity}`)},visible:x.${f.visible},secret:!!x.${f.secret},types:${types}${lvl}${fav}}`;
   // itemsByBase: base -> a GarageItem or a list of them (modifications)
   return `garageItems:function(s){var G=s.faq_1.${slot},S=G&&G.${g[3]},M=S&&S.${gs[1]};if(!M)return null;var out=[],add=function(x){if(x&&x.${f.id}!==undefined)out.push(${item})};`
     + `for(var it=M.${entries}().${iter}();it.${hasNext}();){var v=it.${next}().${value}(),l=v&&v.${grp[1]};if(l&&typeof l.${iter}==="function"){for(var j=l.${iter}();j.${hasNext}();)add(j.${next}())}else add(v)}return out},`
