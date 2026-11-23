@@ -14,7 +14,7 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD, Lobby HUD,
 - Hide, move and resize HUD elements: radar, team score, battle fund, overdrive, supplies, nuclear / alteration buttons, chat and more, with snapping to the screen's centre lines.
 - Start from the game's *Normal* or *Centered* layout, save your own presets and share them as a code.
 - Overdrive time left as `1:23` or `83s` instead of %.
-- Tab statistics: choose its columns; a battle timer (how long you've been in the battle) next to the battle's options; the title with mode and type, e.g. "Scope CTF (PRO battles)".
+- Tab statistics: choose its columns; a battle timer (how long you've been in the battle) next to the battle's options.
 - CTF: flag taken / dropped / returned messages with the game's flag icons, a stronger flag blink, flag return timers.
 - Copy buttons in the battle chat log (e.g. to paste into a translator).
 - A **see-through end screen**: the battlefield stays visible behind the results and the battle chat stays usable, with a strip on top (map, mode, result in team colours, duration) and your own stats as the panel's footer: damage dealt, damage taken, health restored, distance driven, and the supplies you used (with the game's supply icons).

@@ -408,6 +408,9 @@ function dataDir() {
   }
 }
 app.setPath('userData', dataDir());
+// (Windows: an app id of its own, so its taskbar button is its own and shows its window icon, not electron.exe's:
+// without one the windows were grouped under Electron and the taskbar kept Electron's icon, 0.2.1)
+if (process.platform === 'win32') app.setAppUserModelId('GokusTankiTweaks.Client');
 // A window minimized or behind another one keeps running as a game client should (Chromium slows such windows
 // down a lot: with two account windows side by side, the one behind fell behind: the end screen came too late,
 // white, and the game took it as away). With backgroundThrottling off in the windows (createWindow).

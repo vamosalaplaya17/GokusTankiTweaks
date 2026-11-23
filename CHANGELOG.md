@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+- The taskbar shows the client's own icon (it showed Electron's).
+- Tab title: back to the game's own, the name the battle's creator gave it. The battle type is no longer added (with names that have brackets of their own it read oddly).
+
 ## 0.2.0
 - The client's data folder is now `%APPDATA%\Goku's Tanki Tweaks` (it was `Tanki HUD Client`). Your settings, profiles, accounts, match history and logins are moved over by themselves at the first start; close the old client first.
 - New window icon: the game's own icon, turned upside down (taken from the game's site, not shipped with the client).

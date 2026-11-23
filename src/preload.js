@@ -6040,7 +6040,7 @@ function battleTimer() {
   // shown in the Tab statistics: right on the line of the battle's name, in that title's look
   let el = document.getElementById('tk-battletimer');
   const tt = t ? tabTitle() : null;
-  try { if (tt) tabTitleFull(tt, s); } catch (e) { hud.warn('tab title', e); }
+  try { if (tt) tabIconsCss(); } catch (e) { hud.warn('tab icons', e); }
   const tab = on ? tt : null;
   // (no Tab / timer off: the option icons the client moved aside get their place back)
   const unshift = (x) => { if (x && x._icons && x._icons.style.translate) x._icons.style.translate = ''; };
@@ -6095,24 +6095,11 @@ function battleTimer() {
   if (el.style.top !== top) el.style.top = top;
 }
 /*
- * The Tab title in full: "Scope CTF (PRO battles)" (the game's own text, so custom names and its language stay, plus
- * the battle's type from the battle's data, as the end screen). With the mouse on that line the game crossfades to a
- * second title of its own ("Scope (PRO battles)", span -mapName; the full one, span -customBattleName, fades out):
- * left as the game has it. Pinning the crossfade (CSS, inline styles, event blocking, 0.1.217-0.1.221) never held:
- * dropped (his OK). A watcher on the title's row puts the full text back when the game rewrites it.
+ * The Tab title is the game's own (the name the battle's creator gave it). 0.1.214-0.2.0 added the battle's type
+ * ("Scope CTF (PRO battles)"); dropped in 0.2.1, his choice: with names that have brackets of their own it read oddly.
+ * Only the battle option icons' colour is set here.
  */
-function tabTitleFull(tab, s) {
-  const type = s && !s.mm && s.formatName && s.formatId !== 'NO_FORMAT' ? String(s.formatName) : '';
-  const row = tab.row;
-  const fix = () => {
-    const leaf = tab.leaf.isConnected ? tab.leaf : (tabTitle() || {}).leaf;
-    if (!leaf) return;
-    if (leaf.textContent !== row._tkFull && !/\(.*\)\s*$/.test(leaf.textContent)) row._tkBase = leaf.textContent.trim();
-    const base = row._tkBase;
-    if (!base || !type) return;
-    row._tkFull = `${base} (${type})`;
-    if (leaf.textContent !== row._tkFull) leaf.textContent = row._tkFull;
-  };
+function tabIconsCss() {
   // (the battle's option icons: the game's own style gives them its blue-grey, white under the mouse; something of
   // the game's icon classes painted them white all the time: his choice, the blue-grey)
   if (!document.getElementById('tk-tabicons-css')) {
@@ -6121,12 +6108,6 @@ function tabTitleFull(tab, s) {
     st.textContent = '.BattleTabStatisticComponentStyle-colorIconBattleOptions { background-color: rgb(191, 213, 255) !important; }'
       + ' .BattleTabStatisticComponentStyle-colorIconBattleOptions:hover { background-color: #fff !important; }';
     document.head.appendChild(st);
-  }
-  row._tkTitleFix = fix;
-  fix();
-  if (!row._tkTitleWatch) {
-    row._tkTitleWatch = new MutationObserver(() => { try { if (row._tkTitleFix) row._tkTitleFix(); } catch (e) { /* the game's title stays */ } });
-    row._tkTitleWatch.observe(row, { subtree: true, childList: true, characterData: true });
   }
 }
 /**
