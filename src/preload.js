@@ -26,7 +26,43 @@ if (location.protocol !== 'https:' || !/(^|\.)tankionline\.com$/.test(location.h
 // ===================================================================== 1. settings
 
 const VERSION = ipcRenderer.sendSync('tk:version') || '';
-const settings = ipcRenderer.sendSync('tk:settings-get') || {};
+/*
+ * The settings of this window's account (its profile, main.js): asked with the game's saved login and the game's
+ * settings in this storage. The answer's `game` = that account's game settings, written here before the game
+ * starts (its settings.* keys exactly as in the profile; "changed by the user" keeps the game's FPS test away).
+ */
+const PROFILE = (() => {
+  let hash = null;
+  try { hash = localStorage.getItem('entrance_hash_key') || localStorage.getItem('name-userHash'); } catch (e) { /* none */ }
+  const r = ipcRenderer.sendSync('tk:settings-get', { hash, game: gamePrefs() }) || {};
+  if (r.game && typeof r.game === 'object' && Object.keys(r.game).length) writeGamePrefs(r.game, r.key);
+  return r;
+})();
+const settings = PROFILE.settings || {};
+/** The game's hash of a player's id (Kotlin Long hashCode: low ^ high): the number of its "<n>_settings..." keys. */
+function userPrefix(key) {
+  try {
+    const id = BigInt(`0x${key}`);
+    return String((Number(id & 0xffffffffn) | 0) ^ (Number((id >> 32n) & 0xffffffffn) | 0));
+  } catch (e) { return null; }
+}
+/*
+ * A profile's game settings into the storage (key: whose they are). Plain settings.* not in it go; the account's
+ * own "<n>_settings..." too, but only if the profile has any (profiles saved before 0.1.183 have none: the controls
+ * there stay as they are, the next save takes them in). Other players' keys are left alone.
+ */
+function writeGamePrefs(game, key) {
+  try {
+    const pre = key ? `${userPrefix(key)}_` : null;
+    const own = !!pre && Object.keys(game).some((k) => k.startsWith(pre));
+    for (const k of Object.keys(gamePrefs())) {
+      if (k in game) continue;
+      if (/^settings\./.test(k) || (own && k.startsWith(pre))) localStorage.removeItem(k);
+    }
+    for (const [k, v] of Object.entries(game)) if (typeof v === 'string') localStorage.setItem(k, v);
+    localStorage.setItem('user_changed_graphics_settings', 'true');
+  } catch (e) { /* no storage */ }
+}
 
 /*
  * "Custom battle interface" (settings.custom):
@@ -103,7 +139,13 @@ function baseOf() {
 let saveTimer = null;
 function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
+  saveTimer = setTimeout(saveNow, 250);
+}
+/** The settings out to main.js now (also before a profile switch: a pending save must not land in the next one). */
+function saveNow() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  {
     ipcRenderer.send('tk:settings-set', {
       custom: settings.custom,
       preset: settings.preset,
@@ -147,7 +189,7 @@ function save() {
       menuKeys: settings.menuKeys,
       odFormat: settings.odFormat || 'pct',
     });
-  }, 250);
+  }
 }
 
 // ================================================================ 2. official API
@@ -2758,6 +2800,7 @@ function listTick() {
   try { historyButton(); } catch (e) { hud.warn('match history button', e); }
   try { accCapture(); accButton(); } catch (e) { hud.warn('account switcher', e); }
   try { profileName(); } catch (e) { hud.warn('profile name', e); }
+  try { profileManager(); } catch (e) { hud.warn('profile manager', e); }
   try { optionsAllLinks(); } catch (e) { hud.warn('battle creation all on/off', e); }
   try { newsCorners(); } catch (e) { hud.warn('news corners', e); }
   try { listHoverFix(); } catch (e) { hud.warn('battle list hover', e); }
@@ -2767,6 +2810,7 @@ function listTick() {
   try { garageBar(); } catch (e) { hud.warn('garage bar', e); }
   try { paintsCard(); } catch (e) { hud.warn('paints card', e); }
   try { garageSearch(); } catch (e) { hud.warn('garage search', e); }
+  try { altSearch(); } catch (e) { hud.warn('augment search', e); }
   try { listColumns(); } catch (e) { hud.warn('battle list columns', e); }
   try { listFriends(); } catch (e) { hud.warn('battle list friends', e); }
 }
@@ -2780,7 +2824,7 @@ function watchList() {
       // (the account button as soon as the top bar is there, on any screen)
       try { accButton(); } catch (e) { hud.warn('account switcher', e); }
       try { profileName(); } catch (e) { hud.warn('profile name', e); }
-      if (document.querySelector(`.${PB}battlesContainer, .${PB}scrollBattlePick, .${ANN}mainContainer, [data-tk-menulink], .${MS}playButtonContainer, [data-tk-playrow], [data-tk-presetbtn], .${BP}modeCards, ${FR_BOX}, ${MODE_CARD}, .GarageCommonStyle-garageContainer, [data-tk-gbar], [data-tk-paintbox], [data-tk-gsearch], .BattleOptionsComponentStyle-commonBlockCheckBoxCreateBattle`)) listTick();
+      if (document.querySelector(`.${PB}battlesContainer, .${PB}scrollBattlePick, .${ANN}mainContainer, [data-tk-menulink], .${MS}playButtonContainer, [data-tk-playrow], [data-tk-presetbtn], .${BP}modeCards, ${FR_BOX}, ${MODE_CARD}, .GarageCommonStyle-garageContainer, [data-tk-gbar], [data-tk-paintbox], [data-tk-gsearch], .BattleOptionsComponentStyle-commonBlockCheckBoxCreateBattle, .SettingsComponentStyle-scrollingMenu, [data-tk-profiles]`)) listTick();
     });
   }).observe(document.body, { childList: true, subtree: true });
   // (the window resizing changes no element, nor do the game's slide-in animations: follow them
@@ -4439,6 +4483,236 @@ function garageSearch() {
   const h = Math.round(2.2 * fs), w = Math.round(18 * fs);
   const want = { left: `${Math.round(lr.right - w - fs)}px`, top: `${Math.round(ar.top - h - 0.6 * fs)}px`, width: `${w}px`, height: `${h}px`, fontSize: `${fs}px` };
   for (const k in want) if (box.style[k] !== want[k]) box.style[k] = want[k];
+}
+/*
+ * Search in a turret's / hull's AUGMENTS, SKINS and SHOT COLOR (the garage's sub-screen with the grid
+ * SkinsAndAlterationsStyle-SkinsVerticalComponent; cards have their name in SkinCellStyle-nameDevices, locked ones
+ * ("?") none). The field sits left of the tab row's Q (outside the row: the tabs stay centred), in the look of the
+ * item search. Typing hides the cards that don't match (all words, anywhere in the name; locked ones while
+ * searching), Enter picks the first match (the card's own click), Esc empties the field. A new tab: an empty field.
+ */
+function altSearch() {
+  const grid = document.querySelector('.SkinsAndAlterationsStyle-SkinsVerticalComponent');
+  const row = grid && document.querySelector('.GarageCommonStyle-garageContainer .MenuComponentStyle-blockButtonsQECommunity');
+  const q = row && row.querySelector('.-buttonQE');
+  let box = document.querySelector('[data-tk-asearch]');
+  if (!grid || !q || settings.garageTools === false) {
+    if (box) box.remove();
+    altCloseSuggest(); altFilter(null, '');
+    document.querySelectorAll('[data-tk-alocksum]').forEach((e) => e.remove());
+    document.querySelectorAll('[data-tk-alock]').forEach((e) => e.removeAttribute('data-tk-alock'));
+    return;
+  }
+  if (!document.getElementById('tk-asearch-css')) {
+    const st = document.createElement('style');
+    st.id = 'tk-asearch-css';
+    st.textContent = '[data-tk-ahide], [data-tk-alock] { display: none !important; } [data-tk-alocksum] { order: 99999; cursor: default !important; }';
+    document.head.appendChild(st);
+  }
+  if (!box) {
+    box = document.createElement('div');
+    box.setAttribute('data-tk-asearch', '');
+    box.style.cssText = 'position:fixed;z-index:6;display:flex;align-items:center;box-sizing:border-box;border-radius:.375em;'
+      + 'background:rgba(2,14,22,.72);border:1px solid rgba(255,255,255,.3);font-family:RubikRegular,sans-serif;transition:border-color .15s';
+    const input = document.createElement('input');
+    input.setAttribute('data-tk-input', '');
+    input.type = 'text';
+    input.spellcheck = false;
+    input.style.cssText = 'flex:1;min-width:0;height:100%;box-sizing:border-box;padding:0 .2em 0 .7em;border:0;outline:0;background:transparent;color:#fff;font:inherit;font-size:.85em';
+    const icon = document.createElement('span');
+    icon.style.cssText = 'flex:none;width:2em;height:100%;padding:0 .5em;box-sizing:border-box;color:rgba(255,255,255,.75);display:flex;align-items:center';
+    icon.innerHTML = LINK_ICON;
+    box.append(input, icon);
+    for (const t of ['mousedown', 'pointerdown', 'click']) box.addEventListener(t, (e) => e.stopPropagation());
+    const run = () => {
+      const g = document.querySelector('.SkinsAndAlterationsStyle-SkinsVerticalComponent');
+      if (g) g.scrollTop = 0;
+      altFilter(g, input.value);
+      altSuggest(box);
+    };
+    input.addEventListener('input', run);
+    input.addEventListener('focus', () => { if (input.value.trim()) altSuggest(box); });
+    input.addEventListener('blur', () => setTimeout(altCloseSuggest, 150));
+    input._onEscape = () => {
+      if (document.querySelector('[data-tk-asuggest]')) altCloseSuggest();
+      else if (input.value) { input.value = ''; run(); } else input.blur();
+    };
+    input._onEnter = () => { const s = document.querySelector('[data-tk-asuggest]'); if (s && s._pick) s._pick(); };
+    input._onKey = (e) => {
+      const s = document.querySelector('[data-tk-asuggest]');
+      if (!s || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+      e.preventDefault();
+      s._move(e.key === 'ArrowDown' ? 1 : -1);
+    };
+    document.body.append(box);
+  }
+  const input = box.querySelector('input');
+  // (another tab: its own names, an empty field)
+  const act = row.querySelector('.-activeMenu');
+  const tab = act ? act.textContent.trim() : '';
+  if (box._tab !== tab) { box._tab = tab; input.value = ''; altCloseSuggest(); }
+  // (the list follows the field: under it)
+  const pane = document.querySelector('[data-tk-asuggest]');
+  if (pane) { const br = box.getBoundingClientRect(); pane.style.left = `${Math.round(br.left)}px`; pane.style.top = `${Math.round(br.bottom + 6)}px`; }
+  const ph = tab ? `Search ${tab.toLowerCase()}` : 'Search';
+  if (input.placeholder !== ph) input.placeholder = ph;
+  // (the cards come and go with the game's redraws: the filter again every pass)
+  const n = altFilter(grid, input.value);
+  altLocked(grid, !!input.value.trim());
+  const col = input.value.trim() && !n ? 'rgba(255,102,102,.85)' : 'rgba(255,255,255,.3)';
+  // left of Q, its middle on the row's, 16em wide (the tab row's text size)
+  const qr = q.getBoundingClientRect();
+  const fs = parseFloat(getComputedStyle(row).fontSize) || 16;
+  const h = Math.round(2.2 * fs), w = Math.round(16 * fs);
+  const want = { left: `${Math.round(qr.left - w - 1.2 * fs)}px`, top: `${Math.round(qr.top + qr.height / 2 - h / 2)}px`, width: `${w}px`, height: `${h}px`, fontSize: `${fs}px`, borderColor: col };
+  for (const k in want) if (box.style[k] !== want[k]) box.style[k] = want[k];
+}
+function altCloseSuggest() { document.querySelectorAll('[data-tk-asuggest]').forEach((e) => e.remove()); }
+/*
+ * The locked cards (a "?" each, no name) hidden; one card in their look at the end of the grid instead: "<n> more to
+ * unlock" (a copy of one of them, CSS order puts it last whatever the game adds). Not while searching.
+ */
+function altLocked(grid, searching) {
+  const locked = [], own = grid.querySelector(':scope > [data-tk-alocksum]');
+  for (const c of grid.children) {
+    if (c === own) continue;
+    const isLocked = !c.querySelector('.SkinCellStyle-nameDevices') && !!c.querySelector('img[src*="unavailable"]');
+    if (isLocked) locked.push(c);
+    if (isLocked !== c.hasAttribute('data-tk-alock')) c.toggleAttribute('data-tk-alock', isLocked);
+  }
+  if (!locked.length) { if (own) own.remove(); return; }
+  let sum = own;
+  if (!sum) {
+    sum = locked[0].cloneNode(true);
+    sum.removeAttribute('data-tk-alock');
+    sum.removeAttribute('data-tk-ahide');
+    sum.setAttribute('data-tk-alocksum', '');
+    const label = document.createElement('p');
+    label.className = 'SkinCellStyle-nameDevices';
+    label.setAttribute('data-tk-alocktext', '');
+    sum.prepend(label);
+    for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click']) sum.addEventListener(t, (e) => { e.stopPropagation(); e.preventDefault(); });
+    grid.append(sum);
+  }
+  const text = `${locked.length} more to unlock`;
+  const label = sum.querySelector('[data-tk-alocktext]');
+  if (label && label.textContent !== text) label.textContent = text;
+  sum.title = `${locked.length} still locked`;
+  sum.toggleAttribute('data-tk-ahide', searching);
+}
+/** A card of the grid as a suggestion: name, picture, rarity, equipped / price / owned. */
+function altCard(c) {
+  if (c.hasAttribute('data-tk-alocksum')) return null;
+  const nameEl = c.querySelector('.SkinCellStyle-nameDevices');
+  const name = nameEl ? nameEl.textContent.trim() : '';
+  if (!name) return null;
+  const img = c.querySelector('img.SkinCellStyle-iconCell');
+  const rc = c.querySelector('[class*="SkinCellComponentStyle-gradientCategoryDevices-"]');
+  const m = rc && /SkinCellComponentStyle-gradientCategoryDevices-([A-Z_]+)/.exec(rc.className);
+  const price = c.querySelector('.SquarePriceButtonComponentStyle-priceStyle');
+  return {
+    name,
+    pic: img && !/unavailable\./.test(img.src) ? img.src : null,
+    rarity: m ? m[1] : null,
+    mounted: !!c.querySelector('.SkinCellStyle-mountIcon'),
+    price: price ? price.textContent.replace(/\s+/g, ' ').trim() : null,
+    // (rubies or crystals: from the coin icon's picture)
+    coin: (() => {
+      const ic = price && price.querySelector('[class*="iconCoin"]');
+      const bg = ic ? getComputedStyle(ic).backgroundImage : '';
+      return /ruby/i.test(bg) ? 'ruby' : /crystal/i.test(bg) ? 'crystal' : null;
+    })(),
+  };
+}
+/** The grid's card with this name (looked up again when picked: the game redraws its cards). */
+const altCardNamed = (name) => [...document.querySelectorAll('.SkinsAndAlterationsStyle-SkinsVerticalComponent > *')]
+  .find((c) => { const n = c.querySelector('.SkinCellStyle-nameDevices'); return n && n.textContent.trim() === name; });
+/**
+ * Suggestions under the field: the matching cards (best match first: names starting with the text, then the grid's
+ * order) with picture, rarity and state; arrow keys move, Enter / a click picks: the field empties, all cards show
+ * again, the picked card scrolls into the middle and gets the game's own click (selected, its description on the left).
+ */
+function altSuggest(box) {
+  altCloseSuggest();
+  const input = box.querySelector('input');
+  const q = input.value.trim().toLowerCase();
+  const grid = document.querySelector('.SkinsAndAlterationsStyle-SkinsVerticalComponent');
+  if (!q || !grid) return;
+  const words = q.split(/\s+/);
+  const hits = [...grid.children].map(altCard).filter((x) => x && words.every((w) => x.name.toLowerCase().includes(w)))
+    .map((x, n) => ({ x, n, r: x.name.toLowerCase().startsWith(q) ? 0 : 1 })).sort((a, b) => a.r - b.r || a.n - b.n).map((h) => h.x);
+  const pane = document.createElement('div');
+  pane.setAttribute('data-tk-asuggest', '');
+  const br = box.getBoundingClientRect();
+  pane.style.cssText = `position:fixed;z-index:2147482000;left:${Math.round(br.left)}px;width:${Math.round(Math.max(br.width, 300))}px;top:${Math.round(br.bottom + 6)}px;`
+    + 'max-height:52vh;overflow-y:auto;box-sizing:border-box;padding:.3em 0;border-radius:.375em;background:rgba(0,25,38,.97);'
+    + 'border:1px solid rgba(255,255,255,.12);box-shadow:0 .5em 1.5em rgba(0,0,0,.5);font-family:RubikRegular,sans-serif;font-size:14px;color:#fff;scrollbar-width:thin';
+  if (!hits.length) {
+    const none = document.createElement('div');
+    none.textContent = 'Nothing found';
+    none.style.cssText = 'padding:.6em 1em;color:rgba(255,255,255,.5)';
+    pane.append(none);
+  }
+  const rows = [];
+  let at = 0;
+  // (picked: its whole name in the field, so the grid shows just that card; selected with the game's own click)
+  const pick = (h) => {
+    input.value = h.name; input.blur(); altCloseSuggest();
+    grid.scrollTop = 0;
+    altFilter(grid, h.name);
+    const card = altCardNamed(h.name);
+    if (card) card.click();
+  };
+  hits.slice(0, 80).forEach((h, n) => {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:.7em;padding:.35em .8em;cursor:pointer';
+    const pic = document.createElement('span');
+    pic.style.cssText = `flex:none;width:2.6em;height:2.6em;background:${h.pic ? `url("${h.pic}") center/contain no-repeat` : 'rgba(255,255,255,.05)'};border-radius:.25em`;
+    const txt = document.createElement('span');
+    txt.style.cssText = 'flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.25';
+    const nm = document.createElement('span');
+    nm.textContent = h.name;
+    nm.style.cssText = 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600';
+    const sub = document.createElement('span');
+    sub.style.cssText = 'display:flex;align-items:center;gap:.4em;font-size:.8em;color:rgba(255,255,255,.55);white-space:nowrap;overflow:hidden';
+    // (the rarity shows in the picture's frame: only the state here)
+    const state = document.createElement('span');
+    state.textContent = h.mounted ? 'Equipped' : h.price ? h.price : 'Owned';
+    if (h.mounted) state.style.color = 'rgb(118,255,51)';
+    else if (h.price && h.coin) state.style.color = h.coin === 'ruby' ? '#ff6b6b' : '#4fd8ff';
+    sub.append(state);
+    txt.append(nm, sub);
+    row.append(pic, txt);
+    row.addEventListener('mouseenter', () => { at = n; mark(); });
+    row.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+    row.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); pick(h); });
+    rows.push(row);
+    pane.append(row);
+  });
+  const mark = () => rows.forEach((r, n) => { r.style.background = n === at ? 'rgba(255,255,255,.08)' : ''; });
+  pane._move = (d) => { if (!rows.length) return; at = (at + d + rows.length) % rows.length; mark(); rows[at].scrollIntoView({ block: 'nearest' }); };
+  pane._pick = () => { if (hits[at]) pick(hits[at]); };
+  mark();
+  for (const t of ['mousedown', 'pointerdown', 'wheel']) pane.addEventListener(t, (e) => e.stopPropagation());
+  document.body.append(pane);
+}
+/** Cards of `grid` not matching `text` hidden (none: all shown again). -> how many match. */
+function altFilter(grid, text) {
+  const words = String(text || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const cards = grid ? [...grid.children] : [...document.querySelectorAll('[data-tk-ahide]')];
+  let n = 0;
+  for (const c of cards) {
+    if (c.hasAttribute('data-tk-alocksum')) continue; // (altLocked's own card)
+    let hide = false;
+    if (grid && words.length) {
+      const name = c.querySelector('.SkinCellStyle-nameDevices');
+      const t = name ? name.textContent.toLowerCase() : '';
+      hide = !t || !words.every((w) => t.includes(w));
+    }
+    if (!hide && grid) n++;
+    if (hide !== c.hasAttribute('data-tk-ahide')) c.toggleAttribute('data-tk-ahide', hide);
+  }
+  return n;
 }
 function closeSuggest() { document.querySelectorAll('[data-tk-gsuggest]').forEach((e) => e.remove()); }
 function suggest(box) {
@@ -6986,6 +7260,34 @@ function presetButton() {
     if (btn.style.paddingTop !== p) btn.style.paddingTop = p;
   }
 }
+/*
+ * Ctrl+F: into the client's search field on screen (its text selected: typing replaces it). The first one that
+ * shows and isn't under a window of the game: the presets panel's search, augments, garage items, the battle list's
+ * link field, the main menu's. Not while typing in one of the game's own fields (chat ...).
+ */
+const SEARCH_FIELDS = ['.tkp-search input', '[data-tk-asearch] input', '[data-tk-gsearch] input', '[data-tk-linkbox] input', '[data-tk-menulink] input'];
+function searchFieldOnScreen() {
+  for (const sel of SEARCH_FIELDS) {
+    for (const input of document.querySelectorAll(sel)) {
+      const r = input.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4 || getComputedStyle(input).visibility === 'hidden') continue;
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      const box = input.closest('[data-tk-asearch], [data-tk-gsearch], [data-tk-linkbox], [data-tk-menulink]') || input.parentElement;
+      if (top && (box.contains(top) || top === input)) return input;
+    }
+  }
+  return null;
+}
+window.addEventListener('keydown', (e) => {
+  if (e.code !== 'KeyF' || !e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
+  const a = document.activeElement;
+  if (a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && !a.hasAttribute('data-tk-input')) return;
+  const input = searchFieldOnScreen();
+  if (!input) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  input.focus();
+  input.select();
+}, true);
 // Alt+C opens / closes the presets while the button is there (before the game: its own C would create)
 window.addEventListener('keydown', (e) => {
   if (e.code !== 'KeyC' || !e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
@@ -7336,22 +7638,17 @@ try {
     localStorage.removeItem(ACC_KEYS.old);
     localStorage.removeItem(ACC_KEYS.single);
     if (boot.twofa) localStorage.setItem(ACC_KEYS.twofa, boot.twofa);
-    // the opening window's game settings (graphics, controls, sound...: the game keeps them in this storage,
-    // a new window's is empty). "changed by the user" also stops the game's FPS test, which lowered the
-    // graphics here (two windows share the graphics card).
-    if (boot.prefs && typeof boot.prefs === 'object') {
-      for (const [k, v] of Object.entries(boot.prefs)) if (typeof v === 'string') localStorage.setItem(k, v);
-      localStorage.setItem('user_changed_graphics_settings', 'true');
-    }
+    // (its game settings came with its profile at the start: PROFILE)
   }
 } catch (e) { /* the normal window */ }
-/** The game's own settings from this window's storage (for a new account window). */
+/** The game's own settings from this window's storage (profiles; a new account window's first profile). */
 function gamePrefs() {
   const out = {};
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (/^settings\./.test(k) || /^(user_changed_graphics_settings|display_battles_as_cards|display_mission_as_cards)$/.test(k)) out[k] = localStorage.getItem(k);
+      // (also the per-player ones, "<n>_settings.control...": main.js keeps the account's own)
+      if (/^(-?\d+_)?settings\./.test(k) || /^(user_changed_graphics_settings|display_battles_as_cards|display_mission_as_cards)$/.test(k)) out[k] = localStorage.getItem(k);
     }
   } catch (e) { /* none */ }
   return out;
@@ -7377,6 +7674,229 @@ function accCapture() {
   ipcRenderer.invoke('tk:acc-save', { key, name: hud._accMe.name, clan: hud._accMe.clan, rank: hud._accMe.rank, hash, twofa: twofa || null })
     .then(() => { if (hud._accOpen) renderAccounts(); }).catch(() => {});
 }
+/*
+ * Account profiles (main.js): once the game says who is logged in, main.js hears it (tk:profile-bind). The
+ * account this window started with: from then on the game's settings here go into its profile (when they change,
+ * at most every 3 s, and when the page closes). Another account with a profile: its game settings are written and
+ * the page starts once more (at most once a minute, so a mix-up can't loop).
+ */
+function profileBind() {
+  if (hud._accBusy || hud._profBinding) return;
+  const nav = window.__tkNav, store = lobbyStore();
+  let me = null;
+  try { me = nav && nav.me && store ? nav.me(store) : null; } catch (e) { me = null; }
+  const key = me && (longHex(me.id) || null);
+  if (!key || hud._profKey === key) return;
+  hud._profBinding = true;
+  ipcRenderer.invoke('tk:profile-bind', key, String(me.name || ''), gamePrefs()).then((r) => {
+    hud._profBinding = false;
+    if (r && r.ok) { hud._profKey = key; hud._profPid = r.pid; hud._profSent = JSON.stringify(gamePrefs()); return; }
+    if (r && r.reload) {
+      let last = 0;
+      try { last = +sessionStorage.getItem('tk-prof-reload') || 0; } catch (e) { /* none */ }
+      if (r.game && Object.keys(r.game).length) writeGamePrefs(r.game, key);
+      hud._profKey = key;
+      hud._profPid = r.pid;
+      hud._profSent = JSON.stringify(gamePrefs());
+      if (Date.now() - last > 60000) {
+        try { sessionStorage.setItem('tk-prof-reload', String(Date.now())); } catch (e) { /* none */ }
+        ipcRenderer.send('tk:log', 'profiles: another account than expected, its profile loaded: starting again');
+        location.reload();
+      }
+    }
+  }).catch(() => { hud._profBinding = false; });
+}
+function profileGameSave() {
+  if (!hud._profKey || hud._accBusy || hud._profSwitching) return;
+  const g = gamePrefs(), s = JSON.stringify(g);
+  if (s === hud._profSent) return;
+  hud._profSent = s;
+  ipcRenderer.send('tk:profile-game', hud._profKey, hud._profPid, g);
+}
+setInterval(() => { try { profileBind(); profileGameSave(); } catch (e) { /* next time */ } }, 3000);
+
+/*
+ * The profile manager: at the top of the game's settings, GAME tab (its content has GameSettingsStyle-
+ * gameSettingsBlock), above Language, in the game's look. The selected profile takes every change (client and game
+ * settings). A click on another profile switches (the page starts again: the game reads its settings only at its
+ * start; not in a battle, that would leave it). New = a copy of the selected one; double-click a name to rename;
+ * share = a code into the clipboard; import = a code from the clipboard (a new profile).
+ */
+const PM_CSS = `
+[data-tk-profiles] { margin: 0 0 1.4em; color: #fff; }
+[data-tk-profiles] .tkp-hint { color: rgba(191,213,255,.72); font-size: .78em; margin: .25em 0 .8em; line-height: 1.35; max-width: 34em; }
+[data-tk-profiles] .tkp-list { display: flex; flex-direction: column; gap: .35em; max-width: 30em; }
+[data-tk-profiles] .tkp-row { display: flex; align-items: center; gap: .6em; padding: .5em .5em .5em .8em; border-radius: .35em;
+  background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); cursor: pointer; }
+[data-tk-profiles] .tkp-row:hover { border-color: rgba(191,213,255,.55); }
+[data-tk-profiles] .tkp-row.on { border-color: rgb(118,255,51); background: rgba(118,255,51,.09); cursor: default; }
+[data-tk-profiles] .tkp-dot { flex: none; width: .55em; height: .55em; border-radius: 50%; background: rgba(255,255,255,.25); }
+[data-tk-profiles] .on .tkp-dot { background: rgb(118,255,51); box-shadow: 0 0 .45em rgb(118,255,51); }
+[data-tk-profiles] .tkp-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+[data-tk-profiles] .tkp-tag { flex: none; font-size: .72em; color: rgb(118,255,51); text-transform: uppercase; letter-spacing: .04em; }
+[data-tk-profiles] .tkp-btn { flex: none; background: none; border: 0; color: rgb(191,213,255); cursor: pointer; padding: .25em .4em; border-radius: .25em;
+  font: inherit; font-size: .8em; display: inline-flex; align-items: center; gap: .35em; }
+[data-tk-profiles] .tkp-btn svg { width: 1.15em; height: 1.15em; }
+[data-tk-profiles] .tkp-btn:hover { background: rgba(255,255,255,.1); color: #fff; }
+[data-tk-profiles] .tkp-btn.del:hover, [data-tk-profiles] .tkp-btn.del.sure { color: rgb(255,102,102); }
+[data-tk-profiles] .tkp-bar { display: flex; gap: .6em; margin-top: .7em; }
+[data-tk-profiles] .tkp-big { font: inherit; font-size: .8em; color: #fff; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.35);
+  border-radius: .3em; padding: .55em 1.1em; cursor: pointer; text-transform: uppercase; letter-spacing: .03em; }
+[data-tk-profiles] .tkp-big:hover { border-color: #fff; background: rgba(255,255,255,.12); }
+[data-tk-profiles] .tkp-note { font-size: .78em; color: rgb(255,188,9); min-height: 1.3em; margin-top: .45em; }
+[data-tk-profiles] .tkp-edit { flex: 1; min-width: 0; font: inherit; color: #fff; background: rgba(0,0,0,.35); border: 1px solid rgba(191,213,255,.6);
+  border-radius: .25em; padding: .05em .35em; outline: none; }`;
+const PM_SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>';
+const PM_BIN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
+function profileManager() {
+  const scroll = document.querySelector('.SettingsComponentStyle-scrollingMenu');
+  const show = !!(scroll && scroll.querySelector('.GameSettingsStyle-gameSettingsBlock') && hud._profKey);
+  let box = document.querySelector('[data-tk-profiles]');
+  if (!show) { if (box) box.remove(); return; }
+  if (box && box.parentElement === scroll && scroll.firstElementChild === box) return;
+  if (box) box.remove();
+  if (!document.getElementById('tk-profiles-css')) {
+    const st = document.createElement('style');
+    st.id = 'tk-profiles-css';
+    st.textContent = PM_CSS;
+    document.head.appendChild(st);
+  }
+  box = document.createElement('div');
+  box.setAttribute('data-tk-profiles', '');
+  for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'dblclick', 'wheel']) box.addEventListener(t, (e) => e.stopPropagation());
+  scroll.insertBefore(box, scroll.firstChild);
+  pmRender(box);
+}
+async function pmRender(box, note = '') {
+  const v = await ipcRenderer.invoke('tk:prof-list').catch(() => null);
+  if (!box.isConnected) return;
+  box.textContent = '';
+  // (the title in the game's own style, as its "Language")
+  const h = document.createElement('h3');
+  h.className = 'SettingsComponentStyle-dropDownTitle';
+  h.textContent = 'Profiles';
+  const hint = document.createElement('div');
+  hint.className = 'tkp-hint';
+  hint.textContent = 'Every setting (controls, mouse, graphics, sound, your HUD ...) is saved into the selected profile as you change it. Double-click a name to rename it.';
+  box.append(h, hint);
+  if (!v) { const n = document.createElement('div'); n.className = 'tkp-note'; n.textContent = 'Profiles show once the game has logged you in.'; box.append(n); return; }
+  const list = document.createElement('div');
+  list.className = 'tkp-list';
+  for (const p of v.list) {
+    const on = p.id === v.active;
+    const row = document.createElement('div');
+    row.className = `tkp-row${on ? ' on' : ''}`;
+    const dot = document.createElement('span'); dot.className = 'tkp-dot';
+    const name = document.createElement('span'); name.className = 'tkp-name'; name.textContent = p.name;
+    row.append(dot, name);
+    if (on) { const tag = document.createElement('span'); tag.className = 'tkp-tag'; tag.textContent = 'In use'; row.append(tag); }
+    const share = document.createElement('button');
+    share.className = 'tkp-btn'; share.title = 'Copy its share code'; share.innerHTML = PM_SHARE;
+    share.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (on) saveNow();
+      const n = await ipcRenderer.invoke('tk:prof-export', p.id).catch(() => null);
+      pmNote(box, n ? `Share code of "${p.name}" copied: whoever pastes it into Import gets this profile` : 'Could not make its code');
+    });
+    row.append(share);
+    if (v.list.length > 1) {
+      const del = document.createElement('button');
+      del.className = 'tkp-btn del'; del.title = 'Delete'; del.innerHTML = PM_BIN;
+      del.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (!del.classList.contains('sure')) {
+          del.classList.add('sure'); del.innerHTML = `${PM_BIN}<span>Delete?</span>`;
+          setTimeout(() => { if (del.isConnected) { del.classList.remove('sure'); del.innerHTML = PM_BIN; } }, 3000);
+          return;
+        }
+        if (on && accInBattle()) { pmNote(box, 'Leave the battle to delete the profile in use'); return; }
+        const r = await ipcRenderer.invoke('tk:prof-delete', p.id).catch(() => null);
+        if (r && r.reload) { pmSwitchTo(r); return; }
+        pmRender(box, r ? `"${p.name}" deleted` : '');
+      });
+      row.append(del);
+    }
+    row.addEventListener('click', () => { if (!on) pmSelect(box, p.id); });
+    name.addEventListener('dblclick', (e) => { e.stopPropagation(); pmRename(box, row, name, p); });
+    list.append(row);
+  }
+  const bar = document.createElement('div');
+  bar.className = 'tkp-bar';
+  const add = document.createElement('button');
+  add.className = 'tkp-big'; add.textContent = '+ New profile'; add.title = 'A copy of the selected profile, then selected';
+  add.addEventListener('click', async () => {
+    saveNow();
+    const r = await ipcRenderer.invoke('tk:prof-new', gamePrefs()).catch(() => null);
+    if (!r) { pmNote(box, 'Could not add one (30 at most)'); return; }
+    hud._profPid = r.pid;
+    hud._profSent = JSON.stringify(gamePrefs());
+    pmRender(box, 'New profile: a copy of the one you had, now in use');
+  });
+  const imp = document.createElement('button');
+  imp.className = 'tkp-big'; imp.textContent = 'Import code'; imp.title = 'Copy a profile share code first, then click here';
+  imp.addEventListener('click', async () => {
+    if (accInBattle()) { pmNote(box, 'Leave the battle to import a profile'); return; }
+    hud._profSwitching = true;
+    saveNow();
+    const r = await ipcRenderer.invoke('tk:prof-import', gamePrefs()).catch(() => null);
+    if (!r || r.error) { hud._profSwitching = false; pmNote(box, (r && r.error) || 'Could not import it'); return; }
+    pmSwitchTo(r);
+  });
+  bar.append(add, imp);
+  const nt = document.createElement('div');
+  nt.className = 'tkp-note';
+  nt.textContent = note;
+  // (the game's own separator line under the block, as between its settings)
+  const line = document.createElement('div');
+  line.className = 'SettingsComponentStyle-borderLineOption';
+  line.style.marginTop = '1em';
+  box.append(list, bar, nt, line);
+}
+function pmNote(box, text) {
+  const n = box.querySelector('.tkp-note');
+  if (n) n.textContent = text;
+}
+async function pmSelect(box, id) {
+  if (accInBattle()) { pmNote(box, 'Leave the battle to change profiles'); return; }
+  hud._profSwitching = true;
+  saveNow(); // (a change still waiting goes into the profile you leave)
+  const r = await ipcRenderer.invoke('tk:prof-select', id, gamePrefs()).catch(() => null);
+  if (!r || r.same) { hud._profSwitching = false; return; }
+  pmSwitchTo(r);
+}
+/** Another profile in use: its game settings into the storage, the page starts again with it. */
+function pmSwitchTo(r) {
+  hud._profSwitching = true;
+  if (r.game && typeof r.game === 'object') writeGamePrefs(r.game, hud._profKey);
+  hud._profPid = r.pid;
+  ipcRenderer.send('tk:log', 'profiles: profile changed, starting again');
+  setTimeout(() => location.reload(), 120);
+}
+function pmRename(box, row, name, p) {
+  const input = document.createElement('input');
+  input.className = 'tkp-edit';
+  input.setAttribute('data-tk-input', '');
+  input.value = p.name;
+  input.maxLength = 40;
+  let done = false;
+  const finish = async (keep) => {
+    if (done) return;
+    done = true;
+    const v = input.value.trim();
+    if (keep && v && v !== p.name) {
+      const r = await ipcRenderer.invoke('tk:prof-rename', p.id, v).catch(() => null);
+      pmRender(box, r && r.error ? r.error : '');
+    } else pmRender(box);
+  };
+  input._onEnter = () => finish(true);
+  input._onEscape = () => finish(false);
+  input.addEventListener('blur', () => finish(true));
+  input.addEventListener('click', (e) => e.stopPropagation());
+  name.replaceWith(input);
+  input.focus();
+  input.select();
+}
+window.addEventListener('pagehide', () => { try { profileGameSave(); } catch (e) { /* closing */ } });
 /** The top bar's fullscreen cell: the block around the "F11" label (cached while it's there). */
 function accFullscreenCell() {
   if (hud._accCell && hud._accCell.isConnected && hud._accCell.getBoundingClientRect().top < 60) return hud._accCell;

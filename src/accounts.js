@@ -117,20 +117,24 @@ function register(ipcMain, logger, fromGame = () => false, openWindow = null) {
     if (w) { openWindow(null, w[0]); return 'focused'; }
     const a = load().find((x) => x.key === key);
     if (!a || !a.hash) return 'not saved';
-    // (counted as that window's account right away, before its page has even logged in)
-    // (the opening window's game settings: only the game's settings keys, plain strings)
-    const clean = {};
-    if (prefs && typeof prefs === 'object') {
-      for (const [k, v] of Object.entries(prefs).slice(0, 500)) {
-        if (/^(settings\.[\w. -]{1,120}|user_changed_graphics_settings|display_battles_as_cards|display_mission_as_cards)$/.test(k)
-          && typeof v === 'string' && v.length < 20000) clean[k] = v;
-      }
-    }
-    const wc = openWindow({ key: a.key, name: a.name, hash: a.hash, twofa: a.twofa || null, prefs: clean }, null);
+    // (counted as that window's account right away, before its page has even logged in; the opening window's
+    // game settings go along: main.js makes the account's profile from them the first time)
+    const wc = openWindow({ key: a.key, name: a.name, hash: a.hash, twofa: a.twofa || null, prefs }, null, e.sender);
     if (wc) { track(wc); live.set(wc.id, a.key); }
     log(`accounts: opened ${a.name} in a new window`);
     return 'opened';
   });
 }
 
-module.exports = { register };
+/** The saved account with this login pass (main.js: which account a window starts with), or null. */
+function keyOfHash(hash) {
+  if (!hash) return null;
+  const a = load().find((x) => x.hash && x.hash === hash);
+  return a ? a.key : null;
+}
+function nameOf(key) {
+  const a = load().find((x) => x.key === key);
+  return a ? a.name : '';
+}
+
+module.exports = { register, keyOfHash, nameOf };

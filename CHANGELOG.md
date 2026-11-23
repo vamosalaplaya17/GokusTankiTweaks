@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.188
+- Ctrl+F jumps into the search field of the screen you're on: battle link field (main menu, battle list), garage search (turrets, hulls, protection, paints), augment / skin / shot colour search, battle presets search.
+
+## 0.1.187
+- Augments, skins, shot colours: the locked "?" cards are gone; one card at the end of the list says how many are still to unlock.
+
+## 0.1.186
+- Augment search: picking a suggestion now writes its full name into the field, so the grid shows just that card (selected). The suggestions no longer repeat the rarity (the picture shows it).
+
+## 0.1.185
+- Augment search: suggestions under the field with picture, rarity and state (equipped, price in rubies or crystals, owned). Arrow keys move through them, Enter or a click picks one: it scrolls into view and is selected.
+
+## 0.1.184
+- Garage: a search field for a turret's or hull's AUGMENTS, SKINS and SHOT COLOR, left of the Q in their tab row. Type to filter the cards as you go (locked ones are hidden while searching), Enter picks the first match, Esc empties the field.
+
+## 0.1.183
+- Profiles now really keep the controls apart (camera sensitivity, keys, inversion ...): the game stores those per player under its own name, which the profiles had missed. Share codes and new accounts' first profiles take them along too.
+
+## 0.1.182
+- Profile manager, at the top of the game's Settings > GAME: each account can have several profiles. The selected one takes every change you make (controls, mouse, graphics, sound, HUD and all client settings), no save button needed. Click another profile to switch (the game starts again with it; not during a battle). "+ New profile" copies the one in use, double-click a name to rename it, the bin deletes it (click twice).
+- Share codes for profiles: the copy button puts a profile's code into the clipboard; "Import code" adds a profile from a code someone sent you.
+
+## 0.1.181
+- Account profiles: every account now keeps its own settings, both the client's (HUD layout and presets, F8 switches, keys) and the game's (graphics, controls, mouse, sound). Change something on one account and it stays with that account. An account's first profile is a copy of the window it was opened from; your current settings become your main account's profile.
+- Switching accounts in the main window loads that account's settings.
+
 ## 0.1.180
 - Players' profiles (the menu's Profile, your name top left) open in a window of the client instead of your browser, always in front. Esc closes it. Links to other sites still go to the browser. Switch: F8 > Extras > Lobby, "Profiles in a client window".
 

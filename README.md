@@ -28,8 +28,10 @@ Everything can be switched on and off in the **F8 menu**.
 - Friends list: which map your friends play and the score (in Pro and custom battles: the server doesn't tell for matchmaking ones).
 - Battle creation: option switches right in the list, all on / all off, and **battle presets** that create a battle in one click.
 - Garage: an item search (turrets and hulls together; paints with their rarity and your favourites), a tab bar under the items, a Paints card.
+- Augments, skins and shot colours: a search with suggestions (picture, equipped / price / owned), and one "n more to unlock" card instead of rows of locked "?" cards.
 - **Match history**: your battles with result, scoreboard, ranks and win rate, your own stats per battle; delete all or one category.
-- **Account switcher**: switch between your accounts from the top bar, or open another account in a window of its own and play both side by side. Uses the game's own "remember me" login: no passwords are stored. Windows in the background keep running at full speed (so a minimized window doesn't get the game's AFK pause).
+- **Account switcher**: switch between your accounts from the top bar, or open another account in a window of its own and play both side by side. Every account keeps its own settings (HUD, controls, graphics ...); a new one starts as a copy of yours.
+- **Profiles** (top of the game's Settings → GAME): several sets of all your settings per account (controls, mouse, graphics, sound, HUD and the client's), saved as you change them. Switch with a click, and share one as a code that others import. Uses the game's own "remember me" login: no passwords are stored. Windows in the background keep running at full speed (so a minimized window doesn't get the game's AFK pause).
 - Click your name in the top bar (or top left in a battle) to open your profile; profiles open in a window of the client, in front of the game.
 - Skips "Press any button to start".
 
@@ -62,6 +64,7 @@ To update later: `git pull` (or download the ZIP again), then `npm install` and 
 |---|---|
 | **F8** | Open / close the menu (can be changed in the game's Settings → Controls) |
 | **F9** | Spotify panel (can be changed there too) |
+| Ctrl+F | Into the search / battle link field of the screen you're on |
 | Esc | Leave the HUD editor; close a profile window |
 | F5 / Ctrl+R | Reload the game |
 | F12 | Developer tools |
@@ -110,7 +113,7 @@ The client remembers your Client ID and the login; next time, F9 is all you need
 
 ## Where your data is
 
-Settings, the match history, saved accounts and the client's game login are in `%APPDATA%\Tanki HUD Client` (the folder keeps the project's old name, so nothing gets lost). No passwords are stored: the account switcher keeps the game's own "remember me" login, and like the Spotify login it's encrypted with Windows' own protection for your user (never saved as plain text). Only the game's own page can ask the client for them. Links the game opens (forum, payment, ...) open in your normal browser; only players' profiles open in a window of the client (Esc closes it).
+Settings, the match history, saved accounts and the client's game login are in `%APPDATA%\Tanki HUD Client` (each account's own settings, the client's and the game's, in `profiles.json`) (the folder keeps the project's old name, so nothing gets lost). No passwords are stored: the account switcher keeps the game's own "remember me" login, and like the Spotify login it's encrypted with Windows' own protection for your user (never saved as plain text). Only the game's own page can ask the client for them. Links the game opens (forum, payment, ...) open in your normal browser; only players' profiles open in a window of the client (Esc closes it).
 
 ## If something shows "unavailable"
 

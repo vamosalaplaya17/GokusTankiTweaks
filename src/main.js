@@ -8,6 +8,7 @@
 const { app, BrowserWindow, ipcMain, Menu, net, clipboard, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const zlib = require('zlib');
 const { applyPatches } = require('./patcher');
 const spotify = require('./spotify');
 const accounts = require('./accounts');
@@ -19,7 +20,7 @@ const GAME_URL = process.env.TK_GAME_URL ||
   '&resources=https://s.eu.tankionline.com&client=electron';
 // The game's own switch for its "press any button to start" screen (a URL flag it reads as
 // "true"; the start screen then goes on by itself).
-const gameUrl = () => GAME_URL + (settings.skipStart !== false ? (GAME_URL.includes("?") ? "&" : "?") + "skipEntranceAnyKey=true" : "");
+const gameUrl = (s = settings) => GAME_URL + (s.skipStart !== false ? (GAME_URL.includes("?") ? "&" : "?") + "skipEntranceAnyKey=true" : "");
 
 // The game's main script, e.g. https://s.eu.tankionline.com/static/js/main.01433a16.js
 // (no ".js" at the end of the pattern, so a "?version" query still matches)
@@ -99,6 +100,135 @@ function saveSettingsSoon() {
       console.error('[hud] could not save settings:', err);
     }
   }, 300);
+}
+
+// ------------------------------------------------------------- account profiles
+/*
+ * Every account has profiles of its own (profiles.json in userData), one of them selected. A profile = the
+ * client's settings (HUD, presets, F8 switches, keys ...) and the game's own settings (graphics, controls, mouse,
+ * sound: the game keeps them in its page's storage as settings.*). A window works on its account's selected profile
+ * (winKey); whatever is changed goes into that profile. The first time an account comes up, its profile is a copy
+ * of the window it came from. hud-settings.json stays for windows whose account isn't known yet, and for what
+ * belongs to the PC (vsync: a start-up switch).
+ * Format: { v: 2, last: <the main window's last account>, accounts: { <key>: { name, active: <id>,
+ *   list: [{ id, name, client, game, saved }] } } }   (0.1.181 had one { name, client, game } per account)
+ * Share codes: "TKPROF1." + base64url(deflate(JSON { v: 1, name, client, game })) (exportCode / importCode).
+ */
+const profilesFile = () => path.join(app.getPath('userData'), 'profiles.json');
+const DEVICE_KEYS = ['vsync', 'version'];
+// (learnt from this PC's game, not settings: not in share codes, an import keeps yours)
+const LEARNT_KEYS = ['playTiles', 'listTabs', 'modeNames', 'garageTabNames', 'menuUi', 'spotifyPos'];
+let profiles = null;
+let profilesTimer = null;
+const freshClient = (c) => {
+  const out = { ...structuredClone(DEFAULT_SETTINGS), ...structuredClone(c || {}) };
+  for (const k of DEVICE_KEYS) delete out[k];
+  return out;
+};
+function loadProfiles() {
+  if (profiles) return profiles;
+  profiles = { v: 2, last: null, accounts: {} };
+  try {
+    const p = JSON.parse(fs.readFileSync(profilesFile(), 'utf8'));
+    if (p && typeof p === 'object' && p.accounts && typeof p.accounts === 'object') {
+      profiles.last = typeof p.last === 'string' ? p.last : null;
+      for (const [k, a] of Object.entries(p.accounts)) {
+        if (!a || typeof a !== 'object') continue;
+        const list = (Array.isArray(a.list) ? a.list : [{ id: '1', name: 'Profile 1', client: a.client, game: a.game, saved: a.saved }])
+          .filter((x) => x && typeof x === 'object' && typeof x.id === 'string')
+          // (new features' defaults for profiles saved by older versions)
+          .map((x) => ({ id: x.id, name: String(x.name || 'Profile').slice(0, 40), client: freshClient(x.client), game: cleanGame(x.game), saved: x.saved || 0 }));
+        if (!list.length) continue;
+        profiles.accounts[k] = { name: String(a.name || '').slice(0, 64), active: list.some((x) => x.id === a.active) ? a.active : list[0].id, list };
+      }
+    }
+  } catch { /* none yet */ }
+  return profiles;
+}
+function writeProfiles() {
+  try {
+    const tmp = profilesFile() + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(profiles, null, 1));
+    fs.renameSync(tmp, profilesFile());
+  } catch (err) { console.error('[hud] could not save profiles:', err); }
+}
+function saveProfilesSoon() {
+  clearTimeout(profilesTimer);
+  profilesTimer = setTimeout(() => { profilesTimer = null; writeProfiles(); }, 400);
+}
+/*
+ * The game's settings out of a page's storage: only its settings keys, plain strings. Most are plain "settings.*";
+ * the controls (camera sensitivity, keys, inversion ...) are per player: "<n>_settings.control...", n = the game's
+ * hash of the player's id (Kotlin Long hashCode: low ^ high 32 bits; userPrefix). In a profile those of the account
+ * (`key`) are kept as "@settings..." (so a profile fits any account: copies, share codes); other players' are left
+ * out. gameOut puts the account's own number back for the page.
+ */
+const GAME_KEY = /^(settings\.[\w. -]{1,120}|user_changed_graphics_settings|display_battles_as_cards|display_mission_as_cards)$/;
+function userPrefix(key) {
+  try {
+    const id = BigInt('0x' + key);
+    return String((Number(id & 0xffffffffn) | 0) ^ (Number((id >> 32n) & 0xffffffffn) | 0));
+  } catch { return null; }
+}
+function cleanGame(prefs, key = null) {
+  const out = {};
+  if (!prefs || typeof prefs !== 'object') return out;
+  const pre = key ? `${userPrefix(key)}_` : null;
+  for (const [k, v] of Object.entries(prefs).slice(0, 1500)) {
+    if (typeof v !== 'string' || v.length >= 20000) continue;
+    if (k[0] === '@' && GAME_KEY.test(k.slice(1))) out[k] = v;
+    else if (GAME_KEY.test(k)) out[k] = v;
+    else if (pre && k.startsWith(pre) && GAME_KEY.test(k.slice(pre.length))) out[`@${k.slice(pre.length)}`] = v;
+  }
+  return out;
+}
+function gameOut(game, key) {
+  const pre = userPrefix(key), out = {};
+  for (const [k, v] of Object.entries(game || {})) {
+    if (k[0] !== '@') out[k] = v;
+    else if (pre) out[`${pre}_${k.slice(1)}`] = v;
+  }
+  return out;
+}
+const winKey = new Map(); // webContents id -> the account whose profile that window works on
+const accWin = new Map(); // webContents id -> the account an account window was opened for
+const acctOf = (key) => (key ? loadProfiles().accounts[key] || null : null);
+/** An account's selected profile ({ id, name, client, game, saved }), or null. */
+const profileOf = (key) => { const a = acctOf(key); return a ? a.list.find((x) => x.id === a.active) || a.list[0] : null; };
+const keyOfWin = (wc) => (wc ? winKey.get(wc.id) || accWin.get(wc.id) || null : null);
+/** The settings a window works with: its account's profile, or the shared ones (account not known yet). */
+function settingsFor(wc) {
+  const p = profileOf(keyOfWin(wc));
+  return p ? p.client : settings;
+}
+const nextId = (a) => String(1 + Math.max(0, ...a.list.map((x) => parseInt(x.id, 10) || 0)));
+function uniqueName(a, base) {
+  const names = new Set(a.list.map((x) => x.name.toLowerCase()));
+  if (!names.has(base.toLowerCase())) return base;
+  for (let i = 2; ; i++) if (!names.has(`${base} ${i}`.toLowerCase())) return `${base} ${i}`;
+}
+/** An account's first profile (a copy of `client` / `game`). */
+function newProfile(key, name, client, game) {
+  const a = { name: String(name || '').slice(0, 64), active: '1', list: [{ id: '1', name: 'Profile 1', client: freshClient(client || settings), game: cleanGame(game), saved: Date.now() }] };
+  loadProfiles().accounts[key] = a;
+  saveProfilesSoon();
+  log(`profiles: new profile for ${a.name || key}`);
+  return a.list[0];
+}
+function exportCode(p) {
+  const client = structuredClone(p.client);
+  for (const k of LEARNT_KEYS) delete client[k];
+  const json = JSON.stringify({ v: 1, name: p.name, client, game: p.game });
+  return 'TKPROF1.' + zlib.deflateRawSync(Buffer.from(json, 'utf8'), { level: 9 }).toString('base64url');
+}
+/** A share code -> { name, client, game } or an error text. */
+function importCode(code) {
+  const m = /TKPROF1\.([A-Za-z0-9_-]{8,})/.exec(String(code || ''));
+  if (!m) return 'No profile code in the clipboard';
+  let d;
+  try { d = JSON.parse(zlib.inflateRawSync(Buffer.from(m[1], 'base64url'), { maxOutputLength: 2e6 }).toString('utf8')); } catch { return 'That profile code is broken'; }
+  if (!d || typeof d !== 'object' || d.v !== 1 || typeof d.client !== 'object' || !d.client) return 'That profile code is broken';
+  return { name: String(d.name || 'Imported').slice(0, 40), client: d.client, game: cleanGame(d.game) };
 }
 
 // --------------------------------------------------- startup switches (pre-ready)
@@ -223,13 +353,15 @@ ipcMain.on('tk:acc-boot', (event) => {
   bootFor.delete(event.sender.id);
   event.returnValue = b;
 });
-function openAccountWindow(acc, focusId) {
+function openAccountWindow(acc, focusId, opener = null) {
   if (focusId != null) {
     const w = BrowserWindow.getAllWindows().find((x) => !x.isDestroyed() && x.webContents.id === focusId);
     if (w) { if (w.isMinimized()) w.restore(); w.show(); w.focus(); }
     return null;
   }
   if (!acc || !/^[0-9a-z]+$/i.test(acc.key)) return null;
+  // (the account's first time: its profile = a copy of the opening window's, game settings included)
+  if (!profileOf(acc.key)) newProfile(acc.key, acc.name, settingsFor(opener), cleanGame(acc.prefs, keyOfWin(opener)));
   const win = createWindow(acc);
   return win.webContents;
 }
@@ -298,7 +430,8 @@ function createWindow(acc = null) {
 
   const contents = win.webContents;
   if (acc) {
-    bootFor.set(contents.id, { hash: acc.hash, twofa: acc.twofa || null, prefs: acc.prefs || null });
+    bootFor.set(contents.id, { hash: acc.hash, twofa: acc.twofa || null });
+    accWin.set(contents.id, acc.key);
     win.__tkAcc = String(acc.name).slice(0, 40);
     // (keeps the account's name as its title: the game sets "Tanki Online")
     win.on('page-title-updated', (e) => e.preventDefault());
@@ -309,7 +442,9 @@ function createWindow(acc = null) {
     win.show();
   });
   // (the last game window closed: the profile window goes with it, so the client quits)
+  const wcId = contents.id;
   win.on('closed', () => {
+    winKey.delete(wcId); accWin.delete(wcId);
     const games = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w !== profileWin);
     if (!games.length && profileWin && !profileWin.isDestroyed()) profileWin.close();
   });
@@ -322,10 +457,11 @@ function createWindow(acc = null) {
   contents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
     const key = input.key.toLowerCase();
-    if (isMenuKey(input)) {
+    const ws = settingsFor(contents);
+    if (isMenuKey(input, ws)) {
       event.preventDefault();
       contents.send('tk:toggle-menu');
-    } else if (isSpotifyKey(input)) {
+    } else if (isSpotifyKey(input, ws)) {
       event.preventDefault();
       contents.send('tk:toggle-spotify');
     } else if (input.key === 'F5' || (input.control && key === 'r' && !input.shift)) {
@@ -353,12 +489,12 @@ function createWindow(acc = null) {
       `<body style="background:#001926;color:#cfe3ef;font:16px sans-serif;display:grid;place-items:center;height:100vh;margin:0">
        <div>Can't reach Tanki Online (${desc}). Retrying in 5 seconds…</div></body>`)}`;
     contents.loadURL(page);
-    setTimeout(() => contents.loadURL(gameUrl()), 5000);
+    setTimeout(() => contents.loadURL(gameUrl(settingsFor(contents))), 5000);
   });
 
   interceptGameScript(contents)
     .catch((err) => console.error('[hud] interception setup failed:', err))
-    .finally(() => contents.loadURL(gameUrl()));
+    .finally(() => contents.loadURL(gameUrl(settingsFor(contents))));
   return win;
 }
 
@@ -375,22 +511,169 @@ function isGamePage(url) {
 }
 const fromGame = (event) => !!(event && event.senderFrame && isGamePage(event.senderFrame.url));
 
-ipcMain.on('tk:settings-get', (event) => {
-  event.returnValue = settings;
+/*
+ * A page starts (also on F5 / an account switch): its settings. info = { hash: the game's saved login in its
+ * storage, game: the game's settings in its storage }. The account: an account window's own; otherwise the saved
+ * account with that login, else the one this window had, else the main window's last one. -> { settings, game,
+ * key }: game = settings to write into the page's storage before the game starts (null: keep the storage's).
+ * The same account as before in this window (F5): the storage is the newest, it goes into the profile. Another
+ * one (a switch, a new window): the old one's storage is saved into the old profile, the new profile is written.
+ */
+ipcMain.on('tk:settings-get', (event, info) => {
+  const wc = event.sender;
+  if (!fromGame(event)) { event.returnValue = { settings, game: null, key: null }; return; }
+  const hash = info && typeof info.hash === 'string' ? info.hash : null;
+  const prev = winKey.get(wc.id) || null;
+  const key = accWin.get(wc.id) || (hash && accounts.keyOfHash(hash)) || prev || loadProfiles().last || null;
+  const storeOf = (k) => (info && info.game ? cleanGame(info.game, k) : null);
+  if (prev && info && info.game && profileOf(prev)) { profileOf(prev).game = storeOf(prev); saveProfilesSoon(); }
+  const from = settingsFor(wc); // (before the window moves to `key`: what it had)
+  let game = null;
+  if (key) {
+    winKey.set(wc.id, key);
+    if (!accWin.has(wc.id) && loadProfiles().last !== key) { profiles.last = key; saveProfilesSoon(); }
+    const p = profileOf(key);
+    if (!p) newProfile(key, accounts.nameOf(key), from, storeOf(prev || key));
+    else if (key !== prev) game = gameOut(p.game, key);
+  }
+  // (vsync belongs to the PC: the game asks for it)
+  event.returnValue = { settings: { ...settingsFor(wc), vsync: settings.vsync }, game, key, pid: key && profileOf(key) ? profileOf(key).id : null };
+});
+
+/*
+ * The page knows who is logged in (key = the account's id): normally the account it started with. If not (a new
+ * login, or the saved login pass had changed): that account's profile from now on. It has one: its game settings
+ * go back to the page, which writes them and starts once more ({ reload, game }); none yet: it's made from this
+ * window's settings. -> 'ok' | { reload, game }
+ */
+ipcMain.handle('tk:profile-bind', (event, key, name, game) => {
+  if (!fromGame(event) || typeof key !== 'string' || !/^[0-9a-z]{1,32}$/i.test(key)) return null;
+  const wc = event.sender;
+  const cur = winKey.get(wc.id) || null;
+  if (!accWin.has(wc.id) && loadProfiles().last !== key) { profiles.last = key; saveProfilesSoon(); }
+  const a = acctOf(key);
+  if (cur === key && a) {
+    if (name && a.name !== name) { a.name = String(name).slice(0, 64); saveProfilesSoon(); }
+    return { ok: true, pid: profileOf(key).id };
+  }
+  const from = settingsFor(wc);
+  winKey.set(wc.id, key);
+  if (!a) return { ok: true, pid: newProfile(key, name, from, cleanGame(game, key)).id };
+  const p = profileOf(key);
+  log(`profiles: this window is ${a.name || key} (started as ${cur ? (acctOf(cur) || {}).name || cur : 'unknown'}): its profile`);
+  return { reload: true, game: gameOut(p.game, key), pid: p.id };
+});
+
+// The game's settings of a page (sent when they change, and when the page closes): into its account's profile.
+ipcMain.on('tk:profile-game', (event, key, pid, game) => {
+  if (!fromGame(event) || typeof key !== 'string' || winKey.get(event.sender.id) !== key) return;
+  const p = profileOf(key);
+  if (!p || p.id !== pid) return; // (a page still on the profile it switched away from)
+  const g = cleanGame(game, key);
+  if (JSON.stringify(g) === JSON.stringify(p.game)) return;
+  p.game = g; p.saved = Date.now();
+  saveProfilesSoon();
 });
 
 ipcMain.on('tk:settings-set', (event, next) => {
   if (!fromGame(event) || !next || typeof next !== 'object') return;
-  const before = settings;
-  settings = { ...settings, ...next, vsync: settings.vsync, version: 2 };
-  if (settings.presets) { delete settings.hidden; delete settings.layout; delete settings.radar; } // old 0.1.x format
-  const changed = Object.keys(settings).filter((k) => JSON.stringify(settings[k]) !== JSON.stringify(before[k]));
+  const key = keyOfWin(event.sender);
+  const p = profileOf(key);
+  const before = p ? p.client : settings;
+  const after = { ...before, ...next, version: 2 };
+  if (p) { for (const k of DEVICE_KEYS) delete after[k]; } else after.vsync = settings.vsync;
+  if (after.presets) { delete after.hidden; delete after.layout; delete after.radar; } // old 0.1.x format
+  const changed = Object.keys(after).filter((k) => JSON.stringify(after[k]) !== JSON.stringify(before[k]));
   if (!changed.length) return;
-  saveSettingsSoon();
-  // (the other windows take them over: each keeps a copy and saves it whole, an old copy would undo this change)
+  if (p) { p.client = after; p.saved = Date.now(); saveProfilesSoon(); } else { settings = after; saveSettingsSoon(); }
+  // (other windows on the same settings take them over: each keeps a copy and saves it whole, an old copy would
+  // undo this change)
   for (const w of BrowserWindow.getAllWindows()) {
-    if (!w.isDestroyed() && w.webContents.id !== event.sender.id) w.webContents.send('tk:settings', settings);
+    if (w.isDestroyed() || w.webContents.id === event.sender.id || w === profileWin) continue;
+    if (keyOfWin(w.webContents) === key || (!p && !profileOf(keyOfWin(w.webContents)))) w.webContents.send('tk:settings', after);
   }
+});
+
+/*
+ * The profile manager (preload.js, in the game's settings, GAME tab): an account's profiles. Changing to another
+ * profile: `game` = the game's settings in the page now (saved into the profile it leaves), the answer's game =
+ * the new profile's (the page writes them and starts again: the game reads its settings only at its start).
+ */
+const profAcct = (event) => (fromGame(event) ? acctOf(keyOfWin(event.sender)) : null);
+const profView = (a) => ({ name: a.name, active: a.active, list: a.list.map((x) => ({ id: x.id, name: x.name, saved: x.saved })) });
+function profLeave(a, game, key) {
+  const cur = a.list.find((x) => x.id === a.active);
+  if (cur && game) { cur.game = cleanGame(game, key); cur.saved = Date.now(); }
+}
+ipcMain.handle('tk:prof-list', (e) => { const a = profAcct(e); return a ? profView(a) : null; });
+ipcMain.handle('tk:prof-select', (e, id, game) => {
+  const a = profAcct(e);
+  const p = a && a.list.find((x) => x.id === id);
+  if (!p) return null;
+  if (a.active === id) return { same: true };
+  profLeave(a, game, keyOfWin(e.sender));
+  a.active = id;
+  saveProfilesSoon();
+  log(`profiles: ${a.name || 'account'} uses "${p.name}"`);
+  return { game: gameOut(p.game, keyOfWin(e.sender)), pid: p.id };
+});
+// (a new profile: a copy of the one in use, and selected: nothing changes until you change something)
+ipcMain.handle('tk:prof-new', (e, game) => {
+  const a = profAcct(e);
+  if (!a || a.list.length >= 30) return null;
+  profLeave(a, game, keyOfWin(e.sender));
+  const cur = profileOf(keyOfWin(e.sender));
+  const p = { id: nextId(a), name: uniqueName(a, `Profile ${a.list.length + 1}`), client: freshClient(cur.client), game: structuredClone(cur.game), saved: Date.now() };
+  a.list.push(p);
+  a.active = p.id;
+  saveProfilesSoon();
+  return { ...profView(a), pid: p.id };
+});
+ipcMain.handle('tk:prof-rename', (e, id, name) => {
+  const a = profAcct(e);
+  const p = a && a.list.find((x) => x.id === id);
+  const n = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim().slice(0, 40) : '';
+  if (!p || !n) return a ? profView(a) : null;
+  if (n.toLowerCase() !== p.name.toLowerCase() && a.list.some((x) => x !== p && x.name.toLowerCase() === n.toLowerCase())) return { ...profView(a), error: 'A profile has that name already' };
+  p.name = n;
+  saveProfilesSoon();
+  return profView(a);
+});
+ipcMain.handle('tk:prof-delete', (e, id) => {
+  const a = profAcct(e);
+  if (!a || a.list.length < 2 || !a.list.some((x) => x.id === id)) return null;
+  const was = a.active === id;
+  a.list = a.list.filter((x) => x.id !== id);
+  if (was) a.active = a.list[0].id;
+  saveProfilesSoon();
+  return was ? { ...profView(a), game: gameOut(a.list[0].game, keyOfWin(e.sender)), pid: a.active, reload: true } : profView(a);
+});
+ipcMain.handle('tk:prof-export', (e, id) => {
+  const a = profAcct(e);
+  const p = a && a.list.find((x) => x.id === id);
+  if (!p) return null;
+  const code = exportCode(p);
+  clipboard.writeText(code);
+  return code.length;
+});
+// (from the clipboard: a new profile of this account, selected; what a code doesn't carry stays as in yours)
+ipcMain.handle('tk:prof-import', async (e, game) => {
+  const a = profAcct(e);
+  if (!a) return { error: 'Not ready yet' };
+  if (a.list.length >= 30) return { error: 'Too many profiles (30)' };
+  const d = importCode(String((await clipboard.readText()) ?? ''));
+  if (typeof d === 'string') return { error: d };
+  profLeave(a, game, keyOfWin(e.sender));
+  const cur = profileOf(keyOfWin(e.sender));
+  const client = { ...structuredClone(d.client) };
+  for (const k of [...LEARNT_KEYS, ...DEVICE_KEYS]) delete client[k];
+  for (const k of LEARNT_KEYS) if (k in cur.client) client[k] = structuredClone(cur.client[k]);
+  const p = { id: nextId(a), name: uniqueName(a, d.name), client: freshClient(client), game: { ...cur.game, ...d.game }, saved: Date.now() };
+  a.list.push(p);
+  a.active = p.id;
+  saveProfilesSoon();
+  log(`profiles: "${p.name}" imported for ${a.name || 'account'}`);
+  return { ...profView(a), game: gameOut(p.game, keyOfWin(e.sender)), pid: p.id, reload: true };
 });
 
 // The menu key(s), set in the game's Controls settings (default F8). A key that
@@ -400,12 +683,12 @@ let typing = false;
 let keyListening = false;
 ipcMain.on('tk:typing', (_e, v) => { typing = !!v; });
 ipcMain.on('tk:keys-listening', (_e, v) => { keyListening = !!v; });
-ipcMain.on('tk:menu-keys', (_e, keys) => { if (Array.isArray(keys)) settings.menuKeys = keys.slice(0, 3); });
-ipcMain.on('tk:spotify-key', (_e, key) => { settings.spotifyKey = key && typeof key.code === 'string' ? key : null; });
+ipcMain.on('tk:menu-keys', (e, keys) => { if (Array.isArray(keys)) settingsFor(e.sender).menuKeys = keys.slice(0, 3); });
+ipcMain.on('tk:spotify-key', (e, key) => { settingsFor(e.sender).spotifyKey = key && typeof key.code === 'string' ? key : null; });
 const TYPES = /^(Key|Digit|Numpad|Backquote|Minus|Equal|Bracket|Backslash|Semicolon|Quote|Comma|Period|Slash|Space|IntlBackslash)/;
-function isMenuKey(input) {
+function isMenuKey(input, s = settings) {
   if (keyListening) return false;
-  const keys = Array.isArray(settings.menuKeys) ? settings.menuKeys : [{ code: 'F8' }];
+  const keys = Array.isArray(s.menuKeys) ? s.menuKeys : [{ code: 'F8' }];
   return keys.some((k) => k && k.code === input.code
     && !!k.ctrl === !!input.control && !!k.alt === !!input.alt && !!k.shift === !!input.shift
     && !(typing && !k.ctrl && !k.alt && TYPES.test(k.code)));
@@ -455,9 +738,9 @@ ipcMain.on('tk:history-put', (e, entry) => {
 });
 
 // The Spotify panel's key (default F9; not while a text field has focus if it types something).
-function isSpotifyKey(input) {
-  if (keyListening || settings.spotify === false) return false;
-  const k = settings.spotifyKey;
+function isSpotifyKey(input, s = settings) {
+  if (keyListening || s.spotify === false) return false;
+  const k = s.spotifyKey;
   return !!k && k.code === input.code && !!k.ctrl === !!input.control && !!k.alt === !!input.alt && !!k.shift === !!input.shift
     && !(typing && !k.ctrl && !k.alt && TYPES.test(k.code));
 }
@@ -485,6 +768,7 @@ ipcMain.on('vsync-changed', (_event, enabled) => {
 ipcMain.on('restart', () => {
   clearTimeout(saveTimer);
   try { fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2)); } catch {}
+  if (profilesTimer) { clearTimeout(profilesTimer); writeProfiles(); }
   app.relaunch();
   app.exit();
 });
@@ -499,6 +783,7 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => app.quit());
 // (a battle recorded right before closing: written now, not after the timer)
 app.on('will-quit', () => {
+  if (profilesTimer) { clearTimeout(profilesTimer); writeProfiles(); }
   if (!historyTimer || !history) return;
   clearTimeout(historyTimer);
   try { fs.writeFileSync(historyFile(), JSON.stringify(history)); } catch {}
