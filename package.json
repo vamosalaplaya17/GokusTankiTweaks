@@ -1,7 +1,7 @@
 {
   "name": "gokus-tanki-tweaks",
   "productName": "Goku's Tanki Tweaks",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Goku's Tanki Tweaks: a Tanki Online desktop client with a customisable battle HUD and quality-of-life tweaks.",
   "main": "src/main.js",
   "private": true,
@@ -12,9 +12,45 @@
     "url": "https://github.com/vamosalaplaya17/GokusTankiTweaks.git"
   },
   "scripts": {
-    "start": "electron ."
+    "start": "electron .",
+    "icon": "electron scripts/make-icon.js",
+    "dist": "npm run icon && electron-builder --win --publish never"
+  },
+  "build": {
+    "appId": "GokusTankiTweaks.Client",
+    "productName": "Goku's Tanki Tweaks",
+    "copyright": "Copyright (c) vamosalaplaya17",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json",
+      "LICENSE"
+    ],
+    "win": {
+      "executableName": "GokusTankiTweaks",
+      "icon": "build/icon.ico",
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "Goku's Tanki Tweaks",
+      "artifactName": "GokusTankiTweaks-Setup-${version}.${ext}",
+      "deleteAppDataOnUninstall": false
+    },
+    "portable": {
+      "artifactName": "GokusTankiTweaks-Portable-${version}.${ext}"
+    }
   },
   "devDependencies": {
-    "electron": "^45.4.1"
+    "electron": "^45.4.1",
+    "electron-builder": "^26.18.0"
   }
 }

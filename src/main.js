@@ -1056,11 +1056,12 @@ ipcMain.on('restart', () => {
 // --------------------------------------------------------------------- icon
 /*
  * The window / taskbar icon (0.2.0, his wish): the game's own icon turned 180°. It's Tanki Online's artwork, so it is
- * NOT in this project (no game files here): taken from the game's site at each start (its favicon.ico, the biggest
- * picture in it, 48 px), turned in memory and kept in userData (window-icon.png) for the next start's windows. No
- * internet / another format: the kept one, else Electron's own.
+ * NOT in this project (no game files here): taken from the game's site at each start (ICON_URLS), turned in memory and
+ * kept in userData (window-icon.png) for the next start's windows. No internet / another format: the kept one, else
+ * Electron's own. (The .exe's own file icon: made the same way at build time, scripts/make-icon.js, into build/.)
  */
-const ICON_URL = 'https://tankionline.com/favicon.ico';
+// (0.2.2: the site's 512 px PNG first, sharp on any screen; its favicon.ico (48 px) if that's gone)
+const ICON_URLS = ['https://tankionline.com/android-chrome-512x512.png', 'https://tankionline.com/favicon.ico'];
 const iconFile = () => path.join(app.getPath('userData'), 'window-icon.png');
 let windowIcon = null;
 function keptIcon() {
@@ -1093,12 +1094,28 @@ function icoPicture(buf) {
   for (let y = 0; y < h; y++) d.copy(px, y * w * 4, hdr + (h - 1 - y) * w * 4, hdr + (h - y) * w * 4);
   return { w, h, px };
 }
+/** A PNG or .ico from the site as top-down BGRA pixels, at most 256 px (window icons need no more), or null. */
+function iconPicture(buf) {
+  if (buf.subarray(0, 4).toString('hex') !== '89504e47') return icoPicture(buf);
+  let img = nativeImage.createFromBuffer(buf);
+  if (img.isEmpty()) return null;
+  if (img.getSize().width > 256) img = img.resize({ width: 256, height: 256, quality: 'best' });
+  const { width: w, height: h } = img.getSize();
+  return { w, h, px: img.toBitmap() };
+}
 async function refreshIcon() {
   try {
-    const res = await net.fetch(ICON_URL);
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const pic = icoPicture(Buffer.from(await res.arrayBuffer()));
-    if (!pic) throw new Error('unknown icon format');
+    let pic = null, why = '';
+    for (const url of ICON_URLS) {
+      try {
+        const res = await net.fetch(url);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        pic = iconPicture(Buffer.from(await res.arrayBuffer()));
+        if (pic) break;
+        why = 'unknown icon format';
+      } catch (err) { why = String(err && err.message || err); }
+    }
+    if (!pic) throw new Error(why);
     // (turned 180°: top-down pixels in reverse order)
     const out = Buffer.alloc(pic.px.length);
     for (let i = 0, n = pic.w * pic.h; i < n; i++) pic.px.copy(out, (n - 1 - i) * 4, i * 4, i * 4 + 4);

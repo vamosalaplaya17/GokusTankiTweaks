@@ -41,23 +41,24 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD, Lobby HUD,
 
 ## Install (Windows)
 
+Download the newest version from [**Releases**](https://github.com/vamosalaplaya17/GokusTankiTweaks/releases):
+
+- **`GokusTankiTweaks-Setup-x.y.z.exe`**: installs it, with a Start menu and desktop shortcut and an uninstaller (Windows Settings → Apps). Recommended.
+- **`GokusTankiTweaks-Portable-x.y.z.exe`**: one file, nothing installed: put it anywhere and double-click it. It starts a few seconds slower (it unpacks itself each time).
+
+**"Windows protected your PC"**: Windows shows this for programs that aren't signed with a paid certificate, which this one isn't. Click **More info → Run anyway**. If you'd rather not trust a download, run it from the source code instead (below): it's the same program.
+
+The first time, log in to the game as usual. The client keeps its own login, separate from the official client. Your settings and logins are kept in `%APPDATA%\Goku's Tanki Tweaks` (both versions use the same folder), so updating, or switching between installer and portable, keeps everything. To update: download and run the new version (the installer replaces the old one).
+
+### From the source code
+
 1. Install **Node.js LTS** from https://nodejs.org (the default options are fine).
 2. Get this repository: either `git clone https://github.com/vamosalaplaya17/GokusTankiTweaks.git`, or on GitHub **Code → Download ZIP** and unzip it.
-3. Open a terminal in that folder and run:
-   ```
-   npm install
-   ```
-   This downloads Electron (about 100 MB) into `node_modules`.
-
-## Start
-
-```
-npm start
-```
-
-The first time, log in to the game as usual. The client keeps its own login, separate from the official client.
+3. Open a terminal in that folder and run `npm install` (downloads Electron, about 100 MB), then `npm start`.
 
 To update later: `git pull` (or download the ZIP again), then `npm install` and `npm start`.
+
+To build the .exe files yourself: `npm run dist` (they land in `dist\`). It downloads the game's icon from its site for the .exe's own icon; the icon is never stored in this repository.
 
 ## Keys
 
@@ -156,6 +157,7 @@ Each game update ships a new game script. The client finds its places in it by c
 | `src/preload.js` | Runs inside the game page: the F8 menu, the HUD editor, and all the lobby features |
 | `src/spotify.js` | Spotify login (OAuth with PKCE, in your browser) and player controls |
 | `src/accounts.js` | Saved accounts for the account switcher |
+| `scripts/make-icon.js` | Build step: the .exe's icon, made from the game's icon on its site (never stored here) |
 
 - HTML parts of the HUD are moved with CSS, so changes show live.
 - Canvas parts (radar, supplies) are drawn by the game itself: the patches swap a few fixed numbers in the game script for calls into the client, which answers with your settings.

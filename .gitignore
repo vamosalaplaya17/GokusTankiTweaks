@@ -9,3 +9,6 @@ desktop.ini
 
 # notes for Claude Code (kept locally, not published)
 CLAUDE.md
+
+# made by npm run icon (the game's icon: never committed)
+build/

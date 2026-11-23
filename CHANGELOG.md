@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+- Downloadable as a Windows program: an installer and a portable .exe on the GitHub Releases page (no Node.js needed any more).
+- Sharper window and taskbar icon (taken from the game's 512 px icon instead of its 48 px one).
+
 ## 0.2.1
 - The taskbar shows the client's own icon (it showed Electron's).
 - Tab title: back to the game's own, the name the battle's creator gave it. The battle type is no longer added (with names that have brackets of their own it read oddly).
