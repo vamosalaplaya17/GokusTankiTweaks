@@ -50,6 +50,16 @@ Download the newest version from [**Releases**](https://github.com/vamosalaplaya
 
 The first time, log in to the game as usual. The client keeps its own login, separate from the official client. Your settings and logins are kept in `%APPDATA%\Goku's Tanki Tweaks` (both versions use the same folder), so updating, or switching between installer and portable, keeps everything. To update: download and run the new version (the installer replaces the old one).
 
+### Check your download (optional)
+
+Each release lists the SHA-256 checksum of its files (in its text and in `SHA256SUMS.txt`; GitHub also shows it next to each file). To check that your download is exactly the published file, open PowerShell in your Downloads folder and run:
+
+```
+Get-FileHash .\GokusTankiTweaks-Setup-0.2.2.exe
+```
+
+(with the name of the file you downloaded). The `Hash` it shows must match the release's, letter for letter (upper or lower case doesn't matter). If it doesn't, don't run the file.
+
 ### From the source code
 
 1. Install **Node.js LTS** from https://nodejs.org (the default options are fine).

@@ -14,7 +14,7 @@
   "scripts": {
     "start": "electron .",
     "icon": "electron scripts/make-icon.js",
-    "dist": "npm run icon && electron-builder --win --publish never"
+    "dist": "npm run icon && electron-builder --win --publish never && node scripts/checksums.js"
   },
   "build": {
     "appId": "GokusTankiTweaks.Client",
