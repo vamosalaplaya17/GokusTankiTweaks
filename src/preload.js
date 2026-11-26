@@ -1805,6 +1805,16 @@ const UI_CSS = `
   .foot > .status:first-child { margin-top: 0; } /* (its gap is for buttons above it) */
   .status.warn { color: #ffcf70; align-items: flex-start; }
   .status.warn::before { background: #ffb020; box-shadow: 0 0 8px rgba(255,176,32,.6); margin-top: 4px; }
+  .upd { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 11.5px; color: var(--muted); }
+  .upd .ut { flex: 1; min-width: 0; }
+  .upd .ut.new { color: #fff; }
+  .upd .ut.warn { color: #ffcf70; }
+  .upd button { flex: none; font: inherit; font-size: 11.5px; font-weight: 600; color: #fff; cursor: pointer; padding: 5px 10px; border-radius: 6px;
+    background: rgba(46,168,255,.16); border: 1px solid rgba(46,168,255,.45); }
+  .upd button:hover { background: rgba(46,168,255,.28); }
+  .upd button:disabled { opacity: .45; cursor: default; }
+  .upd .bar { height: 3px; border-radius: 2px; background: rgba(255,255,255,.12); margin-top: 4px; overflow: hidden; }
+  .upd .bar i { display: block; height: 100%; background: var(--accent); }
 
   .copylayer { position: fixed; inset: 0; pointer-events: none; z-index: 1999999; }
   .tk-blbar { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 2000002; display: flex; align-items: center; gap: 14px; pointer-events: none; }
@@ -2206,7 +2216,7 @@ async function openMenu(page) {
     body = [h('div', { class: 'tiles' },
       tile('hud', 'hud', 'Battle HUD', on ? `Custom · ${cur().name || BASE_LABEL[baseOf()]}` : 'Game\'s own'),
       ...MENU_AREAS.map(areaTile))];
-    foot = [statusLine()];
+    foot = [statusLine(), updateLine()];
   }
   foot = foot.filter(Boolean);
   const back = h('button', { class: 'x back', title: 'Back to the overview' });
@@ -6822,6 +6832,122 @@ function statusLine() {
   return h('div', { class: 'status warn' },
     'A game update changed some code. Not working right now: ' + failed.map((p) => p.label).join(', '));
 }
+
+// ----------------------------------------------------------------- updates
+/*
+ * Updates of the client itself (main.js / updater.js does the work; 0.2.3): the F8 home page's last line (version,
+ * Check for updates / Update / Restart now) and a notice in the lobby when a new version is there (not in a battle;
+ * Update / Later / Skip this version). The state comes from main.js (tk:update).
+ */
+const RELEASES = 'https://github.com/vamosalaplaya17/GokusTankiTweaks/releases';
+let upd = (() => { try { return ipcRenderer.sendSync('tk:update-state'); } catch (e) { return null; } })() || { status: 'idle' };
+let updLineEl = null;
+const updLater = new Set(); // (versions you said "Later" to: not shown again until the next start)
+function updateLine() {
+  const s = upd, v = `Version ${VERSION}`;
+  const btn = (label, fn, disabled = false) => {
+    const b = h('button', {}, label);
+    b.disabled = disabled;
+    b.addEventListener('click', (e) => { e.preventDefault(); fn(); });
+    return b;
+  };
+  const check = () => ipcRenderer.invoke('tk:update-check').catch(() => {});
+  let text, cls = '', button = null, bar = null;
+  switch (s.status) {
+    case 'source': text = `${v} · from the source code: update with git pull`; break;
+    case 'portable': text = `${v} (portable) · new versions: download them from GitHub`; button = btn('Open releases', () => window.open(RELEASES)); break;
+    case 'checking': text = 'Checking for updates…'; button = btn('Check for updates', check, true); break;
+    case 'available': text = `Version ${s.version} available${s.skipped ? ' (skipped)' : ''} · you have ${VERSION}`; cls = 'new';
+      button = btn('Update', () => { updFollow = true; ipcRenderer.invoke('tk:update-download').catch(() => {}); }); break;
+    case 'downloading': text = `Downloading ${s.version}… ${s.percent || 0}%`; cls = 'new';
+      bar = h('div', { class: 'bar' }, h('i', { style: `width:${Math.max(2, Math.min(100, s.percent || 0))}%` })); break;
+    case 'ready': text = `Version ${s.version} is ready: it installs when you restart`; cls = 'new';
+      button = btn('Restart now', () => ipcRenderer.invoke('tk:update-install').catch(() => {})); break;
+    case 'error': text = `Can't check for updates: ${s.error || 'unknown error'}`; cls = 'warn'; button = btn('Try again', check); break;
+    case 'none': text = `${v} · up to date`; button = btn('Check for updates', check); break;
+    default: text = v; button = btn('Check for updates', check);
+  }
+  const t = h('span', { class: `ut ${cls}` }, text);
+  if (bar) t.append(bar);
+  updLineEl = h('div', { class: 'upd' }, t, ...(button ? [button] : []));
+  return updLineEl;
+}
+
+/* The notice in the lobby: a new version (unless skipped or "Later" this start; a check you asked for in F8 shows it
+   anyway), then its download and "Restart now". Never over a battle: it waits for the lobby. */
+const UPD_CSS = `
+[data-tk-update] { position: fixed; right: 18px; bottom: 18px; z-index: 2147483000; width: 300px; padding: 13px 14px 12px;
+  border-radius: 10px; background: rgba(8,24,34,.96); border: 1px solid rgba(118,255,51,.45); color: #fff; font: 13px RubikRegular, sans-serif;
+  box-shadow: 0 8px 28px rgba(0,0,0,.55); }
+[data-tk-update] .t { font-weight: 700; margin-bottom: 3px; }
+[data-tk-update] .s { color: rgba(191,213,255,.8); font-size: 12px; line-height: 1.35; }
+[data-tk-update] .s a { color: rgb(118,255,51); cursor: pointer; text-decoration: underline; }
+[data-tk-update] .b { display: flex; gap: 8px; margin-top: 11px; flex-wrap: wrap; }
+[data-tk-update] button { font: inherit; font-size: 12px; cursor: pointer; padding: 6px 11px; border-radius: 6px; color: #fff;
+  background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.28); }
+[data-tk-update] button:hover { border-color: #fff; background: rgba(255,255,255,.12); }
+[data-tk-update] button.main { background: rgba(118,255,51,.18); border-color: rgb(118,255,51); }
+[data-tk-update] button.main:hover { background: rgba(118,255,51,.3); }
+[data-tk-update] .bar { height: 4px; border-radius: 2px; background: rgba(255,255,255,.12); margin-top: 10px; overflow: hidden; }
+[data-tk-update] .bar i { display: block; height: 100%; background: rgb(118,255,51); transition: width .3s; }`;
+let updFollow = false; // (you clicked Update: the notice follows the download to "Restart now")
+function updateNotice() {
+  const s = upd;
+  let el = document.querySelector('[data-tk-update]');
+  const wanted = !accInBattle() && (
+    (s.status === 'available' && (!s.skipped || s.manual) && !updLater.has(s.version))
+    || (updFollow && ['downloading', 'ready', 'error'].includes(s.status)));
+  if (!wanted) { if (el) el.remove(); return; }
+  if (!document.getElementById('tk-update-css')) {
+    const st = document.createElement('style'); st.id = 'tk-update-css'; st.textContent = UPD_CSS; document.head.append(st);
+  }
+  const key = `${s.status}|${s.version}|${s.status === 'downloading' ? Math.floor((s.percent || 0) / 2) : ''}|${s.error || ''}`;
+  if (el && el._key === key) return;
+  if (!el) {
+    el = document.createElement('div');
+    el.setAttribute('data-tk-update', '');
+    for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'wheel']) el.addEventListener(t, (e) => e.stopPropagation());
+    document.body.append(el);
+  }
+  el._key = key;
+  const esc = histEsc;
+  if (s.status === 'available') {
+    el.innerHTML = `<div class="t">Goku's Tanki Tweaks ${esc(s.version)} is available</div>`
+      + `<div class="s">You have ${esc(VERSION)}. <a data-a="notes">What's new</a></div>`
+      + '<div class="b"><button class="main" data-a="update">Update</button><button data-a="later">Later</button><button data-a="skip">Skip this version</button></div>';
+  } else if (s.status === 'downloading') {
+    el.innerHTML = `<div class="t">Downloading ${esc(s.version)}…</div><div class="s">${s.percent || 0}% · you can keep playing</div>`
+      + `<div class="bar"><i style="width:${Math.max(2, Math.min(100, s.percent || 0))}%"></i></div>`;
+  } else if (s.status === 'ready') {
+    el.innerHTML = `<div class="t">${esc(s.version)} is ready</div><div class="s">It installs when the client restarts (or when you close it).</div>`
+      + '<div class="b"><button class="main" data-a="install">Restart now</button><button data-a="close">Later</button></div>';
+  } else {
+    el.innerHTML = `<div class="t">The update didn't work</div><div class="s">${esc(s.error || 'unknown error')}</div>`
+      + '<div class="b"><button data-a="close">Close</button></div>';
+  }
+  el.onclick = (e) => {
+    const a = e.target.closest('[data-a]');
+    if (!a) return;
+    const act = a.getAttribute('data-a');
+    if (act === 'notes') window.open(RELEASES);
+    else if (act === 'update') { updFollow = true; ipcRenderer.invoke('tk:update-download').catch(() => {}); }
+    else if (act === 'later') { updLater.add(s.version); updateNotice(); }
+    else if (act === 'skip') { updLater.add(s.version); ipcRenderer.invoke('tk:update-skip', s.version).catch(() => {}); updateNotice(); }
+    else if (act === 'install') ipcRenderer.invoke('tk:update-install').catch(() => {});
+    else if (act === 'close') { updFollow = false; el.remove(); }
+  };
+}
+ipcRenderer.on('tk:update', (_e, s) => {
+  try {
+    if (!s || typeof s !== 'object') return;
+    upd = s;
+    if (s.status === 'available' && s.manual) updLater.delete(s.version); // (asked for in F8: shown again)
+    if (updLineEl && updLineEl.isConnected) updLineEl.replaceWith(updateLine());
+    updateNotice();
+  } catch (e) { /* only a notice */ }
+});
+// (a battle ending / starting: the notice follows)
+setInterval(() => { try { updateNotice(); } catch (e) { /* next time */ } }, 2000);
 
 function closeMenu() {
   if (panel) panel.remove();

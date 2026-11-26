@@ -12,6 +12,7 @@ const zlib = require('zlib');
 const { applyPatches } = require('./patcher');
 const spotify = require('./spotify');
 const accounts = require('./accounts');
+const updater = require('./updater');
 
 // Same address the official client loads (EU servers).
 // (The TK_* environment variables only exist for the automated test.)
@@ -1026,6 +1027,7 @@ function isSpotifyKey(input, s = settings) {
 }
 spotify.register(ipcMain, (...parts) => log(...parts), fromGame);
 accounts.register(ipcMain, (...parts) => log(...parts), fromGame, openAccountWindow);
+updater.register(ipcMain, (...parts) => log(...parts), fromGame);
 
 ipcMain.handle('tk:patch-report', (e) => patchReports.get(e.sender.id) || []);
 ipcMain.on('tk:version', (event) => { event.returnValue = require('../package.json').version; });
@@ -1138,6 +1140,7 @@ app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   createWindow();
   refreshIcon();
+  updater.start(); // (installed version: checks GitHub for a newer release; updater.js)
   if (dataMoved) log(dataMoved === 'moved' ? `data folder moved: ${OLD_DATA_DIR} -> ${DATA_DIR}` : `data folder: could not move the old one (${dataMoved}), using it for now`);
 });
 

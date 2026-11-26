@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.3
+- Updates: the installed client looks for a new version on GitHub (at start and every 6 hours). When there is one, a notice in the lobby offers Update, Later or Skip this version; Update downloads it and installs it on the next restart. The Tanki Tweaks menu shows your version with a Check for updates button.
+
 ## 0.2.2
 - Downloadable as a Windows program: an installer and a portable .exe on the GitHub Releases page (no Node.js needed any more).
 - Sharper window and taskbar icon (taken from the game's 512 px icon instead of its 48 px one).
