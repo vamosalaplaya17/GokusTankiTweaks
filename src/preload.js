@@ -850,6 +850,17 @@ const hud = {
         const o = makeRect(names);
         bg[names.place]({ [names.w]: () => vw.W, [names.h]: () => vw.H }, o);
         st.rect = { x: vw.ox + o.x * vw.kx, y: vw.oy + o.y * vw.ky, w: o.w * vw.kx, h: o.h * vw.ky };
+        // DIAG 0.2.4 (image resolution slider at minimum broke the blink): once per score box, what the conversion sees
+        if (!st.diag) {
+          st.diag = true;
+          const r1 = (n) => Math.round(n * 10) / 10;
+          const cs = document.querySelectorAll('.BattleComponentStyle-canvasContainer canvas');
+          ipcRenderer.send('tk:log', `DIAG blink ${side}: canvas ${vw.W}x${vw.H} on screen ${r1(vw.W * vw.kx)}x${r1(vw.H * vw.ky)} at ${r1(vw.ox)},${r1(vw.oy)}`
+            + ` (k ${r1(vw.kx * 1000) / 1000}), dpr ${window.devicePixelRatio}, window ${innerWidth}x${innerHeight}, canvases ${cs.length}`
+            + ` [${[...cs].map((c) => `${c.width}x${c.height}/${Math.round(c.getBoundingClientRect().width)}`).join(' ')}],`
+            + ` box canvas ${r1(o.x)},${r1(o.y)} ${r1(o.w)}x${r1(o.h)} -> screen ${r1(st.rect.x)},${r1(st.rect.y)} ${r1(st.rect.w)}x${r1(st.rect.h)},`
+            + ` hud scale ${hud.scale}, resolution setting ${localStorage.getItem('settings.graphics.resolutionDownscale')}`);
+        }
       }
       if (!blinkOn) {
         if (text[field] !== st.base) text[field] = st.base;
@@ -1184,12 +1195,25 @@ const TAB_TABLE = '[class*="BattleTabStatisticComponentStyle-"][class*="TableCon
  */
 let tabFitEl = null;
 let tabFitCss = '';
+let tabFitKey = ''; // (the hidden columns the kept widths were measured for)
+let tabFitSig = ''; // (hidden columns + the table's size at the last measuring: measured again only when it changes)
 function tabFitTick() {
   let css = '';
-  if (TAB_COLS.some((c) => settings.tabHide[c.id])) {
-    const nick = document.querySelector('td.BattleTabStatisticComponentStyle-nicknameCell');
-    const table = nick && nick.closest('table');
+  const key = TAB_COLS.filter((c) => settings.tabHide[c.id]).map((c) => c.id).join(',');
+  const nick0 = key ? document.querySelector('td.BattleTabStatisticComponentStyle-nicknameCell') : null;
+  const table0 = nick0 && nick0.closest('table');
+  const tr0 = table0 && table0.getBoundingClientRect();
+  const sig = tr0 && tr0.width > 20 ? `${key}|${Math.round(tr0.width)}|${Math.round(tr0.height > 0 ? 1 : 0)}` : '';
+  if (key && sig && sig === tabFitSig && tabFitKey === key) {
+    css = tabFitCss; // (nothing changed: the widths stand)
+  } else if (key) {
+    const nick = nick0;
+    const table = table0;
     if (table) {
+      // (measured on the game's own layout: with the client's widened nickname column still on, the game's rows squeezed
+      // the other columns to the right instead of overflowing, so there seemed to be no room left and a wrong width stayed,
+      // e.g. after changing the columns while Tab was closed. Taken off and put back in one go: never on screen. 0.2.4)
+      if (sig && tabFitEl && tabFitEl.textContent) tabFitEl.textContent = '';
       const widen = (row) => {
         const r = row.getBoundingClientRect();
         const cells = [...row.cells].filter((c) => getComputedStyle(c).display !== 'none' && c.getBoundingClientRect().width > 0);
@@ -1204,14 +1228,15 @@ function tabFitTick() {
       const rule = (w) => `width:${w}px!important;min-width:${w}px!important;max-width:${w}px!important;flex:0 0 ${w}px!important;box-sizing:border-box!important`;
       if (wTd) css += `td.BattleTabStatisticComponentStyle-nicknameCell{${rule(wTd)}}\n`;
       if (wTh) css += `${TAB_TABLE} th:first-child{${rule(wTh)}}\n`;
-      if (!wTd && !wTh) css = tabFitCss; // closed: keep the last widths for next time
-    } else css = tabFitCss;
+      if (wTd || wTh) tabFitSig = sig; // (measured: stands until the columns or the table's size change)
+      if (!wTd && !wTh && tabFitKey === key) css = tabFitCss; // closed: keep the last widths for next time
+    } else if (tabFitKey === key) css = tabFitCss; // (only for the same hidden columns: other columns, other room)
   }
-  if (css !== tabFitCss) {
-    if (!tabFitEl || !tabFitEl.isConnected) { tabFitEl = document.createElement('style'); tabFitEl.id = 'tk-tab-fit'; (document.head || document.documentElement).append(tabFitEl); }
-    tabFitEl.textContent = css;
-    tabFitCss = css;
-  }
+  if (!tabFitEl || !tabFitEl.isConnected) { tabFitEl = document.createElement('style'); tabFitEl.id = 'tk-tab-fit'; (document.head || document.documentElement).append(tabFitEl); }
+  // (always written back: the measuring above took it off)
+  if (tabFitEl.textContent !== css) tabFitEl.textContent = css;
+  tabFitCss = css;
+  tabFitKey = key;
   setTimeout(tabFitTick, document.querySelector('td.BattleTabStatisticComponentStyle-nicknameCell') ? 200 : 600);
 }
 
@@ -5801,7 +5826,11 @@ function flagIcons() {
     const img = document.createElement('img');
     img.setAttribute('data-tk-flagicon', '');
     img.src = want;
-    img.style.cssText = 'height:1.25em;width:auto;vertical-align:-.28em;margin-right:.4em;pointer-events:none';
+    // (a fixed box, so the text doesn't shift when the picture arrives, and negative margins above and below: it
+    // doesn't make the message's row any taller than the game's own text does; it made the background taller and the
+    // rows jump as the game rewrote them, 0.2.4)
+    img.style.cssText = 'display:inline-block;width:1.2em;height:1.2em;object-fit:contain;vertical-align:middle;'
+      + 'margin:-.4em .4em -.4em 0;pointer-events:none';
     span.prepend(img);
   }
 }
@@ -8733,8 +8762,22 @@ function pmRename(box, row, name, p) {
 }
 window.addEventListener('pagehide', () => { try { profileGameSave(); } catch (e) { /* closing */ } });
 /** The top bar's fullscreen cell: the block around the "F11" label (cached while it's there). */
+/*
+ * The top bar's fullscreen cell ("F11"), for the account button and the clock beside it. Found by its place IN the top
+ * bar (the wide, low block around it), not on the screen: the game slides its bar in (e.g. the settings opened from
+ * the pause menu), and measured against the window it only counted once the slide had ended, so the buttons came
+ * late (0.2.4).
+ */
+function topBarOf(el) {
+  for (let e = el, i = 0; e && e !== document.body && i < 14; i++, e = e.parentElement) {
+    const r = e.getBoundingClientRect();
+    // (nearly the window's width and in its upper part: not a row of the Controls list, which has "F11" too)
+    if (r.width >= innerWidth * 0.9 && r.height >= 30 && r.height < 160 && r.top < innerHeight * 0.3) return e;
+  }
+  return null;
+}
 function accFullscreenCell() {
-  if (hud._accCell && hud._accCell.isConnected && hud._accCell.getBoundingClientRect().top < 60) return hud._accCell;
+  if (hud._accCell && hud._accCell.isConnected && hud._accCell.getBoundingClientRect().height > 0) return hud._accCell;
   hud._accCell = null;
   // (the browser's own search for an element with the text "F11"; without a top bar, e.g. in battle,
   // at most every 250 ms)
@@ -8744,13 +8787,17 @@ function accFullscreenCell() {
   try { found = document.evaluate('//body//*[normalize-space(text())="F11"]', document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null); } catch (e) { return null; }
   for (let n = 0; n < found.snapshotLength; n++) {
     const tEl = found.snapshotItem(n);
-    if (tEl.closest('[data-tk-accbtn], #tk-hud-ui') || tEl.getBoundingClientRect().top > 60) continue;
-    // up to the cell: the biggest button-sized block starting at the very top
+    if (tEl.closest('[data-tk-accbtn], #tk-hud-ui')) continue;
+    // (positions counted from the top bar's top, wherever the bar is right now)
+    const bar = topBarOf(tEl);
+    const top0 = bar ? bar.getBoundingClientRect().top : 0; // (no bar found: the window's top, as before)
+    if (tEl.getBoundingClientRect().top - top0 > 60) continue;
+    // up to the cell: the biggest button-sized block starting at the bar's very top
     let el = tEl, cell = null;
     for (let i = 0; el && el !== document.body && i < 8; i++, el = el.parentElement) {
       const r = el.getBoundingClientRect();
       if (r.width > 170 || r.height > 140) break;
-      if (r.top <= 4 && r.width >= 40 && r.height >= 40) cell = el;
+      if (r.top - top0 <= 4 && r.width >= 40 && r.height >= 40) cell = el;
     }
     if (cell && cell.nextElementSibling) { hud._accCell = cell; return cell; }
   }

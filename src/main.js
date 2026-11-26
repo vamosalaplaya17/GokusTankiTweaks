@@ -458,7 +458,11 @@ async function interceptGameScript(contents) {
   // (a fresh log for the session: only with the first window, a second one mustn't wipe it)
   if (!logStarted) { logStarted = true; try { fs.writeFileSync(logFile(), ''); } catch {} }
   try {
-    await contents.session.clearStorageData({ storages: ['serviceworkers'] });
+    // (at most 5 s: the start must never hang on it)
+    await Promise.race([
+      contents.session.clearStorageData({ storages: ['serviceworkers'] }),
+      new Promise((_, no) => setTimeout(() => no(new Error('timed out after 5 s')), 5000)),
+    ]);
     log('cleared service workers');
   } catch (err) {
     log('could not clear service workers:', String(err));
@@ -618,10 +622,11 @@ function createWindow(acc = null) {
     win.on('page-title-updated', (e) => e.preventDefault());
   }
 
-  win.once('ready-to-show', () => {
-    win.maximize();
-    win.show();
-  });
+  // (shown when the game page is ready, or after 5 s whatever happens: a start that got stuck before the page loaded
+  // left an invisible client running, 0.2.4)
+  const showWin = () => { if (!win.isDestroyed() && !win.isVisible()) { win.maximize(); win.show(); } };
+  win.once('ready-to-show', showWin);
+  setTimeout(showWin, 5000);
   // (the last game window closed: the profile window goes with it, so the client quits)
   const wcId = contents.id;
   win.on('closed', () => {
@@ -1136,13 +1141,30 @@ async function refreshIcon() {
 
 // --------------------------------------------------------------- lifecycle
 
-app.whenReady().then(() => {
-  Menu.setApplicationMenu(null);
-  createWindow();
-  refreshIcon();
-  updater.start(); // (installed version: checks GitHub for a newer release; updater.js)
-  if (dataMoved) log(dataMoved === 'moved' ? `data folder moved: ${OLD_DATA_DIR} -> ${DATA_DIR}` : `data folder: could not move the old one (${dataMoved}), using it for now`);
-});
+/*
+ * One client at a time (0.2.4): a second start (another click on the shortcut, the installer's "run", npm start while
+ * the installed one runs) brings the running client's window to the front and ends. Two copies on one data folder
+ * never worked: the second waited forever on the first's locked storage, with no window (and emptied the log).
+ * The lock is per data folder, so it comes after app.setPath('userData').
+ */
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    const w = BrowserWindow.getAllWindows().find((x) => !x.isDestroyed() && x !== profileWin);
+    if (!w) return;
+    if (w.isMinimized()) w.restore();
+    w.show();
+    w.focus();
+  });
+  app.whenReady().then(() => {
+    Menu.setApplicationMenu(null);
+    createWindow();
+    refreshIcon();
+    updater.start(); // (installed version: checks GitHub for a newer release; updater.js)
+    if (dataMoved) log(dataMoved === 'moved' ? `data folder moved: ${OLD_DATA_DIR} -> ${DATA_DIR}` : `data folder: could not move the old one (${dataMoved}), using it for now`);
+  });
+}
 
 app.on('window-all-closed', () => app.quit());
 // (a battle recorded right before closing: written now, not after the timer)

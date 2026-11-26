@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.4
+- Only one client runs at a time: starting it again brings its window to the front. Before, a second start (e.g. a second click while it loaded) left copies running in the background without a window.
+- The window always appears within 5 seconds of starting, even if the game page is slow.
+- Tab statistics: with columns hidden, the columns could end up squeezed to the right (e.g. after changing them in the menu while Tab was closed). The space is now measured on the game's own layout each time the columns or the window size change.
+- Flag messages: their icon no longer makes the message row taller, and the rows don't jump any more when the game updates them or the icon loads.
+- The top bar's account button and clock appear right away when the bar slides in (e.g. settings opened from the pause menu), not only after the animation.
+- (Test) The log notes how the CTF flag blink and return timer are placed, to fix it with the image resolution slider at minimum.
+
 ## 0.2.3
 - Updates: the installed client looks for a new version on GitHub (at start and every 6 hours). When there is one, a notice in the lobby offers Update, Later or Skip this version; Update downloads it and installs it on the next restart. The Tanki Tweaks menu shows your version with a Check for updates button.
 
