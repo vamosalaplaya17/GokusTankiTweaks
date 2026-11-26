@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.6
+- The top bar clock follows the window's size (it kept the size it had when the client started), and the world clock list stays under it and inside the window when the window changes.
+- A new look for the update notice: icon, "0.2.5 → 0.2.6", a clear Update button, a progress bar while it downloads; it slides in and out.
+
 ## 0.2.5
 - Feedback from inside the client: F8 › Send feedback (under the four tiles). Bug or idea, your text, a picture if you like (click the picture box and paste it with Ctrl+V, or drop a file on the form; a small preview, and a big one beside the menu with the arrow button) and the client's details (version, patches, Windows, screen; never your account; can be switched off). It goes straight to the developer's Discord, anonymously (with a random number of your install, so spam stands out). One a minute: a ring counts down until you can send again. Messages show as a small bubble over Send.
 - A file dropped on the game window no longer opens it in the window (which left the game).

@@ -70,6 +70,7 @@ function ghToken() {
 
 /** A check: `manual` = you asked for it (F8): a skipped version is shown all the same. */
 async function check(manual = false) {
+  if (FAKE) { if (!['downloading', 'ready'].includes(state.status)) set({ status: 'available', version: FAKE, manual, skipped: false }); return state; }
   if (!updater) return state;
   if (['checking', 'downloading', 'ready'].includes(state.status)) { if (manual) set({ manual: true }); return state; }
   set({ status: 'checking', error: null, manual });
@@ -100,12 +101,15 @@ function register(ipcMain, logger, fromGame = () => false) {
   ipcMain.on('tk:update-state', (e) => { e.returnValue = fromGame(e) ? state : null; });
   ipcMain.handle('tk:update-check', (e) => (fromGame(e) ? check(true) : null));
   ipcMain.handle('tk:update-download', (e) => {
-    if (!fromGame(e) || !updater || !['available'].includes(state.status)) return state;
+    if (!fromGame(e) || !['available'].includes(state.status)) return state;
+    if (FAKE) { fakeDownload(); return state; }
+    if (!updater) return state;
     set({ status: 'downloading', percent: 0 });
     updater.downloadUpdate().catch((err) => set({ status: 'error', error: shortError(err) }));
     return state;
   });
   ipcMain.handle('tk:update-install', (e) => {
+    if (FAKE && fromGame(e) && state.status === 'ready') { log('update (test): would install now'); set({ status: 'none', version: null }); return true; }
     if (!fromGame(e) || !updater || state.status !== 'ready') return false;
     log(`update: installing ${state.version}, restarting`);
     // (silent: the installer runs without its pages, then the client starts again)
@@ -121,8 +125,24 @@ function register(ipcMain, logger, fromGame = () => false) {
   });
 }
 
+/*
+ * Test mode (0.2.6), only from the source (npm start) with TK_FAKE_UPDATE=<version> set: acts as if that version were
+ * on GitHub (the notice, a download that takes 4 s, "Ready to install"; installing does nothing), to see the notice
+ * without a release. Never in the installed client.
+ */
+const FAKE = !app.isPackaged && /^\d+\.\d+\.\d+$/.test(process.env.TK_FAKE_UPDATE || '') ? process.env.TK_FAKE_UPDATE : null;
+function fakeDownload() {
+  let p = 0;
+  set({ status: 'downloading', percent: 0 });
+  const t = setInterval(() => {
+    p = Math.min(100, p + 7 + Math.random() * 6);
+    if (p >= 100) { clearInterval(t); set({ status: 'ready', percent: 100 }); } else set({ percent: p });
+  }, 300);
+}
+
 /** After the app is ready: set up the updater (installed version only) and check now and every few hours. */
 function start() {
+  if (FAKE) { log(`update: test mode, pretending ${FAKE} is out`); setTimeout(() => set({ status: 'available', version: FAKE, skipped: false }), 8000); return; }
   if (!app.isPackaged) { set({ status: 'source' }); return; }
   if (process.env.PORTABLE_EXECUTABLE_DIR) { set({ status: 'portable' }); return; }
   try {

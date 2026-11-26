@@ -7233,68 +7233,119 @@ window.addEventListener('drop', (e) => { if (e.dataTransfer && [...e.dataTransfe
 /* The notice in the lobby: a new version (unless skipped or "Later" this start; a check you asked for in F8 shows it
    anyway), then its download and "Restart now". Never over a battle: it waits for the lobby. */
 const UPD_CSS = `
-[data-tk-update] { position: fixed; right: 18px; bottom: 18px; z-index: 2147483000; width: 300px; padding: 13px 14px 12px;
-  border-radius: 10px; background: rgba(8,24,34,.96); border: 1px solid rgba(118,255,51,.45); color: #fff; font: 13px RubikRegular, sans-serif;
-  box-shadow: 0 8px 28px rgba(0,0,0,.55); }
-[data-tk-update] .t { font-weight: 700; margin-bottom: 3px; }
-[data-tk-update] .s { color: rgba(191,213,255,.8); font-size: 12px; line-height: 1.35; }
-[data-tk-update] .s a { color: rgb(118,255,51); cursor: pointer; text-decoration: underline; }
-[data-tk-update] .b { display: flex; gap: 8px; margin-top: 11px; flex-wrap: wrap; }
-[data-tk-update] button { font: inherit; font-size: 12px; cursor: pointer; padding: 6px 11px; border-radius: 6px; color: #fff;
-  background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.28); }
-[data-tk-update] button:hover { border-color: #fff; background: rgba(255,255,255,.12); }
-[data-tk-update] button.main { background: rgba(118,255,51,.18); border-color: rgb(118,255,51); }
-[data-tk-update] button.main:hover { background: rgba(118,255,51,.3); }
-[data-tk-update] .bar { height: 4px; border-radius: 2px; background: rgba(255,255,255,.12); margin-top: 10px; overflow: hidden; }
-[data-tk-update] .bar i { display: block; height: 100%; background: rgb(118,255,51); transition: width .3s; }`;
+[data-tk-update] { position: fixed; right: 18px; bottom: 18px; z-index: 2147483000; width: 320px; box-sizing: border-box; padding: 14px 14px 12px;
+  border-radius: 12px; overflow: hidden; color: #fff; font: 13px RubikRegular, system-ui, sans-serif;
+  background: linear-gradient(160deg, rgba(14,36,50,.97), rgba(6,18,27,.97)); border: 1px solid rgba(255,255,255,.1);
+  box-shadow: 0 14px 40px rgba(0,0,0,.6), 0 0 0 1px rgba(0,0,0,.3);
+  opacity: 0; transform: translateX(24px); transition: opacity .22s ease, transform .22s ease; }
+[data-tk-update].in { opacity: 1; transform: none; }
+[data-tk-update]::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: linear-gradient(90deg, #76ff33, #2ea8ff); }
+[data-tk-update].warn::before { background: #ffb020; }
+[data-tk-update] .row { display: flex; gap: 12px; align-items: flex-start; }
+[data-tk-update] .ic { flex: none; width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center;
+  background: rgba(118,255,51,.14); color: #76ff33; box-shadow: inset 0 0 0 1px rgba(118,255,51,.35); }
+[data-tk-update].warn .ic { background: rgba(255,176,32,.14); color: #ffb020; box-shadow: inset 0 0 0 1px rgba(255,176,32,.35); }
+[data-tk-update] .ic svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
+[data-tk-update] .ic.spin svg { animation: tkUpdSpin 1s linear infinite; }
+@keyframes tkUpdSpin { to { transform: rotate(360deg); } }
+[data-tk-update] .tx { flex: 1; min-width: 0; padding-top: 1px; }
+[data-tk-update] .t { font-weight: 700; font-size: 14px; }
+[data-tk-update] .s { margin-top: 3px; color: rgba(191,213,255,.78); font-size: 12px; line-height: 1.4; }
+[data-tk-update] .s b { color: #fff; font-weight: 600; }
+[data-tk-update] .s a { color: #76ff33; cursor: pointer; text-decoration: none; }
+[data-tk-update] .s a:hover { text-decoration: underline; }
+[data-tk-update] .x { flex: none; margin: -4px -4px 0 0; width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent;
+  color: rgba(255,255,255,.45); font-size: 16px; line-height: 1; cursor: pointer; }
+[data-tk-update] .x:hover { color: #fff; background: rgba(255,255,255,.08); }
+[data-tk-update] .b { display: flex; gap: 8px; margin-top: 13px; }
+[data-tk-update] .b button { flex: 1; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; padding: 8px 10px; border-radius: 8px; color: #fff;
+  background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.16); transition: background .12s, border-color .12s; }
+[data-tk-update] .b button:hover { background: rgba(255,255,255,.12); border-color: rgba(255,255,255,.3); }
+[data-tk-update] .b button.main { flex: 1.6; color: #08160a; background: #76ff33; border-color: #76ff33; }
+[data-tk-update] .b button.main:hover { background: #8dff55; }
+[data-tk-update] .skip { display: block; margin: 9px auto 0; padding: 0; border: 0; background: none; font: inherit; font-size: 11px;
+  color: rgba(191,213,255,.55); cursor: pointer; }
+[data-tk-update] .skip:hover { color: #fff; text-decoration: underline; }
+[data-tk-update] .bar { position: relative; height: 6px; border-radius: 3px; background: rgba(255,255,255,.1); margin-top: 12px; overflow: hidden; }
+[data-tk-update] .bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: linear-gradient(90deg, #76ff33, #2ea8ff); transition: width .3s; }`;
+// (the notice's icons: download, spinning arrows while it loads, a tick when ready, ! on an error)
+const UPD_ICON = {
+  get: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg>',
+  load: '<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.35-5.65"/><path d="M20 4v4.5h-4.5"/></svg>',
+  done: '<svg viewBox="0 0 24 24"><path d="M5 12.5 10 17.5 19.5 7"/></svg>',
+  warn: '<svg viewBox="0 0 24 24"><path d="M12 7v6.5M12 17.2v.3"/></svg>',
+};
 let updFollow = false; // (you clicked Update: the notice follows the download to "Restart now")
+/** The notice slides out the way it came, then goes. */
+function updHide(el) {
+  if (!el || el._going) return;
+  el._going = true;
+  el.classList.remove('in');
+  setTimeout(() => el.remove(), 230);
+}
 function updateNotice() {
   const s = upd;
-  let el = document.querySelector('[data-tk-update]');
+  let el = document.querySelector('[data-tk-update]:not([data-going])');
+  if (el && el._going) el = null;
   // (only in the lobby once it's there: no battle running, and the lobby's top bar loaded; an update found during a battle
   // waits for that. The top bar also shows in a battle's settings, but then a battle is running. 0.2.5)
   const inLobby = !accInBattle() && !!accFullscreenCell();
   const wanted = inLobby && (
     (s.status === 'available' && (!s.skipped || s.manual) && !updLater.has(s.version))
     || (updFollow && ['downloading', 'ready', 'error'].includes(s.status)));
-  if (!wanted) { if (el) el.remove(); return; }
+  if (!wanted) { if (el) updHide(el); return; }
   if (!document.getElementById('tk-update-css')) {
     const st = document.createElement('style'); st.id = 'tk-update-css'; st.textContent = UPD_CSS; document.head.append(st);
   }
-  const key = `${s.status}|${s.version}|${s.status === 'downloading' ? Math.floor((s.percent || 0) / 2) : ''}|${s.error || ''}`;
+  const key = `${s.status}|${s.version}|${s.status === 'downloading' ? Math.floor(s.percent || 0) : ''}|${s.error || ''}`;
   if (el && el._key === key) return;
+  const fresh = !el;
   if (!el) {
     el = document.createElement('div');
     el.setAttribute('data-tk-update', '');
     for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'wheel']) el.addEventListener(t, (e) => e.stopPropagation());
     document.body.append(el);
   }
+  // (the download's progress only moves its bar: the rest stays, so it doesn't flicker)
+  if (s.status === 'downloading' && el._state === 'downloading') {
+    el._key = key;
+    const pct = Math.max(2, Math.min(100, s.percent || 0));
+    el.querySelector('.bar i').style.width = `${pct}%`;
+    el.querySelector('.pct').textContent = `${Math.floor(s.percent || 0)}%`;
+    return;
+  }
   el._key = key;
+  el._state = s.status;
   const esc = histEsc;
+  const head = (icon, title, sub, x = true, spin = false) => `<div class="row"><div class="ic${spin ? ' spin' : ''}">${UPD_ICON[icon]}</div>`
+    + `<div class="tx"><div class="t">${title}</div><div class="s">${sub}</div></div>${x ? '<button class="x" data-a="x">×</button>' : ''}</div>`;
+  el.classList.toggle('warn', s.status === 'error');
   if (s.status === 'available') {
-    el.innerHTML = `<div class="t">Goku's Tanki Tweaks ${esc(s.version)} is available</div>`
-      + `<div class="s">You have ${esc(VERSION)}. <a data-a="notes">What's new</a></div>`
-      + '<div class="b"><button class="main" data-a="update">Update</button><button data-a="later">Later</button><button data-a="skip">Skip this version</button></div>';
+    el.innerHTML = head('get', 'Update available', `<b>${esc(VERSION)}</b> → <b>${esc(s.version)}</b> · <a data-a="notes">What's new ↗</a>`)
+      + '<div class="b"><button class="main" data-a="update">Update</button><button data-a="later">Later</button></div>'
+      + '<button class="skip" data-a="skip">Skip this version</button>';
   } else if (s.status === 'downloading') {
-    el.innerHTML = `<div class="t">Downloading ${esc(s.version)}…</div><div class="s">${s.percent || 0}% · you can keep playing</div>`
-      + `<div class="bar"><i style="width:${Math.max(2, Math.min(100, s.percent || 0))}%"></i></div>`;
+    el.innerHTML = head('load', `Downloading ${esc(s.version)}`, 'You can keep playing · <span class="pct"></span>', false, true)
+      + '<div class="bar"><i></i></div>';
+    el.querySelector('.bar i').style.width = `${Math.max(2, Math.min(100, s.percent || 0))}%`;
+    el.querySelector('.pct').textContent = `${Math.floor(s.percent || 0)}%`;
   } else if (s.status === 'ready') {
-    el.innerHTML = `<div class="t">${esc(s.version)} is ready</div><div class="s">It installs when the client restarts (or when you close it).</div>`
+    el.innerHTML = head('done', 'Ready to install', `<b>${esc(s.version)}</b> installs when the client restarts`)
       + '<div class="b"><button class="main" data-a="install">Restart now</button><button data-a="close">Later</button></div>';
   } else {
-    el.innerHTML = `<div class="t">The update didn't work</div><div class="s">${esc(s.error || 'unknown error')}</div>`
-      + '<div class="b"><button data-a="close">Close</button></div>';
+    el.innerHTML = head('warn', 'Update failed', esc(s.error || 'unknown error')) + '<div class="b"><button data-a="close">Close</button></div>';
   }
+  if (fresh) requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('in')));
   el.onclick = (e) => {
     const a = e.target.closest('[data-a]');
     if (!a) return;
     const act = a.getAttribute('data-a');
     if (act === 'notes') window.open(RELEASES);
     else if (act === 'update') { updFollow = true; ipcRenderer.invoke('tk:update-download').catch(() => {}); }
-    else if (act === 'later') { updLater.add(s.version); updateNotice(); }
-    else if (act === 'skip') { updLater.add(s.version); ipcRenderer.invoke('tk:update-skip', s.version).catch(() => {}); updateNotice(); }
+    else if (act === 'later' || (act === 'x' && s.status === 'available')) { updLater.add(s.version); updHide(el); }
+    else if (act === 'skip') { updLater.add(s.version); ipcRenderer.invoke('tk:update-skip', s.version).catch(() => {}); updHide(el); }
     else if (act === 'install') ipcRenderer.invoke('tk:update-install').catch(() => {});
-    else if (act === 'close') { updFollow = false; el.remove(); }
+    else if (act === 'close' || act === 'x') { updFollow = false; updHide(el); }
   };
 }
 ipcRenderer.on('tk:update', (_e, s) => {
@@ -9614,9 +9665,14 @@ function topClock() {
   let clk = document.querySelector('[data-tk-clock]');
   const cell = settings.topClock === false ? null : accFullscreenCell();
   if (!cell) { if (clk) clk.remove(); return; }
-  if (!clk || !clk.isConnected || clk.nextElementSibling !== cell) {
+  // (its sizes are taken from the top bar as it is when it's made; the game scales its bar with the window: the bar
+  // at another size makes it anew, so it doesn't stay at the old size; 0.2.6)
+  const num0 = document.querySelector('.HeaderCommonStyle-icons span');
+  const sizeKey = `${Math.round(cell.getBoundingClientRect().width)}|${num0 ? getComputedStyle(num0).fontSize : ''}`;
+  if (!clk || !clk.isConnected || clk.nextElementSibling !== cell || clk._size !== sizeKey) {
     if (clk) clk.remove();
     clk = cell.cloneNode(false); // (the cell itself, without its icon and "F11")
+    clk._size = sizeKey;
     clk.setAttribute('data-tk-clock', '');
     clk.removeAttribute('title');
     const cs = getComputedStyle(cell);
@@ -9681,6 +9737,7 @@ setInterval(() => {
   try {
     if (document.querySelector('[data-tk-clock]')) topClock(); else worldClockClose(); // (no top bar: no world clock)
     worldClockRender();
+    worldClockPlace();
   } catch (e) { /* next second */ }
 }, 1000);
 
@@ -9704,12 +9761,12 @@ const WORLD_CITIES = [
   ['Moscow', 'Europe/Moscow'], ['Dubai', 'Asia/Dubai'], ['New Delhi', 'Asia/Kolkata'], ['Tokyo', 'Asia/Tokyo'], ['Sydney', 'Australia/Sydney'],
 ];
 const WC_CSS = `
-[data-tk-worldclock] { position: fixed; z-index: 2147483000; width: 290px; border-radius: 10px; overflow: hidden; color: #fff;
+[data-tk-worldclock] { position: fixed; z-index: 2147483000; width: 290px; display: flex; flex-direction: column; border-radius: 10px; overflow: hidden; color: #fff;
   font: 13px RubikRegular, system-ui, sans-serif; background: rgba(8,22,32,.97); border: 1px solid rgba(191,213,255,.22);
   box-shadow: 0 10px 34px rgba(0,0,0,.6); opacity: 0; translate: 0 -6px; transition: opacity .14s, translate .14s; }
 [data-tk-worldclock].in { opacity: 1; translate: 0 0; }
 [data-tk-worldclock] .wh { padding: 10px 14px; font-weight: 700; font-size: 12px; letter-spacing: .08em; color: rgba(255,255,255,.7); background: rgba(255,255,255,.04); }
-[data-tk-worldclock] .wl { max-height: 60vh; overflow-y: auto; padding: 4px 6px 6px; scrollbar-width: thin; }
+[data-tk-worldclock] .wl { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 6px 6px; scrollbar-width: thin; }
 [data-tk-worldclock] .wr { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 7px; transition: background .12s; }
 [data-tk-worldclock] .wr:hover { background: rgba(255,255,255,.07); }
 [data-tk-worldclock] .wr.me { background: rgba(118,255,51,.08); }
@@ -9741,11 +9798,8 @@ function worldClockToggle(clk) {
   el.setAttribute('data-tk-worldclock', '');
   el.innerHTML = '<div class="wh">WORLD CLOCK</div><div class="wl"></div>';
   for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'wheel']) el.addEventListener(t, (e) => e.stopPropagation());
-  // (under the clock, its middle under the clock's middle, inside the window)
-  const r = clk.getBoundingClientRect();
-  el.style.top = `${Math.round(r.bottom + 6)}px`;
-  el.style.left = `${Math.round(Math.max(8, Math.min(innerWidth - 298, r.left + r.width / 2 - 145)))}px`;
   document.body.append(el);
+  worldClockPlace(el, clk);
   worldClockRender();
   requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('in')));
   hud._wcOutside = (e) => { if (!e.target.closest('[data-tk-worldclock], [data-tk-clock]')) worldClockClose(); };
@@ -9753,6 +9807,23 @@ function worldClockToggle(clk) {
   window.addEventListener('mousedown', hud._wcOutside, true);
   window.addEventListener('keydown', hud._wcKeys, true);
 }
+/*
+ * Under the clock, its middle under the clock's middle, inside the window; again on every window change and every
+ * second (0.2.6: placed once, it was cut off when the window got smaller and stayed there when it grew again).
+ */
+function worldClockPlace(el = document.querySelector('[data-tk-worldclock]:not([data-closing])'), clk = document.querySelector('[data-tk-clock]')) {
+  if (!el || !clk) return;
+  const r = clk.getBoundingClientRect();
+  const w = Math.min(290, innerWidth - 16);
+  const top = `${Math.round(r.bottom + 6)}px`;
+  const left = `${Math.round(Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)))}px`;
+  const maxH = `${Math.max(120, Math.round(innerHeight - r.bottom - 20))}px`;
+  if (el.style.top !== top) el.style.top = top;
+  if (el.style.left !== left) el.style.left = left;
+  if (el.style.width !== `${w}px`) el.style.width = `${w}px`;
+  if (el.style.maxHeight !== maxH) el.style.maxHeight = maxH;
+}
+window.addEventListener('resize', () => { try { topClock(); worldClockPlace(); } catch (e) { /* next second */ } });
 function worldClockClose() {
   const el = document.querySelector('[data-tk-worldclock]:not([data-closing])');
   if (!el) return;
