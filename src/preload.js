@@ -6068,7 +6068,10 @@ function blArrowKey(e) {
   if (!cur) next = items[0];
   else if (tiles) next = blTileNext(items, cur, e.key);
   else next = items[items.indexOf(cur) + (e.key === 'ArrowDown' ? 1 : -1)];
-  if (next) {
+  // list view at its end: a held key stops there, a fresh press goes round to the other end
+  if (!next && cur && !tiles && !e.repeat) next = e.key === 'ArrowDown' ? items[0] : items[items.length - 1];
+  if (next && !tiles && blScrollTo(next, items)) next.click();
+  else if (next) {
     next.click();
     // (list view: only up / down. The rows are a little wider than the list once its scroll bar takes
     // room, so "into view" also slid the list sideways: shifted right, the green frame cut off on the left)
@@ -6078,6 +6081,34 @@ function blArrowKey(e) {
     for (const [p, left] of sideways) if (p.scrollLeft !== left) p.scrollLeft = left;
   }
   return true; // the list's key, even at its end (the game mustn't get it)
+}
+
+/*
+ * List view: scroll the list so the whole row shows, its green frame too (a box-shadow outside the row, which
+ * "into view" left out: first row's top / last row's bottom line cut off). First / last row = the list's very
+ * top / end; others keep the gap between rows (at least 4 px) free around them. False = no scrolling box found.
+ */
+function blScrollTo(row, items) {
+  let box = row.parentElement;
+  for (; box && box !== document.body; box = box.parentElement) {
+    const oy = getComputedStyle(box).overflowY;
+    if ((oy === 'auto' || oy === 'scroll') && box.scrollHeight > box.clientHeight + 1) break;
+  }
+  if (!box || box === document.body) return false;
+  const i = items.indexOf(row);
+  if (i === 0) { box.scrollTop = 0; return true; }
+  if (i === items.length - 1) { box.scrollTop = box.scrollHeight; return true; }
+  const b = box.getBoundingClientRect(), r = row.getBoundingClientRect();
+  let top = b.top + box.clientTop;
+  const bottom = top + box.clientHeight;
+  // a table header stuck over the top of the scrolling box covers rows
+  const head = box.querySelector('.ProBattlesComponentStyle-cellPlayers.ProBattlesComponentStyle-alignment');
+  if (head) { const h = head.parentElement.getBoundingClientRect(); if (h.top <= top + 2 && h.bottom > top && h.bottom < bottom) top = h.bottom; }
+  const r0 = items[0].getBoundingClientRect(), r1 = items[1].getBoundingClientRect();
+  const pad = Math.max(4, r1.top - r0.bottom);
+  if (r.top - pad < top) box.scrollTop -= top - (r.top - pad);
+  else if (r.bottom + pad > bottom) box.scrollTop += r.bottom + pad - bottom;
+  return true;
 }
 
 /** Center of an element's own place (flag timers, the battle timer): its spot without any move. */

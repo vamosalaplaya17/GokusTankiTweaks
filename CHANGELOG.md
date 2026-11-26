@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.7
+- Battle list arrow keys: the list scrolls far enough that the whole battle shows, green frame included (the first battle's top line and the last one's bottom line were cut off).
+- At the first or last battle, a new press of Up / Down goes round to the other end of the list. Holding the key still stops at the end.
+
 ## 0.2.6
 - The top bar clock follows the window's size (it kept the size it had when the client started), and the world clock list stays under it and inside the window when the window changes.
 - A new look for the update notice: icon, "0.2.5 → 0.2.6", a clear Update button, a progress bar while it downloads; it slides in and out.
