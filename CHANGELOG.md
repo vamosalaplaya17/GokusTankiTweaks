@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.5
+- Feedback from inside the client: F8 › Send feedback (under the four tiles). Bug or idea, your text, a picture if you like (click the picture box and paste it with Ctrl+V, or drop a file on the form; a small preview, and a big one beside the menu with the arrow button) and the client's details (version, patches, Windows, screen; never your account; can be switched off). It goes straight to the developer's Discord, anonymously (with a random number of your install, so spam stands out). One a minute: a ring counts down until you can send again. Messages show as a small bubble over Send.
+- A file dropped on the game window no longer opens it in the window (which left the game).
+- Fewer words: the client's tooltips are gone (and the info icons in Controls that only carried one), and the menu's version line just says the version.
+- Spotify keys are now Ctrl+F10 / F11 / F12 (previous / play-pause / next): Alt+F10 is the clip key of Nvidia ShadowPlay. If you still had the old Alt (or Shift) keys, they move over by themselves; keys you set yourself stay.
+- Fullscreen stays on through a reload (F5, switching account or profile, a crashed page loaded again).
+- If the game page crashes, the client loads it again by itself (instead of leaving an empty blue window) and notes the reason in its log.
+- Esc ends a battle search (Quick battle, events, any matchmaking mode) on the main menu, also in fullscreen: a short Esc ends the search, holding Esc still leaves fullscreen. With one of the game's screens open, Esc still goes back first. Can be switched off (F8 › Lobby HUD › Main menu).
+- Number keys: 1-5 in the main menu (Quick battle, Pro battles, Modes, the event, your favourite), and 1, 2, 3 ... for the cards on the Pro battles screen and the Modes page. Each shows its number at its top right, like the game's own key labels. Never in a battle or while typing; can be switched off (F8 › Lobby HUD › Main menu).
+- HUD wheel: pick HUD presets for it with the wheel icon in the preset list (F8 › Battle HUD). Alt+H tapped switches to the next one at once; held, a wheel opens and stays open: click a HUD to switch, click the middle or outside it, press Esc or Alt+H again to keep the current one. The key can be changed in Controls › Tanki Tweaks.
+- Top bar clock: 24 h or AM / PM (F8 › Lobby HUD › Main menu), and a world clock: a click on the clock shows the time in big cities (Los Angeles to Sydney), today / tomorrow and the difference to you; your own time zone is marked (added at the top if it isn't one of the cities). The cities light up under the mouse, and the list fades out as it fades in. Can be switched off.
+- The short notes (e.g. the HUD you switched to) fade in and out quickly and sit a little higher.
+- Updates show up while you play: the client now looks for a new version every 10 minutes (was 6 hours). The notice waits until you're in the lobby: never during a battle or while the lobby is still loading.
+- The top bar's account button and clock no longer come late now and then when the settings are opened from the pause menu.
+- With the game's image resolution turned down, the flag blink and the flag return timer were in the wrong place (twice too big, shifted right; the red side's timer off the screen). The client now measures the battle HUD the way the game lays it out, whatever the resolution; this also applies to the HUD editor and the radar.
+
 ## 0.2.4
 - Only one client runs at a time: starting it again brings its window to the front. Before, a second start (e.g. a second click while it loaded) left copies running in the background without a window.
 - The window always appears within 5 seconds of starting, even if the game page is slow.

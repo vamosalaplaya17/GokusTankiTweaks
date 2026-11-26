@@ -210,6 +210,10 @@ function savePayload() {
       histShowLeft: settings.histShowLeft !== false,
       accounts: settings.accounts !== false,
       topClock: settings.topClock !== false,
+      clockFormat: settings.clockFormat === '12' ? '12' : '24',
+      clockZones: settings.clockZones !== false,
+      numberKeys: settings.numberKeys !== false,
+      escCancel: settings.escCancel !== false,
       createInline: settings.createInline !== false,
       selfMenu: settings.selfMenu !== false,
       profileWindow: settings.profileWindow !== false,
@@ -221,9 +225,11 @@ function savePayload() {
       spotifyHotkeys: settings.spotifyHotkeys !== false,
       searchKey: ownKey('searchKey', { code: 'KeyF', ctrl: true }),
       presetsKey: ownKey('presetsKey', PRESETS_KEY),
-      spotifyPrevKey: ownKey('spotifyPrevKey', { code: 'F10', alt: true }),
-      spotifyToggleKey: ownKey('spotifyToggleKey', { code: 'F11', alt: true }),
-      spotifyNextKey: ownKey('spotifyNextKey', { code: 'F12', alt: true }),
+      hudWheelKey: ownKey('hudWheelKey', HUD_WHEEL_KEY),
+      hudWheel: Array.isArray(settings.hudWheel) ? settings.hudWheel.filter((x) => typeof x === 'string') : [],
+      spotifyPrevKey: ownKey('spotifyPrevKey', { code: 'F10', ctrl: true }),
+      spotifyToggleKey: ownKey('spotifyToggleKey', { code: 'F11', ctrl: true }),
+      spotifyNextKey: ownKey('spotifyNextKey', { code: 'F12', ctrl: true }),
       spotifyPos: settings.spotifyPos || null,
       playButtons: settings.playButtons !== false,
       playTiles: settings.playTiles || null,
@@ -389,10 +395,14 @@ const MENU_AREAS = [
   { id: 'lobby', title: 'Lobby HUD', icon: 'home', sections: [
     { title: 'Main menu', icon: 'home', items: [
       { feature: 'playButtons', label: 'Quick buttons under PLAY', hint: 'Quick battle, Pro battles, Modes, event: one click less; a favourite in Quick access' },
+      { feature: 'escCancel', label: 'Esc ends a battle search', hint: 'on the main menu while the game searches a battle (also in fullscreen, instead of leaving it)' },
+      { feature: 'numberKeys', label: 'Number keys', hint: '1-5 for the quick buttons and the favourite; on the Pro battles screen and the Modes page 1, 2, 3 ... for their cards' },
       { feature: 'battleLink', label: 'Battle link field', hint: 'paste a battle link (main menu or battle list), Enter opens it; private battles too', patches: ['battleList', 'gameStore', 'battleLink'] },
       { feature: 'matchHistory', label: 'Match history', hint: 'records your battles; entry in the main menu', patches: ['battleList', 'gameStore'] },
       { feature: 'skipStart', label: 'Skip "press any button to start"', hint: 'from the next start of the client' },
       { feature: 'topClock', label: 'Clock in the top bar', hint: 'the time and date, left of the fullscreen button' },
+      { choice: 'clockFormat', label: 'Clock: time format', options: [['24', '24 h'], ['12', 'AM / PM']] },
+      { feature: 'clockZones', label: 'World clock', hint: 'a click on the clock shows the time in big cities around the world' },
     ] },
     { title: 'Battle list', icon: 'lobby', items: [
       { feature: 'listColumns', label: 'Battle list columns', hint: 'map column, fund at the end, even widths, sorting', patches: ['battleList', 'gameStore'] },
@@ -419,7 +429,7 @@ const MENU_AREAS = [
   { id: 'music', title: 'Music', icon: 'note', sections: [
     { title: 'Music', icon: 'note', items: [
       { feature: 'spotify', label: 'Spotify panel', hint: 'its key (F9) in the game\'s Controls settings: the song playing, play / pause, next, shuffle, repeat, volume (Premium)' },
-      { feature: 'spotifyHotkeys', label: 'Spotify keys', hint: 'Alt+F10 previous, Alt+F11 play / pause, Alt+F12 next (keys: game Settings › Controls) (through the panel\'s Spotify login, Premium); a short note shows the song' },
+      { feature: 'spotifyHotkeys', label: 'Spotify keys', hint: 'Ctrl+F10 previous, Ctrl+F11 play / pause, Ctrl+F12 next (keys: game Settings › Controls) (through the panel\'s Spotify login, Premium); a short note shows the song' },
     ] },
   ] },
 ];
@@ -850,17 +860,6 @@ const hud = {
         const o = makeRect(names);
         bg[names.place]({ [names.w]: () => vw.W, [names.h]: () => vw.H }, o);
         st.rect = { x: vw.ox + o.x * vw.kx, y: vw.oy + o.y * vw.ky, w: o.w * vw.kx, h: o.h * vw.ky };
-        // DIAG 0.2.4 (image resolution slider at minimum broke the blink): once per score box, what the conversion sees
-        if (!st.diag) {
-          st.diag = true;
-          const r1 = (n) => Math.round(n * 10) / 10;
-          const cs = document.querySelectorAll('.BattleComponentStyle-canvasContainer canvas');
-          ipcRenderer.send('tk:log', `DIAG blink ${side}: canvas ${vw.W}x${vw.H} on screen ${r1(vw.W * vw.kx)}x${r1(vw.H * vw.ky)} at ${r1(vw.ox)},${r1(vw.oy)}`
-            + ` (k ${r1(vw.kx * 1000) / 1000}), dpr ${window.devicePixelRatio}, window ${innerWidth}x${innerHeight}, canvases ${cs.length}`
-            + ` [${[...cs].map((c) => `${c.width}x${c.height}/${Math.round(c.getBoundingClientRect().width)}`).join(' ')}],`
-            + ` box canvas ${r1(o.x)},${r1(o.y)} ${r1(o.w)}x${r1(o.h)} -> screen ${r1(st.rect.x)},${r1(st.rect.y)} ${r1(st.rect.w)}x${r1(st.rect.h)},`
-            + ` hud scale ${hud.scale}, resolution setting ${localStorage.getItem('settings.graphics.resolutionDownscale')}`);
-        }
       }
       if (!blinkOn) {
         if (text[field] !== st.base) text[field] = st.base;
@@ -1429,13 +1428,22 @@ function applyCss() {
 
 // ============================================================= 6. radar geometry
 
-/** The battle canvas and how its pixels map to the window. */
+/*
+ * The battle's HUD space and how it maps to the window. The game lays its HUD out in the canvas's FULL size (its CSS
+ * size x the screen's pixel ratio) and only draws it smaller when the "image resolution" setting renders the canvas
+ * below that (canvas = resolution x CSS size x ratio, stretched to the window). Its pixel size was used here before:
+ * at the lowest resolution (half size) every client part on the HUD came out twice too big and too far right (the
+ * flag blink, its return timer off screen; 0.2.5, found with a logged measurement). At full resolution both are equal.
+ */
 function view() {
   const c = document.querySelector('.BattleComponentStyle-canvasContainer canvas');
   if (!c || !c.width || !c.height) return null;
   const r = c.getBoundingClientRect();
   if (!r.width || !r.height) return null;
-  return { W: c.width, H: c.height, ox: r.left, oy: r.top, kx: r.width / c.width, ky: r.height / c.height };
+  const dpr = window.devicePixelRatio || 1;
+  const W = Math.round((c.clientWidth || r.width) * dpr) || c.width;
+  const H = Math.round((c.clientHeight || r.height) * dpr) || c.height;
+  return { W, H, ox: r.left, oy: r.top, kx: r.width / W, ky: r.height / H };
 }
 
 function radarValues(mode) {
@@ -1661,7 +1669,7 @@ const UI_CSS = `
   .tiles .tile { margin: 0; padding: 10px 8px 10px 10px; gap: 9px; }
   .tiles .tile .tico { width: 30px; height: 30px; border-radius: 8px; }
   .tiles .tile .tico svg { width: 16px; height: 16px; }
-  .tiles .tile .tt b { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tiles .tile .tt b { font-size: 12.5px; line-height: 1.2; overflow-wrap: anywhere; } /* (long titles wrap: "Players & accounts" was cut) */
   .tiles .tile .tt small { font-size: 11px; }
   .tiles .tile .tarrow svg { width: 13px; height: 13px; }
   .tile.warn .tt small { color: #ffcf70; }
@@ -1736,6 +1744,31 @@ const UI_CSS = `
   .pitem .pname { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pitem:hover { background: rgba(255,255,255,.07); }
   .pitem.active { background: rgba(46,168,255,.16); color: #fff; }
+  .pwheel { flex: none; display: grid; place-items: center; width: 24px; height: 24px; margin: -3px -4px -3px 0; border-radius: 6px; color: rgba(255,255,255,.28); }
+  .pwheel svg { width: 15px; height: 15px; stroke: currentColor; stroke-width: 2; fill: none; }
+  .pwheel:hover { color: rgba(255,255,255,.75); background: rgba(255,255,255,.08); }
+  .pwheel.on { color: #76ff33; }
+  .phint { margin: 6px 2px 0; font-size: 11px; color: var(--muted); line-height: 1.35; }
+  /* (0.2.5: solid fills: the current HUD's segment was see-through and the wheel washed out over the battle) */
+  .tk-wheel { position: fixed; inset: 0; z-index: 2000004; pointer-events: auto; cursor: default; background: rgba(0,0,0,.5);
+    font-family: RubikRegular, system-ui, sans-serif; color: #fff; animation: tkWheelIn .12s ease-out; }
+  @keyframes tkWheelIn { from { opacity: 0; transform: scale(.96); } }
+  .tk-wheel .ring { position: absolute; left: 50%; top: 50%; width: 380px; height: 380px; translate: -50% -50%; overflow: visible;
+    filter: drop-shadow(0 6px 22px rgba(0,0,0,.7)); }
+  .tk-wheel .ring path { fill: rgb(12,30,42); stroke: rgba(191,213,255,.35); stroke-width: 1.5; transition: fill .08s; }
+  .tk-wheel .ring path.cur { fill: rgb(22,64,98); stroke: rgb(46,168,255); }
+  .tk-wheel .ring path.hov { fill: rgb(52,112,24); stroke: #76ff33; stroke-width: 3; }
+  .tk-wheel .lab { position: absolute; translate: -50% -50%; display: flex; flex-direction: column; align-items: center; gap: 5px; max-width: 120px;
+    text-align: center; pointer-events: none; text-shadow: 0 1px 3px rgba(0,0,0,.9); }
+  .tk-wheel .lab b { font-size: 15px; font-weight: 700; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tk-wheel .lab.cur b { color: #a9dcff; }
+  .tk-wheel .lab.hov b { color: #fff; }
+  .tk-wheel .centre { position: absolute; left: 50%; top: 50%; translate: -50% -50%; width: 126px; height: 126px; border-radius: 50%; display: flex;
+    flex-direction: column; align-items: center; justify-content: center; gap: 3px; text-align: center; pointer-events: none;
+    background: rgb(8,20,28); border: 1.5px solid rgba(191,213,255,.35); }
+  .tk-wheel .centre small { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: rgba(191,213,255,.85); }
+  .tk-wheel .centre b { font-size: 15px; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tk-wheel .centre i { font-style: normal; font-size: 10px; color: rgba(191,213,255,.6); margin-top: 2px; }
   .pform { margin-top: 6px; padding: 10px; border-radius: 10px; background: rgba(0,0,0,.3); border: 1px solid rgba(46,168,255,.3); display: flex; flex-direction: column; gap: 8px; }
   .pform.float { position: absolute; z-index: 20; top: 40px; left: 0; right: 0; margin: 0;
     background: linear-gradient(180deg, rgba(22, 42, 60, .99), rgba(12, 24, 36, .99)); border-color: rgba(46,168,255,.4);
@@ -1830,6 +1863,59 @@ const UI_CSS = `
   .foot > .status:first-child { margin-top: 0; } /* (its gap is for buttons above it) */
   .status.warn { color: #ffcf70; align-items: flex-start; }
   .status.warn::before { background: #ffb020; box-shadow: 0 0 8px rgba(255,176,32,.6); margin-top: 4px; }
+  .fb .send { font: inherit; font-size: 11.5px; font-weight: 600; color: #fff; cursor: pointer; padding: 5px 10px; border-radius: 6px;
+    background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.22); }
+  .fb { display: flex; flex-direction: column; gap: 10px; }
+  .fb .kinds { display: flex; gap: 6px; }
+  .fb .kinds button { flex: 1; font: inherit; font-size: 12.5px; font-weight: 600; color: var(--muted); cursor: pointer; padding: 7px; border-radius: 7px;
+    background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.14); }
+  .fb .kinds button.on { color: #fff; background: rgba(46,168,255,.18); border-color: rgba(46,168,255,.6); }
+  .fb textarea, .fb input[type=text] { font: inherit; font-size: 12.5px; color: #fff; background: rgba(0,0,0,.28); border: 1px solid rgba(255,255,255,.18);
+    border-radius: 7px; padding: 8px 9px; outline: none; box-sizing: border-box; width: 100%; }
+  .fb textarea { min-height: 110px; resize: vertical; line-height: 1.4; }
+  .fb textarea:focus, .fb input[type=text]:focus { border-color: rgba(46,168,255,.7); }
+  .fb .count { align-self: flex-end; margin-top: -6px; font-size: 10.5px; color: var(--muted); }
+  .fb label.tick { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; cursor: pointer; }
+  .fb label.tick small { display: block; color: var(--muted); font-size: 10.5px; margin-top: 2px; }
+  .fb .sendrow { display: flex; align-items: center; gap: 10px; }
+  .fb .send { padding: 7px 16px; font-size: 12.5px; background: rgba(118,255,51,.16); border-color: rgba(118,255,51,.6); }
+  .fb .send:hover { background: rgba(118,255,51,.28); }
+  .fb .send:disabled { opacity: .45; cursor: default; }
+  .fb .wait { position: relative; flex: none; width: 26px; height: 26px; display: grid; place-items: center; }
+  .fb .wait svg { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); }
+  .fb .wait .trk { fill: none; stroke: rgba(255,255,255,.14); stroke-width: 2.4; }
+  .fb .wait .arc { fill: none; stroke: #ffcf70; stroke-width: 2.4; stroke-linecap: round; stroke-dasharray: 100; transition: stroke-dashoffset .25s linear; }
+  .fb .wait b { position: relative; font-size: 10px; font-weight: 700; color: #ffcf70; font-variant-numeric: tabular-nums; }
+  .fbbtn { display: flex; align-items: center; gap: 10px; width: 100%; margin-top: 30px; padding: 10px 12px; box-sizing: border-box; cursor: pointer;
+    font: inherit; color: #fff; text-align: left; border-radius: 10px; border: 1px solid rgba(118,255,51,.32);
+    background: linear-gradient(90deg, rgba(118,255,51,.10), rgba(46,168,255,.07)); transition: border-color .12s, background .12s; }
+  .fbbtn:hover { border-color: rgba(118,255,51,.65); background: linear-gradient(90deg, rgba(118,255,51,.17), rgba(46,168,255,.11)); }
+  .fbbtn svg { flex: none; width: 18px; height: 18px; stroke: #76ff33; stroke-width: 2; fill: none; }
+  .fbbtn span { font-size: 12.5px; font-weight: 650; }
+  .fbbtn small { margin-left: auto; font-size: 11px; color: var(--muted); }
+  .fb .drop { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 58px; padding: 8px; box-sizing: border-box; border-radius: 8px;
+    border: 1.5px dashed rgba(255,255,255,.2); color: var(--muted); font-size: 11.5px; text-align: center; cursor: pointer; outline: none;
+    transition: border-color .12s, background .12s; }
+  .fb .drop:hover { border-color: rgba(255,255,255,.35); }
+  .fb .drop:focus { border-style: solid; border-color: rgba(46,168,255,.75); background: rgba(46,168,255,.08); color: #fff; }
+  .fb .drop.over { border-color: #76ff33; background: rgba(118,255,51,.08); color: #fff; }
+  .fb .drop .thumb { flex: none; border-radius: 5px; box-shadow: 0 2px 8px rgba(0,0,0,.5); }
+  .fb .drop .rm { flex: 1; font: inherit; font-size: 11.5px; color: #fff; cursor: pointer; padding: 5px 9px; border-radius: 6px; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.2); }
+  .fb .drop .rm:hover { background: rgba(255,102,102,.18); border-color: rgba(255,102,102,.6); }
+  .fb .drop .rm.exp { flex: none; display: grid; place-items: center; width: 30px; padding: 5px 0; }
+  .fb .drop .rm.exp:hover { background: rgba(46,168,255,.2); border-color: rgba(46,168,255,.7); }
+  .fb .drop .rm.exp svg { width: 14px; height: 14px; stroke: currentColor; stroke-width: 2.2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+  .fbprev { position: fixed; z-index: 30; padding: 6px; border-radius: 10px; pointer-events: auto; cursor: zoom-out; background: rgba(8,22,32,.97);
+    border: 1px solid rgba(191,213,255,.25); box-shadow: 0 10px 34px rgba(0,0,0,.6); animation: tkWheelIn .12s ease-out; }
+  .fbprev canvas { display: block; border-radius: 6px; }
+  .fb .sendrow { position: relative; }
+  .fbtip { position: absolute; left: 0; bottom: calc(100% + 8px); max-width: 100%; padding: 6px 10px; border-radius: 7px; font-size: 11.5px; font-weight: 600;
+    color: #fff; background: rgb(14,32,44); border: 1px solid rgba(255,255,255,.2); box-shadow: 0 4px 14px rgba(0,0,0,.5); cursor: pointer;
+    opacity: 0; translate: 0 4px; pointer-events: none; transition: opacity .15s, translate .15s; white-space: nowrap; }
+  .fbtip.on { opacity: 1; translate: 0 0; pointer-events: auto; }
+  .fbtip.warn { color: #ffcf70; border-color: rgba(255,207,112,.45); }
+  .fbtip.ok { color: #76ff33; border-color: rgba(118,255,51,.45); }
+  .fb .send.waiting { opacity: .55; }
   .upd { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 11.5px; color: var(--muted); }
   .upd .ut { flex: 1; min-width: 0; }
   .upd .ut.new { color: #fff; }
@@ -1852,9 +1938,10 @@ const UI_CSS = `
     font: 500 15px/1 'RubikRegular', 'Rubik', 'Segoe UI', sans-serif; box-shadow: 0 6px 20px rgba(0,0,0,.35); }
   .tk-afk b { color: #fff; font-weight: 700; font-variant-numeric: tabular-nums; transition: color .2s; }
   .tk-afk.urgent b { color: #ff2a2a; }
-  .tk-bltoast { position: fixed; left: 50%; top: 24%; transform: translateX(-50%); z-index: 2000003; pointer-events: none; color: #fff;
+  .tk-bltoast { position: fixed; left: 50%; top: 16%; transform: translate(-50%, -4px); z-index: 2000003; pointer-events: none; color: #fff;
     padding: 12px 22px; border-radius: 10px; background: rgba(12, 20, 30, .88); box-shadow: 0 6px 20px rgba(0,0,0,.45);
-    font: 500 17px/1.2 'RubikRegular', 'Rubik', 'Segoe UI', sans-serif; }
+    font: 500 17px/1.2 'RubikRegular', 'Rubik', 'Segoe UI', sans-serif; opacity: 0; transition: opacity .15s, transform .15s; }
+  .tk-bltoast.on { opacity: 1; transform: translate(-50%, 0); }
   .tk-back svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
   .copylayer .copy {
     position: fixed; pointer-events: auto; flex: none; width: 20px; height: 20px; padding: 0; display: grid; place-items: center;
@@ -1964,6 +2051,7 @@ async function openMenu(page) {
   const again = !!panel;
   const scroll = panel ? panel.querySelector('.body')?.scrollTop || 0 : 0;
   if (panel) panel.remove();
+  if (menuPage !== 'feedback') fbPreviewClose(); // (another page: the feedback picture's big view goes)
   const on = settings.custom;
 
   const setHidden = (el, hide) => {
@@ -2160,7 +2248,7 @@ async function openMenu(page) {
 
   const presetPicker = buildPresetPicker();
 
-  const resetBtn = h('button', { class: 'danger', title: 'Show everything again and put it back where the game had it' });
+  const resetBtn = h('button', { class: 'danger' });
   resetBtn.append(svg('<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>'), 'Reset');
   resetBtn.disabled = !on;
   let armed = false;
@@ -2175,14 +2263,14 @@ async function openMenu(page) {
   editBtn.append(svg('<path d="M5 9l-3 3 3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/>'), 'Edit layout');
   editBtn.disabled = !on;
 
-  const closeX = h('button', { class: 'x', title: `Close (${menuKeyText()})`, onclick: closeMenu }, '×');
+  const closeX = h('button', { class: 'x', onclick: closeMenu }, '×');
   const logo = h('span', { class: 'logo' });
   logo.append(svg('<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 10h4M7 14h7"/>'));
   const base = baseOf();
 
   const section = (sec, key) => {
     const collapsed = !!settings.menuUi.collapsed[key];
-    const head = h('h2', { title: 'Click to fold' });
+    const head = h('h2', {});
     const arrow = h('span', { class: 'secchev' });
     arrow.append(svg('<path d="M6 9l6 6 6-6"/>'));
     head.append(svg(ICONS[sec.icon]), h('span', { class: 'sectitle' }, sec.title), h('span', { class: 'spacer' }), arrow);
@@ -2199,7 +2287,7 @@ async function openMenu(page) {
 
   // pages: the overview (a grid of areas), the battle interface, one page per area (MENU_AREAS)
   const go = (p) => { panel.querySelector('.body').scrollTop = 0; openMenu(p); };
-  const PAGES = { hud: 'Battle HUD' };
+  const PAGES = { hud: 'Battle HUD', feedback: 'Feedback' };
   for (const a of MENU_AREAS) PAGES[a.id] = a.title;
   if (!PAGES[menuPage]) menuPage = 'home';
   const area = MENU_AREAS.find((a) => a.id === menuPage);
@@ -2232,19 +2320,27 @@ async function openMenu(page) {
       section(IN_BATTLE, IN_BATTLE.title),
       ...MENU_SECTIONS.map((sec) => section(sec, sec.title))];
     foot = [h('div', { class: 'buttons' }, editBtn, resetBtn), statusLine()];
+  } else if (menuPage === 'feedback') {
+    body = [feedbackForm()];
+    foot = [];
   } else if (area) {
     // (patches of this page's features that failed: said here, on its own page)
     const na = areaItems(area).filter((it) => it.feature && !usable(it));
     body = area.sections.map((sec) => section({ ...sec, always: true }, `${area.id}:${sec.title}`));
     foot = [na.length ? h('div', { class: 'status warn' }, `A game update changed some code: ${na.map((it) => it.label).join(', ')} not working right now.`) : statusLine()];
   } else {
+    // (feedback: its own wide button under the four tiles, set apart from them; 0.2.5)
+    const fb = h('button', { class: 'fbbtn' });
+    fb.append(svg('<path d="M4.5 5.5h15v10h-9l-4.5 3.5v-3.5h-1.5z" stroke-linejoin="round"/><path d="M8.5 9.5h7M8.5 12h4.5" stroke-linecap="round"/>'),
+      h('span', {}, 'Send feedback'), h('small', {}, 'Bug or idea'));
+    fb.addEventListener('click', (e) => { e.preventDefault(); go('feedback'); });
     body = [h('div', { class: 'tiles' },
       tile('hud', 'hud', 'Battle HUD', on ? `Custom · ${cur().name || BASE_LABEL[baseOf()]}` : 'Game\'s own'),
-      ...MENU_AREAS.map(areaTile))];
+      ...MENU_AREAS.map(areaTile)), fb];
     foot = [statusLine(), updateLine()];
   }
   foot = foot.filter(Boolean);
-  const back = h('button', { class: 'x back', title: 'Back to the overview' });
+  const back = h('button', { class: 'x back' });
   back.append(svg('<path d="M15 6l-6 6 6 6"/>'));
   back.addEventListener('click', (e) => { e.preventDefault(); go('home'); });
   const head = menuPage === 'home'
@@ -2252,9 +2348,9 @@ async function openMenu(page) {
     : [back, h('span', { class: 'name' }, PAGES[menuPage])];
 
   panel = h('div', { class: 'panel page-' + menuPage + (foot.length ? '' : ' nofoot') },
-    h('h1', { title: 'Drag to move · double-click to put back' },
+    h('h1', {},
       h('span', { class: 'grip' }, '⠿'), ...head,
-      h('span', { class: 'spacer' }), h('kbd', { title: 'Change it in the game\'s settings › Controls' }, menuKeyText()), closeX),
+      h('span', { class: 'spacer' }), h('kbd', {}, menuKeyText()), closeX),
     h('div', { class: 'body' }, ...body),
     foot.length ? h('div', { class: 'foot' }, ...foot) : '');
   if (again) panel.classList.add('again'); // redrawn after a click: no pop-in
@@ -2396,7 +2492,7 @@ function buildPresetPicker() {
   };
   const caret = h('span', { class: 'pcaret' });
   caret.append(svg('<path d="M6 9l6 6 6-6"/>'));
-  const pick = h('button', { class: 'ppick' + (presetUi.list ? ' open' : ''), title: 'Switch preset' },
+  const pick = h('button', { class: 'ppick' + (presetUi.list ? ' open' : '') },
     h('span', { class: 'pname' }, p.name), badge(p.base), caret);
   pick.addEventListener('click', (e) => {
     e.preventDefault();
@@ -2425,13 +2521,28 @@ function buildPresetPicker() {
   // the list drops down over whatever is below it (the menu keeps its size)
   const list = h('div', { class: 'plist' + (presetUi.list ? ' open' : '') });
   for (const [id, pr] of Object.entries(settings.presets)) {
+    // (the wheel icon: this HUD in the HUD wheel or not, without switching to it)
+    const inWheel = hudWheelIds().includes(id);
+    const wheel = h('span', { class: 'pwheel' + (inWheel ? ' on' : '') });
+    wheel.append(svg(WHEEL_ICON));
+    wheel.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const ids = hudWheelIds().filter((x) => x !== id);
+      if (!wheel.classList.contains('on')) ids.push(id);
+      settings.hudWheel = ids;
+      save();
+      wheel.classList.toggle('on');
+      
+      const hint = out.querySelector('.phint');
+      if (hint) hint.textContent = wheelHint();
+    });
     const item = h('button', { class: 'pitem' + (id === settings.preset ? ' active' : '') },
-      h('span', { class: 'pname' }, pr.name), badge(pr.base));
+      h('span', { class: 'pname' }, pr.name), badge(pr.base), wheel);
     item.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (id === settings.preset) setList(false); else selectPreset(id); });
     list.append(item);
   }
   list.addEventListener('click', (e) => e.stopPropagation());
-  out.append(list);
+  out.append(list, h('div', { class: 'phint' }, wheelHint()));
   if (presetUi.list) setList(true);
   function setList(open) {
     presetUi.list = open;
@@ -2689,7 +2800,7 @@ function lockGameToggle() {
       }
       if (!row.hasAttribute('data-tk-locked')) {
         row.setAttribute('data-tk-locked', '');
-        row.title = 'Controlled by Goku’s Tanki Tweaks (F8 › Battle HUD › Custom battle interface)';
+        
       }
     }
   }
@@ -2982,6 +3093,8 @@ function listTick() {
   try { altSearch(); } catch (e) { hud.warn('augment search', e); }
   try { listColumns(); } catch (e) { hud.warn('battle list columns', e); }
   try { listFriends(); } catch (e) { hud.warn('battle list friends', e); }
+  try { numKeyTick(); } catch (e) { hud.warn('number keys', e); }
+  try { mmSearchTick(); } catch (e) { hud.warn('Esc ends the search', e); }
 }
 let listTickQueued = false;
 function watchList() {
@@ -2994,7 +3107,8 @@ function watchList() {
       try { accButton(); } catch (e) { hud.warn('account switcher', e); }
       try { topClock(); } catch (e) { hud.warn('top bar clock', e); }
       try { profileName(); } catch (e) { hud.warn('profile name', e); }
-      if (document.querySelector(`.${PB}battlesContainer, .${PB}scrollBattlePick, .${ANN}mainContainer, [data-tk-menulink], .${MS}playButtonContainer, [data-tk-playrow], [data-tk-presetbtn], .${BP}modeCards, ${FR_BOX}, ${MODE_CARD}, .GarageCommonStyle-garageContainer, [data-tk-gbar], [data-tk-paintbox], [data-tk-gsearch], .BattleOptionsComponentStyle-commonBlockCheckBoxCreateBattle, .SettingsComponentStyle-scrollingMenu, [data-tk-profiles]`)) listTick();
+      try { mmSearchTick(); } catch (e) { hud.warn('Esc ends the search', e); } // (the search notice: Esc at once)
+      if (document.querySelector(`.${PB}battlesContainer, .${PB}scrollBattlePick, .${ANN}mainContainer, [data-tk-menulink], .${MS}playButtonContainer, [data-tk-playrow], [data-tk-presetbtn], .${BP}modeCards, ${FR_BOX}, ${MODE_CARD}, .GarageCommonStyle-garageContainer, [data-tk-gbar], [data-tk-paintbox], [data-tk-gsearch], .BattleOptionsComponentStyle-commonBlockCheckBoxCreateBattle, .SettingsComponentStyle-scrollingMenu, [data-tk-profiles], [class*="ScrollingCardsComponentStyle-"]`)) listTick();
     });
   }).observe(document.body, { childList: true, subtree: true });
   // (the window resizing changes no element, nor do the game's slide-in animations: follow them
@@ -3043,7 +3157,7 @@ function friendBadge(side, n) {
   num.style.cssText = 'font-size:.75em;line-height:1;font-weight:700;color:#fff;font-variant-numeric:tabular-nums';
   num.textContent = String(n);
   el.append(icon, num);
-  el.title = `${n} friend${n === 1 ? '' : 's'} in this team`;
+  
   return el;
 }
 /*
@@ -3534,8 +3648,8 @@ function openHistory() {
   back.innerHTML = `<div class="tkh-panel"><div class="tkh-head"><div class="tkh-title">${HIST_ICON}<span>MATCH HISTORY</span></div>`
     + '<div class="tkh-chips" data-tk-histsum></div>'
     + '<label class="tkh-toggle"><input type="checkbox" data-tk-input> Show left battles</label>'
-    + `<button type="button" class="tkh-trash" data-tk-pop="clear" title="Delete battles">${TRASH_ICON}</button>`
-    + '<button type="button" class="tkh-close" title="Close (Esc)">✕</button></div><div class="tkh-list" data-tk-histlist></div></div>';
+    + `<button type="button" class="tkh-trash" data-tk-pop="clear">${TRASH_ICON}</button>`
+    + '<button type="button" class="tkh-close">✕</button></div><div class="tkh-list" data-tk-histlist></div></div>';
   const cb = back.querySelector('.tkh-toggle input');
   cb.checked = settings.histShowLeft !== false;
   cb.addEventListener('change', () => { settings.histShowLeft = cb.checked; save(); renderHistory(); });
@@ -3761,7 +3875,7 @@ function historyBoard(e) {
       + `<div class="tkh-tr h" style="${cols}"><span>#</span><span>PLAYER</span><span class="r">SCORE</span><span class="r">K</span><span class="r">D</span>${hasCr ? '<span class="r">CRYSTALS</span>' : ''}</div>`;
     if (!list.length) h += `<div class="tkh-tr gone" style="${cols}"><span></span><span>–</span></div>`;
     list.forEach((p, i) => {
-      h += `<div class="tkh-tr${p.me ? ' me' : ''}${p.gone ? ' gone' : ''}" style="${cols}"${p.gone ? ' title="left the battle"' : ''}>`
+      h += `<div class="tkh-tr${p.me ? ' me' : ''}${p.gone ? ' gone' : ''}" style="${cols}"${p.gone ? '' : ''}>`
         + `<span>${i + 1}</span><span class="nm">${rankPicUrl(p.rank) ? `<img src="${rankPicUrl(p.rank)}" alt="" style="width:1.3em;height:1.3em;vertical-align:-.3em;margin-right:.35em">` : ''}`
         + `${p.clan ? `<i>[${histEsc(p.clan)}]</i> ` : ''}${histEsc(p.name)}${p.gone ? ' <i>(left)</i>' : ''}</span>`
         + `<span class="r b">${p.score}</span><span class="r">${p.kills}</span><span class="r">${p.deaths}</span>`
@@ -4016,6 +4130,7 @@ function playQuick() {
       // a tile: the Play window tile's picture, a dark fade from the bottom, the name bottom-left
       const b = document.createElement('button');
       b.type = 'button';
+      b.setAttribute('data-tk-tile', k); // (which one: the number keys, numKeyTargets)
       // (one 1px line between the four: the block's gaps; only the block's outer corners rounded)
       // (will-change: always its own layer, so starting the scale doesn't repaint it: that blinked the frame)
       b.style.cssText = `grid-area:${cell[k]};position:relative;z-index:1;min-width:0;min-height:0;width:100%;height:100%;padding:0;border-radius:${PLAY_ROUND[k]};cursor:pointer;overflow:hidden;`
@@ -4377,7 +4492,7 @@ function playFavourite() {
     const pick = document.createElement('button');
     pick.type = 'button';
     pick.innerHTML = '<svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9.5l6 6 6-6"/></svg>';
-    pick.title = 'Choose the favourite';
+    
     pick.style.cssText = 'flex:none;display:flex;align-items:center;justify-content:center;width:2.6em;border:0;border-left:1px solid rgba(255,255,255,.1);'
       + 'background:transparent;color:rgba(191,213,255,.8);cursor:pointer;font:inherit;transition:background .12s,color .12s';
     for (const b of [go, pick]) {
@@ -4581,8 +4696,6 @@ function paintsCard() {
   const src = paint && itemPic(paint);
   const bg = src ? `url("${src}")` : 'none';
   if (pb._bg !== bg) { pb._bg = bg; pb.style.backgroundImage = bg; }
-  const tip = `${(settings.garageTabNames && settings.garageTabNames[6]) || 'Paints'}${paint ? `: ${paint.name}` : ''}`;
-  if (pb.title !== tip) pb.title = tip;
 }
 /*
  * The paint box on its card every frame while the card is there: top right inside it, its size in em of the card's
@@ -4799,7 +4912,7 @@ function altLocked(grid, searching) {
   const text = `${locked.length} more to unlock`;
   const label = sum.querySelector('[data-tk-alocktext]');
   if (label && label.textContent !== text) label.textContent = text;
-  sum.title = `${locked.length} still locked`;
+  
   sum.toggleAttribute('data-tk-ahide', searching);
 }
 /** A card of the grid as a suggestion: name, picture, rarity, equipped / price / owned. */
@@ -5033,14 +5146,14 @@ function suggest(box) {
     if (col) {
       const d = document.createElement('span');
       d.style.cssText = 'flex:none';
-      d.title = String(i.rarity).charAt(0) + String(i.rarity).slice(1).toLowerCase();
+      
       d.innerHTML = RARITY_ICON(col);
       head.append(d);
     }
     if (i.category === 'PAINT' && i.favorite) {
       const s = document.createElement('span');
       s.style.cssText = 'flex:none';
-      s.title = 'Favourite';
+      
       s.innerHTML = FAV_ICON;
       head.append(s);
     }
@@ -5750,8 +5863,6 @@ function friendLines() {
     if (line.style.right !== right) line.style.right = right;
     if (line.style.bottom !== bottom) line.style.bottom = bottom;
     if (line.style.top) { line.style.top = ''; line.style.transform = ''; }
-    line.title = `${b.mode || ''}${b.limit > 0 ? `, up to ${b.limit}` : ''}`
-      + `\n${b.teams ? 'White: their team, grey: the other team' : 'White: their score, grey: the best other player'}\nClick: go to the battle`;
   }
 }
 
@@ -5787,8 +5898,14 @@ function toast(text, ms) {
   let t = root.querySelector('.tk-bltoast');
   if (!t) { t = h('div', { class: 'tk-bltoast' }); root.append(t); }
   t.textContent = text;
+  // (a quick fade in and out, 0.15 s; a new text while one shows just takes its place)
   clearTimeout(hud._toastTimer);
-  hud._toastTimer = setTimeout(() => t.remove(), ms || 4000);
+  clearTimeout(hud._toastGone);
+  requestAnimationFrame(() => requestAnimationFrame(() => t.classList.add('on')));
+  hud._toastTimer = setTimeout(() => {
+    t.classList.remove('on');
+    hud._toastGone = setTimeout(() => t.remove(), 160);
+  }, ms || 4000);
 }
 
 /*
@@ -5863,11 +5980,11 @@ function backToBattleButton() {
   }
   if (!bar) {
     bar = h('div', { class: 'tk-blbar' });
-    const b = h('button', { class: 'tk-back', title: 'Back to the battle' });
+    const b = h('button', { class: 'tk-back' });
     b.append(svg('<path d="M19 12H5M11 6l-6 6 6 6"/>'), h('span', {}, 'Back to the battle'));
     b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); hud.backToBattle(); });
     const afk = h('div', { class: 'tk-afk' });
-    afk.title = 'Time until the AFK kick';
+    
     afk.append(h('b', {}, ''));
     bar.append(b, afk);
     root.append(bar);
@@ -6379,7 +6496,7 @@ html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKi
       const n = sup[t] || 0;
       const pic = pics[t] ? `<span style="width:1.55em;height:1.55em;background:url(&quot;${pics[t]}&quot;) center/contain no-repeat;${n ? '' : 'opacity:.4'}"></span>`
         : `<span style="font-size:.7em;letter-spacing:.06em;color:rgba(191,213,255,.75)">${SUP_LABEL[t].toUpperCase()}</span>`;
-      return `<span title="${SUP_LABEL[t]}: ${n}" style="display:flex;align-items:center;gap:.35em">${pic}`
+      return `<span style="display:flex;align-items:center;gap:.35em">${pic}`
         + `<span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.1em;${n ? '' : `color:${DIM}`}">${n}</span></span>`;
     };
     // (a thin upright line between the stats and the supplies)
@@ -6579,12 +6696,13 @@ for (const type of ['keydown', 'keyup']) {
 function ownKey(name, def) { return settings[name] === undefined ? def : settings[name]; }
 // (was Alt+C up to 0.1.201)
 var PRESETS_KEY = { code: 'KeyC', alt: true }; // (Shift+C 0.1.202-0.1.211: Shift+click joins a battle in the list)
-// The Spotify keys' first defaults (Shift+F10 / F11 / F12, 0.1.195-0.1.210) set off the game's alteration (its Shift):
-// still on those, they become Alt+F10 / F11 / F12. Keys someone chose stay.
+// The Spotify keys' earlier defaults: Shift+F10 / F11 / F12 (0.1.195-0.1.210) set off the game's alteration (its Shift),
+// Alt+F10 / F11 / F12 (0.1.211-0.2.4) clash with recording tools (Nvidia ShadowPlay saves a clip on Alt+F10). Still on
+// either, they become Ctrl+F10 / F11 / F12 (0.2.5; the game uses Ctrl for nothing there). Keys someone chose stay.
 (() => {
   let moved = false;
   for (const [name, code] of [['spotifyPrevKey', 'F10'], ['spotifyToggleKey', 'F11'], ['spotifyNextKey', 'F12']]) {
-    if (sameKeys([settings[name]], [{ code, shift: true }])) { settings[name] = { code, alt: true }; moved = true; }
+    if (sameKeys([settings[name]], [{ code, shift: true }]) || sameKeys([settings[name]], [{ code, alt: true }])) { settings[name] = { code, ctrl: true }; moved = true; }
   }
   // (and the presets' Shift+C of 0.1.202-0.1.211: Shift+click joins a battle in the battle list)
   if (sameKeys([settings.presetsKey], [{ code: 'KeyC', shift: true }])) { settings.presetsKey = { ...PRESETS_KEY }; moved = true; }
@@ -6598,13 +6716,15 @@ const TWEAK_KEYS = [
     off: () => false },
   { id: 'presetsKey', setting: 'presetsKey', label: 'Battle presets', tip: 'Opens / closes your battle presets (in the battle list, where its PRESETS button shows)', def: PRESETS_KEY,
     off: () => settings.battlePresetsOn === false },
+  { id: 'hudWheelKey', setting: 'hudWheelKey', label: 'HUD wheel', tip: 'Tapped: the next HUD of your wheel. Held: a wheel to pick one with the mouse (add HUDs in F8 › Battle HUD, wheel icon in the preset list)', def: HUD_WHEEL_KEY,
+    off: () => false },
   { id: 'spotifyKey', setting: 'spotifyKey', label: 'Spotify panel', tip: 'Opens the Spotify panel', def: { code: 'F9' },
     off: () => settings.spotify === false },
-  { id: 'spotifyPrevKey', setting: 'spotifyPrevKey', label: 'Previous song', tip: 'Spotify: back to the previous song (Premium)', def: { code: 'F10', alt: true },
+  { id: 'spotifyPrevKey', setting: 'spotifyPrevKey', label: 'Previous song', tip: 'Spotify: back to the previous song (Premium)', def: { code: 'F10', ctrl: true },
     off: spotifyKeysOff },
-  { id: 'spotifyToggleKey', setting: 'spotifyToggleKey', label: 'Play / pause', tip: 'Spotify: play or pause (Premium)', def: { code: 'F11', alt: true },
+  { id: 'spotifyToggleKey', setting: 'spotifyToggleKey', label: 'Play / pause', tip: 'Spotify: play or pause (Premium)', def: { code: 'F11', ctrl: true },
     off: spotifyKeysOff },
-  { id: 'spotifyNextKey', setting: 'spotifyNextKey', label: 'Next song', tip: 'Spotify: skip to the next song (Premium)', def: { code: 'F12', alt: true },
+  { id: 'spotifyNextKey', setting: 'spotifyNextKey', label: 'Next song', tip: 'Spotify: skip to the next song (Premium)', def: { code: 'F12', ctrl: true },
     off: spotifyKeysOff },
 ];
 for (const d of TWEAK_KEYS) if (d.setting && !d.get) d.get = () => ownKey(d.setting, d.def);
@@ -6630,21 +6750,13 @@ function controlsRow() {
     mine.setAttribute('data-tk-keyrow', def.id);
     const label = mine.querySelector(`.${K}label`);
     label.textContent = '';
-    // the name in a fixed width, so the info icons of all rows stand in one column; the icon carries
-    // the explanation (the key box itself has no tooltip)
+    // (just the name: no tooltips or info icons, his choice 0.2.5)
     label.style.display = 'flex';
     label.style.alignItems = 'center';
     const nameEl = document.createElement('span');
     nameEl.textContent = def.label;
-    nameEl.style.cssText = 'display:inline-block;min-width:9.5em;white-space:nowrap';
-    const info = document.createElement('span');
-    info.setAttribute('data-tk-keyinfo', '');
-    info.innerHTML = '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">'
-      + '<circle cx="12" cy="12" r="9.5"/><path d="M12 11v6"/><circle cx="12" cy="7.4" r=".6" fill="currentColor" stroke-width="1.6"/></svg>';
-    info.style.cssText = 'display:inline-block;flex:none;width:1.15em;height:1.15em;opacity:.55;cursor:help;pointer-events:auto;transition:opacity .12s';
-    info.addEventListener('mouseenter', () => { info.style.opacity = '1'; });
-    info.addEventListener('mouseleave', () => { info.style.opacity = '.55'; });
-    label.append(nameEl, info);
+    nameEl.style.cssText = 'display:inline-block;white-space:nowrap';
+    label.append(nameEl);
     for (const r of mine.querySelectorAll(`.${K}imageReset, .${K}defaultChange`)) r.remove();
     const cells = [...mine.querySelectorAll(`.${K}keyInput`)].slice(0, 3);
     cells.slice(1).forEach((cell) => { cell.style.visibility = 'hidden'; });
@@ -6661,7 +6773,7 @@ function controlsRow() {
       const reset = holder.cloneNode(true);
       reset.setAttribute('data-tk-keyreset', '');
       reset.style.cursor = 'pointer';
-      reset.title = `Back to ${keyText(def.def)}`;
+      
       reset.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); if (!def.off()) setTweakKey(def.id, { ...def.def }); });
       cell.parentElement.insertBefore(reset, cell);
     }
@@ -6776,14 +6888,6 @@ function paintKeyRow(row) {
   const pe = off ? 'none' : '';
   if (cell.style.pointerEvents !== pe) cell.style.pointerEvents = pe;
   cell.removeAttribute('title');
-  // the explanation sits on the info icon next to the name
-  const info = row.querySelector('[data-tk-keyinfo]');
-  if (info) {
-    const tip = [def.tip,
-      off ? 'Switched off at the moment (F8 › Music).' : 'Click the key, then press a new one (Esc cancels, Backspace clears).',
-      clash ? `The game also uses this key for "${clash}"; the client gets it first.` : ''].filter(Boolean).join('\n');
-    if (info.title !== tip) info.title = tip;
-  }
   const op = off ? '0.4' : '';
   if (row.style.opacity !== op) row.style.opacity = op;
   const reset = row.querySelector('[data-tk-keyreset]');
@@ -6857,7 +6961,7 @@ function statusLine() {
       'send hud-log.txt from %APPDATA%\\Goku\'s Tanki Tweaks.');
   }
   const failed = patchReport.filter((p) => !p.ok);
-  if (!failed.length) return h('div', { class: 'status', title: 'The client\'s changes to the game script all applied' }, `All patches active (${patchReport.length}/${patchReport.length})`);
+  if (!failed.length) return h('div', { class: 'status' }, `All patches active (${patchReport.length}/${patchReport.length})`);
   return h('div', { class: 'status warn' },
     'A game update changed some code. Not working right now: ' + failed.map((p) => p.label).join(', '));
 }
@@ -6883,8 +6987,8 @@ function updateLine() {
   const check = () => ipcRenderer.invoke('tk:update-check').catch(() => {});
   let text, cls = '', button = null, bar = null;
   switch (s.status) {
-    case 'source': text = `${v} · from the source code: update with git pull`; break;
-    case 'portable': text = `${v} (portable) · new versions: download them from GitHub`; button = btn('Open releases', () => window.open(RELEASES)); break;
+    case 'source': text = v; break; // (run from the source code: no updates here; his choice, no explanation)
+    case 'portable': text = v; button = btn('Open releases', () => window.open(RELEASES)); break;
     case 'checking': text = 'Checking for updates…'; button = btn('Check for updates', check, true); break;
     case 'available': text = `Version ${s.version} available${s.skipped ? ' (skipped)' : ''} · you have ${VERSION}`; cls = 'new';
       button = btn('Update', () => { updFollow = true; ipcRenderer.invoke('tk:update-download').catch(() => {}); }); break;
@@ -6901,6 +7005,230 @@ function updateLine() {
   updLineEl = h('div', { class: 'upd' }, t, ...(button ? [button] : []));
   return updLineEl;
 }
+
+/*
+ * Feedback (0.2.5; main.js sends it to the Discord webhook): a page of the F8 menu (the wide button under the four
+ * tiles). Bug or Idea, the text (1500), no name (his choice: anyone could type anyone's), a picture the player adds
+ * (Ctrl+V of one they took, or a file dropped on the form; shown small with a remove button) and the client's details
+ * (ticked, saying what goes along). The draft stays while the menu is closed or another page is open. Keys typed here
+ * stay here (the game must not drive the tank while you write in a battle). One a minute: a countdown ring beside
+ * Send; Send pressed meanwhile says so.
+ */
+const fbDraft = { kind: 'bug', text: '', details: true, image: null, bitmap: null }; // image: JPEG bytes; bitmap: for showing it
+function fbWhere() {
+  try {
+    const nav = window.__tkNav, s = lobbyStore();
+    if (accInBattle()) {
+      const m = nav && nav.matchSnap && s ? nav.matchSnap(s) : null;
+      return `in a battle${m && m.mode ? ` (${m.mode})` : ''}`;
+    }
+  } catch (e) { /* by the screen then */ }
+  const seen = (sel) => { const el = document.querySelector(sel); return !!el && el.getClientRects().length > 0; };
+  if (seen('.SettingsComponentStyle-scrollingMenu')) return 'settings';
+  if (seen('.GarageCommonStyle-garageContainer')) return 'garage';
+  if (seen('.ProBattlesComponentStyle-battlesContainer, .ProBattlesComponentStyle-scrollBattlePick')) return 'battle list';
+  if (seen(`.${MS}playButtonContainer`)) return 'main menu';
+  return 'other screen';
+}
+/**
+ * A picture (any format the page can show) as a JPEG of at most 1600 px wide: { bytes, bitmap } or an error text.
+ * The bitmap is for showing it: drawn on a canvas, since the game page's security rules block such pictures in <img>.
+ */
+async function fbPicture(blob) {
+  if (!blob || !/^image\//.test(blob.type || '')) return 'Not a picture';
+  if (blob.size > 25 * 1024 * 1024) return 'Picture too big';
+  try {
+    const bmp = await createImageBitmap(blob);
+    const k = Math.min(1, 1600 / bmp.width);
+    const c = new OffscreenCanvas(Math.max(1, Math.round(bmp.width * k)), Math.max(1, Math.round(bmp.height * k)));
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    bmp.close();
+    const jpg = await c.convertToBlob({ type: 'image/jpeg', quality: 0.84 });
+    if (jpg.size > 4 * 1024 * 1024) return 'Picture too big';
+    return { bytes: new Uint8Array(await jpg.arrayBuffer()), bitmap: c.transferToImageBitmap() };
+  } catch (e) {
+    return 'Can\'t read that picture';
+  }
+}
+/** The bitmap drawn into a new canvas of at most w x h (its proportions kept). */
+function fbCanvas(bitmap, w, hgt) {
+  const k = Math.min(w / bitmap.width, hgt / bitmap.height, 1);
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(bitmap.width * k));
+  c.height = Math.max(1, Math.round(bitmap.height * k));
+  c.getContext('2d').drawImage(bitmap, 0, 0, c.width, c.height);
+  return c;
+}
+/** The big view of the picture beside the menu (right of it, or left without room); closes on a click or Esc. */
+function fbPreviewToggle(bitmap) {
+  const old = root && root.querySelector('.fbprev');
+  if (old || !bitmap || !panel) { fbPreviewClose(); return; }
+  const pr = panel.getBoundingClientRect();
+  const roomR = innerWidth - pr.right - 24, roomL = pr.left - 24;
+  const w = Math.min(560, Math.max(roomR, roomL)), hgt = Math.min(innerHeight * 0.7, 420);
+  if (w < 160) return;
+  const c = fbCanvas(bitmap, w, hgt);
+  const el = h('div', { class: 'fbprev' }, c);
+  el.style.top = `${Math.round(Math.max(12, pr.top))}px`;
+  el.style.left = `${Math.round(roomR >= roomL ? pr.right + 12 : pr.left - 12 - c.width - 12)}px`;
+  el.addEventListener('click', (e) => { e.preventDefault(); fbPreviewClose(); });
+  root.append(el);
+  hud._fbPrevKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); fbPreviewClose(); } };
+  window.addEventListener('keydown', hud._fbPrevKey, true);
+}
+function fbPreviewClose() {
+  const el = root && root.querySelector('.fbprev');
+  if (el) el.remove();
+  if (hud._fbPrevKey) { window.removeEventListener('keydown', hud._fbPrevKey, true); hud._fbPrevKey = null; }
+}
+function feedbackForm() {
+  const d = fbDraft;
+  fbPreviewClose();
+  const stopKeys = (el) => { for (const t of ['keydown', 'keyup', 'keypress']) el.addEventListener(t, (e) => e.stopPropagation()); return el; };
+  const kinds = h('div', { class: 'kinds' });
+  const area = stopKeys(h('textarea', { maxlength: '1500', spellcheck: 'true' }));
+  const setKind = (k) => {
+    d.kind = k;
+    for (const b of kinds.children) b.classList.toggle('on', b.dataset.k === k);
+    area.placeholder = k === 'idea' ? 'What would you like to see?' : 'What happened? What did you do just before?';
+  };
+  for (const [k, label] of [['bug', 'Bug'], ['idea', 'Idea']]) {
+    const b = h('button', {}, label);
+    b.dataset.k = k;
+    b.addEventListener('click', (e) => { e.preventDefault(); setKind(k); });
+    kinds.append(b);
+  }
+  area.value = d.text;
+  const count = h('div', { class: 'count' }, `${d.text.length} / 1500`);
+  area.addEventListener('input', () => { d.text = area.value; count.textContent = `${area.value.length} / 1500`; });
+  const tick = (key, label, small) => {
+    const box = h('input', { type: 'checkbox' });
+    box.checked = !!d[key];
+    box.addEventListener('change', () => { d[key] = box.checked; });
+    return h('label', { class: 'tick' }, box, h('span', {}, label, small ? h('small', {}, small) : ''));
+  };
+  const send = h('button', { class: 'send' }, 'Send');
+  // messages: a small bubble over Send, gone after a moment or on a click (0.2.5, his wish: was a line beside Send)
+  const tip = h('div', { class: 'fbtip' });
+  let tipTimer = 0;
+  const say = (text, cls = '') => {
+    clearTimeout(tipTimer);
+    tip.textContent = text;
+    tip.className = `fbtip ${cls}`;
+    if (!text) return;
+    requestAnimationFrame(() => tip.classList.add('on'));
+    if (cls !== 'busy') tipTimer = setTimeout(() => tip.classList.remove('on'), 2600);
+  };
+  tip.addEventListener('click', (e) => { e.preventDefault(); clearTimeout(tipTimer); tip.classList.remove('on'); });
+  // the picture: the box is clicked first (then Ctrl+V goes to it), or a file is dropped on the form
+  const drop = h('div', { class: 'drop', tabindex: '0' });
+  const showPic = () => {
+    drop.textContent = '';
+    if (!d.image) { drop.append(h('span', { class: 'drophint' })); return; }
+    const thumb = fbCanvas(d.bitmap, 140, 70);
+    thumb.className = 'thumb';
+    const rm = h('button', { class: 'rm' }, 'Remove');
+    rm.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); fbPreviewClose(); d.image = null; d.bitmap = null; showPic(); });
+    const big = h('button', { class: 'rm exp' });
+    big.append(svg('<path d="M14 4h6v6M20 4l-8 8M10 20H4v-6M4 20l8-8"/>'));
+    big.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); fbPreviewToggle(d.bitmap); });
+    drop.append(thumb, rm, big);
+  };
+  const hintText = () => { const s = drop.querySelector('.drophint'); if (s) s.textContent = drop.matches(':focus') ? 'Now press Ctrl+V' : 'Picture: click here, then Ctrl+V, or drop a file'; };
+  drop.addEventListener('focus', hintText);
+  drop.addEventListener('blur', hintText);
+  stopKeys(drop);
+  const takePic = async (blob) => {
+    const r = await fbPicture(blob);
+    if (typeof r === 'string') { say(r, 'warn'); return; }
+    fbPreviewClose();
+    d.image = r.bytes; d.bitmap = r.bitmap;
+    showPic();
+  };
+  showPic();
+  hintText();
+  // one a minute: a ring like the flag return timer's runs down beside Send; Send pressed meanwhile says so (0.2.5)
+  const ring = h('span', { class: 'wait' });
+  ring.innerHTML = '<svg viewBox="0 0 20 20"><circle class="trk" cx="10" cy="10" r="8"/><circle class="arc" cx="10" cy="10" r="8" pathLength="100"/></svg><b></b>';
+  let waitTimer = 0, waitEnd = 0, dayDone = false;
+  const waiting = () => dayDone || Date.now() < waitEnd;
+  const waitFor = (secs) => {
+    clearInterval(waitTimer);
+    if (secs < 0) { dayDone = true; send.classList.add('waiting'); ring.style.display = 'none'; return; }
+    waitEnd = Date.now() + secs * 1000;
+    const tick = () => {
+      const left = Math.max(0, (waitEnd - Date.now()) / 1000);
+      if (!ring.isConnected || left <= 0) { clearInterval(waitTimer); ring.style.display = 'none'; send.classList.remove('waiting'); return; }
+      ring.style.display = '';
+      send.classList.add('waiting');
+      ring.querySelector('b').textContent = String(Math.ceil(left));
+      ring.querySelector('.arc').setAttribute('stroke-dashoffset', String(100 - (100 * left) / 60));
+    };
+    tick();
+    waitTimer = setInterval(tick, 250);
+  };
+  ring.style.display = 'none';
+  ipcRenderer.invoke('tk:feedback-ready').then((r) => {
+    if (!r || !r.ready) { send.disabled = true; say('Not set up in this version', 'warn'); return; }
+    waitFor(r.wait || 0);
+  }).catch(() => {});
+  let busy = false;
+  send.addEventListener('click', async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    if (waiting()) { say(dayDone ? '20 sent today: more tomorrow' : 'Wait for the timer to send again', 'warn'); return; }
+    if (d.text.trim().length < 3) { say('Write a few words first', 'warn'); area.focus(); return; }
+    busy = true;
+    send.disabled = true;
+    say('Sending…', 'busy');
+    try {
+      const details = d.details ? { where: fbWhere(), window: `${innerWidth}x${innerHeight}`, screen: `${screen.width}x${screen.height}`, scale: window.devicePixelRatio } : null;
+      const r = await ipcRenderer.invoke('tk:feedback-send', { kind: d.kind, text: d.text, image: d.image, details });
+      if (r && r.ok) {
+        d.text = ''; area.value = ''; count.textContent = '0 / 1500';
+        fbPreviewClose(); d.image = null; d.bitmap = null; showPic();
+        say('Sent. Thank you!', 'ok');
+        waitFor(60);
+      } else {
+        say((r && r.error) || 'Not sent', 'warn');
+        if (r && r.wait) waitFor(r.wait);
+      }
+    } catch (err) {
+      say('Not sent', 'warn');
+    }
+    busy = false;
+    send.disabled = false;
+  });
+  setKind(d.kind);
+  const form = h('div', { class: 'fb' }, kinds, area, count, drop,
+    tick('details', 'Add client details', 'Version, patch status, Windows version, screen size and which screen you were on. Never your account.'),
+    h('div', { class: 'sendrow' }, send, ring, tip),
+    h('div', { class: 'count' }, 'Sent anonymously, with a random number of this install.'));
+  // Ctrl+V into the picture box once it's selected (clicked); elsewhere Ctrl+V pastes as usual. Listened to on the
+  // window (a box that can't be typed in gets no paste of its own); gone once the form is gone.
+  const onPaste = (e) => {
+    if (!form.isConnected) { window.removeEventListener('paste', onPaste, true); return; }
+    if (root.activeElement !== drop) return;
+    const item = [...((e.clipboardData && e.clipboardData.items) || [])].find((x) => x.kind === 'file' && /^image\//.test(x.type));
+    e.preventDefault();
+    e.stopPropagation();
+    if (item) takePic(item.getAsFile()); else say('No picture copied', 'warn');
+  };
+  window.addEventListener('paste', onPaste, true);
+  // a picture file dragged onto the form
+  form.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); drop.classList.add('over'); });
+  form.addEventListener('dragleave', (e) => { if (!form.contains(e.relatedTarget)) drop.classList.remove('over'); });
+  form.addEventListener('drop', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    drop.classList.remove('over');
+    const file = [...((e.dataTransfer && e.dataTransfer.files) || [])].find((x) => /^image\//.test(x.type));
+    if (file) takePic(file); else say('Not a picture', 'warn');
+  });
+  return form;
+}
+// (a file dropped anywhere else on the game would make the window open it and leave the game: never)
+window.addEventListener('dragover', (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) e.preventDefault(); });
+window.addEventListener('drop', (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) e.preventDefault(); });
 
 /* The notice in the lobby: a new version (unless skipped or "Later" this start; a check you asked for in F8 shows it
    anyway), then its download and "Restart now". Never over a battle: it waits for the lobby. */
@@ -6923,7 +7251,10 @@ let updFollow = false; // (you clicked Update: the notice follows the download t
 function updateNotice() {
   const s = upd;
   let el = document.querySelector('[data-tk-update]');
-  const wanted = !accInBattle() && (
+  // (only in the lobby once it's there: no battle running, and the lobby's top bar loaded; an update found during a battle
+  // waits for that. The top bar also shows in a battle's settings, but then a battle is running. 0.2.5)
+  const inLobby = !accInBattle() && !!accFullscreenCell();
+  const wanted = inLobby && (
     (s.status === 'available' && (!s.skipped || s.manual) && !updLater.has(s.version))
     || (updFollow && ['downloading', 'ready', 'error'].includes(s.status)));
   if (!wanted) { if (el) el.remove(); return; }
@@ -6981,6 +7312,7 @@ setInterval(() => { try { updateNotice(); } catch (e) { /* next time */ } }, 200
 function closeMenu() {
   if (panel) panel.remove();
   panel = null;
+  fbPreviewClose(); // (the feedback picture's big view goes with the menu)
 }
 
 // ----------------------------------------------------------------- editor
@@ -6995,7 +7327,7 @@ function openEditor() {
   const doneBtn = h('button', { class: 'primary', onclick: () => { closeEditor(); openMenu('hud'); } }, 'Done');
   const resetSel = h('button', { onclick: resetSelected }, 'Reset selected');
   const note = h('span', { class: 'note' });
-  const grip = h('span', { class: 'grip', title: 'Drag to move this bar, double-click to put it back' }, '⠿');
+  const grip = h('span', { class: 'grip' }, '⠿');
   const toolbar = h('div', { class: 'toolbar' },
     grip, h('span', {}, 'Drag to move · corners to resize · snaps to center and to other elements · Esc to finish'), note, resetSel, doneBtn);
   editLayer = h('div', { class: 'edit' },
@@ -7092,7 +7424,7 @@ function updateNote(missing) {
   const text = parts.join(' · ');
   if (editLayer._note.textContent !== text) {
     editLayer._note.textContent = text;
-    editLayer._note.title = missing.length ? 'Not on screen right now: ' + missing.join(', ') : '';
+    
   }
 }
 
@@ -7445,7 +7777,7 @@ function messageText(row, withName) {
 }
 
 function copyButton() {
-  const b = h('button', { class: 'copy', title: 'Copy message (Shift: with name)' });
+  const b = h('button', { class: 'copy' });
   b.append(svg(COPY_ICON));
   b.addEventListener('click', (e) => {
     if (!b._row) return;
@@ -7786,7 +8118,7 @@ function presetButton() {
   if (!btn) {
     btn = document.createElement('div');
     btn.setAttribute('data-tk-presetbtn', '');
-    btn.title = 'Battle presets';
+    
     // (above the game's layers: its battle list sidebar lay over a low one and took the clicks)
     // (a calm counterpart to the green create button below: blue-grey, the icon in the middle like its +,
     // the word under it; under the mouse brighter and the icon white: no zoom, it made the icon hop)
@@ -7861,6 +8193,167 @@ function presetButton() {
   }
 }
 /*
+ * Number keys (0.2.5, his design; setting numberKeys): 1-5 in the main menu (Quick battle, Pro battles, Modes, the event,
+ * your Quick access favourite), 1-n on the Pro battles screen (its format cards, left to right) and on the Modes page
+ * (its cards in reading order). Each shows its number at its top right, in the look of the game's key labels (copied
+ * from the top bar's "F11" label), a touch smaller. Only when that screen is up and nothing covers it, never in a
+ * battle (1-5 are the supplies there), never while typing or with one of the client's windows open.
+ */
+const FMT_CARD = '[class*="ScrollingCardsComponentStyle-cardName"]';
+function numKeyLook() {
+  if (hud._numLook) return hud._numLook;
+  const cell = accFullscreenCell();
+  const txt = cell && [...cell.querySelectorAll('*')].find((x) => !x.children.length && x.textContent.trim() === 'F11');
+  let box = txt;
+  for (let el = txt; el && el !== cell; el = el.parentElement) {
+    const bg = getComputedStyle(el).backgroundColor;
+    if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') { box = el; break; }
+  }
+  if (!box) return null; // (until the top bar has shown once)
+  const bs = getComputedStyle(box), ts = getComputedStyle(txt), h = box.getBoundingClientRect().height;
+  hud._numLook = { bg: bs.backgroundColor, color: ts.color, radius: bs.borderRadius, font: ts.fontFamily, weight: ts.fontWeight, h: Math.max(14, Math.round(h * 0.85)), fs: parseFloat(ts.fontSize) * 0.85 };
+  return hud._numLook;
+}
+/** The number label on `host` (top right; inline at the end for a row), or removed with n = null. */
+function numBadge(host, n, inline = false) {
+  let b = host.querySelector(':scope > [data-tk-numkey]');
+  if (n == null || settings.numberKeys === false) { if (b) b.remove(); return; }
+  const L = numKeyLook();
+  if (!L) return;
+  if (!b) {
+    b = document.createElement('span');
+    b.setAttribute('data-tk-numkey', '');
+    if (!inline && getComputedStyle(host).position === 'static') host.style.position = 'relative';
+    host.append(b);
+  }
+  if (b.textContent !== String(n)) b.textContent = String(n);
+  const css = `${inline ? 'margin-left:auto;' : 'position:absolute;top:.45em;right:.45em;'}z-index:3;flex:none;display:flex;align-items:center;justify-content:center;box-sizing:border-box;`
+    + `pointer-events:none;height:${L.h}px;min-width:${L.h}px;padding:0 ${Math.round(L.h * 0.25)}px;background:${L.bg};color:${L.color};border-radius:${L.radius};`
+    + `font-family:${L.font};font-weight:${L.weight};font-size:${L.fs.toFixed(1)}px;line-height:1;text-shadow:none;letter-spacing:0`;
+  if (b._css !== css) { b._css = css; b.style.cssText = css; }
+}
+/** What the number keys reach right now: [{ n, el (what to click) }] for the screen that's up, or null. */
+function numKeyTargets() {
+  if (settings.numberKeys === false || accInBattle()) return null;
+  // (the Pro battles screen: its format cards, left to right; a card = the block around one name with its CHOOSE)
+  const names = [...document.querySelectorAll(FMT_CARD)].filter((x) => x.getClientRects().length);
+  if (names.length) {
+    const cards = names.map((nm) => {
+      let card = nm;
+      while (card.parentElement && card.parentElement.querySelectorAll(FMT_CARD).length === 1) card = card.parentElement;
+      return card;
+    }).sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+    const r0 = cards[0].getBoundingClientRect();
+    if (coverAt(cards[0], r0) === 'free') {
+      return cards.map((card, i) => ({ n: i + 1, host: card, el: card.querySelector('[class*="ScrollingCardsComponentStyle-selectCard"]') || card }));
+    }
+    return null;
+  }
+  // (the Modes page: its cards in reading order)
+  const modes = [...document.querySelectorAll(MODE_CARD)].filter((x) => x.getClientRects().length);
+  if (modes.length) {
+    const pos = (c) => c.getBoundingClientRect();
+    modes.sort((a, b) => (Math.abs(pos(a).top - pos(b).top) > 20 ? pos(a).top - pos(b).top : pos(a).left - pos(b).left));
+    if (coverAt(modes[0], pos(modes[0])) !== 'free') return null;
+    return modes.map((card, i) => ({ n: i + 1, host: card, el: card }));
+  }
+  // (the main menu: the four tiles, then the favourite)
+  const row = document.querySelector('[data-tk-playrow]');
+  const block = document.querySelector(`.${MS}playButtonContainer`);
+  if (!row || !block || row.style.visibility === 'hidden' || row.style.pointerEvents === 'none' || !row.getClientRects().length) return null;
+  if (coverAt(block, block.getBoundingClientRect()) !== 'free') return null;
+  const out = [];
+  const order = ['quick', 'pro', 'modes', 'event'];
+  for (const b of row.querySelectorAll(':scope > button[data-tk-tile]')) out.push({ n: order.indexOf(b.getAttribute('data-tk-tile')) + 1, host: b, el: b });
+  const fav = document.querySelector('[data-tk-favgo]');
+  if (fav && fav.getClientRects().length) out.push({ n: 5, host: fav, el: fav, inline: true });
+  return out;
+}
+/** The number labels where they belong (listTick and right after page changes); gone elsewhere. */
+function numKeyTick() {
+  const t = numKeyTargets() || [];
+  const keep = new Set(t.map((x) => x.host));
+  for (const b of document.querySelectorAll('[data-tk-numkey]')) if (!keep.has(b.parentElement)) b.remove();
+  for (const x of t) numBadge(x.host, x.n, !!x.inline);
+}
+// (the game scales its labels with the window: the copied look is taken again)
+window.addEventListener('resize', () => { hud._numLook = null; });
+
+/*
+ * Esc ends a battle search (0.2.5, his wish; setting escCancel): while the game's search notice (Quick battle, an event,
+ * any matchmaking mode: MatchmakingWaitComponentStyle, its cancelButton) shows on the main menu. main.js catches the
+ * key before the page and before the browser (in fullscreen the browser would leave fullscreen on Esc) while this page
+ * says so (tk:mm-search), and hands it back as tk:mm-esc. One of the game's screens open (garage ...): Esc stays the
+ * game's (back); one of the client's windows open: Esc closes that first.
+ */
+function mmSearchTick() {
+  const btn = document.querySelector('.MatchmakingWaitComponentStyle-cancelButton');
+  const shows = !!btn && btn.getClientRects().length > 0 && getComputedStyle(btn).visibility !== 'hidden';
+  const play = shows && document.querySelector(`.${MS}playButtonContainer`);
+  const on = !!(shows && play && settings.escCancel !== false && coverAt(play, play.getBoundingClientRect()) === 'free');
+  if (on !== !!hud._mmOn) { hud._mmOn = on; ipcRenderer.send('tk:mm-search', on); }
+  mmEscLock(on);
+}
+/*
+ * In fullscreen the browser takes Esc for itself (leaves fullscreen) BEFORE main.js can catch it (0.2.5's first try:
+ * the first Esc left fullscreen, the second ended the search). The Keyboard Lock API (made for games) hands a short Esc
+ * to the page while the page holds it; holding Esc still leaves fullscreen. Held only while Esc should end a search,
+ * and only in fullscreen (it does nothing outside it).
+ */
+function mmEscLock(on) {
+  const kb = navigator.keyboard;
+  if (!kb || !kb.lock) return;
+  const want = !!(on && document.fullscreenElement);
+  if (want === !!hud._escLock) return;
+  hud._escLock = want;
+  if (!want) { try { kb.unlock(); } catch (e) { /* not held */ } return; }
+  kb.lock(['Escape']).then(() => {
+    if (!hud._escLockLogged) { hud._escLockLogged = true; ipcRenderer.send('tk:log', 'Esc ends the search: keyboard lock taken (fullscreen)'); }
+  }).catch((e) => {
+    hud._escLock = false;
+    if (!hud._escLockLogged) { hud._escLockLogged = true; ipcRenderer.send('tk:log', `Esc ends the search: keyboard lock refused (${e && e.message})`); }
+  });
+}
+// (fullscreen on / off: the lock follows)
+document.addEventListener('fullscreenchange', () => { try { mmEscLock(!!hud._mmOn); } catch (e) { /* next change */ } });
+// (which element the game puts into fullscreen: main.js puts it back after a reload; 0.2.5)
+document.addEventListener('fullscreenchange', () => {
+  try {
+    const el = document.fullscreenElement;
+    if (!el) return;
+    const sel = el === document.documentElement ? 'html' : el.id ? `#${CSS.escape(el.id)}` : el === document.body ? 'body' : 'html';
+    sessionStorage.setItem('tk-fs-el', sel);
+  } catch (e) { /* the page itself then */ }
+});
+ipcRenderer.on('tk:mm-esc', () => {
+  try {
+    const clientOpen = panel || editLayer || wheelSt.el || hud._presetOpen || hud._accOpen
+      || document.querySelector('[data-tk-worldclock]:not([data-closing]), [data-tk-hist], [data-tk-spotify]');
+    if (clientOpen) {
+      // (handed on as a key press: the client's windows close on Esc themselves)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+      return;
+    }
+    const btn = document.querySelector('.MatchmakingWaitComponentStyle-cancelButton');
+    if (btn) btn.click();
+    mmSearchTick();
+  } catch (e) { hud.warn('Esc ends the search', e); }
+});
+window.addEventListener('keydown', (e) => {
+  const m = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
+  if (!m || e.repeat || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || keyWait) return;
+  const a = document.activeElement;
+  if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
+  // (one of the client's own windows open: the keys stay theirs / the game's)
+  if (panel || editLayer || hud._presetOpen || hud._accOpen || wheelSt.el || document.querySelector('[data-tk-hist], [data-tk-worldclock]:not([data-closing]), [data-tk-spotify]')) return;
+  const t = numKeyTargets();
+  const hit = t && t.find((x) => x.n === +m[1]);
+  if (!hit) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  hit.el.click();
+}, true);
+
+/*
  * Ctrl+F: into the client's search field on screen (its text selected: typing replaces it). The first one that
  * shows and isn't under a window of the game: the presets panel's search, augments, garage items, the battle list's
  * link field, the main menu's. Not while typing in one of the game's own fields (chat ...).
@@ -7904,6 +8397,156 @@ window.addEventListener('keydown', (e) => {
   e.preventDefault(); e.stopImmediatePropagation();
   if (hud._presetOpen) closePresets(); else openPresets(btn);
 }, true);
+/*
+ * HUD wheel (0.2.5, his design): your picked HUD presets (F8 › Battle HUD, the wheel icon in the preset list; none by
+ * default) on one key, default Alt+H (Controls › Tanki Tweaks). Tapped: the next HUD of the wheel at once (a short
+ * note says which). Held (250 ms): a wheel in the middle of the screen with their names; the mouse points at one,
+ * letting go of the key (or a click) switches to it; the middle or Esc keeps the current one. Switching turns the
+ * custom battle interface on, like choosing a preset in F8.
+ */
+var HUD_WHEEL_KEY = { code: 'KeyH', alt: true };
+var WHEEL_ICON = '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.6"/><path d="M12 3.5v6.1M12 14.4v6.1M3.5 12h6.1M14.4 12h6.1"/>';
+function hudWheelIds() {
+  const p = settings.presets || {};
+  return (Array.isArray(settings.hudWheel) ? settings.hudWheel : []).filter((id) => typeof id === 'string' && Object.prototype.hasOwnProperty.call(p, id));
+}
+function wheelHint() {
+  const n = hudWheelIds().length, k = keyText(ownKey('hudWheelKey', HUD_WHEEL_KEY)) || 'no key';
+  return n ? `HUD wheel (${n}): ${k} tapped = next HUD, held = pick one with the mouse.`
+    : `HUD wheel: add HUDs with the wheel icon in this list, then ${k} switches between them.`;
+}
+var wheelSt = { down: false, timer: 0, el: null, hover: -1, ids: [] };
+function wheelApply(id) {
+  const p = settings.presets[id];
+  if (!p) return;
+  settings.custom = true;
+  settings.preset = id;
+  presetUi.list = false;
+  applyAll();
+  if (panel) openMenu();
+  toast(`HUD: ${p.name} (${BASE_LABEL[p.base] || p.base})`, 1500);
+}
+function wheelNext() {
+  const ids = hudWheelIds();
+  if (!ids.length) { toast('No HUDs in the wheel yet: add them in F8 › Battle HUD (wheel icon in the preset list)', 3000); return; }
+  const at = settings.custom ? ids.indexOf(settings.preset) : -1;
+  const id = ids[(at + 1) % ids.length];
+  if (id === settings.preset && settings.custom) { toast(`Only one HUD in the wheel (${settings.presets[id].name})`, 2000); return; }
+  wheelApply(id);
+}
+function wheelOpen() {
+  const ids = hudWheelIds();
+  if (!ids.length) { wheelNext(); return; }
+  ensureHost();
+  releaseMouse(); // (the game may hold the mouse for aiming: the pointer is needed here)
+  wheelSt.ids = ids;
+  wheelSt.hover = -1;
+  const n = ids.length, R = 190, r0 = 66, mid = (R + r0) / 2; // (R: half the ring's CSS width, .tk-wheel .ring)
+  const el = h('div', { class: 'tk-wheel' });
+  const ring = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  ring.setAttribute('viewBox', `${-R} ${-R} ${2 * R} ${2 * R}`);
+  ring.setAttribute('class', 'ring');
+  const pt = (a, rad) => `${(Math.cos(a) * rad).toFixed(2)} ${(Math.sin(a) * rad).toFixed(2)}`;
+  const step = (2 * Math.PI) / n;
+  const sectors = ids.map((id, i) => {
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    if (n === 1) {
+      path.setAttribute('d', `M ${-R} 0 A ${R} ${R} 0 1 0 ${R} 0 A ${R} ${R} 0 1 0 ${-R} 0 M ${-r0} 0 A ${r0} ${r0} 0 1 1 ${r0} 0 A ${r0} ${r0} 0 1 1 ${-r0} 0 Z`);
+      path.setAttribute('fill-rule', 'evenodd');
+    } else {
+      // (segment i centred on its label: the first at the top, then clockwise; a hair of a gap between them)
+      const a0 = -Math.PI / 2 + (i - 0.5) * step + 0.012, a1 = -Math.PI / 2 + (i + 0.5) * step - 0.012, big = step > Math.PI ? 1 : 0;
+      path.setAttribute('d', `M ${pt(a0, R)} A ${R} ${R} 0 ${big} 1 ${pt(a1, R)} L ${pt(a1, r0)} A ${r0} ${r0} 0 ${big} 0 ${pt(a0, r0)} Z`);
+    }
+    if (id === settings.preset && settings.custom) path.classList.add('cur');
+    ring.append(path);
+    return path;
+  });
+  el.append(ring);
+  const labels = ids.map((id, i) => {
+    const p = settings.presets[id], a = -Math.PI / 2 + i * step;
+    const lab = h('div', { class: 'lab' + (id === settings.preset && settings.custom ? ' cur' : '') },
+      h('b', {}, p.name), h('span', { class: `pbadge ${p.base}` }, BASE_LABEL[p.base] || p.base));
+    lab.style.left = `calc(50% + ${(n === 1 ? 0 : Math.cos(a) * mid).toFixed(1)}px)`;
+    lab.style.top = `calc(50% + ${(n === 1 ? -mid : Math.sin(a) * mid).toFixed(1)}px)`;
+    el.append(lab);
+    return lab;
+  });
+  const cTitle = h('small', {}, 'HUD'), cName = h('b', {}, settings.custom ? (cur().name || '') : "Game's own");
+  const centre = h('div', { class: 'centre' }, cTitle, cName, h('i', {}, 'Esc: keep'));
+  el.append(centre);
+  const pickAt = (x, y) => {
+    const b = ring.getBoundingClientRect(), dx = x - (b.left + b.width / 2), dy = y - (b.top + b.height / 2);
+    if (Math.hypot(dx, dy) < r0 * (b.width / (2 * R))) return -1; // (the middle: keep the current one)
+    if (n === 1) return 0;
+    const a = (Math.atan2(dy, dx) + Math.PI / 2 + 2 * Math.PI + step / 2) % (2 * Math.PI);
+    return Math.floor(a / step) % n;
+  };
+  const show = (i) => {
+    wheelSt.hover = i;
+    sectors.forEach((s, j) => s.classList.toggle('hov', j === i));
+    labels.forEach((l, j) => l.classList.toggle('hov', j === i));
+    const p = i >= 0 ? settings.presets[ids[i]] : null;
+    cName.textContent = p ? p.name : (settings.custom ? (cur().name || '') : "Game's own");
+    cTitle.textContent = p ? 'Switch to' : 'HUD';
+  };
+  // (outside the ring: nothing lit, a click there closes it like the middle)
+  const outside = (x, y) => { const b = ring.getBoundingClientRect(); return Math.hypot(x - (b.left + b.width / 2), y - (b.top + b.height / 2)) > b.width / 2 + 8; };
+  el.addEventListener('pointermove', (e) => show(outside(e.clientX, e.clientY) ? -1 : pickAt(e.clientX, e.clientY)));
+  for (const t of ['pointerdown', 'mousedown', 'mouseup', 'pointerup', 'contextmenu', 'wheel']) el.addEventListener(t, (e) => { e.preventDefault(); e.stopPropagation(); });
+  el.addEventListener('click', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    show(outside(e.clientX, e.clientY) ? -1 : pickAt(e.clientX, e.clientY));
+    wheelClose(true); // (a HUD: switch to it; the middle or outside: keep the current one)
+  });
+  root.append(el);
+  wheelSt.el = el;
+}
+function wheelClose(apply) {
+  clearTimeout(wheelSt.timer);
+  wheelSt.timer = 0;
+  wheelSt.down = false;
+  const el = wheelSt.el;
+  wheelSt.el = null;
+  if (!el) return;
+  el.remove();
+  const id = wheelSt.hover >= 0 ? wheelSt.ids[wheelSt.hover] : null;
+  if (apply && id && !(id === settings.preset && settings.custom)) wheelApply(id);
+}
+function wheelKeyIs(e, k) {
+  return !!k && e.code === k.code && e.ctrlKey === !!k.ctrl && e.altKey === !!k.alt && e.shiftKey === !!k.shift && !e.metaKey;
+}
+window.addEventListener('keydown', (e) => {
+  if (wheelSt.el && e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); wheelSt.hover = -1; wheelClose(false); return; }
+  const k = ownKey('hudWheelKey', HUD_WHEEL_KEY);
+  if (keyWait || !wheelKeyIs(e, k)) return;
+  const a = document.activeElement;
+  if (a && (a.isContentEditable || /^(INPUT|TEXTAREA)$/.test(a.tagName)) && !k.ctrl && !k.alt) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  if (e.repeat || wheelSt.down) return; // (held: the key repeats; the wheel opens once, from the timer)
+  if (wheelSt.el) { wheelSt.hover = -1; wheelClose(false); return; } // (pressed again while it's open: closes it)
+  wheelSt.down = true;
+  wheelSt.timer = setTimeout(() => { wheelSt.timer = 0; if (wheelSt.down) wheelOpen(); }, 250);
+}, true);
+window.addEventListener('keyup', (e) => {
+  if (!wheelSt.down) return;
+  const k = ownKey('hudWheelKey', HUD_WHEEL_KEY) || {};
+  // (letting go of the key or of one of its modifiers ends it: Alt may come up first)
+  const ended = e.code === k.code || (k.alt && e.key === 'Alt') || (k.ctrl && e.key === 'Control') || (k.shift && e.key === 'Shift');
+  if (!ended) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  // (held long enough for the wheel: it stays open until a HUD is clicked, a click outside, Esc or the key again; 0.2.5)
+  if (wheelSt.el) { wheelSt.down = false; return; }
+  // (let go before the wheel came: a tap, the next HUD)
+  clearTimeout(wheelSt.timer);
+  wheelSt.timer = 0;
+  wheelSt.down = false;
+  try { wheelNext(); } catch (err) { hud.warn('HUD wheel', err); }
+}, true);
+// (the window losing focus with the key held: nothing switches)
+// (an open wheel stays: it closes only as above)
+window.addEventListener('blur', () => { if (wheelSt.down && !wheelSt.el) { clearTimeout(wheelSt.timer); wheelSt.timer = 0; wheelSt.down = false; } });
+
 /*
  * The presets: a panel in the middle of the screen (like Match history). A search field (name, map,
  * mode, type), cards one under the other (scrolls): the map's picture, the preset's name, a mode badge, type
@@ -8005,7 +8648,7 @@ function openPresets() {
   el.setAttribute('data-tk-presets', '');
   el.innerHTML = `<div class="tkp-panel"><div class="tkp-head"><div class="tkp-title"><span>${PRESET_ICON}</span>BATTLE PRESETS</div>`
     + `<label class="tkp-search">${PRESET_STAT_ICON.search}<input data-tk-input spellcheck="false" placeholder="Search presets (name, map, mode)"></label>`
-    + '<button type="button" class="tkp-close" title="Close (Esc)">✕</button></div><div class="tkp-grid"></div><div class="tkp-msg"></div></div>';
+    + '<button type="button" class="tkp-close">✕</button></div><div class="tkp-grid"></div><div class="tkp-msg"></div></div>';
   for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'wheel', 'contextmenu']) el.addEventListener(t, (e) => e.stopPropagation());
   el.addEventListener('mousedown', (e) => { if (e.target === el) closePresets(); });
   el.querySelector('.tkp-close').addEventListener('click', closePresets);
@@ -8071,18 +8714,18 @@ function renderPresets(msg) {
     card.innerHTML = `<div class="tkp-pic"${pic ? ` style="background-image:url(&quot;${histEsc(pic)}&quot;)"` : ''}></div>`
       + `<div class="tkp-info"><div class="tkp-top"><div class="tkp-name">${histEsc(p.label)}</div>`
       + `<span class="tkp-mode">${histEsc(modeShort(p.mode) || p.mode || '')}</span>`
-      + (priv ? `<span class="tkp-lock" title="Private">${PRESET_STAT_ICON.lock}</span>` : '') + '</div>'
+      + (priv ? `<span class="tkp-lock">${PRESET_STAT_ICON.lock}</span>` : '') + '</div>'
       + `<div class="tkp-sub">${histEsc([type, p.mapName].filter(Boolean).join(' · '))}</div>`
       + '<div class="tkp-stats">'
       + (() => { // players: per team in team modes ("4v4"), else all (DM)
         const teams = api && api.teams ? api.teams(p) : false, n = presetLimit(p.maxPlayers);
-        return `<span class="tkp-stat" title="${teams ? 'Players per team' : 'Players'}">${PRESET_STAT_ICON.players}${histEsc(teams && n !== '∞' ? `${n}v${n}` : n)}</span>`;
+        return `<span class="tkp-stat">${PRESET_STAT_ICON.players}${histEsc(teams && n !== '∞' ? `${n}v${n}` : n)}</span>`;
       })()
-      + `<span class="tkp-stat" title="Time limit (minutes)">${PRESET_STAT_ICON.time}${histEsc(presetLimit(p.timeLimit))}</span>`
-      + `<span class="tkp-stat" title="Score limit">${PRESET_STAT_ICON.score}${histEsc(presetLimit(p.scoreLimit))}</span></div></div>`
-      + `<div class="tkp-acts${sure || hud._presetEdit === i ? ' tkp-show' : ''}"><button type="button" class="tkp-x" data-edit title="Edit this preset">✎</button>`
-      + `<button type="button" class="tkp-x${sure ? ' tkp-sure' : ''}" data-del title="Delete this preset">${sure ? 'Delete?' : '✕'}</button></div>`;
-    card.title = 'Click: create this battle';
+      + `<span class="tkp-stat">${PRESET_STAT_ICON.time}${histEsc(presetLimit(p.timeLimit))}</span>`
+      + `<span class="tkp-stat">${PRESET_STAT_ICON.score}${histEsc(presetLimit(p.scoreLimit))}</span></div></div>`
+      + `<div class="tkp-acts${sure || hud._presetEdit === i ? ' tkp-show' : ''}"><button type="button" class="tkp-x" data-edit>✎</button>`
+      + `<button type="button" class="tkp-x${sure ? ' tkp-sure' : ''}" data-del>${sure ? 'Delete?' : '✕'}</button></div>`;
+    
     if (hud._presetEdit === i) card.classList.add('tkp-editing');
     card.addEventListener('click', (e) => {
       if (e.target.closest('[data-del]')) {
@@ -8143,7 +8786,7 @@ function presetEditor(p, i, api) {
   const teams = api && api.teams ? api.teams(p) : true;
   let max = null;
   try { max = api && store ? api.maxPlayers(store, p) : null; } catch (e) { max = null; }
-  const field = (label, value, cls, ph, tip) => `<label class="tkp-f ${cls}"${tip ? ` title="${histEsc(tip)}"` : ''}>${label}<input data-tk-input spellcheck="false" maxlength="${cls === 'tkp-wide' ? 40 : 3}" value="${histEsc(value)}" placeholder="${ph || ''}"></label>`;
+  const field = (label, value, cls, ph, tip) => `<label class="tkp-f ${cls}">${label}<input data-tk-input spellcheck="false" maxlength="${cls === 'tkp-wide' ? 40 : 3}" value="${histEsc(value)}" placeholder="${ph || ''}"></label>`;
   const inf = (v) => (v == null || v === '' || v === '∞' || !+v ? '' : String(+v));
   box.innerHTML = '<div class="tkp-row">'
     + field('NAME', p.label, 'tkp-wide')
@@ -8177,7 +8820,7 @@ function presetEditor(p, i, api) {
       row.className = `tkp-opt${on.has(o.name) ? ' tkp-on' : ''}${o.available ? '' : ' tkp-off'}`;
       row.innerHTML = `<span>${histEsc(o.label)}</span><span class="tkp-sw"></span>`;
       if (o.available) row.addEventListener('click', () => { if (on.has(o.name)) on.delete(o.name); else on.add(o.name); paintOpts(); });
-      else row.title = 'Not available with the options switched on now (e.g. needs Supplies)';
+      else 
       grid.append(row);
     }
   };
@@ -8553,16 +9196,16 @@ async function pmRender(box, note = '') {
     row.append(dot, name);
     if (on) { const tag = document.createElement('span'); tag.className = 'tkp-tag'; tag.textContent = 'In use'; row.append(tag); }
     const share = document.createElement('button');
-    share.className = 'tkp-btn'; share.title = 'Copy its share code'; share.innerHTML = PM_SHARE;
+    share.className = 'tkp-btn';  share.innerHTML = PM_SHARE;
     share.addEventListener('click', (e) => { e.stopPropagation(); pmSharePanel(box, row, p, on, 'share'); });
     row.append(share);
     const reset = document.createElement('button');
-    reset.className = 'tkp-btn'; reset.title = 'Reset parts of it to the defaults'; reset.innerHTML = PM_RESET;
+    reset.className = 'tkp-btn';  reset.innerHTML = PM_RESET;
     reset.addEventListener('click', (e) => { e.stopPropagation(); pmSharePanel(box, row, p, on, 'reset'); });
     row.append(reset);
     // (a share code from the clipboard INTO this profile: replaces its settings, keeps its name; asks first, as delete)
     const paste = document.createElement('button');
-    paste.className = 'tkp-btn del'; paste.title = 'Paste a share code into this profile (replaces its settings)'; paste.innerHTML = PM_PASTE;
+    paste.className = 'tkp-btn del';  paste.innerHTML = PM_PASTE;
     paste.addEventListener('click', async (e) => {
       e.stopPropagation();
       if (!paste.classList.contains('sure')) {
@@ -8580,7 +9223,7 @@ async function pmRender(box, note = '') {
     row.append(paste);
     if (v.list.length > 1) {
       const del = document.createElement('button');
-      del.className = 'tkp-btn del'; del.title = 'Delete'; del.innerHTML = PM_BIN;
+      del.className = 'tkp-btn del';  del.innerHTML = PM_BIN;
       del.addEventListener('click', async (e) => {
         e.stopPropagation();
         if (!del.classList.contains('sure')) {
@@ -8602,7 +9245,7 @@ async function pmRender(box, note = '') {
   const bar = document.createElement('div');
   bar.className = 'tkp-bar';
   const add = document.createElement('button');
-  add.className = 'tkp-big'; add.textContent = '+ New profile'; add.title = 'A copy of the selected profile, then selected';
+  add.className = 'tkp-big'; add.textContent = '+ New profile'; 
   add.addEventListener('click', async () => {
     saveNow();
     const r = await ipcRenderer.invoke('tk:prof-new', gamePrefs()).catch(() => null);
@@ -8612,7 +9255,7 @@ async function pmRender(box, note = '') {
     pmRender(box, 'New profile: a copy of the one you had, now in use');
   });
   const imp = document.createElement('button');
-  imp.className = 'tkp-big'; imp.textContent = 'Import code'; imp.title = 'Copy a profile share code first, then click here';
+  imp.className = 'tkp-big'; imp.textContent = 'Import code'; 
   imp.addEventListener('click', async () => {
     if (accInBattle()) { pmNote(box, 'Leave the battle to import a profile'); return; }
     hud._profSwitching = true;
@@ -8772,7 +9415,7 @@ function topBarOf(el) {
   for (let e = el, i = 0; e && e !== document.body && i < 14; i++, e = e.parentElement) {
     const r = e.getBoundingClientRect();
     // (nearly the window's width and in its upper part: not a row of the Controls list, which has "F11" too)
-    if (r.width >= innerWidth * 0.9 && r.height >= 30 && r.height < 160 && r.top < innerHeight * 0.3) return e;
+    if (r.width >= innerWidth * 0.75 && r.height >= 30 && r.height < 160 && r.top < innerHeight * 0.3) return e;
   }
   return null;
 }
@@ -8781,7 +9424,13 @@ function accFullscreenCell() {
   hud._accCell = null;
   // (the browser's own search for an element with the text "F11"; without a top bar, e.g. in battle,
   // at most every 250 ms)
-  if (Date.now() - (hud._accLook || 0) < 250) return null;
+  const since = Date.now() - (hud._accLook || 0);
+  if (since < 250) {
+    // (asked too early: once more when the 250 ms are up. Without it a bar sliding in, e.g. the settings from the pause
+    // menu, waited for the next change on the page or the 1 s tick before its buttons came; 0.2.5)
+    if (!hud._accRetry) hud._accRetry = setTimeout(() => { hud._accRetry = 0; try { accButton(); topClock(); } catch (e) { /* next tick */ } }, 255 - since);
+    return null;
+  }
   hud._accLook = Date.now();
   let found;
   try { found = document.evaluate('//body//*[normalize-space(text())="F11"]', document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null); } catch (e) { return null; }
@@ -8814,7 +9463,7 @@ function accLockLook(btn) {
   btn._locked = inBattle;
   btn.style.opacity = '';
   btn.style.cursor = 'pointer';
-  btn.title = 'Accounts';
+  
   if (hud._accOpen) renderAccounts();
 }
 /** A short note right under the account button (where the eyes are when it's clicked); a toast without it. */
@@ -8939,7 +9588,7 @@ html[data-tk-profcursor], html[data-tk-profcursor] * { cursor: pointer !importan
     const hit = myNameIn(box, me);
     if (!hit) continue;
     hit.setAttribute('data-tk-profname', '');
-    hit.title = 'Your profile';
+    
     if (hit._tkProf) continue;
     hit._tkProf = true;
     for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup']) hit.addEventListener(t, (e) => { if (hit.hasAttribute('data-tk-profname')) e.stopPropagation(); });
@@ -8991,10 +9640,22 @@ function topClock() {
     w.style.opacity = '.8';
     w.style.color = 'rgb(191,213,255)'; // (the date lighter, the day the bar's blue: the two lines apart)
     clk.append(t, d, w);
+    // (a click: the world clock under it; the game never sees these presses)
+    for (const ev of ['mousedown', 'pointerdown', 'mouseup', 'pointerup']) clk.addEventListener(ev, (e) => e.stopPropagation());
+    clk.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (settings.clockZones !== false) worldClockToggle(clk); });
     cell.before(clk);
   }
+  // (clickable only with the world clock on)
+  const zones = settings.clockZones !== false;
+  if (clk.style.pointerEvents !== (zones ? 'auto' : 'none')) {
+    clk.style.pointerEvents = zones ? 'auto' : 'none';
+    clk.style.cursor = zones ? 'pointer' : 'default';
+    
+  }
+  if (!zones) worldClockClose();
   const now = new Date();
-  const time = now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  // (24 h or AM / PM, setting clockFormat; with AM / PM the "PM" small beside the time, which keeps its size)
+  const [time, period] = clockText(now);
   // (his layout: the time, under it "23. Nov", under that the day written out: "Monday"; names in the system's language)
   // (his choice, the US form: "Nov. 23"; the dot only after a shortened name: "May 23"; German short months already end
   // in one, "Nov.": not twice)
@@ -9003,11 +9664,132 @@ function topClock() {
   const date = `${mShort}${mShort.toLowerCase() === mLong.toLowerCase() ? '' : '.'} ${now.getDate()}`;
   const day = now.toLocaleDateString(undefined, { weekday: 'long' });
   const t = clk.querySelector('[data-t]'), d = clk.querySelector('[data-d]'), w = clk.querySelector('[data-w]');
-  if (t && t.textContent !== time) t.textContent = time;
+  if (t && t._v !== `${time}|${period}`) {
+    t._v = `${time}|${period}`;
+    t.textContent = time;
+    if (period) {
+      const p = document.createElement('span');
+      p.textContent = period;
+      p.style.cssText = 'font-size:.5em;font-weight:600;margin-left:.2em;opacity:.85;letter-spacing:.02em';
+      t.append(p);
+    }
+  }
   if (d && d.textContent !== date) d.textContent = date;
   if (w && w.textContent !== day) w.textContent = day;
 }
-setInterval(() => { try { if (document.querySelector('[data-tk-clock]')) topClock(); } catch (e) { /* next second */ } }, 1000);
+setInterval(() => {
+  try {
+    if (document.querySelector('[data-tk-clock]')) topClock(); else worldClockClose(); // (no top bar: no world clock)
+    worldClockRender();
+  } catch (e) { /* next second */ }
+}, 1000);
+
+/** A time as [time, period] in the clock's format: ['21:06', ''] or ['9:06', 'PM']; tz = another time zone. */
+function clockText(d, tz) {
+  const h12 = settings.clockFormat === '12';
+  const parts = new Intl.DateTimeFormat(h12 ? 'en-US' : undefined, { hour: h12 ? 'numeric' : '2-digit', minute: '2-digit', hourCycle: h12 ? 'h12' : 'h23',
+    ...(tz ? { timeZone: tz } : {}) }).formatToParts(d);
+  const v = (type) => (parts.find((p) => p.type === type) || {}).value || '';
+  return [`${v('hour')}:${v('minute')}`, h12 ? v('dayPeriod').toUpperCase() : ''];
+}
+
+/*
+ * World clock (0.2.5, his wish, setting clockZones): a click on the top bar's clock shows the time in big cities where
+ * Tanki is played, like a phone's world clock: the city, today / tomorrow / yesterday there, the difference to you,
+ * the time in the clock's format. Your own time zone is marked. Closes on a click outside, Esc or the clock again.
+ */
+const WORLD_CITIES = [
+  ['Los Angeles', 'America/Los_Angeles'], ['New York', 'America/New_York'], ['São Paulo', 'America/Sao_Paulo'],
+  ['London', 'Europe/London'], ['Berlin', 'Europe/Berlin'], ['Kyiv', 'Europe/Kyiv'], ['Istanbul', 'Europe/Istanbul'],
+  ['Moscow', 'Europe/Moscow'], ['Dubai', 'Asia/Dubai'], ['New Delhi', 'Asia/Kolkata'], ['Tokyo', 'Asia/Tokyo'], ['Sydney', 'Australia/Sydney'],
+];
+const WC_CSS = `
+[data-tk-worldclock] { position: fixed; z-index: 2147483000; width: 290px; border-radius: 10px; overflow: hidden; color: #fff;
+  font: 13px RubikRegular, system-ui, sans-serif; background: rgba(8,22,32,.97); border: 1px solid rgba(191,213,255,.22);
+  box-shadow: 0 10px 34px rgba(0,0,0,.6); opacity: 0; translate: 0 -6px; transition: opacity .14s, translate .14s; }
+[data-tk-worldclock].in { opacity: 1; translate: 0 0; }
+[data-tk-worldclock] .wh { padding: 10px 14px; font-weight: 700; font-size: 12px; letter-spacing: .08em; color: rgba(255,255,255,.7); background: rgba(255,255,255,.04); }
+[data-tk-worldclock] .wl { max-height: 60vh; overflow-y: auto; padding: 4px 6px 6px; scrollbar-width: thin; }
+[data-tk-worldclock] .wr { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 7px; transition: background .12s; }
+[data-tk-worldclock] .wr:hover { background: rgba(255,255,255,.07); }
+[data-tk-worldclock] .wr.me { background: rgba(118,255,51,.08); }
+[data-tk-worldclock] .wr.me:hover { background: rgba(118,255,51,.14); }
+[data-tk-worldclock] .wc { flex: 1; min-width: 0; }
+[data-tk-worldclock] .wc b { display: block; font-size: 13.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+[data-tk-worldclock] .wc small { display: block; margin-top: 1px; font-size: 11px; color: rgba(191,213,255,.65); }
+[data-tk-worldclock] .wr.me .wc small { color: rgb(118,255,51); }
+[data-tk-worldclock] .wt { flex: none; font-size: 21px; font-weight: 700; font-variant-numeric: tabular-nums; }
+[data-tk-worldclock] .wt i { font-style: normal; font-size: 11px; font-weight: 600; margin-left: 3px; opacity: .8; }`;
+const wcFmt = new Map();
+function wcFormat(tz, opts) {
+  const key = `${tz}|${JSON.stringify(opts)}`;
+  if (!wcFmt.has(key)) wcFmt.set(key, new Intl.DateTimeFormat('en-CA', { ...opts, ...(tz ? { timeZone: tz } : {}) }));
+  return wcFmt.get(key);
+}
+/** Minutes east of UTC in a time zone right now (from its "GMT+05:30"). */
+function wcOffset(tz, d) {
+  const name = (wcFormat(tz, { timeZoneName: 'longOffset' }).formatToParts(d).find((p) => p.type === 'timeZoneName') || {}).value || 'GMT';
+  const m = /GMT([+-])(\d{1,2}):?(\d{2})?/.exec(name);
+  return m ? (m[1] === '-' ? -1 : 1) * (+m[2] * 60 + +(m[3] || 0)) : 0;
+}
+function worldClockToggle(clk) {
+  if (document.querySelector('[data-tk-worldclock]:not([data-closing])')) { worldClockClose(); return; }
+  if (!document.getElementById('tk-worldclock-css')) {
+    const st = document.createElement('style'); st.id = 'tk-worldclock-css'; st.textContent = WC_CSS; document.head.append(st);
+  }
+  const el = document.createElement('div');
+  el.setAttribute('data-tk-worldclock', '');
+  el.innerHTML = '<div class="wh">WORLD CLOCK</div><div class="wl"></div>';
+  for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'wheel']) el.addEventListener(t, (e) => e.stopPropagation());
+  // (under the clock, its middle under the clock's middle, inside the window)
+  const r = clk.getBoundingClientRect();
+  el.style.top = `${Math.round(r.bottom + 6)}px`;
+  el.style.left = `${Math.round(Math.max(8, Math.min(innerWidth - 298, r.left + r.width / 2 - 145)))}px`;
+  document.body.append(el);
+  worldClockRender();
+  requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('in')));
+  hud._wcOutside = (e) => { if (!e.target.closest('[data-tk-worldclock], [data-tk-clock]')) worldClockClose(); };
+  hud._wcKeys = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); worldClockClose(); } };
+  window.addEventListener('mousedown', hud._wcOutside, true);
+  window.addEventListener('keydown', hud._wcKeys, true);
+}
+function worldClockClose() {
+  const el = document.querySelector('[data-tk-worldclock]:not([data-closing])');
+  if (!el) return;
+  window.removeEventListener('mousedown', hud._wcOutside, true);
+  window.removeEventListener('keydown', hud._wcKeys, true);
+  // (fades out the way it came in; marked meanwhile, so it no longer counts as open and takes no clicks)
+  el.setAttribute('data-closing', '');
+  el.style.pointerEvents = 'none';
+  el.classList.remove('in');
+  setTimeout(() => el.remove(), 160);
+}
+function worldClockRender() {
+  const el = document.querySelector('[data-tk-worldclock]:not([data-closing])');
+  if (!el) return;
+  const list = el.querySelector('.wl');
+  const now = new Date();
+  const myTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const myOff = -now.getTimezoneOffset();
+  const dayOf = (tz) => wcFormat(tz, { year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+  const myDay = dayOf(myTz);
+  // (marked: the city of the PC's own time zone, whoever's PC it is; one that isn't in the list gets its own row at the
+  // top, named after its zone: "America/Chicago" -> Chicago)
+  const cities = WORLD_CITIES.some(([, z]) => z === myTz) || !myTz ? WORLD_CITIES
+    : [[myTz.split('/').pop().replace(/_/g, ' '), myTz], ...WORLD_CITIES];
+  const rows = cities.map(([city, tz]) => {
+    let off, day, time, period;
+    try { off = wcOffset(tz, now); day = dayOf(tz); [time, period] = clockText(now, tz); } catch (e) { return ''; }
+    const rel = day === myDay ? 'Today' : day > myDay ? 'Tomorrow' : 'Yesterday';
+    const diff = off - myOff;
+    const h = Math.abs(diff) / 60;
+    const dTxt = diff === 0 ? 'same time' : `${diff > 0 ? '+' : '−'}${Number.isInteger(h) ? h : h.toFixed(1)} h`;
+    const me = tz === myTz;
+    return `<div class="wr${me ? ' me' : ''}"><div class="wc"><b>${histEsc(city)}</b><small>${me ? 'Your time zone' : `${rel}, ${dTxt}`}</small></div>`
+      + `<div class="wt">${time}${period ? `<i>${period}</i>` : ''}</div></div>`;
+  }).join('');
+  if (list._html !== rows) { list._html = rows; list.innerHTML = rows; }
+}
 function accButton() {
   let btn = document.querySelector('[data-tk-accbtn]');
   const cell = settings.accounts === false ? null : accFullscreenCell();
@@ -9016,7 +9798,7 @@ function accButton() {
   if (btn) btn.remove();
   btn = cell.cloneNode(true);
   btn.setAttribute('data-tk-accbtn', '');
-  btn.title = 'Accounts';
+  
   btn.style.cursor = 'pointer';
   // (the copy's left line is double with the fullscreen cell's right one: without it then)
   const cs = getComputedStyle(cell);
@@ -9165,13 +9947,13 @@ async function renderAccounts() {
     const rk = cur && me && me.rank != null ? me.rank : a.rank;
     const pic = rankPicUrl(rk);
     const rkName = +rk > 30 ? `Legend ${+rk - 30}` : rk ? `Rank ${rk}` : '';
-    row.innerHTML = (pic ? `<div class="tka-av tka-rank"${rkName ? ` title="${rkName}"` : ''}><img src="${pic}" alt=""></div>`
+    row.innerHTML = (pic ? `<div class="tka-av tka-rank"><img src="${pic}" alt=""></div>`
       : `<div class="tka-av" style="background:${accColor(a.name)}">${histEsc(String(a.name || '?').charAt(0).toUpperCase())}</div>`)
       + `<div class="tka-nm"><div class="tka-n">${a.clan ? `<i>[${histEsc(a.clan)}]</i> ` : ''}${histEsc(a.name)}</div>`
-      + `<div class="tka-s"${a.used && !cur && !a.elsewhere ? ` title="Last used ${histEsc(new Date(a.used).toLocaleString())}"` : ''}>${status.charAt(0).toUpperCase()}${status.slice(1)}</div></div>`
+      + `<div class="tka-s">${status.charAt(0).toUpperCase()}${status.slice(1)}</div></div>`
       + (cur ? '<span class="tka-tag">ACTIVE</span>'
-        : `<button type="button" class="tka-w" title="${a.elsewhere ? 'Show its window' : 'Open in a new window'}"${a.saved || a.elsewhere ? '' : ' disabled'}>${WIN_ICON}</button>`
-          + `<button type="button" class="tka-x${hud._accSure === a.key ? ' tka-sure' : ''}" title="Remove from the list">${hud._accSure === a.key ? 'Remove?' : '✕'}</button>`);
+        : `<button type="button" class="tka-w"${a.saved || a.elsewhere ? '' : ' disabled'}>${WIN_ICON}</button>`
+          + `<button type="button" class="tka-x${hud._accSure === a.key ? ' tka-sure' : ''}">${hud._accSure === a.key ? 'Remove?' : '✕'}</button>`);
     if (!cur) {
       row.addEventListener('click', (e) => {
         if (e.target.closest('.tka-x')) {
@@ -9318,7 +10100,7 @@ function openSpotify() {
   const el = document.createElement('div');
   el.setAttribute('data-tk-spotify', '');
   el.innerHTML = `<div class="tks-head"><span class="tks-logo">${SP_ICON.note}</span><span class="tks-name">SPOTIFY</span><span class="tks-dev"></span>`
-    + '<button type="button" class="tks-x" title="Close (F9)">✕</button></div><div class="tks-body"></div>';
+    + '<button type="button" class="tks-x">✕</button></div><div class="tks-body"></div>';
   // (the game below gets none of the panel's clicks, wheel or typing)
   for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'wheel', 'contextmenu', 'keydown', 'keyup', 'keypress']) el.addEventListener(t, (e) => e.stopPropagation());
   el.querySelector('.tks-x').addEventListener('click', closeSpotify);
@@ -9433,11 +10215,11 @@ function spRender() {
     body._key = 'player';
     body.innerHTML = '<div class="tks-song"><div class="tks-cover"></div><div style="min-width:0;flex:1"><div class="tks-title"></div><div class="tks-artist"></div></div></div>'
       + '<div class="tks-bar"><div class="tks-fill"></div><div class="tks-dot"></div></div><div class="tks-times"><span></span><span></span></div>'
-      + `<div class="tks-ctrl"><button type="button" class="tks-b tks-sm" data-a="shuffle" title="Shuffle">${SP_ICON.shuffle}</button>`
-      + `<button type="button" class="tks-b" data-a="prev" title="Previous">${SP_ICON.prev}</button>`
+      + `<div class="tks-ctrl"><button type="button" class="tks-b tks-sm" data-a="shuffle">${SP_ICON.shuffle}</button>`
+      + `<button type="button" class="tks-b" data-a="prev">${SP_ICON.prev}</button>`
       + '<button type="button" class="tks-b tks-big" data-a="play"></button>'
-      + `<button type="button" class="tks-b" data-a="next" title="Next">${SP_ICON.next}</button>`
-      + `<button type="button" class="tks-b tks-sm" data-a="repeat" title="Repeat">${SP_ICON.repeat}</button></div>`
+      + `<button type="button" class="tks-b" data-a="next">${SP_ICON.next}</button>`
+      + `<button type="button" class="tks-b tks-sm" data-a="repeat">${SP_ICON.repeat}</button></div>`
       + `<div class="tks-vol"><span data-mute></span><input type="range" min="0" max="100" step="1" data-tk-input><span class="tks-pct"></span></div>`
       + '<div class="tks-err"></div><div class="tks-foot"><span data-out>Log out</span></div>';
     body.querySelector('.tks-bar').addEventListener('click', (e) => {
@@ -9472,7 +10254,6 @@ function spRender() {
     body.querySelector('[data-out]').addEventListener('click', async () => { await spCall('logout'); sp.state = null; spPoll(); });
   }
   body.querySelector('.tks-title').textContent = s.title;
-  body.querySelector('.tks-title').title = s.title;
   body.querySelector('.tks-artist').textContent = s.artists;
   // the cover: Spotify's picture; if the page can't load it, fetched by main.js. (Kept per cover box:
   // a reopened panel has a new, empty one)
@@ -9495,14 +10276,14 @@ function spRender() {
   }
   const play = body.querySelector('[data-a="play"]');
   const pk = s.playing ? 'pause' : 'play';
-  if (play._k !== pk) { play._k = pk; play.innerHTML = SP_ICON[pk]; play.title = s.playing ? 'Pause' : 'Play'; }
+  if (play._k !== pk) { play._k = pk; play.innerHTML = SP_ICON[pk];  }
   body.querySelector('[data-a="shuffle"]').classList.toggle('tks-on', !!s.shuffle);
   const rep = body.querySelector('[data-a="repeat"]');
   rep.classList.toggle('tks-on', s.repeat !== 'off');
   const one = rep.querySelector('.tks-one');
   if (s.repeat === 'track' && !one) rep.insertAdjacentHTML('beforeend', '<span class="tks-one">1</span>');
   if (s.repeat !== 'track' && one) one.remove();
-  rep.title = s.repeat === 'track' ? 'Repeat: this song' : s.repeat === 'context' ? 'Repeat: playlist' : 'Repeat: off';
+  
   const volBox = body.querySelector('.tks-vol');
   volBox.style.display = s.canVolume && s.volume != null ? '' : 'none';
   if (s.volume != null && Date.now() > sp.volUntil) {
@@ -9512,13 +10293,13 @@ function spRender() {
   }
   const mk = s.volume === 0 ? 'mute' : 'vol';
   const mute = volBox.querySelector('[data-mute]');
-  if (mute._k !== mk) { mute._k = mk; mute.innerHTML = SP_ICON[mk]; mute.title = s.volume === 0 ? 'Unmute' : 'Mute'; }
+  if (mute._k !== mk) { mute._k = mk; mute.innerHTML = SP_ICON[mk];  }
   body.querySelector('.tks-err').textContent = sp.err || '';
   spProgress();
 }
 ipcRenderer.on('tk:toggle-spotify', () => { try { toggleSpotify(); } catch (e) { hud.warn('spotify panel', e); } });
 /*
- * After a Spotify key (default Alt+F10 / F11 / F12, main.js): a small note at the top centre for 2.5 s: what happened and
+ * After a Spotify key (default Ctrl+F10 / F11 / F12, main.js): a small note at the top centre for 2.5 s: what happened and
  * the song ("⏭ Song – Artist"), or why it didn't work. Out of the way of the battle (not the big toast).
  */
 ipcRenderer.on('tk:spotify-hotkey', (_e, action, r) => {

@@ -56,6 +56,10 @@ const DEFAULT_SETTINGS = {
   histShowLeft: true,    // match history: battles you left are listed too
   accounts: true,        // account switcher button in the top bar (accounts.json)
   topClock: true,        // time and date in the top bar, left of the fullscreen cell
+  clockFormat: '24',     // its time: '24' (21:06) or '12' (9:06 PM)
+  clockZones: true,      // a click on it shows the world clock (big cities)
+  numberKeys: true,      // 1-5 in the main menu, 1-n on the Pro battles screen and the Modes page (with labels)
+  escCancel: true,       // Esc ends a battle search (main menu; also in fullscreen)
   selfMenu: true,        // your own name: the players' menu in Tab / end screen, top bar name opens your profile
   profileWindow: true,   // players' profiles open in a window of the client (not the browser)
   createInline: true,    // battle creation: option switches toggle in the list (no "Custom options" view)
@@ -63,12 +67,14 @@ const DEFAULT_SETTINGS = {
   battlePresets: [],     // the saved presets (format, mode, map, name, limits, ranks, options)
   spotify: true,         // Spotify panel (its key: spotifyKey)
   spotifyKey: { code: 'F9' }, // opens / closes the Spotify panel
-  spotifyHotkeys: true,  // Alt+F10 / F11 / F12: Spotify previous / play-pause / next
-  spotifyPrevKey: { code: 'F10', alt: true },   // (keys of the client: game's Controls settings, Tanki Tweaks)
-  spotifyToggleKey: { code: 'F11', alt: true },
-  spotifyNextKey: { code: 'F12', alt: true },
+  spotifyHotkeys: true,  // Ctrl+F10 / F11 / F12: Spotify previous / play-pause / next
+  spotifyPrevKey: { code: 'F10', ctrl: true },   // (keys of the client: game's Controls settings, Tanki Tweaks)
+  spotifyToggleKey: { code: 'F11', ctrl: true },
+  spotifyNextKey: { code: 'F12', ctrl: true },
   searchKey: { code: 'KeyF', ctrl: true },          // into the screen's search / link field
   presetsKey: { code: 'KeyC', alt: true },          // battle presets open / close (Shift+C 0.1.202-0.1.211)
+  hudWheelKey: { code: 'KeyH', alt: true },         // HUD wheel: tapped = next HUD of the wheel, held = the wheel
+  hudWheel: [],           // HUD presets (ids) in the HUD wheel, in its order
   spotifyPos: null,      // where the Spotify panel was dragged to ({ x, y })
   skipStart: true,       // skip the "press any button to start" screen (next start)
   tabHide: {},            // Tab statistics columns turned off: { gs, device, defence, score, kd }
@@ -267,9 +273,9 @@ function freshProfile(key, name, from, game) {
  * Codes made before 0.1.231 have no list: all parts.
  */
 const SHARE_PARTS = [
-  { id: 'hud', label: 'HUD layouts', keys: ['custom', 'preset', 'presets', 'odFormat', 'toolbar'] },
+  { id: 'hud', label: 'HUD layouts', keys: ['custom', 'preset', 'presets', 'odFormat', 'toolbar', 'hudWheel'] },
   { id: 'features', label: 'Tanki Tweaks switches' },
-  { id: 'keys', label: 'Tanki Tweaks keys', keys: ['menuKeys', 'spotifyKey', 'spotifyPrevKey', 'spotifyToggleKey', 'spotifyNextKey', 'searchKey', 'presetsKey'] },
+  { id: 'keys', label: 'Tanki Tweaks keys', keys: ['menuKeys', 'spotifyKey', 'spotifyPrevKey', 'spotifyToggleKey', 'spotifyNextKey', 'searchKey', 'presetsKey', 'hudWheelKey'] },
   { id: 'battlePresets', label: 'Battle presets', keys: ['battlePresets'] },
   { id: 'gBattle', label: 'Game: battle', game: /^settings\.battle\./ },
   { id: 'gControl', label: 'Game: controls', game: /^settings\.control\./ },
@@ -559,6 +565,15 @@ let profileWin = null;
 const isTankiSite = (u) => {
   try { const x = new URL(u); return x.protocol === 'https:' && (x.hostname === 'tankionline.com' || x.hostname.endsWith('.tankionline.com')); } catch { return false; }
 };
+// Per window: should Esc end the battle search right now (the page sends it when that changes; preload mmSearchTick)
+const mmSearch = new Map(); // webContents id -> true
+ipcMain.on('tk:mm-search', (event, on) => {
+  if (!fromGame(event)) return;
+  if (on) mmSearch.set(event.sender.id, true); else mmSearch.delete(event.sender.id);
+});
+// (a page loading anew: no search known yet)
+app.on('web-contents-created', (_e, wc) => wc.on('did-start-navigation', (d) => { if (d.isMainFrame && !d.isSameDocument) mmSearch.delete(wc.id); }));
+
 ipcMain.on('tk:open-profile', (event, url) => {
   if (!fromGame(event) || typeof url !== 'string') return;
   if (!isTankiSite(url)) { if (/^https?:/i.test(url)) shell.openExternal(url).catch(() => {}); return; }
@@ -630,21 +645,73 @@ function createWindow(acc = null) {
   // (the last game window closed: the profile window goes with it, so the client quits)
   const wcId = contents.id;
   win.on('closed', () => {
-    winKey.delete(wcId); accWin.delete(wcId);
+    winKey.delete(wcId); accWin.delete(wcId); mmSearch.delete(wcId);
     const games = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w !== profileWin);
     if (!games.length && profileWin && !profileWin.isDestroyed()) profileWin.close();
   });
 
+  // The game page's process ending on its own (crash, out of memory ...): the reason into the log, and the page loaded
+  // again instead of an empty window (seen twice: kicked out of a battle, then only the window's blue; 0.2.5). Its
+  // own exit (closing) is no reason to reload. Not more than 3 times a minute: a page that keeps dying stays down.
+  const gone = [];
+  contents.on('render-process-gone', (_e, d) => {
+    log(`page process gone: ${d.reason} (exit code ${d.exitCode})`);
+    if (d.reason === 'clean-exit' || win.isDestroyed()) return;
+    const now = Date.now();
+    while (gone.length && now - gone[0] > 60000) gone.shift();
+    gone.push(now);
+    if (gone.length > 3) { log('page process gone 4 times within a minute: not reloading again'); return; }
+    setTimeout(() => { if (!win.isDestroyed() && !contents.isDestroyed()) contents.reload(); }, 1500);
+  });
+  contents.on('unresponsive', () => log('page not responding'));
+  contents.on('responsive', () => log('page responding again'));
+
   // Game's own fullscreen button / F11.
+  // A reload (F5, an account / profile switch, a crashed page loaded again) ends the page's fullscreen as the old page
+  // goes: the window stays fullscreen then, and the new page is put back into fullscreen once it has loaded (with a
+  // user gesture: a page may only ask for fullscreen after one), so the game knows it again (its F11 button works).
+  // Before 0.2.5 every reload left fullscreen.
+  let navAt = 0, keepFs = false;
+  // (navAt: a reload starting; F5 marks it itself before reloading, so the order of Electron's events doesn't matter)
+  contents.on('did-start-navigation', (d) => { if (d.isMainFrame && !d.isSameDocument) navAt = Date.now(); });
+  contents.on('render-process-gone', () => { navAt = Date.now(); });
   win.on('enter-html-full-screen', () => win.setFullScreen(true));
-  win.on('leave-html-full-screen', () => win.setFullScreen(false));
+  win.on('leave-html-full-screen', () => {
+    if (Date.now() - navAt < 3000) {
+      // (Electron takes the window out of fullscreen right after this itself: set it back a moment later)
+      keepFs = true;
+      setTimeout(() => { if (!win.isDestroyed() && !win.isFullScreen()) win.setFullScreen(true); }, 60);
+      log('fullscreen: kept through the reload');
+      return;
+    }
+    win.setFullScreen(false);
+  });
+  contents.on('did-finish-load', () => {
+    if (!keepFs) return;
+    keepFs = false;
+    if (win.isDestroyed()) return;
+    if (!win.isFullScreen()) win.setFullScreen(true);
+    // (the element the game had in fullscreen, noted by preload.js; the page itself if unknown)
+    contents.executeJavaScript(`(() => { const s = sessionStorage.getItem('tk-fs-el');
+      const el = (s && s !== 'html' && document.querySelector(s)) || document.documentElement;
+      return el.requestFullscreen().then(() => 'ok', (e) => String(e && e.message)); })()`, true)
+      .then((r) => { if (r !== 'ok') log('fullscreen after reload: not restored:', r); })
+      .catch((err) => log('fullscreen after reload: not restored:', String(err && err.message || err)));
+  });
 
   // Hotkeys, caught before the game sees them.
   contents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
+    // (a battle search running and the page says Esc should end it (mmSearch): caught here, before the page and before
+    // the browser itself, which would leave fullscreen on Esc; the page then presses the search's Cancel. 0.2.5)
+    if (input.key === 'Escape' && mmSearch.get(contents.id)) {
+      event.preventDefault();
+      if (!input.isAutoRepeat) contents.send('tk:mm-esc');
+      return;
+    }
     const key = input.key.toLowerCase();
     const ws = settingsFor(contents);
-    // Alt+F10 / F11 / F12 (default): Spotify previous / play-pause / next (before F11's fullscreen and F12's console)
+    // Ctrl+F10 / F11 / F12 (default): Spotify previous / play-pause / next (before F11's fullscreen and F12's console)
     const sk = spotifyHotkey(input, ws);
     if (sk) {
       event.preventDefault();
@@ -659,6 +726,7 @@ function createWindow(acc = null) {
       contents.send('tk:toggle-spotify');
     } else if (input.key === 'F5' || (input.control && key === 'r' && !input.shift)) {
       event.preventDefault();
+      navAt = Date.now(); // (a reload: fullscreen stays, see leave-html-full-screen)
       contents.reload();
     } else if (input.key === 'F12' || (input.control && input.shift && key === 'i')) {
       event.preventDefault();
@@ -1009,10 +1077,11 @@ ipcMain.on('tk:history-put', (e, entry) => {
   saveHistorySoon();
 });
 
-// The client's Spotify keys (set in the game's Controls settings, Tanki Tweaks; default Alt+F10 previous, Alt+F11
-// play / pause, Alt+F12 next (Shift was the game's alteration key, 0.1.211); null = no key; all off with setting spotifyHotkeys).
-const SPOTIFY_KEYS = [['spotifyPrevKey', 'prev', { code: 'F10', alt: true }], ['spotifyToggleKey', 'toggle', { code: 'F11', alt: true }],
-  ['spotifyNextKey', 'next', { code: 'F12', alt: true }]];
+// The client's Spotify keys (set in the game's Controls settings, Tanki Tweaks; default Ctrl+F10 previous, Ctrl+F11
+// play / pause, Ctrl+F12 next (Shift was the game's alteration key until 0.1.211, Alt clashed with ShadowPlay's Alt+F10 until 0.2.5);
+// null = no key; all off with setting spotifyHotkeys).
+const SPOTIFY_KEYS = [['spotifyPrevKey', 'prev', { code: 'F10', ctrl: true }], ['spotifyToggleKey', 'toggle', { code: 'F11', ctrl: true }],
+  ['spotifyNextKey', 'next', { code: 'F12', ctrl: true }]];
 function spotifyHotkey(input, s = settings) {
   if (keyListening || s.spotify === false || s.spotifyHotkeys === false || input.meta) return null;
   for (const [name, action, def] of SPOTIFY_KEYS) {
@@ -1035,6 +1104,98 @@ accounts.register(ipcMain, (...parts) => log(...parts), fromGame, openAccountWin
 updater.register(ipcMain, (...parts) => log(...parts), fromGame);
 
 ipcMain.handle('tk:patch-report', (e) => patchReports.get(e.sender.id) || []);
+
+/*
+ * Feedback (0.2.5, his design: built as if the client were public): a player's bug report or idea goes to a channel
+ * of his Discord server through a webhook (FEEDBACK_WEBHOOK). Contents: Bug / Idea, the text, an anonymous number of
+ * the install (spam from one place stands out), optionally the client's details (version, patches, Windows, screen,
+ * which screen they were on; no account, no names) and a picture the player adds (pasted or dropped into the form; the
+ * page makes it a JPEG). Discord pings (@everyone ...) are switched off for these messages. At most
+ * one a minute and 20 a day per PC (feedback.json in userData). The webhook's address is in the client by nature: if it
+ * is ever misused, delete it in Discord, make a new one and put it here.
+ */
+const FEEDBACK_WEBHOOK = 'https://discord.com/api/webhooks/1575631968563888240/MgPuFTrWPKHFfOwXFn06LcnHi1AcJ-icwxFaWIUtdp-QM-ESeGm0poljJ1hkCpjetP0E';
+const WEBHOOK_RE = /^https:\/\/(?:canary\.|ptb\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/;
+const feedbackFile = () => path.join(app.getPath('userData'), 'feedback.json');
+function feedbackLimits() {
+  try { return JSON.parse(fs.readFileSync(feedbackFile(), 'utf8')) || {}; } catch { return {}; }
+}
+/** Seconds until the next feedback may go (one a minute), or -1 with today's 20 used up. */
+function feedbackWait(lim = feedbackLimits()) {
+  const today = new Date().toISOString().slice(0, 10);
+  if (lim.day === today && (lim.count || 0) >= 20) return -1;
+  return Math.max(0, Math.ceil((60000 - (Date.now() - (lim.last || 0))) / 1000));
+}
+// (the form asks when it opens: set up at all, and how long to wait: its countdown ring)
+ipcMain.handle('tk:feedback-ready', (e) => (fromGame(e) ? { ready: WEBHOOK_RE.test(FEEDBACK_WEBHOOK), wait: feedbackWait() } : { ready: false, wait: 0 }));
+ipcMain.handle('tk:feedback-send', async (e, d) => {
+  if (!fromGame(e) || !d || typeof d !== 'object') return { error: 'Not available here' };
+  if (!WEBHOOK_RE.test(FEEDBACK_WEBHOOK)) return { error: 'Feedback isn\'t set up in this version' };
+  const kind = d.kind === 'idea' ? 'idea' : 'bug';
+  const text = typeof d.text === 'string' ? d.text.trim().slice(0, 1500) : '';
+  if (text.length < 3) return { error: 'Write a few words first' };
+  // (limits: one a minute, 20 a day)
+  const lim = feedbackLimits(), today = new Date().toISOString().slice(0, 10), now = Date.now();
+  const wait = feedbackWait(lim);
+  if (wait < 0) return { error: 'That\'s 20 for today: thank you! More tomorrow', wait: -1 };
+  if (wait > 0) return { error: 'Wait a moment before sending another one', wait };
+  const count = lim.day === today ? lim.count || 0 : 0;
+  // (no name field, his choice: a name typed in could be anyone's. Instead an anonymous number of this install, made
+  // once at random, tied to no account: repeated spam from one place can be told apart; said in the form)
+  if (!lim.id || !/^[0-9a-f]{8}$/.test(lim.id)) lim.id = require('crypto').randomBytes(4).toString('hex');
+  // The message (0.2.5, his wish: tidier): the text as a quote, the details in two rows of three (Discord puts three
+  // inline fields side by side), the sender small in the footer beside the time.
+  const fields = [];
+  if (d.details && typeof d.details === 'object') {
+    const s = (v, n = 60) => String(v == null ? '' : v).replace(/[`*_~|>]/g, '').slice(0, n) || '?';
+    const rep = patchReports.get(e.sender.id) || [];
+    const failed = rep.filter((p) => !p.ok).map((p) => p.id);
+    const how = app.isPackaged ? (process.env.PORTABLE_EXECUTABLE_DIR ? 'portable' : 'installed') : 'source';
+    // (Windows 11 still says "10.0": from build 22000 on it is 11)
+    const [maj, , build] = require('os').release().split('.').map(Number);
+    const win = maj === 10 && build >= 22000 ? `11 (build ${build})` : maj === 10 ? `10 (build ${build})` : require('os').release();
+    const scale = Number(d.details.scale);
+    fields.push(
+      { name: 'Version', value: `${app.getVersion()} (${how})`, inline: true },
+      { name: 'Windows', value: win, inline: true },
+      { name: 'Patches', value: !rep.length ? '⚠️ not patched' : failed.length ? `⚠️ ${rep.length - failed.length}/${rep.length}\n${failed.join(', ').slice(0, 300)}` : `✅ ${rep.length}/${rep.length}`, inline: true },
+      { name: 'Screen', value: s(d.details.where), inline: true },
+      { name: 'Window', value: s(d.details.window, 20).replace('x', '×'), inline: true },
+      { name: 'Display', value: `${s(d.details.screen, 20).replace('x', '×')}${scale > 0 ? ` at ${Math.round(scale * 100)}%` : ''}`, inline: true },
+    );
+  }
+  // (the picture the player added: the page made it a JPEG of at most 1600 px; checked to be one, at most 4 MB)
+  const pic = d.image instanceof Uint8Array ? Buffer.from(d.image) : null;
+  const shot = pic && pic.length > 100 && pic.length <= 4 * 1024 * 1024 && pic[0] === 0xff && pic[1] === 0xd8 && pic[2] === 0xff ? { jpg: pic } : null;
+  const quoted = text.split('\n').map((l) => `> ${l}`).join('\n');
+  const embed = { title: kind === 'idea' ? '💡 Idea' : '🐞 Bug report', description: quoted, color: kind === 'idea' ? 0x2ea8ff : 0xff6b5c, fields,
+    footer: { text: `install #${lim.id} · Goku's Tanki Tweaks` }, timestamp: new Date().toISOString(),
+    ...(shot ? { image: { url: 'attachment://screenshot.jpg' } } : {}) };
+  // (no pings of any kind from a player's text)
+  const payload = { username: "Goku's Tanki Tweaks", allowed_mentions: { parse: [] }, embeds: [embed] };
+  try {
+    let res;
+    if (embed.image) {
+      // (multipart by hand: the message as payload_json, the picture as files[0])
+      const b = `----tkfeedback${Date.now().toString(36)}`;
+      const body = Buffer.concat([
+        Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="payload_json"\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(payload)}\r\n`),
+        Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="files[0]"; filename="screenshot.jpg"\r\nContent-Type: image/jpeg\r\n\r\n`),
+        shot.jpg, Buffer.from(`\r\n--${b}--\r\n`)]);
+      res = await net.fetch(`${FEEDBACK_WEBHOOK}?wait=true`, { method: 'POST', headers: { 'Content-Type': `multipart/form-data; boundary=${b}` }, body });
+    } else {
+      res = await net.fetch(`${FEEDBACK_WEBHOOK}?wait=true`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    }
+    if (!res.ok) throw new Error(res.status === 429 ? 'Discord asks to slow down: try again in a minute' : `Discord answered ${res.status}`);
+    try { fs.writeFileSync(feedbackFile(), JSON.stringify({ id: lim.id, last: now, day: today, count: count + 1 })); } catch { /* limits not kept */ }
+    log(`feedback sent (${kind}${embed.image ? ', with picture' : ''})`);
+    return { ok: true };
+  } catch (err) {
+    const msg = String(err && err.message || err);
+    log('feedback: not sent:', msg);
+    return { error: /ENOTFOUND|ETIMEDOUT|net::/i.test(msg) ? 'No connection: try again later' : msg };
+  }
+});
 ipcMain.on('tk:version', (event) => { event.returnValue = require('../package.json').version; });
 // (lines from an account's own window carry its name: all windows write into the same log)
 ipcMain.on('tk:log', (event, ...parts) => {
@@ -1167,6 +1328,10 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 app.on('window-all-closed', () => app.quit());
+// (the graphics process and the other helpers ending: into the log as well; a graphics crash can take the page along)
+app.on('child-process-gone', (_e, d) => {
+  if (d.reason !== 'clean-exit') log(`${d.type} process gone: ${d.reason} (exit code ${d.exitCode})${d.name ? ` [${d.name}]` : ''}`);
+});
 // (a battle recorded right before closing: written now, not after the timer)
 app.on('will-quit', () => {
   if (profilesTimer) { clearTimeout(profilesTimer); writeProfiles(); }

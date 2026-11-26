@@ -76,7 +76,7 @@ To build the .exe files yourself: `npm run dist` (they land in `dist\`). It down
 |---|---|
 | **F8** | Open / close the menu |
 | **F9** | Spotify panel |
-| Alt+F10 / F11 / F12 | Spotify: previous / play-pause / next (needs Premium; your keyboard's media keys work too) |
+| Ctrl+F10 / F11 / F12 | Spotify: previous / play-pause / next (needs Premium; your keyboard's media keys work too) |
 | Ctrl+F | Into the search / battle link field of the screen you're on |
 | Alt+C | Battle presets (in the battle list) |
 | Esc | Leave the HUD editor; close a profile window |

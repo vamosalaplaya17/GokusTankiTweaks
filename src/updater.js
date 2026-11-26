@@ -15,7 +15,7 @@
  * The page (preload.js) shows the state: a notice when an update is there (Update / Later / Skip this version) and
  * a line in the F8 menu (Check for updates). IPC: tk:update-state -> state (sync), tk:update-check (a check you
  * asked for: also shows a skipped version), tk:update-download, tk:update-install, tk:update-skip(version).
- * Every change goes to all windows as tk:update.
+ * Every change goes to all windows as tk:update. Checks: 15 s after the start, then every 10 minutes (EVERY).
  */
 
 const { app, BrowserWindow } = require('electron');
@@ -26,7 +26,9 @@ const path = require('path');
 const OWNER = 'vamosalaplaya17';
 const REPO = 'GokusTankiTweaks';
 const RELEASES_URL = `https://github.com/${OWNER}/${REPO}/releases`;
-const EVERY = 6 * 60 * 60 * 1000; // (a check at start and every 6 hours)
+// (a check at start and every 10 minutes, so a new version shows while you play: 0.2.5, was 6 hours. With the GitHub
+// login that's 6 of GitHub's 5000 requests an hour)
+const EVERY = 10 * 60 * 1000;
 
 let log = () => {};
 let updater = null; // (electron-updater's autoUpdater, loaded only in the installed version)
