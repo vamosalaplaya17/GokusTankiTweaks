@@ -229,6 +229,7 @@ async function hotkey(action) {
 let keyAt = 0;
 function watch(onSong) {
   let known = null;
+  let atEnd = 0; // (asks made right after the song's expected end that still saw the old song)
   const tick = async () => {
     let wait = 5000;
     try {
@@ -239,7 +240,14 @@ function watch(onSong) {
         else if (st.error) wait = 15000;
         else if (st.id) {
           if (known && st.id !== known && st.playing && Date.now() - keyAt > 5000) onSong(st);
+          const same = st.id === known;
           known = st.id;
+          // (the next song noticed right when it starts, not up to 5 s later (0.2.12, his find): asked again just after
+          // the playing song's end; Spotify switches a moment late, so then every 0.7 s a few times)
+          const left = st.playing && st.duration > 0 ? st.duration - st.progress : Infinity;
+          if (atEnd && same && atEnd < 6) { atEnd++; wait = 700; }
+          else if (left < 5300) { atEnd = 1; wait = Math.max(250, left + 250); }
+          else atEnd = 0;
         }
       }
     } catch (e) { wait = 15000; }

@@ -4,6 +4,9 @@
 - Friends who join your battle are always yellow in Tab and on the end screen (a game bug sometimes left them white), and the players' menu no longer offers to add them as a friend then.
 - Tab: the column icons sit right over their numbers (the game has them a few pixels off), and the columns no longer jump when Tab opens.
 - Leaving a battle: the account button, the clock and the news / chat / friends / clan buttons on the battle list are there at once (they came up to a second late).
+- Battle list: the news / chat / friends / clan buttons fold away behind a small tab next to the create button (an arrow); a click slides them out, another click slides them back. Folded, they cover no battle (a long list's last battle stayed under them). Folded each time the battle list opens.
+- Spotify: the song note at the top looks like the Spotify panel now (cover, title, artist) and fades in and out as softly. A song starting by itself shows right away (up to 5 s late before).
+- Main menu: the TWEAKED board drops in a little later (1 s after the main menu shows, was 0.6 s).
 - Update download: shows how much is downloaded of how much (MB) and the speed (MB/s), in the notice and in F8.
 
 ## 0.2.11

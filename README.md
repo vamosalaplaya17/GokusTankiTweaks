@@ -23,7 +23,7 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD, Lobby HUD,
 
 **Lobby**
 - Quick buttons in place of PLAY (Quick battle, Pro battles, Modes, event) and a favourite in one click.
-- Battle list: a map column, the fund at the end, sorting, arrow-key navigation (the mouse wheel too while the list needs no scroll bar), friends shown per team. The main menu's news, chat, friends and clan buttons next to the create button. The battle's "View list" is on L, and Ctrl+C copies its link.
+- Battle list: a map column, the fund at the end, sorting, arrow-key navigation, the mouse wheel anywhere on the screen (a long list scrolls; with Ctrl, or a short list, it goes battle by battle), friends shown per team. The main menu's news, chat, friends and clan buttons next to the create button, folded behind a small tab (click it to slide them out). The battle's "View list" is on L, and Ctrl+C copies its link.
 - **F** opens your friends list (main menu and battle list); **Esc** closes the news, the lobby chat, the friends list and the clan page.
 - A battle link field: paste a link, press Enter, and the battle opens (private ones too).
 - The battle list from the pause menu, to switch battles without going back to the lobby first. It opens on your battle; Esc takes you back.

@@ -5187,7 +5187,9 @@ function tweakedPlank() {
     if (!dropped) {
       const now = performance.now();
       if (!hud._plankSince) hud._plankSince = now;
-      if (now - hud._plankSince < 600) { clearTimeout(hud._plankWait); hud._plankWait = setTimeout(() => { try { tweakedPlank(); } catch (e) { /* next tick */ } }, 650); return; }
+      // (1 s, his tuning (0.2.12; 0.6 s before))
+      const wait = 1000 - (now - hud._plankSince);
+      if (wait > 0) { clearTimeout(hud._plankWait); hud._plankWait = setTimeout(() => { try { tweakedPlank(); } catch (e) { /* next tick */ } }, wait + 20); return; }
     }
     p = document.createElement('div');
     p.setAttribute('data-tk-plank', '');
@@ -9358,6 +9360,7 @@ function footerTick() {
     if (old) old.remove();
     return;
   }
+  colLine(null, null);
   if (!onList && real.every((el) => el && el.getClientRects().length)) {
     const rects = real.map((el) => el.getBoundingClientRect());
     const sig = `${innerWidth}x${innerHeight}|${rects.map((r) => `${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.width)}`).join('|')}`;
@@ -9464,7 +9467,18 @@ function realListFooter(list) {
     // placed: it showed at the game's spot first and jumped, 0.2.9)
     st.textContent = '[data-tk-lfoot]{pointer-events:none!important;overflow:hidden!important;box-shadow:none!important;filter:none!important}'
       + '[data-tk-lfoot]:not([data-tk-lfok]){visibility:hidden!important}'
-      + '[data-tk-lfoot] [class*="FooterComponentStyle-"][class*="Button"]{pointer-events:auto!important}';
+      + '[data-tk-lfoot] [class*="FooterComponentStyle-"][class*="Button"]{pointer-events:auto!important}'
+      // (the tab that opens / closes the strip, 0.2.12: his design; slides once placed, not while it's being placed)
+      + '[data-tk-lftab]{position:absolute;top:0;bottom:0;box-sizing:border-box;pointer-events:auto;cursor:pointer;display:flex;align-items:center;'
+      + 'justify-content:center;background:rgba(255,255,255,.07);color:rgb(191,213,255);z-index:2;transition:background .12s,color .12s}'
+      + '[data-tk-lftab]:hover{background:rgba(255,255,255,.15);color:#fff}'
+      + '[data-tk-lftab] svg{width:62%;max-width:18px;height:auto;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round;transition:transform .25s ease}'
+      + '[data-tk-lftab][data-open] svg{transform:rotate(180deg)}'
+      + '[data-tk-lfline]{position:absolute;top:0;left:0;pointer-events:none;z-index:1}'
+      + '[data-tk-lfoot][data-tk-lfok]{transition:clip-path .25s ease!important}'
+      + '[data-tk-lfok] > [data-tk-lftab]{transition:left .25s ease,background .12s,color .12s}'
+      + '[data-tk-lfok] > [data-tk-lfline]{transition:width .25s ease}'
+      + '[data-tk-lfok] > :first-child{transition:opacity .2s ease}';
     document.head.append(st);
   }
   if (!lf.hasAttribute('data-tk-lfoot')) lf.setAttribute('data-tk-lfoot', '');
@@ -9489,47 +9503,60 @@ function realListFooter(list) {
   // button: the strip starts right of whichever of its parents reaches furthest there, still sidebar-sized)
   let edge = cr && cr.width ? cr.right : 0;
   let line = null; // (that border line: its colour and width, for the strip's own edge)
+  let lineEl = null; // (the column that draws it)
   for (let el = cell, i = 0; el && el !== document.body && i < 8; el = el.parentElement, i++) {
     const r = el.getBoundingClientRect();
     if (r.width > innerWidth * 0.25 || r.left > cr.left + 2) break;
     if (r.right > edge) edge = r.right;
     const cs = getComputedStyle(el);
-    if (!line && parseFloat(cs.borderRightWidth) > 0 && cs.borderRightStyle !== 'none') line = `${cs.borderRightWidth} solid ${cs.borderRightColor}`;
+    if (!line && parseFloat(cs.borderRightWidth) > 0 && cs.borderRightStyle !== 'none') { line = `${cs.borderRightWidth} solid ${cs.borderRightColor}`; lineEl = el; }
   }
   if (line) hud._lfLine = line;
   line = hud._lfLine || '1px solid rgba(255,255,255,.15)';
-  const left = cr && cr.width ? edge : Math.max(0, icons[0].left - gap);
+  let left = cr && cr.width ? edge : Math.max(0, icons[0].left - gap);
+  // (on the pixel right after the sidebar's line: the line sits on whole pixels (93), the column's edge half a pixel
+  // further (94.5): the tab's edge showed a half-drawn pixel column between them, 0.2.12. Everything placed from this
+  // value, so the buttons' whole-pixel move matches it (a box alone on a whole pixel made it shake))
+  if (cr && cr.width && lineEl) {
+    const bw = parseFloat(getComputedStyle(lineEl).borderRightWidth) || 1;
+    left = Math.floor(edge - bw) + bw;
+  }
+  const lm = /^([\d.]+)px\s+\S+\s+(.+)$/.exec(line);
+  const boxLeft = left;
+  colLine(lf, lineEl);
   // (placed by top / left against its container, NOT moved with translate: a moved box drags its screen-pinned background
   // along (the strip came out shifted), and the container doesn't start at the screen's left (it covered the create
   // button's border). Down the screen: the game puts it at the bottom of its container, which on the battle list reaches
   // below the screen: as tall as the create button and level with it.)
   const op = lf.offsetParent;
   const pr = op ? op.getBoundingClientRect() : { left: 0, top: 0 };
-  const box = { left: `${Math.round(left - pr.left + (hud._lfFixX || 0))}px`, translate: '', backgroundColor: bg.color, backgroundImage: bg.image,
+  const box = { left: `${+(boxLeft - pr.left + (hud._lfFixX || 0)).toFixed(2)}px`, translate: '', backgroundColor: bg.color, backgroundImage: bg.image,
     backgroundAttachment: 'fixed', backgroundSize: bg.size, backgroundPosition: bg.pos, backgroundRepeat: bg.repeat };
-  if (cr && cr.height) Object.assign(box, { top: `${Math.round(cr.top - pr.top + (hud._lfFixY || 0))}px`, bottom: 'auto', height: `${Math.round(cr.height)}px` });
+  if (cr && cr.height) Object.assign(box, { top: `${+(cr.top - pr.top + (hud._lfFixY || 0)).toFixed(2)}px`, bottom: 'auto', height: `${+cr.height.toFixed(2)}px` });
   // (its top and right edge: the sidebar's grey line, the top right corner rounded: rows going under it end at a clear
-  // edge, they looked cut in half; 0.2.11, his wish. border-box: the line inside its size)
+  // edge, they looked cut in half; 0.2.11, his wish. Drawn by the client's line + tab (0.2.12: the strip opens and
+  // closes, its right end moves), the box itself has no border)
   const rad = `${Math.max(6, Math.round((cr && cr.height ? cr.height : 90) * 0.1))}px`;
-  Object.assign(box, { boxSizing: 'border-box', borderTop: line, borderRight: line, borderLeft: 'none', borderBottom: 'none',
-    borderTopRightRadius: rad, borderTopLeftRadius: '0px', borderBottomLeftRadius: '0px', borderBottomRightRadius: '0px' });
+  Object.assign(box, { boxSizing: 'border-box', borderLeft: 'none', borderBottom: 'none',
+    borderTopLeftRadius: '0px', borderBottomLeftRadius: '0px', borderBottomRightRadius: '0px' });
   for (const k in box) if (lf.style[k] !== box[k]) lf.style[k] = box[k];
-  for (const [p, v] of [['border-top', line], ['border-right', line], ['border-top-right-radius', rad]]) {
-    if (lf.style.getPropertyPriority(p) !== 'important' || !lf.style.getPropertyValue(p)) lf.style.setProperty(p, v, 'important');
+  for (const [p, v] of [['border-top', 'none'], ['border-right', 'none'], ['border-top-right-radius', '0px']]) {
+    if (lf.style.getPropertyPriority(p) !== 'important' || lf.style.getPropertyValue(p) !== v) lf.style.setProperty(p, v, 'important');
   }
   // (checked where it really is: a container edge (border, padding) shifts it; the difference is kept as a correction,
   // for the next footer too (hud: the same container each time, it sits right at once))
   let settled = true;
   const lr = lf.getBoundingClientRect();
-  if (Math.abs(lr.left - left) > 0.5) { hud._lfFixX = (hud._lfFixX || 0) + (left - lr.left); settled = false; }
-  if (cr && cr.height && Math.abs(lr.top - cr.top) > 0.5) { hud._lfFixY = (hud._lfFixY || 0) + (cr.top - lr.top); settled = false; }
+  if (Math.abs(lr.left - boxLeft) > 0.2) { hud._lfFixX = (hud._lfFixX || 0) + (boxLeft - lr.left); settled = false; }
+  if (cr && cr.height && Math.abs(lr.top - cr.top) > 0.2) { hud._lfFixY = (hud._lfFixY || 0) + (cr.top - lr.top); settled = false; }
   // (the content: moved so the news icon starts one gap right of the create button, the icons centred on its height)
   const inner = lf.firstElementChild;
   if (inner) {
     const ir0 = footIcon(btns[0]).getBoundingClientRect();
     const dx = left + gap - ir0.left;
     const dy = cr && cr.height ? (cr.top + cr.height / 2) - (ir0.top + ir0.height / 2) : 0;
-    if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+    // (moved in whole pixels: a half pixel left over is fine; at exactly .5 it moved back and forth every frame)
+    if (Math.abs(dx) > 0.75 || Math.abs(dy) > 0.75) {
       settled = false;
       inner._tkDx = (inner._tkDx || 0) + dx;
       inner._tkDy = (inner._tkDy || 0) + dy;
@@ -9541,20 +9568,80 @@ function realListFooter(list) {
   let li = 3;
   while (!icons[li]) li--;
   const lastRight = icons[li].right + (3 - li) * (icons[1].left - icons[0].left);
-  const w = `${Math.max(0, Math.round(lastRight + gap - left))}px`;
+  // the tab that opens / closes it (his design, 0.2.12: a long list's last battle stayed under the strip): closed = only
+  // the tab, in the gap left of the news icon (no battle under it); open = the strip, the tab at its end. The strip is
+  // cut down to the tab by a clip (the buttons keep their place: the placing above measures them as always)
+  // (closed each time the battle list comes (his choice): the state lives on the footer, the game makes a new one then)
+  const open = !!lf._tkOpen;
+  const tabW = Math.max(14, Math.round(Math.min(gap * 0.8, (cr && cr.height ? cr.height : 90) * 0.28)));
+  const W = Math.max(0, Math.round(lastRight + gap - boxLeft)) + tabW;
+  const w = `${W}px`;
   if (lf.style.width !== w) lf.style.width = w;
+  let tab = lf.querySelector(':scope > [data-tk-lftab]');
+  let ln = lf.querySelector(':scope > [data-tk-lfline]');
+  if (!tab) {
+    tab = document.createElement('div');
+    tab.setAttribute('data-tk-lftab', '');
+    tab.innerHTML = '<svg viewBox="0 0 24 24"><path d="M9 5.5 15.5 12 9 18.5"/></svg>';
+    for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup']) tab.addEventListener(t, (e) => e.stopPropagation());
+    tab.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      lf._tkOpen = !lf._tkOpen;
+      try { realListFooter(list); } catch (err) { /* the 1 s tick goes on */ }
+    });
+    lf.append(tab);
+  }
+  if (!ln) { ln = document.createElement('div'); ln.setAttribute('data-tk-lfline', ''); lf.append(ln); }
+  const tabLeft = open ? W - tabW : 0;
+  const ts = { left: `${tabLeft}px`, width: `${tabW}px`, borderTop: line, borderRight: line, borderTopRightRadius: rad };
+  for (const k in ts) if (tab.style[k] !== ts[k]) tab.style[k] = ts[k];
+  tab.toggleAttribute('data-open', open);
+  const ls = { width: `${tabLeft}px`, height: lm ? `${lm[1]}px` : '1px', background: lm ? lm[2] : 'rgba(255,255,255,.15)' };
+  for (const k in ls) if (ln.style[k] !== ls[k]) ln.style[k] = ls[k];
+  const clip = `inset(0px ${W - (tabLeft + tabW)}px 0px 0px round 0px ${rad} 0px 0px)`;
+  if (lf.style.clipPath !== clip) lf.style.clipPath = clip;
+  if (inner) {
+    const io = open ? '' : '0';
+    if (inner.style.opacity !== io) inner.style.opacity = io;
+    const ip = open ? '' : 'none';
+    if (inner.style.pointerEvents !== ip) inner.style.pointerEvents = ip;
+  }
   // (clan: its page is a screen of its own; leaving it lands on the main menu: the battle list comes back, footReturnTick)
   if (!lf._tkClan) {
     lf._tkClan = true;
     lf.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('.FooterComponentStyle-clanButton')) { hud._footRet = { kind: 'clan', at: Date.now(), phase: 'away' }; clanWatch(); } }, true);
   }
   if (btns[2]) keyBadge(btns[2], keyText(ownKey('friendsKey', FRIENDS_KEY)), 'data-tk-fkey');
-  footPad(list, lf.getBoundingClientRect().top);
+  footPad(list, open ? lf.getBoundingClientRect().top : Infinity); // (closed: the tab covers no battle, no room needed)
   // (shown once it sits right; until then placed again every frame (not the 1 s tick: it came in slowly), at most 60)
   if (settled) { if (!lf.hasAttribute('data-tk-lfok')) lf.setAttribute('data-tk-lfok', ''); lf._tkTries = 0; } else if ((lf._tkTries = (lf._tkTries || 0) + 1) <= 60) {
     requestAnimationFrame(() => { try { realListFooter(list); } catch (e) { /* the 1 s tick goes on */ } });
   } else lf.setAttribute('data-tk-lfok', '');
   return true;
+}
+/*
+ * The sidebar's grey line beside the create button, on down to the screen's bottom (0.2.12): the game's column (and its
+ * border line) ends ~32 px above it, where its own footer bar used to start; on the battle list the footer is the
+ * client's strip now and that bit stayed empty. A copy of the column's box (same left, width, border) right under it, in
+ * the footer's container after the footer (game windows still go over it): the browser puts its line on the very pixel
+ * of the game's (drawn inside the strip, half a pixel off, it came out blurred to half its brightness).
+ */
+function colLine(lf, col) {
+  let el = document.querySelector('[data-tk-colline]');
+  const r = col && lf && lf.parentElement ? col.getBoundingClientRect() : null;
+  if (!r || r.bottom >= innerHeight - 0.5) { if (el) el.remove(); return; }
+  if (!el || el.previousElementSibling !== lf) {
+    if (el) el.remove();
+    el = document.createElement('div');
+    el.setAttribute('data-tk-colline', '');
+    lf.after(el);
+  }
+  const op = el.offsetParent;
+  const pr = op ? op.getBoundingClientRect() : { left: 0, top: 0 };
+  const cs = getComputedStyle(col);
+  const st = { position: 'absolute', pointerEvents: 'none', boxSizing: 'border-box', left: `${r.left - pr.left}px`, top: `${r.bottom - pr.top}px`,
+    width: `${r.width}px`, height: `${innerHeight - r.bottom}px`, borderRight: `${cs.borderRightWidth} solid ${cs.borderRightColor}` };
+  for (const k in st) if (el.style[k] !== st[k]) el.style[k] = st[k];
 }
 /**
  * The page's background behind the battle list, to copy onto the strip: the first ancestor drawing one (a picture /
@@ -9576,25 +9663,40 @@ function footPageBg(list) {
   return { color: 'rgb(10,17,25)', image: 'none', size: 'auto', pos: '0px 0px', repeat: 'repeat' };
 }
 /**
- * Room at the end of the battle list (list view) down to `stripTop`: padding below its rows (on the rows box itself, the
- * battlesContainer), as tall as the part of its scrolling box the strip covers (+8 px); taken off again with the strip
- * (list null). Not on the scrolling box: that one holds the left sidebar column too, which got shorter by the padding
- * and lost the bottom of its border line next to the create button (0.2.9). The tile view scrolls sideways: left alone.
+ * Room at the end of the battle list (list view) down to `stripTop`: an empty block after the rows INSIDE their own
+ * scrolling box (the game's table body, the rows' nearest scrolling box), as tall as the part of it the strip covers
+ * (+8 px), as a ::after (no element of ours among the game's rows); none with the strip closed / gone (list null).
+ * Not padding on the rows box around it (0.2.9-0.2.11): that made the whole screen taller, not the scrolling longer:
+ * the create button and "Choose a battle" moved with every open / close and the strip no longer matched the button
+ * (0.2.12). Never on a box that holds the sidebar too (it got shorter, 0.2.9). The tile view scrolls sideways: left alone.
  */
 function footPad(list, stripTop) {
-  const old = hud._footPadEl;
   const rows = list && list.classList.contains(`${PB}battlesContainer`) ? list : null;
-  let scroller = null;
-  for (let el = rows; el && el !== document.body; el = el.parentElement) {
-    const oy = getComputedStyle(el).overflowY;
-    if (oy === 'auto' || oy === 'scroll') { scroller = el; break; }
+  let sc = null;
+  if (rows) {
+    const f0 = blItems();
+    const row0 = f0 && !f0.tiles && f0.items[0];
+    for (let el = row0 ? row0.parentElement : null; el && el !== document.body; el = el.parentElement) {
+      const oy = getComputedStyle(el).overflowY;
+      if (oy === 'auto' || oy === 'scroll') { sc = el; break; }
+    }
+    if (sc && !rows.contains(sc)) sc = null;
   }
-  if (old && old !== rows) { old.style.paddingBottom = old._tkPad0 || ''; hud._footPadEl = null; }
-  if (!rows) return;
-  if (rows !== old) { rows._tkPad0 = rows.style.paddingBottom; hud._footPadEl = rows; }
-  const over = (scroller || rows).getBoundingClientRect().bottom - stripTop;
-  const want = over > 0 ? `${Math.round(over + 8)}px` : (rows._tkPad0 || '');
-  if (rows.style.paddingBottom !== want) rows.style.paddingBottom = want;
+  const old = hud._footPadEl;
+  if (old && old !== sc) { old.removeAttribute('data-tk-lfpad'); old.style.removeProperty('--tk-lfpad'); hud._footPadEl = null; }
+  if (!sc) return;
+  hud._footPadEl = sc;
+  if (!document.getElementById('tk-lfpad-css')) {
+    const st = document.createElement('style');
+    st.id = 'tk-lfpad-css';
+    // (last also when the map sort puts the rows in a flex order)
+    st.textContent = '[data-tk-lfpad]::after{content:"";display:block;flex:none;order:2147483647;height:var(--tk-lfpad,0px);pointer-events:none}';
+    document.head.append(st);
+  }
+  if (!sc.hasAttribute('data-tk-lfpad')) sc.setAttribute('data-tk-lfpad', '');
+  const over = Math.min(sc.getBoundingClientRect().bottom, innerHeight) - stripTop;
+  const want = over > 0 ? `${Math.round(over + 8)}px` : '0px';
+  if (sc.style.getPropertyValue('--tk-lfpad') !== want) sc.style.setProperty('--tk-lfpad', want);
 }
 
 /*
@@ -11899,35 +12001,75 @@ function spRender() {
 }
 ipcRenderer.on('tk:toggle-spotify', () => { try { toggleSpotify(); } catch (e) { hud.warn('spotify panel', e); } });
 /*
- * After a Spotify key (default Ctrl+F10 / F11 / F12, main.js): a small note at the top centre for 2.5 s: what happened and
- * the song ("⏭ Song – Artist"), or why it didn't work. Out of the way of the battle (not the big toast).
+ * After a Spotify key (default Ctrl+F10 / F11 / F12, main.js) or a song starting by itself: a small card at the top
+ * centre for 2.5 s, in the F9 panel's look (0.2.12, his wish: the pill was plain): the cover with what happened on it
+ * (⏮ ⏭ ▶ ⏸ ♪), the title, the artist below; or why it didn't work. Fades like the panel (0.2 s). Out of the way of
+ * the battle (not the big toast).
  */
+const SPN_CSS = `
+.tk-spnote { position: fixed; top: 14px; left: 50%; z-index: 2147483000; display: flex; align-items: center; gap: 10px;
+  max-width: min(420px, 80vw); padding: 7px 14px 7px 7px; border-radius: 10px; box-sizing: border-box; pointer-events: none;
+  background: linear-gradient(180deg, #0f2533 0%, #08151d 100%); border: 1px solid rgba(255,255,255,.12);
+  box-shadow: 0 10px 30px rgba(0,0,0,.55); color: #fff; font: 13px/1.25 RubikRegular, system-ui, sans-serif;
+  opacity: 0; transform: translate(-50%, -14px); transition: opacity .2s ease, transform .2s ease; }
+.tk-spnote.in { opacity: 1; transform: translate(-50%, 0); }
+.tk-spnote .cv { position: relative; flex: none; width: 40px; height: 40px; border-radius: 6px; display: flex; align-items: center;
+  justify-content: center; color: rgba(255,255,255,.3); background: rgba(255,255,255,.06) center/cover no-repeat; }
+.tk-spnote .cv > svg { width: 20px; height: 20px; }
+.tk-spnote .ac { position: absolute; right: -5px; bottom: -5px; width: 19px; height: 19px; border-radius: 50%; display: flex;
+  align-items: center; justify-content: center; background: #1ed760; color: #08151d; box-shadow: 0 0 0 2px #0b1c27; }
+.tk-spnote .ac svg { width: 11px; height: 11px; }
+.tk-spnote .tx { min-width: 0; }
+.tk-spnote .t { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tk-spnote .a { margin-top: 2px; font-size: 11.5px; color: rgba(255,255,255,.55); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tk-spnote.err { padding: 9px 14px; border-color: rgba(255,176,32,.4); }
+.tk-spnote.err .t { font-weight: 600; color: #ffcf7a; white-space: normal; }`;
 ipcRenderer.on('tk:spotify-hotkey', (_e, action, r) => {
   try {
     // ('auto' = a new song by itself, autoplay ...: main.js / spotify.js watch(); only with the Spotify feature on)
     if (action === 'auto' && (settings.spotify === false || settings.spotifyAutoNote === false)) return;
     ensureHost();
+    if (!root.querySelector('#tk-spnote-css')) root.append(h('style', { id: 'tk-spnote-css' }, SPN_CSS));
     let n = root.querySelector('.tk-spnote');
     if (!n) {
       n = h('div', { class: 'tk-spnote' });
-      n.style.cssText = 'position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483000;max-width:min(560px,80vw);'
-        + 'padding:8px 14px;border-radius:999px;background:rgba(9,19,29,.9);border:1px solid rgba(120,190,240,.22);box-shadow:0 8px 24px rgba(0,0,0,.45);'
-        + 'color:#dcebf4;font:600 13px/1.3 system-ui,sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;'
-        // (fades in and out as quickly as the match history, 0.2.9; on a small pill 70 ms of fade alone didn't show:
-        // it also drops in 6 px from above and goes back up)
-        + 'opacity:0;translate:0 -6px;transition:opacity .07s ease,translate .12s ease';
       root.append(n);
       void n.offsetWidth; // (so its first showing fades in too)
     }
     const st = r && r.state;
-    const song = st && st.title ? `${st.title}${st.artists ? ` – ${st.artists}` : ''}` : '';
-    const sign = action === 'auto' ? '♪' : action === 'prev' ? '⏮' : action === 'next' ? '⏭' : r && r.playing ? '▶' : '⏸';
-    n.textContent = !r || r.error ? `Spotify: ${(r && r.error) || 'didn’t work'}`
-      : `${sign}  ${song || (action === 'toggle' ? (r.playing ? 'Playing' : 'Paused') : 'Spotify')}`;
-    n.style.opacity = '1';
-    n.style.translate = '0 0';
+    const err = !r || r.error;
+    n.classList.toggle('err', !!err);
+    n.textContent = '';
+    if (err) {
+      n.append(h('div', { class: 'tx' }, h('div', { class: 't' }, `Spotify: ${(r && r.error) || 'didn’t work'}`)));
+    } else {
+      const kind = action === 'auto' ? 'note' : action === 'prev' ? 'prev' : action === 'next' ? 'next' : r.playing ? 'play' : 'pause';
+      const cv = h('div', { class: 'cv' });
+      cv.innerHTML = SP_ICON.note;
+      const ac = h('div', { class: 'ac' });
+      ac.innerHTML = SP_ICON[kind];
+      cv.append(ac);
+      const title = st && st.title ? st.title : (action === 'toggle' ? (r.playing ? 'Playing' : 'Paused') : 'Spotify');
+      const tx = h('div', { class: 'tx' }, h('div', { class: 't' }, title));
+      if (st && st.artists) tx.append(h('div', { class: 'a' }, st.artists));
+      n.append(cv, tx);
+      // the cover: Spotify's picture, or (the page can't load it) fetched by main.js; the last one kept
+      const want = st && st.cover;
+      const put = (url) => { if (cv.isConnected) { cv.firstChild && cv.firstChild.nodeName.toLowerCase() === 'svg' && cv.firstChild.remove(); cv.style.backgroundImage = `url("${url}")`; } };
+      if (want && hud._spNoteCover && hud._spNoteCover.url === want) put(hud._spNoteCover.data);
+      else if (want) {
+        const img = new Image();
+        img.onload = () => { hud._spNoteCover = { url: want, data: want }; put(want); };
+        img.onerror = async () => {
+          const c = await spCall('cover', want);
+          if (c && c.data) { hud._spNoteCover = { url: want, data: c.data }; put(c.data); }
+        };
+        img.src = want;
+      }
+    }
+    n.classList.add('in');
     clearTimeout(hud._spNoteTimer);
-    hud._spNoteTimer = setTimeout(() => { n.style.opacity = '0'; n.style.translate = '0 -6px'; }, 2500);
+    hud._spNoteTimer = setTimeout(() => n.classList.remove('in'), 2500);
   } catch (e) { hud.warn('spotify key note', e); }
 });
 // Another window (a second account) saved settings: taken over here, so this window's next save doesn't put its
