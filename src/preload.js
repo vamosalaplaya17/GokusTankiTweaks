@@ -97,7 +97,9 @@ const VANILLA = Object.freeze({ hidden: Object.freeze({}), layout: Object.freeze
  * supplies ... (hud._endHide, set by myStatsPanel).
  */
 const END_HIDE = new Set(['radar', 'score', 'fund', 'overdrive', 'sideButtons', 'effects', 'supplies', 'ownBars']);
-const hidNow = (id) => !!prof().hidden[id] || (!!hud._endHide && END_HIDE.has(id) && !!document.querySelector('.BattleKillBoardComponentStyle-tableContainer'));
+// (the key that hides / shows the whole HUD in a battle, hudToggleAll; a var up here: TWEAK_KEYS and save() use it)
+var HUD_HIDE_KEY = { code: 'KeyV' };
+const hidNow = (id) => !!prof().hidden[id] || !!hud._allHidden || (!!hud._endHide && END_HIDE.has(id) && !!document.querySelector('.BattleKillBoardComponentStyle-tableContainer'));
 
 /*
  * 0.1.20: presets have a name and a base (which of the game's two interfaces
@@ -226,6 +228,7 @@ function savePayload() {
       searchKey: ownKey('searchKey', { code: 'KeyF', ctrl: true }),
       presetsKey: ownKey('presetsKey', PRESETS_KEY),
       hudWheelKey: ownKey('hudWheelKey', HUD_WHEEL_KEY),
+      hudHideKey: ownKey('hudHideKey', HUD_HIDE_KEY),
       hudWheel: Array.isArray(settings.hudWheel) ? settings.hudWheel.filter((x) => typeof x === 'string') : [],
       spotifyPrevKey: ownKey('spotifyPrevKey', { code: 'F10', ctrl: true }),
       spotifyToggleKey: ownKey('spotifyToggleKey', { code: 'F11', ctrl: true }),
@@ -245,6 +248,7 @@ function savePayload() {
       flagTimer: settings.flagTimer !== false,
       battleTimer: settings.battleTimer !== false,
       endScreen: settings.endScreen !== false,
+      endCamera: settings.endCamera !== false,
       menuKeys: settings.menuKeys,
       odFormat: settings.odFormat || 'pct',
     });
@@ -362,7 +366,9 @@ const TAB_COLS = [
   { id: 'device', n: 3, cells: ['deviceCell'], label: 'Turret alteration' },
   { id: 'defence', n: 4, cells: ['defenceCell'], label: 'Hull alteration' },
   { id: 'score', n: 5, cells: ['scoreCell'], label: 'Score' },
-  { id: 'kd', n: 6, cells: ['dlCell'], label: 'K/D', hint: 'kills / deaths' },
+  { id: 'kd', n: 6, cells: ['dlCell'], label: 'Kills / deaths' },
+  // (the client's own column, after the game's: tabKdTick)
+  { id: 'kdr', client: true, label: 'K/D', hint: 'kills ÷ deaths' },
 ];
 /** Seconds a flag message stays (F8 > Battle messages); taken/dropped default to 2, returned to 4. */
 const FLAG_SEC_DEFAULT = { taken: 2, dropped: 2, returned: 4, captured: 4 };
@@ -388,6 +394,7 @@ const MENU_SECTIONS = [
 // (works with or without the custom interface: a section of the Battle HUD page that never dims)
 const IN_BATTLE = { title: 'In battle', icon: 'battle', always: true, items: [
   { feature: 'endScreen', label: 'See-through end screen', hint: 'the battlefield stays visible behind the results, the battle chat stays usable; your damage, health, distance and supplies used under the table', patches: ['myStats', 'endChat', 'mySupplies'] },
+  { feature: 'endCamera', label: 'Look around on the end screen', hint: 'hold Alt, click the battlefield, move the mouse (wheel: closer / further)', patches: ['endCamera'] },
   { feature: 'battleList', label: 'Battle list in the pause menu', hint: 'browse & join battles during a battle', patches: ['battleList'] },
   { feature: 'battleTimer', label: 'Battle timer', hint: 'in the Tab statistics, right of the battle’s name: counts up from when you join, starts again with the next round', patches: ['battleList'] },
 ] };
@@ -933,15 +940,28 @@ const hud = {
       if (!s || s.done || !(hp >= 0)) return;
       const last = s.hp;
       s.hp = hp;
-      if (last == null) return;
+      // (dead: the respawn's full HP may come before the new tank is yours (onTankPossessed): not health restored)
+      if (last == null || s.dead) return;
       if (hp < last) s.taken += last - hp;
       else if (hp > last && !(last <= 0 && hp >= +max * 0.99)) s.healed += hp - last; // (not dead -> full)
     } catch (e) { /* never into the game's health event */ }
   },
   /** Your tank was (re)spawned: its HP is the new starting point. */
   mySpawn() { try { if (hud._my) { hud._my.hp = null; } } catch (e) { /* the game goes on */ } },
+  /** Your tank's state (patch myStats, 0.2.8): dead -> alive again starts the HP count anew (respawn). */
+  myAlive(alive) {
+    try {
+      const s = hud._my;
+      if (!s) return;
+      alive = !!alive;
+      if (alive && s.dead) s.hp = null;
+      s.dead = !alive;
+    } catch (e) { /* the game goes on */ }
+  },
   /** The battle chat on the end screen too (patch endChat; with the see-through end screen)? */
   endChat() { return settings.endScreen !== false; },
+  // patch endCamera: every frame, after the game's camera wrote its position / rotation (only acts while Alt orbits)
+  cam(pos, rot) { if (hud._orbit) orbitFrame(pos, rot); },
   /** Flag messages: text for a flag event (null = off). %s = "[clan] name". */
   flagText(kind, withPlayer) {
     if (settings.flagMessages === false || flagSec(kind) === 0) return null;
@@ -1196,9 +1216,11 @@ let tabFitEl = null;
 let tabFitCss = '';
 let tabFitKey = ''; // (the hidden columns the kept widths were measured for)
 let tabFitSig = ''; // (hidden columns + the table's size at the last measuring: measured again only when it changes)
+let tabKdWatch = null; // (MutationObserver: the K/D column right when Tab's rows appear)
 function tabFitTick() {
   let css = '';
-  const key = TAB_COLS.filter((c) => settings.tabHide[c.id]).map((c) => c.id).join(',');
+  try { tabKdTick(); } catch (err) { hud.warn('tab K/D', err); }
+  const key = TAB_COLS.filter((c) => !c.client && settings.tabHide[c.id]).map((c) => c.id).join(',');
   const nick0 = key ? document.querySelector('td.BattleTabStatisticComponentStyle-nicknameCell') : null;
   const table0 = nick0 && nick0.closest('table');
   const tr0 = table0 && table0.getBoundingClientRect();
@@ -1236,7 +1258,77 @@ function tabFitTick() {
   if (tabFitEl.textContent !== css) tabFitEl.textContent = css;
   tabFitCss = css;
   tabFitKey = key;
+  if (!tabKdWatch && document.body) {
+    // (the K/D column as soon as Tab opens or a row comes, not with the next tick: a game kills / deaths cell that is
+    // the last of its row has no K/D cell yet; numbers changing in an open Tab are taken by the tick)
+    let queued = false;
+    tabKdWatch = new MutationObserver(() => {
+      if (queued || settings.tabHide.kdr) return;
+      queued = true;
+      requestAnimationFrame(() => {
+        queued = false;
+        if (document.querySelector(`td.BattleTabStatisticComponentStyle-dlCell:last-child, ${TAB_TABLE} th:last-child:not([data-tk-kdr])`)
+          && document.querySelector('td.BattleTabStatisticComponentStyle-dlCell')) {
+          try { tabKdTick(); } catch (err) { hud.warn('tab K/D', err); }
+        }
+      });
+    });
+    tabKdWatch.observe(document.body, { childList: true, subtree: true });
+  }
   setTimeout(tabFitTick, document.querySelector('td.BattleTabStatisticComponentStyle-nicknameCell') ? 200 : 600);
+}
+
+/*
+ * K/D column in Tab (setting tabHide.kdr off = shown): one cell after the game's kills / deaths cell (td.dlCell, text
+ * "kills/deaths") in every row, its header "K/D" after the last header cell. The game's cell classes minus dlCell (its
+ * hide rule and lookups stay the game's); the game styles a 7th column already (width, divider line). Header text in
+ * the NICKNAME header's font. React leaves cells it doesn't know alone; a cell it adds later is put before ours again.
+ */
+function kdText(k, d) { return (d ? k / d : k).toFixed(2); }
+function tabKdTick() {
+  const mine = document.querySelectorAll('[data-tk-kdr]');
+  if (settings.tabHide.kdr) { mine.forEach((el) => el.remove()); return; }
+  const dls = document.querySelectorAll('td.BattleTabStatisticComponentStyle-dlCell');
+  if (!dls.length) return;
+  const tables = new Set();
+  for (const dl of dls) {
+    const tr = dl.parentElement;
+    if (!tr) continue;
+    tables.add(tr.closest('table'));
+    let c = tr.querySelector(':scope > td[data-tk-kdr]');
+    if (!c) { c = document.createElement('td'); c.setAttribute('data-tk-kdr', ''); c.append(document.createElement('span')); }
+    const cls = dl.className.split(/\s+/).filter((x) => x && x !== 'BattleTabStatisticComponentStyle-dlCell').join(' ');
+    if (c.className !== cls) c.className = cls;
+    if (tr.lastElementChild !== c) tr.append(c);
+    const src = dl.querySelector('span');
+    const sp = c.firstChild;
+    if (src && sp.className !== src.className) sp.className = src.className;
+    const m = /(\d+)\s*\/\s*(\d+)/.exec(dl.textContent || '');
+    const t = m ? kdText(+m[1], +m[2]) : '';
+    if (sp.textContent !== t) sp.textContent = t;
+  }
+  for (const table of tables) {
+    const head = table && [...table.rows].find((tr) => tr.querySelector('th'));
+    if (!head) continue;
+    let th = head.querySelector(':scope > th[data-tk-kdr]');
+    if (!th) {
+      const last = [...head.cells].filter((x) => !x.hasAttribute('data-tk-kdr')).pop();
+      const first = head.cells[0];
+      if (!last || !first) continue;
+      th = last.cloneNode(false);
+      th.removeAttribute('id');
+      th.setAttribute('data-tk-kdr', '');
+      const label = document.createElement('span');
+      label.textContent = 'K/D';
+      // (the NICKNAME header's text look: font, colour, spacing)
+      const txt = [first, ...first.querySelectorAll('*')].find((x) => [...x.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) || first;
+      const cs = getComputedStyle(txt);
+      label.style.cssText = `font-family:${cs.fontFamily};font-size:${cs.fontSize};font-weight:${cs.fontWeight};color:${cs.color};letter-spacing:${cs.letterSpacing};text-transform:${cs.textTransform}`;
+      th.style.textAlign = 'center';
+      th.append(label);
+    }
+    if (head.lastElementChild !== th) head.append(th);
+  }
 }
 
 /**
@@ -1382,6 +1474,9 @@ function cssText() {
   for (const el of ELEMENTS) {
     if (el.canvas) continue;
     if (prof().hidden[el.id]) css += `${el.sel}{visibility:hidden!important}\n`;
+    // (the whole HUD hidden with its key: the chat still shows while you type in it)
+    else if (hud._allHidden) css += el.id === 'chat' ? `${el.sel}:not(:focus-within){visibility:hidden!important}\n`
+      : el.id === 'chatLogBtn' ? '' : `${el.sel}{visibility:hidden!important}\n`;
     const l = htmlLayout(el.id);
     if (l && (l.dx || l.dy || (l.s && l.s !== 1))) {
       // `translate`/`scale` combine with the game's own `transform` instead of replacing it.
@@ -1390,8 +1485,8 @@ function cssText() {
   }
   // the end screen (patch endChat: the battle's HUD under the results, only its chat showing): your player
   // info and FPS & ping show too, as set up here (not if you hid them)
-  if (settings.endScreen !== false) {
-    const B = 'html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer) .BattleHudComponentStyle-hudContainer';
+  if (settings.endScreen !== false && !hud._allHidden) {
+    const B ='html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer) .BattleHudComponentStyle-hudContainer';
     const show = [];
     if (!prof().hidden.playerInfo) show.push('.UserInfoContainerStyle-userTitleContainer');
     if (!prof().hidden.fps) show.push('.BattleHudFpsComponentStyle-container');
@@ -1403,7 +1498,18 @@ function cssText() {
   // Tab statistics without the turret/hull alteration columns: the row cells
   // by their own names, the header cells by position (it's a real table:
   // nickname, GS, turret alteration, hull alteration, score, K/D)
-  const off = TAB_COLS.filter((c) => settings.tabHide[c.id]);
+  // the bar of protection modules under the Tab tables ("×2" per module) keeps its room when there are none (e.g.
+  // Railgun Masters): an empty strip at the bottom. It is the block right after the tables' scroll box.
+  css += '.BattleTabStatisticComponentStyle-commonBlockScroll + div:empty{display:none!important}\n';
+  css += 'html[data-tk-orbit],html[data-tk-orbit] *{cursor:grabbing!important}\n'; // (end screen: turning the camera)
+  // the whole HUD hidden (its key) on the end screen: the results box (the game's table container), the client's
+  // strip / stats / scroll bar / Reset camera and the ESC / SPACE buttons go too: only the battlefield (opacity too:
+  // a child set visible would show through visibility alone). Space / Esc still work.
+  if (hud._allHidden) {
+    css += ':is([class*="BattleKillBoardComponentStyle-"],[class*="BattleResultNavigationComponentStyle-"],'
+      + '[data-tk-mystats],[data-tk-endbar],[data-tk-endscroll],[data-tk-camreset]){visibility:hidden!important;opacity:0!important}\n';
+  }
+  const off = TAB_COLS.filter((c) => !c.client && settings.tabHide[c.id]);
   if (off.length) {
     const sel = [];
     for (const c of off) {
@@ -2487,7 +2593,7 @@ function buildPresetPicker() {
   const icon = (paths, title, onclick, extra = '') => {
     const b = h('button', { class: 'picon' + extra, title });
     b.append(svg(paths));
-    b.addEventListener('click', (e) => { e.preventDefault(); onclick(b); });
+    b.addEventListener('click', (e) => { e.preventDefault(); onclick(b, e); });
     return b;
   };
   const caret = h('span', { class: 'pcaret' });
@@ -2512,7 +2618,12 @@ function buildPresetPicker() {
     icon('<path d="M12 5v14M5 12h14"/>', 'New preset (or paste a share code)', () => toggle('new'), on('new')),
     icon('<circle cx="18" cy="5" r="2.6"/><circle cx="6" cy="12" r="2.6"/><circle cx="18" cy="19" r="2.6"/><path d="M8.3 10.8l7.4-4.3M8.3 13.2l7.4 4.3"/>', 'Share: copy a code others can paste', () => toggle('share'), on('share')),
     icon('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>', isBuiltin(settings.preset) ? 'Built-in presets can\'t be deleted (use Reset)' : 'Delete this preset',
-      () => { if (!isBuiltin(settings.preset)) toggle('delete'); },
+      (b, e) => {
+        if (isBuiltin(settings.preset)) return;
+        // (Shift + click: deleted at once, no question; as every bin of the client)
+        if (e && e.shiftKey) { const fallback = p.base === 'centered' ? 'centered' : 'normal'; delete settings.presets[settings.preset]; presetUi.mode = null; selectPreset(fallback); return; }
+        toggle('delete');
+      },
       isBuiltin(settings.preset) ? ' disabled' : on('delete')));
   const fresh = presetUi.fresh;
   presetUi.fresh = false;
@@ -3500,9 +3611,17 @@ function historyButton() {
 /* The Match history window: a list of your battles, newest first; a click opens the scoreboard. */
 const HIST_CSS = `
 [data-tk-hist] { position: fixed; inset: 0; z-index: 2147481000; display: flex; align-items: center; justify-content: center;
-  background: rgba(0,0,0,.6); font-family: RubikRegular, sans-serif; color: #fff; font-size: 14px; }
+  background: rgba(0,0,0,.6); font-family: RubikRegular, sans-serif; color: #fff; font-size: 14px; opacity: 0; transition: opacity .07s ease; }
+[data-tk-hist].tkh-in { opacity: 1; }
+[data-tk-hist][data-closing] { pointer-events: none; }
 [data-tk-hist] * { box-sizing: border-box; }
-.tkh-panel { width: min(1040px, 94vw); max-height: 88vh; display: flex; flex-direction: column; border-radius: 10px; overflow: hidden;
+.tkh-toast { position: fixed; left: 50%; bottom: 1.6vh; z-index: 3; display: flex; align-items: center; gap: 8px; padding: 9px 16px;
+  border-radius: 8px; background: rgba(12,28,38,.96); border: 1px solid rgba(255,102,102,.35); box-shadow: 0 8px 24px rgba(0,0,0,.5);
+  color: #fff; font-size: 13px; white-space: nowrap; pointer-events: none; opacity: 0; transform: translate(-50%, 8px);
+  transition: opacity .15s ease, transform .15s ease; }
+.tkh-toast.on { opacity: 1; transform: translate(-50%, 0); }
+.tkh-toast svg { width: 15px; height: 15px; color: rgb(255,120,120); flex: none; }
+.tkh-panel { position: relative; width: min(1040px, 94vw); max-height: 88vh; display: flex; flex-direction: column; border-radius: 10px; overflow: hidden;
   background: linear-gradient(180deg, #0d2230 0%, #07141c 100%); border: 1px solid rgba(255,255,255,.1); box-shadow: 0 20px 60px rgba(0,0,0,.65); }
 .tkh-head { flex: none; display: flex; align-items: center; gap: 14px; padding: 16px 20px; border-bottom: 1px solid rgba(255,255,255,.08); }
 .tkh-title { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 19px; letter-spacing: .05em; }
@@ -3543,9 +3662,10 @@ button.tkh-chip:hover, button.tkh-chip.on { border-color: rgba(255,255,255,.25);
 .tkh-btn.cancel:hover { background: rgba(255,255,255,.14); }
 .tkh-list { flex: 1; overflow-y: auto; padding: 12px 16px 18px; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.2) transparent; }
 .tkh-empty { padding: 60px 20px; text-align: center; color: rgba(255,255,255,.5); }
-.tkh-card { position: relative; margin-top: 8px; border-radius: 8px; overflow: hidden; background: rgba(255,255,255,.035);
+.tkh-item { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; }
+.tkh-item:first-child { margin-top: 0; }
+.tkh-card { position: relative; flex: 1; min-width: 0; border-radius: 8px; overflow: hidden; background: rgba(255,255,255,.035);
   border: 1px solid rgba(255,255,255,.06); transition: background .12s, border-color .12s; }
-.tkh-card:first-child { margin-top: 0; }
 .tkh-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--tkh-c); }
 .tkh-card:hover { background: rgba(255,255,255,.055); border-color: rgba(255,255,255,.14); }
 .tkh-row { display: grid; grid-template-columns: 62px minmax(0,1fr) 150px repeat(5, 74px) 16px; align-items: center; gap: 10px;
@@ -3585,6 +3705,20 @@ button.tkh-chip:hover, button.tkh-chip.on { border-color: rgba(255,255,255,.25);
 .tkh-tr .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tkh-tr .nm i { font-style: normal; color: rgba(255,255,255,.5); }
 .tkh-note { flex-basis: 100%; font-size: 12px; color: rgba(255,255,255,.45); }
+.tkh-del { flex: none; width: 34px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  box-sizing: border-box; padding: 0; border-radius: 7px; border: 1px solid rgba(255,102,102,.35); background: rgba(220,60,60,.22);
+  color: rgb(255,120,120); cursor: pointer; transition: background .12s, color .12s, border-color .12s; font: 9px RubikRegular, sans-serif; }
+.tkh-del svg { width: 16px; height: 16px; }
+.tkh-del:hover { background: rgba(220,60,60,.42); border-color: rgba(255,102,102,.6); color: rgb(255,170,170); }
+.tkh-del.armed { background: rgb(220,60,60); border-color: rgb(220,60,60); color: #fff; }
+.tkh-mine { flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 10px 2.2em; padding: 10px 16px;
+  border-radius: 8px; background: rgba(3,14,22,.45); border: 1px solid rgba(191,213,255,.08); font-family: BaseFontMedium, FallbackFontMedium, RubikRegular, sans-serif;
+  font-size: 14px; white-space: nowrap; }
+.tkh-lefttog { flex-basis: 100%; display: flex; align-items: center; justify-content: flex-end; gap: 7px; margin-bottom: -4px; font-size: 12px;
+  color: rgba(255,255,255,.55); cursor: pointer; user-select: none; }
+.tkh-lefttog:hover { color: #fff; }
+.tkh-lefttog .bx { width: 12px; height: 12px; border-radius: 3px; border: 1px solid rgba(255,255,255,.4); box-sizing: border-box; }
+.tkh-lefttog.on .bx { background: rgb(118,255,51); border-color: rgb(118,255,51); box-shadow: inset 0 0 0 2px rgba(10,20,28,.9); }
 /* the teams as in the old Tanki Online: ALFA (left) red, BRAVO (right) blue */
 .tkh-team.tkh-red { background: linear-gradient(180deg, rgba(150,38,24,.5) 0%, rgba(110,24,14,.42) 100%); border: 1px solid rgba(255,120,100,.22); }
 .tkh-team.tkh-red .tkh-team-h { background: rgba(185,48,30,.55); }
@@ -3635,6 +3769,8 @@ const TEAM_NAME = { TEAM_A: 'ALFA', TEAM_B: 'BRAVO' };
 function openHistory() {
   if (hud._histOpen) return;
   hud._histOpen = true;
+  // (one still fading out goes at once: the lookups below would find it first)
+  document.querySelectorAll('[data-tk-hist]').forEach((x) => x.remove());
   hud._histExpanded = new Set();
   hud._histPop = null;
   if (!document.getElementById('tk-hist-css')) {
@@ -3654,7 +3790,11 @@ function openHistory() {
   cb.checked = settings.histShowLeft !== false;
   cb.addEventListener('change', () => { settings.histShowLeft = cb.checked; save(); renderHistory(); });
   back.querySelector('.tkh-close').addEventListener('click', closeHistory);
-  back.querySelector('.tkh-trash').addEventListener('click', () => { hud._histPop = hud._histPop === 'clear' ? null : 'clear'; histPopRender(); });
+  back.querySelector('.tkh-trash').addEventListener('click', (e) => {
+    // (Shift + click: the shown battles deleted at once, no question)
+    if (e.shiftKey && (hud._histDelKeys || []).length) { histDelete(); return; }
+    hud._histPop = hud._histPop === 'clear' ? null : 'clear'; histPopRender();
+  });
   // (the game below gets nothing: no clicks, wheel or keys while it's open; Esc closes)
   for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'wheel', 'contextmenu']) back.addEventListener(t, (e) => e.stopPropagation());
   back.addEventListener('mousedown', (e) => {
@@ -3663,7 +3803,7 @@ function openHistory() {
     if (hud._histPop && !e.target.closest('[data-tk-pop], .tkh-pop')) { hud._histPop = null; histPopRender(); }
   });
   // (the window is centred: a size change moves the chips, so an open box closes; and it scales along)
-  hud._histResize = () => { histScale(); if (hud._histPop) { hud._histPop = null; histPopRender(); } };
+  hud._histResize = () => { histUnpin(); histScale(); if (hud._histPop) { hud._histPop = null; histPopRender(); } };
   window.addEventListener('resize', hud._histResize);
   hud._histKeys = (e) => {
     if (!hud._histOpen) return;
@@ -3673,13 +3813,22 @@ function openHistory() {
   for (const t of ['keydown', 'keyup', 'keypress']) window.addEventListener(t, hud._histKeys, true);
   document.body.append(back);
   histScale();
+  // (a quick fade in: 0.07 s, HIST_CSS)
+  void back.offsetWidth;
+  back.classList.add('tkh-in');
   // (the newest from the file)
   ipcRenderer.invoke('tk:history-get').then((l) => { if (Array.isArray(l)) { hud._hist = l; if (hud._histOpen) renderHistory(); } }).catch(() => {});
   renderHistory();
 }
 function closeHistory() {
   hud._histOpen = false;
-  document.querySelectorAll('[data-tk-hist]').forEach((e) => e.remove());
+  // (a quick fade out, then gone; it takes no clicks meanwhile)
+  document.querySelectorAll('[data-tk-hist]').forEach((e) => {
+    if (e.hasAttribute('data-closing')) return;
+    e.setAttribute('data-closing', '');
+    e.classList.remove('tkh-in');
+    setTimeout(() => e.remove(), 90);
+  });
   if (hud._histKeys) for (const t of ['keydown', 'keyup', 'keypress']) window.removeEventListener(t, hud._histKeys, true);
   if (hud._histResize) window.removeEventListener('resize', hud._histResize);
 }
@@ -3740,7 +3889,49 @@ async function histDelete() {
   hud._hist = (hud._hist || []).filter((e) => !drop.has(e.key));
   // (a battle still going on comes back with its next save: it isn't over yet)
   hud._histExpanded = new Set();
-  renderHistory();
+  histKeepPlace(renderHistory);
+  histToast(keys.length === 1 ? 'Battle deleted' : `${keys.length} battles deleted`);
+}
+/**
+ * Drawn again after a deletion without anything moving under the mouse: the window (centred, so a shorter list moved its
+ * top down) keeps its top where it was, the list its scroll position. The next battle takes the deleted one's place,
+ * its bin under the pointer: mass deleting is click, click, click. Until the window is closed or the game window resized.
+ */
+function histKeepPlace(render) {
+  const back = document.querySelector('[data-tk-hist]:not([data-closing])');
+  const panel = back && back.querySelector('.tkh-panel');
+  const list = back && back.querySelector('[data-tk-histlist]');
+  if (!panel || !list) { render(); return; }
+  const top = panel.getBoundingClientRect().top, st = list.scrollTop;
+  render();
+  list.scrollTop = st;
+  back.style.alignItems = 'flex-start';
+  // (the window may be scaled around its centre: measured, the margin moves it 1:1)
+  const m = parseFloat(panel.style.marginTop) || 0;
+  panel.style.marginTop = `${m + (top - panel.getBoundingClientRect().top)}px`;
+}
+/** Back to the centred window (game window resized). */
+function histUnpin() {
+  const back = document.querySelector('[data-tk-hist]:not([data-closing])');
+  const panel = back && back.querySelector('.tkh-panel');
+  if (back) back.style.alignItems = '';
+  if (panel) panel.style.marginTop = '';
+}
+/**
+ * A short message under the history window (deletions): fades in, ~2 s, fades out. At the screen's bottom, outside the
+ * window (inside it, it moved up with the window as the list got shorter); in the window's backdrop, so it goes with it.
+ */
+function histToast(text) {
+  const back = document.querySelector('[data-tk-hist]:not([data-closing])');
+  if (!back) return;
+  let t = back.querySelector(':scope > .tkh-toast');
+  if (!t) { t = document.createElement('div'); t.className = 'tkh-toast'; back.append(t); }
+  t.innerHTML = `${TRASH_ICON}<span></span>`;
+  t.lastChild.textContent = text;
+  clearTimeout(t._hide);
+  void t.offsetWidth;
+  t.classList.add('on');
+  t._hide = setTimeout(() => t.classList.remove('on'), 2000);
 }
 /** The account logged in in this window (its id in hex, as the history stores it), or null. */
 function myAccKey() {
@@ -3854,18 +4045,98 @@ function historyRow(e) {
     const wasOpen = hud._histExpanded.has(e.key);
     hud._histExpanded.clear();
     document.querySelectorAll('[data-tk-hist] .tkh-card.open').forEach((c) => { c.classList.remove('open'); const b = c.querySelector('.tkh-board'); if (b) b.remove(); });
-    if (!wasOpen) { hud._histExpanded.add(e.key); card.append(historyBoard(e)); card.classList.add('open'); }
+    if (!wasOpen) { hud._histExpanded.add(e.key); card.append(historyBoard(e)); card.classList.add('open'); histReveal(card.parentElement); }
   });
   card.append(row);
+  // this battle out of the history: a red bin to the right of the entry (70 % of its row's height); the first click asks
+  // ("Sure?"), a second one within 3 s deletes (as the presets' ✕)
+  const item = document.createElement('div');
+  item.className = 'tkh-item';
+  const del = document.createElement('button');
+  del.type = 'button';
+  del.className = 'tkh-del';
+  del.innerHTML = TRASH_ICON;
+  const disarm = () => { clearTimeout(del._t); del.classList.remove('armed'); del.innerHTML = TRASH_ICON; };
+  del.addEventListener('click', async (ev) => {
+    ev.stopPropagation();
+    // (Shift + click: deleted at once)
+    if (!del.classList.contains('armed') && !ev.shiftKey) {
+      del.classList.add('armed');
+      del.innerHTML = `${TRASH_ICON}<span>Sure?</span>`;
+      del._t = setTimeout(disarm, 3000);
+      return;
+    }
+    disarm();
+    await ipcRenderer.invoke('tk:history-delete', [e.key]).catch(() => null);
+    hud._hist = (hud._hist || []).filter((x) => x.key !== e.key);
+    hud._histExpanded.delete(e.key);
+    histKeepPlace(renderHistory);
+    histToast('Battle deleted');
+  });
+  item.addEventListener('mouseleave', disarm);
+  for (const t of ['mousedown', 'pointerdown']) del.addEventListener(t, (ev) => ev.stopPropagation());
+  // (as tall as the row minus a little, centred on it; the row's height changes with the window: followed)
+  const fit = () => {
+    const h = row.offsetHeight;
+    if (!h) return;
+    const want = Math.round(h * 0.7);
+    del.style.height = `${want}px`;
+    del.style.marginTop = `${Math.round((h + 2 - want) / 2)}px`; // (+2: the card's border)
+  };
+  try { new ResizeObserver(fit).observe(row); } catch (err) { requestAnimationFrame(fit); }
+  item.append(card, del);
   if (hud._histExpanded.has(e.key)) { card.append(historyBoard(e)); card.classList.add('open'); }
-  return card;
+  return item;
+}
+/**
+ * A battle just opened: the list scrolls (quickly, 0.18 s) so all of it and the next entry show, but never
+ * past its top (taller than the list: its top at the top). The window may be scaled (histScale): screen px / scale.
+ */
+function histReveal(item) {
+  const list = item && item.closest('.tkh-list');
+  if (!list) return;
+  const s = hud._histS || 1, pad = 10 * s;
+  const lr = list.getBoundingClientRect(), cr = item.getBoundingClientRect();
+  // (down to the next battle's entry too, so the next one to open shows; its top never above the list)
+  const next = item.nextElementSibling;
+  const bottom = next ? next.getBoundingClientRect().bottom : cr.bottom;
+  const d = Math.min(bottom - (lr.bottom - pad), cr.top - (lr.top + pad));
+  if (d <= 0) return;
+  const from = list.scrollTop, to = Math.min(list.scrollHeight - list.clientHeight, from + d / s);
+  const t0 = performance.now();
+  cancelAnimationFrame(hud._histRevealRaf);
+  const step = (now) => {
+    const k = Math.min(1, (now - t0) / 180);
+    list.scrollTop = from + (to - from) * (1 - (1 - k) ** 3); // (ease out)
+    if (k < 1) hud._histRevealRaf = requestAnimationFrame(step);
+  };
+  hud._histRevealRaf = requestAnimationFrame(step);
 }
 /** The scoreboard as it was at the end (or when you left): ALFA left, BRAVO right (as the game); DM one table. */
 function historyBoard(e) {
   const box = document.createElement('div');
   box.className = 'tkh-board';
-  const ps = e.players || [];
+  // (the game's player list of a battle keeps everyone who was ever in it, also those who left in an earlier round,
+  // their numbers back at 0 with the new round: someone gone with no score, kills or deaths didn't play this round;
+  // never shown, also in battles recorded before 0.2.8)
+  const all = (e.players || []).filter((p) => p.me || !p.gone || p.score || p.kills || p.deaths);
+  // players who left during the round: hidden unless the battle's toggle shows them (per battle, until the client restarts)
+  if (!hud._histShowLeft) hud._histShowLeft = new Set();
+  const leftN = all.filter((p) => p.gone && !p.me).length;
+  const showLeft = hud._histShowLeft.has(e.key);
+  const ps = showLeft ? all : all.filter((p) => p.me || !p.gone);
   const me = ps.find((p) => p.me);
+  if (leftN) {
+    const tog = document.createElement('div');
+    tog.className = `tkh-lefttog${showLeft ? ' on' : ''}`;
+    tog.innerHTML = `<span class="bx"></span>Show players who left (${leftN})`;
+    tog.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (showLeft) hud._histShowLeft.delete(e.key); else hud._histShowLeft.add(e.key);
+      box.replaceWith(historyBoard(e));
+    });
+    box.append(tog);
+  }
   // (the same columns in both tables, so they line up)
   const hasCr = ps.some((p) => p.cr != null);
   const cols = `grid-template-columns:22px minmax(0,1fr) 56px 34px 34px${hasCr ? ' 64px' : ''}`;
@@ -3890,12 +4161,10 @@ function historyBoard(e) {
     for (const tm of ['TEAM_A', 'TEAM_B']) box.append(table(TEAM_NAME[tm], tm === 'TEAM_A' ? e.teams.A : e.teams.B, ps.filter((p) => p.team === tm), !!me && me.team === tm, tm === 'TEAM_A' ? 'red' : 'blue'));
   } else box.append(table('PLAYERS', null, ps, false));
   if (e.my) {
+    // your stats as on the end screen: titles, icons, numbers (0s dimmed) | supplies used
     const n = document.createElement('div');
-    n.className = 'tkh-note';
-    n.style.color = 'rgba(255,255,255,.7)';
-    n.textContent = `You: damage dealt ${fmtNum(e.my.dealt)}${e.my.hits ? ` (${e.my.hits} hits${e.my.crits ? `, ${e.my.crits} crits` : ''})` : ''}`
-      + `${e.my.taken != null ? ` · damage taken ${fmtNum(e.my.taken)}` : ''}${e.my.healed ? ` · health restored ${fmtNum(e.my.healed)}` : ''} · distance ${fmtDist(e.my.dist)}`
-      + (e.my.sup ? ` · supplies: ${Object.entries(e.my.sup).filter(([, n]) => n > 0).map(([t, n]) => `${(SUP_LABEL[t] || t).toLowerCase()} ${n}`).join(', ')}` : '');
+    n.className = 'tkh-mine';
+    n.innerHTML = myStatsHtml(e.my);
     box.append(n);
   }
   if (e.result === 'left') {
@@ -6471,6 +6740,8 @@ html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKi
   const solid = on && !Number.isNaN(secs) && secs <= 1;
   const docEl = document.documentElement;
   if (solid !== docEl.hasAttribute('data-tk-endsolid')) docEl.toggleAttribute('data-tk-endsolid', solid);
+  // (the game's own results look from here on: the hidden HUD (its key) comes back, all of it, for the next round)
+  if (solid && hud._allHidden) hudToggleAll(false);
   let box = document.querySelector('[data-tk-mystats]');
   const table = on && !solid && document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
   // the HUD's canvas parts (radar, scoreboard, supplies ...) away while the results are up (hidNow); the radar,
@@ -6487,7 +6758,7 @@ html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKi
   const s = hud._my;
   const r = table && table.getBoundingClientRect();
   const docEl2 = document.documentElement;
-  if (!table || !s || !r.width) { if (box) box.remove(); docEl2.removeAttribute('data-tk-mystatson'); return; }
+  if (!table || !s || !r.width) { if (box) box.remove(); docEl2.removeAttribute('data-tk-mystatson'); endBoxCorners(null); return; }
   if (!box) {
     box = document.createElement('div');
     box.setAttribute('data-tk-mystats', '');
@@ -6498,13 +6769,29 @@ html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKi
       + 'font-family:BaseFontMedium,FallbackFontMedium,RubikRegular,sans-serif;white-space:nowrap';
     document.body.append(box);
   }
-  if (!document.getElementById('tk-mystats-css')) {
-    const st = document.createElement('style');
-    st.id = 'tk-mystats-css';
-    st.textContent = 'html[data-tk-mystatson]:not([data-tk-endsolid]) .BattleKillBoardComponentStyle-tableContainer { border-bottom-left-radius: 0 !important; border-bottom-right-radius: 0 !important; }';
-    document.head.appendChild(st);
+  // the results box (the table container itself, rounded 0.6em all round) squares its bottom corners while the stats sit
+  // under it: set on the element (inline, important; a stylesheet rule didn't win, 0.2.8), taken off with the stats
+  if (hud._sqEl !== table) { endBoxCorners(null); hud._sqEl = table; }
+  for (const c of ['border-bottom-left-radius', 'border-bottom-right-radius']) {
+    if (table.style.getPropertyValue(c) !== '0px' || table.style.getPropertyPriority(c) !== 'important') table.style.setProperty(c, '0px', 'important');
   }
   if (!docEl2.hasAttribute('data-tk-mystatson')) docEl2.setAttribute('data-tk-mystatson', '');
+  const html = myStatsHtml(s);
+  if (box._html !== html) { box._html = html; box.innerHTML = html; }
+  // right under the panel, as wide as it, in the table's text size
+  const fs = `${parseFloat(getComputedStyle(table).fontSize) || 16}px`;
+  const want = { fontSize: fs, left: `${Math.round(r.left)}px`, top: `${Math.round(r.bottom)}px`, width: `${Math.round(r.width)}px` };
+  for (const k in want) if (box.style[k] !== want[k]) box.style[k] = want[k];
+}
+// the stats' icons (line drawings in currentColor, the size of the text)
+const END_ICON = {
+  dealt: '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>',
+  taken: '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.6-3.3 7.8-8 9-4.7-1.2-8-4.4-8-9V6z"/></svg>',
+  healed: '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v9M7.5 12h9"/></svg>',
+  dist: '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="18" r="2.2"/><path d="M8 17.2c4-1 2-5.2 6-6.4s3.6-4 3.6-4"/><path d="M15.2 4.6 18 3.8l.6 2.9"/></svg>',
+};
+/** Your stats of a round as a strip (the end screen's footer, the match history): stats with icons | supplies used. */
+function myStatsHtml(s) {
   // a stat: its small title, under it an icon (the supplies' style) and the number; a 0 dimmed (it says nothing)
   const DIM = 'rgba(255,255,255,.4)';
   const item = (label, icon, value, zero, sub) => `<span style="display:flex;flex-direction:column;align-items:center;gap:.25em">`
@@ -6535,20 +6822,8 @@ html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKi
       + `<span style="display:flex;flex-direction:column;align-items:center;gap:.3em"><span style="font-size:.68em;letter-spacing:.08em;color:rgba(191,213,255,.75)">SUPPLIES USED</span>`
       + `<span style="display:flex;gap:1.1em;align-items:center">${[...SUP_TYPES, ...SUP_EXTRA.filter((t) => sup[t] > 0)].map(one).join('')}</span></span>`;
   }
-  const html = `<span style="display:flex;gap:1.8em;align-items:center">${stats}</span>${supGroup}`;
-  if (box._html !== html) { box._html = html; box.innerHTML = html; }
-  // right under the panel, as wide as it, in the table's text size
-  const fs = `${parseFloat(getComputedStyle(table).fontSize) || 16}px`;
-  const want = { fontSize: fs, left: `${Math.round(r.left)}px`, top: `${Math.round(r.bottom)}px`, width: `${Math.round(r.width)}px` };
-  for (const k in want) if (box.style[k] !== want[k]) box.style[k] = want[k];
+  return `<span style="display:flex;gap:1.8em;align-items:center">${stats}</span>${supGroup}`;
 }
-// the stats' icons (line drawings in currentColor, the size of the text)
-const END_ICON = {
-  dealt: '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>',
-  taken: '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.6-3.3 7.8-8 9-4.7-1.2-8-4.4-8-9V6z"/></svg>',
-  healed: '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v9M7.5 12h9"/></svg>',
-  dist: '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="18" r="2.2"/><path d="M8 17.2c4-1 2-5.2 6-6.4s3.6-4 3.6-4"/><path d="M15.2 4.6 18 3.8l.6 2.9"/></svg>',
-};
 /*
  * The battle chat on the end screen (patch endChat): when its input opens, the game adds a window click
  * listener that closes it for any click outside the input, during the very click that opened it (so it
@@ -6571,6 +6846,133 @@ window.addEventListener('keydown', (e) => {
   if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
   if (document.querySelector('.BattleChatComponentStyle-rootDesktop') && endScreenUp()) e.preventDefault();
 }, true);
+/** The results box's bottom corners back to the game's (round) when the stats footer goes. */
+function endBoxCorners(el) {
+  const t = hud._sqEl;
+  if (t && t !== el) { t.style.removeProperty('border-bottom-left-radius'); t.style.removeProperty('border-bottom-right-radius'); }
+  hud._sqEl = el;
+}
+/*
+ * Look around on the end screen (setting endCamera, patch endCamera): Alt + click on the battlefield turns the camera
+ * around your tank with the mouse (wheel: closer / further) while Alt is held. Letting go of Alt only stops the turning:
+ * the view stays, and a "Reset camera" button (bottom centre) hands the camera back to the game (it snaps back to its
+ * own view); Alt + click again turns on from where it is. Gone by itself with the end screen. The game's camera keeps
+ * running underneath: every frame, after it wrote its position / rotation, orbitFrame overwrites them (Euler x = pitch,
+ * z = yaw, as the engine's own look-at helper writes them). The orbit starts exactly at the game's view: its centre is
+ * the point on the view line nearest your tank. Mouse events are kept from the game while turning (the turret stays as
+ * it is). The pointer is locked while turning (endless turning, no screen edge): the game's input only resets its own
+ * mouse state on a pointer lock change (onPointerLockChange: buttons released, mouse look 0; nothing opens) and its
+ * mouse listeners sit on the canvas, behind the window capture here. Without the lock (refused) plain movement works.
+ */
+const ORBIT_SPEED = 0.005; // radians per mouse pixel
+function orbitAllowed() {
+  return settings.endCamera !== false && settings.endScreen !== false && Array.isArray(window.__tkVec) && endScreenUp()
+    && !document.documentElement.hasAttribute('data-tk-endsolid');
+}
+/** Turning starts (Alt + click): a new orbit, or the kept one turns on. */
+function orbitStart() {
+  if (!hud._orbit) hud._orbit = { init: false, da: 0, de: 0, zoom: 1, n: 0 };
+  hud._orbit.on = true;
+  document.documentElement.setAttribute('data-tk-orbit', '');
+  orbitButton(false);
+  try {
+    const p = document.body.requestPointerLock();
+    if (p && p.catch) p.catch(() => {});
+  } catch (e) { /* plain movement then */ }
+}
+/** Turning stops (Alt let go): the view stays, the reset button shows. */
+function orbitPause() {
+  const o = hud._orbit;
+  if (!o || !o.on) return;
+  o.on = false;
+  document.documentElement.removeAttribute('data-tk-orbit');
+  if (document.pointerLockElement === document.body) document.exitPointerLock();
+  orbitButton(true);
+}
+/** Camera back to the game (reset button, end screen gone, switched off). */
+function orbitStop() {
+  if (!hud._orbit) return;
+  orbitPause();
+  hud._orbit = null;
+  orbitButton(false);
+}
+function orbitButton(show) {
+  let b = document.querySelector('[data-tk-camreset]');
+  if (!show) { if (b) { clearInterval(b._tkCheck); b.remove(); } return; }
+  if (b) return;
+  // (a div, not a button: a focused button would take the Space key, which is the end screen's Continue)
+  b = document.createElement('div');
+  b.setAttribute('data-tk-camreset', '');
+  b.textContent = 'Reset camera';
+  b.style.cssText = 'position:fixed;left:50%;bottom:4%;transform:translateX(-50%);z-index:2147483000;padding:.55em 1.3em;'
+    + 'font:14px RubikRegular,sans-serif;color:#fff;background:rgba(14,24,34,.78);border:1px solid rgba(255,255,255,.18);'
+    + 'border-radius:6px;cursor:pointer;user-select:none;transition:background .15s,border-color .15s';
+  b.addEventListener('mouseenter', () => { b.style.background = 'rgba(30,52,70,.9)'; b.style.borderColor = 'rgba(118,255,51,.7)'; });
+  b.addEventListener('mouseleave', () => { b.style.background = 'rgba(14,24,34,.78)'; b.style.borderColor = 'rgba(255,255,255,.18)'; });
+  for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click']) b.addEventListener(type, (e) => e.stopPropagation());
+  b.addEventListener('click', () => orbitStop());
+  // (gone with the end screen even when the game stops drawing frames, e.g. once the countdown ends)
+  b._tkCheck = setInterval(() => { if (!orbitAllowed()) orbitStop(); }, 500);
+  document.body.append(b);
+}
+function orbitFrame(pos, rot) {
+  const o = hud._orbit;
+  const [X, Y, Z] = window.__tkVec || [];
+  if (!X || ((o.n++ % 30) === 0 && !orbitAllowed())) { orbitStop(); return; }
+  if (!o.init) {
+    const pitch = rot[X], yaw = rot[Z];
+    const d = [-Math.sin(yaw) * Math.cos(pitch), Math.cos(yaw) * Math.cos(pitch), Math.sin(pitch)];
+    const p0 = [pos[X], pos[Y], pos[Z]];
+    if (![...p0, pitch, yaw].every(Number.isFinite)) { orbitStop(); return; }
+    let tank = null;
+    try { tank = typeof window.__tkPos === 'function' ? myVec(window.__tkPos()) : null; } catch (e) { tank = null; }
+    let dist = 600;
+    if (tank) {
+      const along = (tank[0] - p0[0]) * d[0] + (tank[1] - p0[1]) * d[1] + (tank[2] - p0[2]) * d[2];
+      if (along > 150 && along < 5000) dist = along;
+    }
+    Object.assign(o, { pivot: p0.map((v, i) => v + d[i] * dist), r: dist, e: -pitch, a: Math.PI - yaw, init: true });
+  }
+  o.a += o.da;
+  o.e = Math.min(1.45, Math.max(-0.15, o.e + o.de));
+  o.r = Math.min(5000, Math.max(150, o.r * o.zoom));
+  o.da = 0; o.de = 0; o.zoom = 1;
+  const ce = Math.cos(o.e);
+  pos[X] = o.pivot[0] + o.r * ce * Math.sin(o.a);
+  pos[Y] = o.pivot[1] + o.r * ce * Math.cos(o.a);
+  pos[Z] = o.pivot[2] + o.r * Math.sin(o.e);
+  rot[X] = -o.e;
+  rot[Y] = 0;
+  rot[Z] = Math.PI - o.a;
+}
+const orbitTurning = () => !!(hud._orbit && hud._orbit.on);
+const orbitSwallow = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
+window.addEventListener('pointerdown', (e) => {
+  if (orbitTurning()) { orbitSwallow(e); return; }
+  if (!e.altKey || e.button !== 0 || !orbitAllowed()) return;
+  const t = e.target;
+  if (t && t.closest && t.closest('.BattleKillBoardComponentStyle-tableContainer, [data-tk-mystats], [data-tk-camreset], [class*="ChatComponentStyle-"], button, input, textarea, a, #tk-hud-ui')) return;
+  if (t && t.nodeType === 1 && getComputedStyle(t).cursor === 'pointer') return;
+  orbitSwallow(e);
+  orbitStart();
+}, true);
+for (const type of ['mousedown', 'mouseup', 'pointerup', 'click', 'dblclick', 'contextmenu', 'pointermove']) {
+  window.addEventListener(type, (e) => { if (orbitTurning()) orbitSwallow(e); }, true);
+}
+window.addEventListener('mousemove', (e) => {
+  if (!orbitTurning()) return;
+  if (!e.altKey) { orbitPause(); return; } // (Alt let go while another window had the focus)
+  orbitSwallow(e);
+  hud._orbit.da -= e.movementX * ORBIT_SPEED;
+  hud._orbit.de += e.movementY * ORBIT_SPEED;
+}, true);
+window.addEventListener('wheel', (e) => {
+  if (!orbitTurning()) return;
+  orbitSwallow(e);
+  hud._orbit.zoom *= Math.pow(1.0015, e.deltaY);
+}, { capture: true, passive: false });
+window.addEventListener('keyup', (e) => { if (e.key === 'Alt' && orbitTurning()) { orbitSwallow(e); orbitPause(); } }, true);
+window.addEventListener('blur', orbitPause);
 // (diagnostic, for hud-log.txt: errors of the page around the end of a battle (the next round didn't show
 // in 0.1.173): the first 25 of a session, with where they happened)
 let pageErrors = 0;
@@ -6637,8 +7039,8 @@ function endBar(show) {
   const small = 'font-size:.72em;letter-spacing:.08em;color:rgba(191,213,255,.75);text-transform:uppercase';
   const html = `<span style="display:flex;flex-direction:column;gap:.15em;min-width:0"><span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.15em;overflow:hidden;text-overflow:ellipsis">${histEsc(name)}</span>`
     + `<span style="${small}">${histEsc(sub)}</span></span>`
-    + `<span style="display:flex;flex-direction:column;align-items:center;gap:.1em"><span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.25em;letter-spacing:.06em;color:${col}">${res}</span>`
-    + `${score ? `<span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.45em;line-height:1.1;font-variant-numeric:tabular-nums">${score}</span>` : ''}</span>`
+    + `<span style="display:flex;flex-direction:column;align-items:center;gap:.1em"><span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.6em;line-height:1.1;letter-spacing:.06em;color:${col}">${res}</span>`
+    + `${score ? `<span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.9em;line-height:1.1;font-variant-numeric:tabular-nums">${score}</span>` : ''}</span>`
     + `<span style="display:flex;flex-direction:column;align-items:flex-end;gap:.15em"><span style="${small}">Duration</span>`
     + `<span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.15em;font-variant-numeric:tabular-nums">${dur}</span></span>`;
   if (bar._html !== html) { bar._html = html; bar.innerHTML = html; }
@@ -6748,6 +7150,8 @@ const TWEAK_KEYS = [
   { id: 'presetsKey', setting: 'presetsKey', label: 'Battle presets', tip: 'Opens / closes your battle presets (in the battle list, where its PRESETS button shows)', def: PRESETS_KEY,
     off: () => settings.battlePresetsOn === false },
   { id: 'hudWheelKey', setting: 'hudWheelKey', label: 'HUD wheel', tip: 'Tapped: the next HUD of your wheel. Held: a wheel to pick one with the mouse (add HUDs in F8 › Battle HUD, wheel icon in the preset list)', def: HUD_WHEEL_KEY,
+    off: () => false },
+  { id: 'hudHideKey', setting: 'hudHideKey', label: 'Hide / show HUD', tip: 'In a battle: every HUD part away, or back', def: HUD_HIDE_KEY,
     off: () => false },
   { id: 'spotifyKey', setting: 'spotifyKey', label: 'Spotify panel', tip: 'Opens the Spotify panel', def: { code: 'F9' },
     off: () => settings.spotify === false },
@@ -8625,6 +9029,35 @@ window.addEventListener('keyup', (e) => {
   wheelSt.down = false;
   try { wheelNext(); } catch (err) { hud.warn('HUD wheel', err); }
 }, true);
+/*
+ * Hide / show the whole HUD (key hudHideKey, default V; Controls › Tanki Tweaks): in a battle every HUD part goes
+ * (hud._allHidden: the HTML parts by CSS, the canvas ones through hidNow like a preset's hidden parts, laid out again
+ * by a rebuild), the same key brings it back. Not saved: a new start shows the HUD. The chat shows while you type in it.
+ */
+function hudToggleAll(on) {
+  hud._allHidden = on;
+  document.documentElement.toggleAttribute('data-tk-hudoff', on);
+  applyCss();
+  for (const el of ELEMENTS) if (el.visibility) { try { hud.applyVisibility(el.id); } catch (e) { /* not there */ } }
+  try { hud.applyVisibility('aimDot'); } catch (e) { /* not there */ } // (the centre dot: patch aimDot)
+  try { hud.requestRebuild(); } catch (e) { hud.warn('hide HUD rebuild', e); }
+}
+window.addEventListener('keydown', (e) => {
+  const k = ownKey('hudHideKey', HUD_HIDE_KEY);
+  if (keyWait || panel || editLayer || !wheelKeyIs(e, k)) return;
+  const a = document.activeElement;
+  if (a && (a.isContentEditable || /^(INPUT|TEXTAREA)$/.test(a.tagName))) return;
+  if (!hud._allHidden && !accInBattle()) return;
+  // (not in the end screen's last second: the game's own results look, everything shows)
+  if (document.documentElement.hasAttribute('data-tk-endsolid')) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  if (e.repeat) return;
+  hudToggleAll(!hud._allHidden);
+}, true);
+window.addEventListener('keyup', (e) => {
+  const k = ownKey('hudHideKey', HUD_HIDE_KEY);
+  if (k && e.code === k.code && (hud._allHidden || accInBattle())) { e.preventDefault(); e.stopImmediatePropagation(); }
+}, true);
 // (the window losing focus with the key held: nothing switches)
 // (an open wheel stays: it closes only as above)
 window.addEventListener('blur', () => { if (wheelSt.down && !wheelSt.el) { clearTimeout(wheelSt.timer); wheelSt.timer = 0; wheelSt.down = false; } });
@@ -9308,7 +9741,8 @@ async function pmRender(box, note = '') {
       del.className = 'tkp-btn del';  del.innerHTML = PM_BIN;
       del.addEventListener('click', async (e) => {
         e.stopPropagation();
-        if (!del.classList.contains('sure')) {
+        // (Shift + click: deleted at once)
+        if (!del.classList.contains('sure') && !e.shiftKey) {
           del.classList.add('sure'); del.innerHTML = `${PM_BIN}<span>Delete?</span>`;
           setTimeout(() => { if (del.isConnected) { del.classList.remove('sure'); del.innerHTML = PM_BIN; } }, 3000);
           return;

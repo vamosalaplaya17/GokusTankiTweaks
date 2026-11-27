@@ -14,10 +14,11 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD, Lobby HUD,
 - Hide, move and resize HUD elements: radar, team score, battle fund, overdrive, supplies, nuclear / alteration buttons, chat and more, with snapping to the screen's centre lines.
 - Start from the game's *Normal* or *Centered* layout, save your own presets and share them as a code.
 - Overdrive time left as `1:23` or `83s` instead of %.
-- Tab statistics: choose its columns; a battle timer (how long you've been in the battle) next to the battle's options.
+- Tab statistics: choose its columns, a K/D column; a battle timer (how long you've been in the battle) next to the battle's options.
+- **V** hides the whole battle HUD (the dot in the middle of the screen too) for clean screenshots and videos; V again brings it back.
 - CTF: flag taken / dropped / returned messages with the game's flag icons, a stronger flag blink, flag return timers.
 - Copy buttons in the battle chat log (e.g. to paste into a translator).
-- A **see-through end screen**: the battlefield stays visible behind the results and the battle chat stays usable, with a strip on top (map, mode, result in team colours, duration) and your own stats as the panel's footer: damage dealt, damage taken, health restored, distance driven, and the supplies you used (with the game's supply icons).
+- A **see-through end screen**: the battlefield stays visible behind the results and the battle chat stays usable, with a strip on top (map, mode, result in team colours, duration) and your own stats as the panel's footer: damage dealt, damage taken, health restored, distance driven, and the supplies you used (with the game's supply icons). Kills / deaths are called K, D and K/D. **Look around**: hold Alt, click the battlefield and move the mouse to turn the camera around your tank (wheel: closer / further); "Reset camera" brings the game's view back.
 - Your own name in Tab can be clicked like everyone else's (Copy name, Profile).
 
 **Lobby**
@@ -29,7 +30,7 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD, Lobby HUD,
 - Battle creation: option switches right in the list, all on / all off, and **battle presets** that create a battle in one click (Alt+C, arrow keys and Enter in their list).
 - Garage: an item search (turrets and hulls together; paints with their rarity and your favourites), a tab bar under the items, a Paints card.
 - Augments, skins and shot colours: a search with suggestions (picture, equipped / price / owned), and one "n more to unlock" card instead of rows of locked "?" cards.
-- **Match history**: your battles with result, scoreboard, ranks and win rate, your own stats per battle; delete all or one category.
+- **Match history**: your battles with result, scoreboard, ranks and win rate, your own stats per battle (players who left can be shown or hidden); delete single battles, one category or all (Shift + click on a bin deletes without asking).
 - **Account switcher**: switch between your accounts from the top bar, or open another account in a window of its own and play both side by side. Uses the game's own "remember me" login: no passwords are stored (see [Security and your data](#security-and-your-data)). The list shows when you last used each account. Windows in the background keep running at full speed (so a minimized window doesn't get the game's AFK pause). Every account keeps its own settings (HUD, controls, graphics ...); a new one starts with the default settings (your graphics taken over).
 - **Profiles** (top of the game's Settings → GAME): several sets of all your settings per account (controls, mouse, graphics, sound, HUD and the client's), saved as you change them. Switch with a click, and share one as a code: pick what goes in (HUD layouts, the client's switches and keys, battle presets, the game's battle / controls / sound settings), then import it as a new profile or paste it into an existing one (also how you bring your setup to another account). Graphics are never in a code (they belong to each PC). A reset button puts the parts you pick back to the defaults. A small note confirms each change was saved.
 - Click your name in the top bar (or top left in a battle) to open your profile; profiles open in a window of the client, in front of the game.
@@ -79,11 +80,15 @@ To build the .exe files yourself: `npm run dist` (they land in `dist\`). It down
 | Ctrl+F10 / F11 / F12 | Spotify: previous / play-pause / next (needs Premium; your keyboard's media keys work too) |
 | Ctrl+F | Into the search / battle link field of the screen you're on |
 | Alt+C | Battle presets (in the battle list) |
-| Esc | Leave the HUD editor; close a profile window |
+| Alt+H | HUD wheel: tapped, the next HUD of your wheel; held, a wheel to pick one |
+| V | Hide / show the whole battle HUD |
+| Alt + click | End screen: turn the camera around your tank (while Alt is held) |
+| 1-5 | Main menu: Quick battle, Pro battles, Modes, event, favourite (and the cards on the Pro battles / Modes screens) |
+| Esc | Leave the HUD editor; close a profile window; end a battle search on the main menu |
 | F5 / Ctrl+R | Reload the game |
 | F12 | Developer tools |
 
-The client's keys (the first five rows) can be changed in the game's Settings → Controls, group "Tanki Tweaks", key combinations with Ctrl / Alt / Shift included.
+The client's keys (F8 to V in the table) can be changed in the game's Settings → Controls, group "Tanki Tweaks", key combinations with Ctrl / Alt / Shift included.
 
 ## Editing the HUD
 

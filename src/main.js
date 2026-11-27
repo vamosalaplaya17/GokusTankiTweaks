@@ -74,16 +74,18 @@ const DEFAULT_SETTINGS = {
   searchKey: { code: 'KeyF', ctrl: true },          // into the screen's search / link field
   presetsKey: { code: 'KeyC', alt: true },          // battle presets open / close (Shift+C 0.1.202-0.1.211)
   hudWheelKey: { code: 'KeyH', alt: true },         // HUD wheel: tapped = next HUD of the wheel, held = the wheel
+  hudHideKey: { code: 'KeyV' },                     // in a battle: hides / shows the whole HUD
   hudWheel: [],           // HUD presets (ids) in the HUD wheel, in its order
   spotifyPos: null,      // where the Spotify panel was dragged to ({ x, y })
   skipStart: true,       // skip the "press any button to start" screen (next start)
-  tabHide: {},            // Tab statistics columns turned off: { gs, device, defence, score, kd }
+  tabHide: {},            // Tab statistics columns turned off: { gs, device, defence, score, kd, kdr (the client's K/D) }
   flagMessages: true,     // battle messages when a flag is taken, dropped or returned
   flagSec: null,          // seconds each flag message stays ({ taken, dropped, returned }, 1-5)
   ctfBlink: true,         // CTF score: number and box blink along with the flag
   flagTimer: true,        // CTF: return countdown next to the score while a flag lies dropped
   battleTimer: true,      // how long you've been in this battle (round), top right; movable in Edit layout
   endScreen: true,        // see-through end screen with your damage dealt / distance under the table
+  endCamera: true,        // end screen: Alt + click turns the camera around your tank while Alt is held
   menuKeys: [{ code: 'F8' }, null, null], // keys that open the client menu (game's Controls settings)
   odFormat: 'pct',        // overdrive text: 'pct' | 'mmss' | 'sec'
   menuUi: null,           // F8 menu: folded sections / unfolded groups
@@ -275,7 +277,7 @@ function freshProfile(key, name, from, game) {
 const SHARE_PARTS = [
   { id: 'hud', label: 'HUD layouts', keys: ['custom', 'preset', 'presets', 'odFormat', 'toolbar', 'hudWheel'] },
   { id: 'features', label: 'Tanki Tweaks switches' },
-  { id: 'keys', label: 'Tanki Tweaks keys', keys: ['menuKeys', 'spotifyKey', 'spotifyPrevKey', 'spotifyToggleKey', 'spotifyNextKey', 'searchKey', 'presetsKey', 'hudWheelKey'] },
+  { id: 'keys', label: 'Tanki Tweaks keys', keys: ['menuKeys', 'spotifyKey', 'spotifyPrevKey', 'spotifyToggleKey', 'spotifyNextKey', 'searchKey', 'presetsKey', 'hudWheelKey', 'hudHideKey'] },
   { id: 'battlePresets', label: 'Battle presets', keys: ['battlePresets'] },
   { id: 'gBattle', label: 'Game: battle', game: /^settings\.battle\./ },
   { id: 'gControl', label: 'Game: controls', game: /^settings\.control\./ },

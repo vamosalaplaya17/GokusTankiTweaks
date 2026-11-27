@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.8
+- End screen: the kills / deaths columns are called K, D and K/D (the game's English texts said D, L and D/L).
+- Tab: a K/D column after kills / deaths (can be switched off: F8 › Battle HUD › Tab statistics).
+- Tab: no more empty strip at the bottom when the battle has no protection modules to show (e.g. Railgun Masters).
+- End screen: look around. Hold Alt, click the battlefield and move the mouse: the camera turns around your tank, all the way round if you like (mouse wheel: closer / further). Let go of Alt and the view stays where it is; "Reset camera" (bottom centre) brings back the game's view, and Alt + click turns on from where you left it. Can be switched off (F8 › Battle HUD › In battle).
+- End screen: the results box has square bottom corners where your stats sit under it, and the result (VICTORY ...) and the score are bigger.
+- Match history: battles with several rounds no longer list the players of earlier rounds as "(left)" with 0 (the game keeps everyone who was ever in the battle); also in battles already recorded. Players who left during the round are hidden too; "Show players who left" above the tables brings them back. Single battles can be deleted: the bin to the right of each entry, click twice; a short note at the bottom says it's done. While you delete, the window keeps its place: the next battle's bin ends up under your mouse. The window fades in and out quickly, and a battle you open further down scrolls up into view (with the next battle under it). Your own stats under an opened battle look like the end screen's: titles, icons, supplies used.
+- "Health restored" no longer counts the full health you get back when you respawn (it showed up in battles without supplies).
+- Every bin (match history, HUD presets, profiles): Shift + click deletes at once, without the second click.
+- V hides the whole battle HUD (the dot in the middle of the screen too), V again brings it back (e.g. for screenshots and videos). On the end screen it also hides the results and the ESC / SPACE buttons, so only the battlefield is left (Space and Esc still work); in the countdown's last second everything comes back for the game's own results screen. The chat still shows while you type. The key can be changed in Controls › Tanki Tweaks.
+
 ## 0.2.7
 - Battle list arrow keys: the list scrolls far enough that the whole battle shows, green frame included (the first battle's top line and the last one's bottom line were cut off).
 - At the first or last battle, a new press of Up / Down goes round to the other end of the list. Holding the key still stops at the end.

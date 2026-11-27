@@ -915,12 +915,25 @@ const FRIEND_MENU_PATCHES = [{
     // 3) your HP (damage taken, health restored; optional): the own HP bar follows a health event,
     //    "function(n){var i=t.<bar>;return null==i||i.<set>(n.<health>/<hc>(t).<max>),<Unit>}"
     const hp = one(`function\\(n\\)\\{var i=t\\.${N};return (?=null==i\\|\\|i\\.${N}\\(n\\.(${N})\\/(${N})\\(t\\)\\.(${N})\\),${N}\\})`);
+    // 4) your tank alive or not (optional; 0.2.8): the same HP bar follows the client tank state,
+    //    "function(n){return t.<x>.<set>(1,!<alive>(n.<state>)),<Unit>}", <alive> = state is SEMI_ACTIVE / ACTIVE /
+    //    TELEPORT (three equals). The full HP of a respawn came before onTankPossessed and counted as health restored
+    //    (one tank's worth per death): while dead, rises don't count.
+    let alive = null;
+    if (hp) {
+      const near = [...code.slice(Math.max(0, hp.index - 2500), hp.index).matchAll(new RegExp(`function\\(n\\)\\{return (?=t\\.${N}\\.${N}\\(1,!(${N})\\(n\\.(${N})\\)\\),${N}\\})`, 'g'))];
+      const m = near.length ? near[near.length - 1] : null;
+      if (m && new RegExp(`function ${esc(m[1])}\\(t\\)\\{return t\\.equals\\(${N}\\(\\)\\)\\|\\|t\\.equals\\(${N}\\(\\)\\)\\|\\|t\\.equals\\(${N}\\(\\)\\)\\}`).test(code)) {
+        alive = { at: Math.max(0, hp.index - 2500) + m.index + m[0].length, fn: m[1], state: m[2] };
+      }
+    }
     // (a killing hit counts in full, as the server reports it: what the target had left isn't known to your
     // client: the health setter runs for your own tank only (tested 0.1.174), enemy health is never sent)
     const edits = [
       { at: dmg.index + dmg[0].length,
         text: `window.__tkHud&&window.__tkHud.dmgOut&&window.__tkHud.dmgOut(${list},{amount:${JSON.stringify(amount)},crit:${JSON.stringify(crit)},fatal:${JSON.stringify(fatal)}});` },
       ...(hp ? [{ at: hp.index + hp[0].length, text: `window.__tkHud&&window.__tkHud.myHp&&window.__tkHud.myHp(n.${hp[1]},${hp[2]}(t).${hp[3]}),` }] : []),
+      ...(alive ? [{ at: alive.at, text: `window.__tkHud&&window.__tkHud.myAlive&&window.__tkHud.myAlive(${alive.fn}(n.${alive.state})),` }] : []),
       { at: own.index + own[0].length,
         text: `(window.__tkPos=function(e){return function(){return null==e?null:${comp}(new ${Cls},e).${vec}}}(r.${own[1]})),`
           + '(window.__tkHud&&window.__tkHud.mySpawn&&window.__tkHud.mySpawn()),' },
@@ -1281,6 +1294,93 @@ const FRIEND_MENU_PATCHES = [{
     }
     for (const k of Object.keys(flags)) if (!flags[k]) delete flags[k];
     return { matches: 1, code: `${code}\n;window.__tkSupplyPics=${JSON.stringify(out)};window.__tkFlagPics=${JSON.stringify(flags)};` };
+  },
+}, {
+  /*
+   * Camera hook (end screen: Alt + click turns the camera around your tank while Alt is held). Every frame the 3D engine
+   * asks the active camera controller (world.<controller>, e.g. the follow camera) to write position / rotation into a
+   * params object, then copies those into the camera: function(t){var n=t.<ctl>;if(null==n)return ..;n.<write>(t.<params>),
+   * t.<camera>.<pos>.<copy>(t.<params>.<pos>),t.<camera>.<rot>.<copy>(t.<params>.<rot>),...}. The hook comes right after
+   * the controller wrote: window.__tkHud.cam(position, rotation) may change both (rotation = Euler x pitch, y 0, z yaw).
+   * Vector field names (x, y, z) from the engine's look-at helper: r.<x>=Math.atan2(i,e),this.<v>.<y>=0,this.<v>.<z>=
+   * -Math.atan2(t,n) -> window.__tkVec = [x, y, z].
+   */
+  id: 'endCamera',
+  label: 'Camera around your tank on the end screen (Alt)',
+  apply(code) {
+    const N = '[\\w$]+';
+    if (code.includes('window.__tkHud.cam(')) return { matches: 0 };
+    const step = [...code.matchAll(new RegExp(`function\\(t\\)\\{var n=t\\.(${N});if\\(null==n\\)return ${N};(n\\.${N}\\(t\\.(${N})\\),)t\\.(${N})\\.(${N})\\.(${N})\\(t\\.\\3\\.(${N})\\),t\\.\\4\\.(${N})\\.\\6\\(t\\.\\3\\.(${N})\\),`, 'g'))];
+    if (step.length !== 1) return { matches: step.length };
+    const [m] = step;
+    const params = m[3], pos = m[7], rot = m[9];
+    const look = [...code.matchAll(new RegExp(`(${N})\\.(${N})=Math\\.atan2\\(i,e\\),this\\.(${N})\\.(${N})=0,this\\.\\3\\.(${N})=-Math\\.atan2\\(t,n\\)`, 'g'))];
+    // (the helper is in the script twice, two copies of the engine: they must agree)
+    const vecs = new Set(look.map((x) => `${x[2]},${x[4]},${x[5]}`));
+    if (!look.length || vecs.size !== 1) return { matches: 0 };
+    const vec = [look[0][2], look[0][4], look[0][5]];
+    const at = m.index + m[0].indexOf(m[2]) + m[2].length;
+    const hook = `window.__tkHud&&window.__tkHud.cam&&window.__tkHud.cam(t.${params}.${pos},t.${params}.${rot}),`;
+    const out = `${code.slice(0, at)}${hook}${code.slice(at)}\n;window.__tkVec=${JSON.stringify(vec)};`;
+    return { matches: 1, code: out };
+  },
+}, {
+  /*
+   * The dot in the middle of the screen (game setting "Display a dot in the middle of the screen", HUD element
+   * aimHelperDotElement): hooked like the own bars (window.__tkHud.hookVisible(obj, <visible setter>, 'aimDot')), so the
+   * HUD's hide key takes it away too. Its component sets it up as this.<f>=(..,new <Dot>(..)),<hud>(this).<add>(<getter>
+   * (this)); the visible setter is the one of its handlers return <getter>(t).<m>(n.<x>),.. that the dot's class doesn't
+   * define itself (inherited from the HUD element base; the others, opacity / size / colour, are its own).
+   */
+  id: 'aimDot',
+  label: 'Centre dot hides with the HUD',
+  apply(code) {
+    const N = '[\\w$]+';
+    const esc = (s) => s.replace(/\$/g, '\\$');
+    if (code.includes('"aimDot")')) return { matches: 0 };
+    const get = [...code.matchAll(new RegExp(`function (${N})\\(t\\)\\{var n=t\\.(${N});if\\(null!=n\\)return n;${N}\\("aimHelperDotElement"\\)\\}`, 'g'))];
+    if (get.length !== 1) return { matches: get.length };
+    const [, G, F] = get[0];
+    const set = [...code.matchAll(new RegExp(`this\\.${esc(F)}=(\\(${N}\\(\\),new (${N})\\([^;]*?\\)\\))(?=,${N}\\(this\\)\\.${N}\\(${esc(G)}\\(this\\)\\))`, 'g'))];
+    if (set.length !== 1) return { matches: set.length };
+    const [, expr, C] = set[0];
+    const handlers = [...new Set([...code.matchAll(new RegExp(`return ${esc(G)}\\(t\\)\\.(${N})\\(n\\.${N}\\),${N}\\}`, 'g'))].map((m) => m[1]))];
+    const own = handlers.filter((m) => new RegExp(`${N}\\(${esc(C)}\\)\\.${esc(m)}=function`).test(code));
+    const vis = handlers.filter((m) => !own.includes(m));
+    if (vis.length !== 1) return { matches: 0 };
+    const at = set[0].index + `this.${F}=`.length;
+    const text = `(function(o){return window.__tkHud&&window.__tkHud.hookVisible?window.__tkHud.hookVisible(o,${JSON.stringify(vis[0])},"aimDot"):o})(${expr})`; // (its own brackets: the comma expression is ONE argument)
+    return { matches: 1, code: code.slice(0, at) + text + code.slice(at + expr.length) };
+  },
+}, {
+  /*
+   * End screen column titles: the game's English texts for kills / deaths are "D", "L", "D/L" (destroyed / lost). Their
+   * text keys D, L, D_L are getters of the texts class that return a translation key; the end screen's column builder
+   * looks the text up with t.<translate>(<texts>().<getter>()) (0.2.8: wrapping the getters did nothing). The looked-up
+   * text is swapped there: English "D", "L", "D/L" -> "K", "D", "K/D"; other languages stay as they are.
+   */
+  id: 'kdLabels',
+  label: 'K / D / K/D on the end screen',
+  apply(code) {
+    const N = '[\\w$]+';
+    if (code.includes('/*tk-kd*/')) return { matches: 0 };
+    const MAP = { D: 'K', L: 'D', D_L: 'K/D' };
+    const ENGLISH = { D: 'D', L: 'L', D_L: 'D/L' };
+    const hits = [];
+    for (const key of Object.keys(MAP)) {
+      const g = [...code.matchAll(new RegExp(`\\.(${N})=function\\(\\)\\{var t=${N};return this\\.${N}\\.${N}\\(this,${N}\\("${key}",1,t,function\\(t\\)\\{return t\\.(${N})\\(\\)\\},null\\)\\)\\}`, 'g'))];
+      // (the getter returns itself: getter name = the name inside)
+      if (g.length !== 1 || g[0][1] !== g[0][2]) return { matches: g.length };
+      const getter = g[0][1].replace(/\$/g, '\\$');
+      const use = [...code.matchAll(new RegExp(`${N}\\.${N}\\(${N}\\(\\)\\.${getter}\\(\\)\\)`, 'g'))];
+      if (use.length !== 1) return { matches: use.length };
+      hits.push({ at: use[0].index, len: use[0][0].length, text: `/*tk-kd*/(function(s){return s===${JSON.stringify(ENGLISH[key])}?${JSON.stringify(MAP[key])}:s})(${use[0][0]})` });
+    }
+    // (all three in the end screen's column builder, next to each other)
+    if (Math.max(...hits.map((h) => h.at)) - Math.min(...hits.map((h) => h.at)) > 1000) return { matches: 0 };
+    let out = code;
+    for (const e of hits.sort((a, b) => b.at - a.at)) out = out.slice(0, e.at) + e.text + out.slice(e.at + e.len);
+    return { matches: 1, code: out };
   },
 }, {
   id: 'selfMenu',
