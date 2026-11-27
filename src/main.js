@@ -55,6 +55,7 @@ const DEFAULT_SETTINGS = {
   matchHistory: true,    // main menu: Match history button; battles are recorded (match-history.json)
   histShowLeft: true,    // match history: battles you left are listed too
   accounts: true,        // account switcher button in the top bar (accounts.json)
+  tweakedBanner: true,   // the TWEAKED board on the game's logo (main menu), dropping in after a start / F5
   topClock: true,        // time and date in the top bar, left of the fullscreen cell
   clockFormat: '24',     // its time: '24' (21:06) or '12' (9:06 PM)
   clockZones: true,      // a click on it shows the world clock (big cities)

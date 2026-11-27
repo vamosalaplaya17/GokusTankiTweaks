@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.11
+- Main menu: a rough wooden board on the game's logo with "TWEAKED" carved into it. Whenever the main menu is the first screen after the client starts or F5, it drops in from above, and the logo shakes as it lands. Under the mouse it grows a little, and a click opens the F8 menu. Can be switched off (F8 › Lobby HUD › Main menu).
+- Battle list: the mouse wheel works anywhere on the screen, not only over the battles. A long list (with a scroll bar) scrolls as usual; with Ctrl held the wheel goes through the battles one by one instead (the list scrolls along). A short list goes through the battles either way. Things that scroll themselves keep the wheel. At the first and the last battle it stops (no more going round to the other end).
+- Battle list: the strip behind the news / chat / friends / clan buttons has a thin grey edge on top and on the right (the sidebar's line) and a rounded top right corner, so battles going under it end at a clear edge.
+
 ## 0.2.10
 - Battle list from a battle: it opens on your battle (its tab, selected and scrolled into view), and Esc takes you back to the battle (in fullscreen too, without leaving fullscreen). News, chat or friends opened over the list close first.
 - HUD hidden with V: opening the chat shows it again while you type (it stayed hidden, and after V it couldn't be typed in).

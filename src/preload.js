@@ -238,6 +238,7 @@ function savePayload() {
       histShowLeft: settings.histShowLeft !== false,
       accounts: settings.accounts !== false,
       topClock: settings.topClock !== false,
+      tweakedBanner: settings.tweakedBanner !== false,
       clockFormat: settings.clockFormat === '12' ? '12' : '24',
       clockZones: settings.clockZones !== false,
       numberKeys: settings.numberKeys !== false,
@@ -439,6 +440,7 @@ const MENU_AREAS = [
       { feature: 'battleLink', label: 'Battle link field', hint: 'paste a battle link (main menu or battle list), Enter opens it; private battles too', patches: ['battleList', 'gameStore', 'battleLink'] },
       { feature: 'matchHistory', label: 'Match history', hint: 'records your battles; entry in the main menu', patches: ['battleList', 'gameStore'] },
       { feature: 'skipStart', label: 'Skip "press any button to start"', hint: 'from the next start of the client' },
+      { feature: 'tweakedBanner', label: 'TWEAKED board', hint: 'on the game’s logo; drops in after the client starts or F5' },
       { feature: 'topClock', label: 'Clock in the top bar', hint: 'the time and date, left of the fullscreen button' },
       { choice: 'clockFormat', label: 'Clock: time format', options: [['24', '24 h'], ['12', 'AM / PM']] },
       { feature: 'clockZones', label: 'World clock', hint: 'a click on the clock shows the time in big cities around the world' },
@@ -3291,6 +3293,7 @@ function listTick() {
   try { historyButton(); } catch (e) { hud.warn('match history button', e); }
   try { accCapture(); accButton(); } catch (e) { hud.warn('account switcher', e); }
   try { topClock(); } catch (e) { hud.warn('top bar clock', e); }
+  try { tweakedPlank(); } catch (e) { hud.warn('tweaked plank', e); }
   try { profileName(); } catch (e) { hud.warn('profile name', e); }
   try { profileManager(); } catch (e) { hud.warn('profile manager', e); }
   try { optionsAllLinks(); } catch (e) { hud.warn('battle creation all on/off', e); }
@@ -3424,7 +3427,7 @@ const menuLinkOn = () => settings.battleLink !== false && !!window.__tkNav && !!
  */
 // (also the client's own windows and pop-ups: the match history's / presets' dark backdrop is no game
 // layer; taken for one, it faded the main menu parts on top of the backdrop's own dimming)
-const CLIENT_PARTS = '[data-tk-playrow],[data-tk-quickrow],[data-tk-fav],[data-tk-menulink],[data-tk-optall],[data-tk-presetbtn],[data-tk-paintbox],[data-tk-gbar],[data-tk-gsearch],[data-tk-toast],[data-tk-fb],#tk-hud-ui,'
+const CLIENT_PARTS = '[data-tk-plank],[data-tk-playrow],[data-tk-quickrow],[data-tk-fav],[data-tk-menulink],[data-tk-optall],[data-tk-presetbtn],[data-tk-paintbox],[data-tk-gbar],[data-tk-gsearch],[data-tk-toast],[data-tk-fb],#tk-hud-ui,'
   + '[data-tk-hist],[data-tk-presets],[data-tk-acc],[data-tk-spotify],[data-tk-linkmenu],[data-tk-gsuggest],[data-tk-accnote],[data-tk-footer]';
 /**
  * How the game covers `el`: 'free'; 'dim' (a see-through layer over the whole screen, e.g. the servers
@@ -5092,6 +5095,140 @@ function paintBoxFollow() {
   };
   step(); // (placed at once: a new box doesn't show in the corner for a frame)
 }
+/*
+ * "TWEAKED" board over the game's logo on the main menu (0.2.11, his idea and sketch; setting tweakedBanner): a rough piece
+ * of wood (PLANK_SVG) with the word carved in yellow, tilted up to the right over the logo's right part (plankLogo). When the
+ * main menu is the first screen after the client starts or F5 it falls straight down into place once the main menu has
+ * settled, bounces a little, and the logo shakes as it lands. Grows under the mouse, a click opens the F8 menu. Kept on the logo every frame (the header
+ * slides in); gone under a game window, dimmed under a see-through layer (coverAt).
+ */
+const PLANK_TILT = -24;
+// (it drops each time the main menu is the first screen after the client starts or F5, his wish; a battle first (F5 in a
+// battle reconnects to it): not when the main menu comes later. hud._plankDone: dropped / not any more on this page)
+// The board (viewBox 340 x 110, stretched to the box): an uneven outline with broken ends, wood shading across and along,
+// grain lines clipped to it, a knot, a crack from the bottom edge, a nail at each end, a dark rim and a soft drop shadow.
+const PLANK_SVG = '<svg viewBox="0 0 340 110" preserveAspectRatio="none" style="position:absolute;inset:-6% -2%;width:104%;height:112%;overflow:visible;'
+  + 'filter:drop-shadow(0 .12em .18em rgba(0,0,0,.65))"><defs>'
+  + '<linearGradient id="tkw1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c08d5a"/><stop offset=".45" stop-color="#a7743f"/><stop offset="1" stop-color="#7d522a"/></linearGradient>'
+  + '<linearGradient id="tkw2" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#000" stop-opacity=".22"/><stop offset=".18" stop-color="#000" stop-opacity="0"/>'
+  + '<stop offset=".55" stop-color="#fff" stop-opacity=".05"/><stop offset=".85" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".25"/></linearGradient>'
+  + '<clipPath id="tkwc"><path id="tkwp" d="M9 17 L27 11 L44 15 L70 9 L101 13 L133 7 L170 12 L205 6 L238 11 L268 7 L297 12 L322 9 L333 18 L327 31 L335 44 L329 58 L336 71 L328 84 L333 97 L309 102 '
+  + 'L282 98 L250 104 L214 99 L178 105 L141 100 L104 104 L72 99 L43 104 L19 99 L7 92 L12 78 L4 66 L11 53 L5 40 L12 28 Z"/></clipPath></defs>'
+  + '<g clip-path="url(#tkwc)"><rect width="340" height="110" fill="url(#tkw1)"/><rect width="340" height="110" fill="url(#tkw2)"/>'
+  + '<g fill="none" stroke="#4e2f14" stroke-linecap="round" opacity=".45">'
+  + '<path d="M0 24 C60 21 110 27 170 23 S280 20 340 25" stroke-width="1.6"/><path d="M14 36 C80 33 140 39 205 35" stroke-width="1.1"/>'
+  + '<path d="M120 47 C180 45 250 50 340 46" stroke-width="1.3"/><path d="M0 58 C50 60 90 55 150 59" stroke-width="1"/>'
+  + '<path d="M30 71 C110 68 170 74 250 70 S320 68 340 72" stroke-width="1.5"/><path d="M0 84 C70 86 130 81 190 85" stroke-width="1.1"/>'
+  + '<path d="M170 93 C220 91 280 95 340 92" stroke-width="1.4"/></g>'
+  + '<g fill="none" stroke="#4a2b11"><ellipse cx="262" cy="80" rx="15" ry="5.5" stroke-width="1.6" fill="#8a5a2c" fill-opacity=".7"/>'
+  + '<ellipse cx="262" cy="80" rx="7" ry="2.4" stroke-width="1.1"/><path d="M228 79 C240 74 250 73 247 80 M277 81 C290 86 300 84 312 82" stroke-width="1.1" opacity=".6"/></g>'
+  + '<path d="M96 104 L100 92 L97 86 L102 79" fill="none" stroke="#3b220c" stroke-width="1.4" stroke-linecap="round"/>'
+  + '<rect width="340" height="110" fill="none" stroke="#fff3dc" stroke-opacity=".18" stroke-width="3" transform="translate(0 2)"/></g>'
+  + '<use href="#tkwp" fill="none" stroke="#4a2a10" stroke-opacity=".8" stroke-width="1.6" stroke-linejoin="round"/>'
+  + '<path d="M28 13 L44 17 L70 11 L101 15 L133 9 L170 14 L205 8 L238 13 L268 9 L297 14" fill="none" stroke="#f0c993" stroke-opacity=".35" stroke-width="1.4"/>'
+  + '<g><circle cx="24" cy="56" r="5" fill="#59524a"/><circle cx="23" cy="55" r="3.4" fill="#a39b8f"/><circle cx="22.2" cy="54.2" r="1.2" fill="#e5dfd4"/>'
+  + '<circle cx="316" cy="54" r="5" fill="#59524a"/><circle cx="315" cy="53" r="3.4" fill="#a39b8f"/><circle cx="314.2" cy="52.2" r="1.2" fill="#e5dfd4"/></g></svg>';
+/*
+ * The logo: only the main menu's, UserInfoContainerStyle-blockForIconTankiOnline > img (the iconTankiOnline picture; the
+ * block is the bar's full width, the picture centred in it; from his outerHTML). No fallback: other screens' top bar titles
+ * (BreadcrumbsComponentStyle-rootTitle, e.g. BATTLE LIST with its info icon) got the board (0.2.11).
+ */
+function plankLogo() {
+  return [...document.querySelectorAll('.UserInfoContainerStyle-blockForIconTankiOnline img')].find((x) => x.getClientRects().length && /iconTankiOnline/i.test(x.src)) || null;
+}
+function tweakedPlank() {
+  const logo = settings.tweakedBanner === false ? null : plankLogo();
+  const r = logo && logo.getClientRects().length ? logo.getBoundingClientRect() : null;
+  let p = document.querySelector('[data-tk-plank]');
+  const cover = r && r.width > 20 ? coverAt(logo, r) : 'hidden';
+  if (!hud._plankDone && accInBattle()) hud._plankDone = true; // (a battle came first)
+  if (cover === 'hidden') { if (p) p.remove(); hud._plankSince = 0; return; }
+  const dropped = !!hud._plankDone;
+  if (!p) {
+    // (the first time: only once the main menu stood still for a moment, so the fall is seen)
+    if (!dropped) {
+      const now = performance.now();
+      if (!hud._plankSince) hud._plankSince = now;
+      if (now - hud._plankSince < 600) { clearTimeout(hud._plankWait); hud._plankWait = setTimeout(() => { try { tweakedPlank(); } catch (e) { /* next tick */ } }, 650); return; }
+    }
+    p = document.createElement('div');
+    p.setAttribute('data-tk-plank', '');
+    // (under the mouse it grows a little, smoothly; a click opens the F8 menu: 0.2.11, his wish)
+    // (0.2.11, his wish after the first look: a rough piece of wood like a sign board (his picture), not a neat plank, not
+    // cartoony: an SVG board with broken edges, grain, a knot, a crack and two nails; the letters burnt-in yellow on top)
+    p.style.cssText = 'position:fixed;z-index:2147480000;box-sizing:border-box;display:flex;align-items:center;justify-content:center;cursor:pointer;'
+      + 'scale:1;transition:scale .2s ease-out,filter .2s ease-out;'
+      + `rotate:${PLANK_TILT}deg;`
+      // (a carved sign's letters: Rockwell Extra Bold, a heavy slab serif (on his PC), Georgia if it's missing)
+      + 'color:rgb(242,192,24);font-family:"Rockwell Extra Bold",Rockwell,Georgia,serif;font-weight:800;letter-spacing:.06em;'
+      + 'white-space:nowrap;line-height:1;padding-left:.1em';
+    // (engraved: yellow paint in cut letters: a dark edge inside the top (the cut's shadow), a light wood edge under it;
+    // each letter a little tilted / shifted, cut by hand)
+    const cut = [[-3, 0.02], [2, -0.03], [-1.5, 0.03], [3, -0.02], [-2, 0.02], [1.5, -0.03], [-2.5, 0.01]];
+    const letters = [...'TWEAKED'].map((c, i) => `<b style="display:inline-block;font-weight:inherit;color:rgb(242,192,24)!important;-webkit-text-fill-color:rgb(242,192,24)!important;rotate:${cut[i][0]}deg;translate:0 ${cut[i][1]}em">${c}</b>`).join('');
+    p.innerHTML = `${PLANK_SVG}<span style="position:relative;translate:0 -.07em;`
+      + 'text-shadow:0 -.05em 0 rgba(38,19,4,.95),.03em -.03em .01em rgba(38,19,4,.7),0 .05em 0 rgba(255,226,168,.4),0 0 .12em rgba(60,30,6,.55)">'
+      + `${letters}</span>`;
+    p.addEventListener('mouseenter', () => { p.style.scale = '1.1'; p.style.filter = 'brightness(1.12)'; });
+    p.addEventListener('mouseleave', () => { p.style.scale = '1'; p.style.filter = ''; });
+    for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup']) p.addEventListener(t, (e) => e.stopPropagation());
+    p.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (editLayer) return;
+      if (panel) closeMenu(); else openMenu('home');
+    });
+    document.body.append(p);
+    plankPlace(p, logo);
+    plankFollow(p, logo);
+    if (!dropped) {
+      hud._plankDone = true;
+      plankDrop(p, logo);
+    }
+  }
+  p._logo = logo;
+  const op = cover === 'dim' ? '.35' : '';
+  if (p.style.opacity !== op) p.style.opacity = op;
+}
+/** The plank on the logo: over its right part, its size from the logo's (the game scales its header). */
+function plankPlace(p, logo) {
+  const r = logo.getBoundingClientRect();
+  // (a board, a bit taller than the first plank; the letters a little smaller in it)
+  const w = Math.round(r.width * 0.68), h = Math.round(r.height * 0.47);
+  // (a little further right than the first try, his wish; the letters as big as on the first plank again)
+  const cx = r.left + r.width * 0.9, cy = r.top + r.height * 0.62;
+  const want = { left: `${Math.round(cx - w / 2)}px`, top: `${Math.round(cy - h / 2)}px`, width: `${w}px`, height: `${h}px`, fontSize: `${Math.round(h * 0.47)}px` };
+  for (const k in want) if (p.style[k] !== want[k]) p.style[k] = want[k];
+}
+function plankFollow(p) {
+  if (p._follow) return;
+  const step = () => {
+    if (!p.isConnected || !p._logo || !p._logo.isConnected) { p._follow = 0; if (p.isConnected) p.remove(); return; }
+    plankPlace(p, p._logo);
+    p._follow = requestAnimationFrame(step);
+  };
+  p._follow = requestAnimationFrame(step);
+}
+/** The fall: straight down from above the screen, speeding up; on landing a little bounce and wobble, the logo shakes. */
+function plankDrop(p, logo) {
+  const r = p.getBoundingClientRect();
+  const fall = Math.round(r.bottom + 60);
+  const T = PLANK_TILT, dur = 950, hit = 0.5;
+  p.animate([
+    { offset: 0, translate: `0 ${-fall}px`, rotate: `${T}deg`, easing: 'cubic-bezier(.55,0,1,.45)' },
+    { offset: hit, translate: '0 0', rotate: `${T}deg`, easing: 'ease-out' },
+    { offset: 0.62, translate: '0 -.35em', rotate: `${T + 4}deg`, easing: 'ease-in' },
+    { offset: 0.76, translate: '0 0', rotate: `${T - 2.5}deg`, easing: 'ease-out' },
+    { offset: 0.88, translate: '0 0', rotate: `${T + 1}deg` },
+    { offset: 1, translate: '0 0', rotate: `${T}deg` },
+  ], { duration: dur, fill: 'backwards' });
+  setTimeout(() => {
+    if (!logo.isConnected) return;
+    logo.animate([
+      { translate: '0 0' }, { translate: '-4px 3px' }, { translate: '4px -2px' }, { translate: '-3px 1px' }, { translate: '2px -1px' }, { translate: '0 0' },
+    ], { duration: 380, easing: 'ease-out' });
+  }, Math.round(dur * hit));
+}
+
 /** Opens the Paints view: with the equipped paint (the game's GoToGarageAndSelectItem), else via the tabs. */
 function openPaints() {
   const nav = window.__tkNav, store = lobbyStore();
@@ -6459,26 +6596,67 @@ function blArrowKey(e) {
 }
 
 /*
- * The mouse wheel through the battles (0.2.9, his wish; with the arrow keys' setting battleListKeys): list view only, and
- * only while the list has no scroll bar (with one, the wheel scrolls as always), the mouse over the list. One notch = one
+ * The mouse wheel through the battles (0.2.9, his wish; with the arrow keys' setting battleListKeys): list view only. One notch = one
  * battle (a trackpad's small steps add up to 100 px). At the first / last battle it stops; it goes round to the other
  * end only with the wheel resting there 0.16 s first (each notch against the end restarts that wait: a slowly turned
  * wheel sends its notches far apart, a "pause between turns" rule went round at once). Moves as Up / Down (blArrowKey).
  */
-let blWheelSum = 0, blWheelEndAt = 0;
+/*
+ * 0.2.11 (his wish): anywhere on the battle list screen, not only over the rows: the list is the one thing the wheel can
+ * mean there. A long list scrolls as usual, Ctrl + wheel goes through it battle by battle (the selection moves, the list
+ * scrolls along: blArrowKey / blScrollTo); a short list battle by battle either way (his final pick).
+ * Not over something that scrolls itself (the preview's player list when it's longer than its box ...), not with a game
+ * window / layer over the list (battle creation, news, chat ...), not with a client window open.
+ */
+let blWheelSum = 0;
 window.addEventListener('wheel', (e) => {
-  if (settings.battleListKeys === false || panel || editLayer || keyWait || e.ctrlKey || !e.deltaY) return;
-  const box = e.target && e.target.closest && e.target.closest(`.${PB}battlesContainer`);
-  if (!box) return;
-  // (its scrolling box: a scroll bar there = the wheel scrolls)
-  for (let el = box; el && el !== document.body; el = el.parentElement) {
+  if (settings.battleListKeys === false || panel || editLayer || keyWait || e.altKey || e.shiftKey || !e.deltaY) return;
+  if (wheelSt.el || hud._presetOpen || hud._histOpen || hud._accOpen || document.querySelector('[data-tk-presets], [data-tk-hist], [data-tk-spotify]')) return;
+  // (the list = its battle rows (list view); its own scrolling box = the nearest one around the rows: the game's table
+  // body, TableComponentStyle-tBody (found with a log, 0.2.11: searched from the battlesContainer it was missed, so the
+  // list counted as "something else that scrolls itself")
+  const f0 = blItems();
+  if (!f0 || f0.tiles || !f0.items.length) return;
+  const row0 = f0.items[0];
+  const box = row0.closest(`.${PB}battlesContainer`) || row0.parentElement;
+  let scroller = null;
+  for (let el = row0.parentElement; el && el !== document.body; el = el.parentElement) {
+    const oy = getComputedStyle(el).overflowY;
+    if (oy === 'auto' || oy === 'scroll') { scroller = el; break; }
+  }
+  // (nothing of the game over it: tested in the middle of the part you SEE. A long list's box is taller than the screen,
+  // its middle lay under the footer strip at the bottom: "covered", so the wheel scrolled as usual, 0.2.11)
+  const br = box.getBoundingClientRect(), sr = scroller ? scroller.getBoundingClientRect() : br;
+  const top = Math.max(br.top, sr.top, 0), bottom = Math.min(br.bottom, sr.bottom, innerHeight);
+  const left = Math.max(br.left, sr.left, 0), right = Math.min(br.right, sr.right, innerWidth);
+  if (bottom - top < 10 || right - left < 10) return;
+  if (!freeAt(box, { left, top, width: right - left, height: bottom - top })) return;
+  // (whatever under the mouse scrolls itself keeps the wheel)
+  for (let el = e.target; el && el.nodeType === 1 && el !== document.body; el = el.parentElement) {
+    if (el === scroller) break;
     const oy = getComputedStyle(el).overflowY;
     if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1) return;
   }
+  const px0 = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+  // A long list (scroll bar): the plain wheel scrolls it as usual (his pick), also with the mouse elsewhere on the screen:
+  // smoothly, towards a target quick notches add up to (each smooth scroll started from where the last one was); over the
+  // list the browser's own scrolling. Ctrl + wheel goes through the battles (taken from the browser: it would zoom the
+  // page). A short list: battle by battle either way.
+  if (!e.ctrlKey && scroller && scroller.scrollHeight > scroller.clientHeight + 1) {
+    if (scroller.contains(e.target)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const base = scroller._tkTo != null ? scroller._tkTo : scroller.scrollTop;
+    const to = Math.max(0, Math.min(scroller.scrollHeight - scroller.clientHeight, base + px0));
+    scroller._tkTo = to;
+    scroller.scrollTo({ top: to, behavior: 'smooth' });
+    clearTimeout(scroller._tkToT);
+    scroller._tkToT = setTimeout(() => { scroller._tkTo = null; }, 450);
+    return;
+  }
+  const px = px0;
   e.preventDefault();
   e.stopImmediatePropagation();
-  const px = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
-  const now = performance.now();
   if (Math.sign(px) !== Math.sign(blWheelSum)) blWheelSum = 0;
   blWheelSum += px;
   const move = (key, repeat) => {
@@ -6493,15 +6671,11 @@ window.addEventListener('wheel', (e) => {
     blWheelSum -= down ? 100 : -100;
     const key = down ? 'ArrowDown' : 'ArrowUp';
     const atEnd = at >= 0 && (down ? at === n - 1 : at === 0);
+    // (at the first / last battle it stays: no going round to the other end any more, 0.2.11, his wish)
     if (!atEnd) {
       move(key, true);
       at = at < 0 ? 0 : at + (down ? 1 : -1);
-      if (at === (down ? n - 1 : 0)) blWheelEndAt = now; // (arrived at the end: stops here)
-    } else if (now - blWheelEndAt > 160) {
-      move(key, false); // (rested at the end: round to the other one)
-      at = down ? 0 : n - 1;
-      blWheelEndAt = 0;
-    } else blWheelEndAt = now; // (still turning against the end: stays, the wait starts again)
+    }
   }
 }, { capture: true, passive: false });
 
@@ -9256,11 +9430,16 @@ function realListFooter(list) {
   // (the grey line right of the create button is the sidebar column's border, a pixel or two further right than the
   // button: the strip starts right of whichever of its parents reaches furthest there, still sidebar-sized)
   let edge = cr && cr.width ? cr.right : 0;
+  let line = null; // (that border line: its colour and width, for the strip's own edge)
   for (let el = cell, i = 0; el && el !== document.body && i < 8; el = el.parentElement, i++) {
     const r = el.getBoundingClientRect();
     if (r.width > innerWidth * 0.25 || r.left > cr.left + 2) break;
     if (r.right > edge) edge = r.right;
+    const cs = getComputedStyle(el);
+    if (!line && parseFloat(cs.borderRightWidth) > 0 && cs.borderRightStyle !== 'none') line = `${cs.borderRightWidth} solid ${cs.borderRightColor}`;
   }
+  if (line) hud._lfLine = line;
+  line = hud._lfLine || '1px solid rgba(255,255,255,.15)';
   const left = cr && cr.width ? edge : Math.max(0, icons[0].left - gap);
   // (placed by top / left against its container, NOT moved with translate: a moved box drags its screen-pinned background
   // along (the strip came out shifted), and the container doesn't start at the screen's left (it covered the create
@@ -9271,7 +9450,15 @@ function realListFooter(list) {
   const box = { left: `${Math.round(left - pr.left + (hud._lfFixX || 0))}px`, translate: '', backgroundColor: bg.color, backgroundImage: bg.image,
     backgroundAttachment: 'fixed', backgroundSize: bg.size, backgroundPosition: bg.pos, backgroundRepeat: bg.repeat };
   if (cr && cr.height) Object.assign(box, { top: `${Math.round(cr.top - pr.top + (hud._lfFixY || 0))}px`, bottom: 'auto', height: `${Math.round(cr.height)}px` });
+  // (its top and right edge: the sidebar's grey line, the top right corner rounded: rows going under it end at a clear
+  // edge, they looked cut in half; 0.2.11, his wish. border-box: the line inside its size)
+  const rad = `${Math.max(6, Math.round((cr && cr.height ? cr.height : 90) * 0.1))}px`;
+  Object.assign(box, { boxSizing: 'border-box', borderTop: line, borderRight: line, borderLeft: 'none', borderBottom: 'none',
+    borderTopRightRadius: rad, borderTopLeftRadius: '0px', borderBottomLeftRadius: '0px', borderBottomRightRadius: '0px' });
   for (const k in box) if (lf.style[k] !== box[k]) lf.style[k] = box[k];
+  for (const [p, v] of [['border-top', line], ['border-right', line], ['border-top-right-radius', rad]]) {
+    if (lf.style.getPropertyPriority(p) !== 'important' || !lf.style.getPropertyValue(p)) lf.style.setProperty(p, v, 'important');
+  }
   // (checked where it really is: a container edge (border, padding) shifts it; the difference is kept as a correction,
   // for the next footer too (hud: the same container each time, it sits right at once))
   let settled = true;
