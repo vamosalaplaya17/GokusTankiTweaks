@@ -1775,7 +1775,10 @@ const FRIEND_MENU_PATCHES = [{
    * showed another rarity than the paint's (his screenshot: RARE with Storm, an UNCOMMON paint, selected). Only two places
    * set the rarity filter (SetItemRarity): that action (the paint's rarity) and a restore of the rarity last picked by hand
    * (saved by the game), run whenever the server sends the garage's skins; when that came right after the pick, it won.
-   * The pick notes its time (window.__tkPaintPick); the restore is skipped for 5 s after it.
+   * The pick notes its time (window.__tkPaintPick); the restore is skipped after it until the garage is left (preload
+   * clears it then). Only 5 s at first (0.2.9): a later garage update still restored, and setting the rarity, even the same
+   * one, selects another paint of it: the previewed paint switched by itself (his find, 0.2.13). The pick saved its rarity
+   * as the last picked one anyway, so the next visit restores that.
    */
   id: 'paintRarity',
   label: 'Paints open on the picked paint\'s rarity',
@@ -1797,7 +1800,7 @@ const FRIEND_MENU_PATCHES = [{
     const rAt = r.index + r[1].length + 2;
     const edits = [
       { at: pAt, len: p[1].length, text: `(window.__tkPaintPick=Date.now(),${p[1]})` },
-      { at: rAt, len: 0, text: '!(window.__tkPaintPick&&Date.now()-window.__tkPaintPick<5e3)&&' },
+      { at: rAt, len: 0, text: '!window.__tkPaintPick&&' },
     ].sort((a, b) => b.at - a.at);
     for (const e of edits) code = code.slice(0, e.at) + e.text + code.slice(e.at + e.len);
     return { matches: 1, code };
@@ -1833,6 +1836,32 @@ const FRIEND_MENU_PATCHES = [{
     }
     for (const e of edits.sort((a, b) => b.at - a.at)) code = code.slice(0, e.at) + e.text + code.slice(e.at + e.len);
     return { matches: 1, code };
+  },
+}, {
+  /*
+   * Leaving the paints tab with a paint previewed that isn't equipped: the game puts the equipped paint back, but the
+   * paints view (still there for that moment) sees no selected paint (the tab change cleared it) and selects one: the
+   * equipped paint if the open rarity tab has it, else that tab's FIRST paint, and previews it (his find, 0.2.13: Zeus via
+   * the search opened RARE, Storm equipped, leaving showed Africa). Its store mapping now only selects while the garage's
+   * current category is still the paints'.
+   */
+  id: 'paintLeave',
+  label: 'Leaving paints shows your equipped paint',
+  apply(code) {
+    const N = '[\\w$]+';
+    if (code.includes('/*tkPl*/')) return { matches: 0 };
+    const gc = [...code.matchAll(new RegExp(`return"Garage\\(itemsOnDepot=[^;]{0,600}?, currentCategory="\\+this\\.(${N})\\.toString\\(\\)`, 'g'))];
+    if (gc.length !== 1) return { matches: 0 };
+    const cur = gc[0][1];
+    const re = new RegExp(`for\\(var (?<r>${N})=t\\.${N}\\.${N},(?<e>${N})=\\k<r>\\.${N},(?<u>${N})=\\k<r>\\.${N},(?<s>${N})=\\k<u>\\.${N}\\((?<cat>${N})\\(\\)\\)`
+      + `[^]{0,1500}?(?<S>${N})=\\k<r>\\.${N},(?<C>${N})=${N}\\(\\)\\.${N}\\(\\k<S>,\\k<u>\\)[^]{0,400}?`
+      + `(?<disp>${N}\\(\\k<S>,(?<M>${N})\\.${N}\\)\\|\\|t\\.cas\\(new ${N}\\(\\k<M>\\.${N}\\)\\),\\k<M>\\.equals\\([^;]{0,60}?\\)\\|\\|t\\.cas\\(new ${N}\\(\\k<M>\\)\\));`, 'g');
+    const m = [...code.matchAll(re)];
+    if (m.length !== 1) return { matches: m.length };
+    const g = m[0].groups;
+    const at = m[0].index + m[0][0].length - 1 - g.disp.length;
+    const text = `/*tkPl*/(${g.r}.${cur}.equals(${g.cat}())&&(${g.disp}))`;
+    return { matches: 1, code: code.slice(0, at) + text + code.slice(at + g.disp.length) };
   },
 }, {
   // The game's store as soon as it exists (the chatSetting patch only sees it from the battle

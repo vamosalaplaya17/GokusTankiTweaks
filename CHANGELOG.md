@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.13
+- Garage: a paint picked with the search no longer switches to another paint by itself a little later (e.g. after going to the protection modules).
+- Garage: leaving the paints with a paint previewed that you don't have equipped shows your equipped paint again (the game showed the first paint of the open rarity tab).
+- Battle list: the news / chat / friends / clan strip no longer blinks or shifts by a pixel (also in and out of fullscreen); open, it simply covers the list. The last battle is no longer cut off at the bottom.
+
 ## 0.2.12
 - Friends who join your battle are always yellow in Tab and on the end screen (a game bug sometimes left them white), and the players' menu no longer offers to add them as a friend then.
 - Tab: the column icons sit right over their numbers (the game has them a few pixels off), and the columns no longer jump when Tab opens.

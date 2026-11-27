@@ -3340,6 +3340,8 @@ function listTick() {
   try { presetButton(); } catch (e) { hud.warn('battle presets', e); }
   try { if (document.querySelector(FR_BOX)) friendLines(); } catch (e) { hud.warn('friend battles', e); }
   try { preloadList(); } catch (e) { hud.warn('battle list preload', e); }
+  // (a paint picked by the client: the game's rarity restore stays off until the garage is left (patch paintRarity))
+  if (window.__tkPaintPick && !document.querySelector('.GarageCommonStyle-garageContainer, .GarageMenuComponentStyle-garageMenuContainer')) window.__tkPaintPick = 0;
   try { garageBar(); } catch (e) { hud.warn('garage bar', e); }
   try { paintsCard(); } catch (e) { hud.warn('paints card', e); }
   try { garageSearch(); } catch (e) { hud.warn('garage search', e); }
@@ -3465,7 +3467,7 @@ const menuLinkOn = () => settings.battleLink !== false && !!window.__tkNav && !!
  */
 // (also the client's own windows and pop-ups: the match history's / presets' dark backdrop is no game
 // layer; taken for one, it faded the main menu parts on top of the backdrop's own dimming)
-const CLIENT_PARTS = '[data-tk-plank],[data-tk-playrow],[data-tk-quickrow],[data-tk-fav],[data-tk-menulink],[data-tk-optall],[data-tk-presetbtn],[data-tk-paintbox],[data-tk-gbar],[data-tk-gsearch],[data-tk-toast],[data-tk-fb],#tk-hud-ui,'
+const CLIENT_PARTS = '[data-tk-plank],[data-tk-lfstrip],[data-tk-colline],[data-tk-playrow],[data-tk-quickrow],[data-tk-fav],[data-tk-menulink],[data-tk-optall],[data-tk-presetbtn],[data-tk-paintbox],[data-tk-gbar],[data-tk-gsearch],[data-tk-toast],[data-tk-fb],#tk-hud-ui,'
   + '[data-tk-hist],[data-tk-presets],[data-tk-acc],[data-tk-spotify],[data-tk-linkmenu],[data-tk-gsuggest],[data-tk-accnote],[data-tk-footer]';
 /**
  * How the game covers `el`: 'free'; 'dim' (a see-through layer over the whole screen, e.g. the servers
@@ -9450,60 +9452,52 @@ function footerTick() {
   footPad(list, sy);
 }
 /*
- * The game's own footer on the battle list (patch listFooterReal; its news window and clan dialog work there as on the
- * main menu). Its box is a full-width bar at the screen's bottom with its own background: on the battle list it starts
- * at the create button's right edge and ends one icon gap past the clan icon, wears the page's background (pinned to
- * the screen: the strip, rows slide under it), takes clicks only on its buttons; its content is moved so the news icon
- * sits one icon gap (news to chat) right of the create button. -> false when there is no such footer (copies then).
+ * The battle list's news / chat / friends / clan buttons (0.2.13, his idea): the client's OWN strip right of the create
+ * button, with copies of the game's footer buttons (its look, hover, notification dots, kept in step), a click on one =
+ * a click on the game's button. The game's footer (patch listFooterReal) stays where the game puts it, unseen and
+ * untouchable: its news window and clan dialog are drawn next to its bar, not in it, so they work as on the main menu.
+ * (0.2.9-0.2.12 moved and clipped the game's own footer box: its layout and the corrections fought, the strip blinked
+ * and shifted by a pixel.) The strip: from the sidebar column's right edge (snapped to the same pixel by the browser),
+ * as tall as the create button and level with it, the page's background (rows slide under), the sidebar's grey line on
+ * top and right, the top right corner rounded; a tab at its right end folds it to just the tab (closed each time the
+ * battle list comes, his choice). -> false when there is no such footer (copies of the old kind then).
  */
 function realListFooter(list) {
   const lf = [...document.querySelectorAll('.FooterComponentStyle-footer')].find((f) => f.parentElement && f.parentElement.contains(list));
-  if (!lf || !lf.getClientRects().length) return false;
+  if (!lf || !lf.parentElement) return false;
   if (!document.getElementById('tk-lfoot-css')) {
     const st = document.createElement('style');
     st.id = 'tk-lfoot-css';
-    // (overflow hidden: the moved button container stuck out left of the box; no shadow: the game's footer bar casts one
-    // (on the main menu it lifts it off the hangar), it fell on the bottom of the sidebar's border line; hidden until
-    // placed: it showed at the game's spot first and jumped, 0.2.9)
-    st.textContent = '[data-tk-lfoot]{pointer-events:none!important;overflow:hidden!important;box-shadow:none!important;filter:none!important}'
-      + '[data-tk-lfoot]:not([data-tk-lfok]){visibility:hidden!important}'
-      + '[data-tk-lfoot] [class*="FooterComponentStyle-"][class*="Button"]{pointer-events:auto!important}'
-      // (the tab that opens / closes the strip, 0.2.12: his design; slides once placed, not while it's being placed)
-      + '[data-tk-lftab]{position:absolute;top:0;bottom:0;box-sizing:border-box;pointer-events:auto;cursor:pointer;display:flex;align-items:center;'
-      + 'justify-content:center;background:rgba(255,255,255,.07);color:rgb(191,213,255);z-index:2;transition:background .12s,color .12s}'
+    st.textContent = '[data-tk-lfoot]{visibility:hidden!important;pointer-events:none!important}'
+      + '[data-tk-lfstrip]{position:absolute;box-sizing:border-box;overflow:hidden;pointer-events:none}'
+      + '[data-tk-lfstrip]:not([data-ok]){visibility:hidden}'
+      + '[data-tk-lfstrip][data-ok]{transition:width .25s ease}'
+      + '[data-tk-lfstrip] > ul{position:absolute;margin:0;padding:0;transition:opacity .2s ease}'
+      + '[data-tk-lfstrip]:not([data-open]) > ul{opacity:0;pointer-events:none!important}'
+      + '[data-tk-lfstrip] li{pointer-events:auto}'
+      + '[data-tk-lftab]{position:absolute;top:0;bottom:0;right:0;pointer-events:auto;cursor:pointer;display:flex;align-items:center;'
+      + 'justify-content:center;background:rgba(255,255,255,.07);color:rgb(191,213,255);transition:background .12s,color .12s}'
       + '[data-tk-lftab]:hover{background:rgba(255,255,255,.15);color:#fff}'
       + '[data-tk-lftab] svg{width:62%;max-width:18px;height:auto;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round;transition:transform .25s ease}'
-      + '[data-tk-lftab][data-open] svg{transform:rotate(180deg)}'
-      + '[data-tk-lfline]{position:absolute;top:0;left:0;pointer-events:none;z-index:1}'
-      + '[data-tk-lfoot][data-tk-lfok]{transition:clip-path .25s ease!important}'
-      + '[data-tk-lfok] > [data-tk-lftab]{transition:left .25s ease,background .12s,color .12s}'
-      + '[data-tk-lfok] > [data-tk-lfline]{transition:width .25s ease}'
-      + '[data-tk-lfok] > :first-child{transition:opacity .2s ease}';
+      + '[data-tk-lfstrip][data-open] [data-tk-lftab] svg{transform:rotate(180deg)}';
     document.head.append(st);
   }
   if (!lf.hasAttribute('data-tk-lfoot')) lf.setAttribute('data-tk-lfoot', '');
+  const ul = lf.querySelector('ul');
   const btns = FOOT_CLS.map((c) => lf.querySelector(`.FooterComponentStyle-${c}`));
-  // (the clan button comes only once the clan's data is there, up to a second after the others (0.2.12, after leaving a
-  // battle): placed without it, its room kept free. The first two are needed (the gap between icons))
-  if (!btns[0] || !btns[1]) {
-    // (not there yet: again next frame. Waiting for the next change on the page, it came ~0.3 s late after leaving a
-    // battle; 0.2.12)
+  // (the clan button comes only once the clan's data is there, up to a second after the others: placed without it, its
+  // room kept free. The first two are needed (the gap between icons); not there yet: again next frame)
+  if (!ul || !btns[0] || !btns[1]) {
     if ((lf._tkWait = (lf._tkWait || 0) + 1) <= 60) requestAnimationFrame(() => { try { realListFooter(list); } catch (e) { /* the 1 s tick goes on */ } });
     return true;
   }
   lf._tkWait = 0;
   const cell = createButtonCell();
   const cr = cell && cell.getBoundingClientRect();
-  // the box first (its left edge moves the content along), then the content measured and moved, then the width
-  const bg = footPageBg(list);
-  const iconsOf = () => btns.map((b) => (b ? footIcon(b).getBoundingClientRect() : null));
-  let icons = iconsOf();
-  const gap = Math.max(0, icons[1].left - icons[0].right);
-  // (the grey line right of the create button is the sidebar column's border, a pixel or two further right than the
-  // button: the strip starts right of whichever of its parents reaches furthest there, still sidebar-sized)
-  let edge = cr && cr.width ? cr.right : 0;
-  let line = null; // (that border line: its colour and width, for the strip's own edge)
-  let lineEl = null; // (the column that draws it)
+  if (!cr || !cr.width || !cr.height) return true;
+  // (the grey line right of the create button is the sidebar column's border: the strip starts at that column's right
+  // edge, its line and colour copied)
+  let edge = cr.right, line = null, lineEl = null;
   for (let el = cell, i = 0; el && el !== document.body && i < 8; el = el.parentElement, i++) {
     const r = el.getBoundingClientRect();
     if (r.width > innerWidth * 0.25 || r.left > cr.left + 2) break;
@@ -9513,110 +9507,104 @@ function realListFooter(list) {
   }
   if (line) hud._lfLine = line;
   line = hud._lfLine || '1px solid rgba(255,255,255,.15)';
-  let left = cr && cr.width ? edge : Math.max(0, icons[0].left - gap);
-  // (on the pixel right after the sidebar's line: the line sits on whole pixels (93), the column's edge half a pixel
-  // further (94.5): the tab's edge showed a half-drawn pixel column between them, 0.2.12. Everything placed from this
-  // value, so the buttons' whole-pixel move matches it (a box alone on a whole pixel made it shake))
-  if (cr && cr.width && lineEl) {
-    const bw = parseFloat(getComputedStyle(lineEl).borderRightWidth) || 1;
-    left = Math.floor(edge - bw) + bw;
-  }
-  const lm = /^([\d.]+)px\s+\S+\s+(.+)$/.exec(line);
-  const boxLeft = left;
   colLine(lf, lineEl);
-  // (placed by top / left against its container, NOT moved with translate: a moved box drags its screen-pinned background
-  // along (the strip came out shifted), and the container doesn't start at the screen's left (it covered the create
-  // button's border). Down the screen: the game puts it at the bottom of its container, which on the battle list reaches
-  // below the screen: as tall as the create button and level with it.)
-  const op = lf.offsetParent;
-  const pr = op ? op.getBoundingClientRect() : { left: 0, top: 0 };
-  const box = { left: `${+(boxLeft - pr.left + (hud._lfFixX || 0)).toFixed(2)}px`, translate: '', backgroundColor: bg.color, backgroundImage: bg.image,
-    backgroundAttachment: 'fixed', backgroundSize: bg.size, backgroundPosition: bg.pos, backgroundRepeat: bg.repeat };
-  if (cr && cr.height) Object.assign(box, { top: `${+(cr.top - pr.top + (hud._lfFixY || 0)).toFixed(2)}px`, bottom: 'auto', height: `${+cr.height.toFixed(2)}px` });
-  // (its top and right edge: the sidebar's grey line, the top right corner rounded: rows going under it end at a clear
-  // edge, they looked cut in half; 0.2.11, his wish. Drawn by the client's line + tab (0.2.12: the strip opens and
-  // closes, its right end moves), the box itself has no border)
-  const rad = `${Math.max(6, Math.round((cr && cr.height ? cr.height : 90) * 0.1))}px`;
-  Object.assign(box, { boxSizing: 'border-box', borderLeft: 'none', borderBottom: 'none',
-    borderTopLeftRadius: '0px', borderBottomLeftRadius: '0px', borderBottomRightRadius: '0px' });
-  for (const k in box) if (lf.style[k] !== box[k]) lf.style[k] = box[k];
-  for (const [p, v] of [['border-top', 'none'], ['border-right', 'none'], ['border-top-right-radius', '0px']]) {
-    if (lf.style.getPropertyPriority(p) !== 'important' || lf.style.getPropertyValue(p) !== v) lf.style.setProperty(p, v, 'important');
-  }
-  // (checked where it really is: a container edge (border, padding) shifts it; the difference is kept as a correction,
-  // for the next footer too (hud: the same container each time, it sits right at once))
-  let settled = true;
-  const lr = lf.getBoundingClientRect();
-  if (Math.abs(lr.left - boxLeft) > 0.2) { hud._lfFixX = (hud._lfFixX || 0) + (boxLeft - lr.left); settled = false; }
-  if (cr && cr.height && Math.abs(lr.top - cr.top) > 0.2) { hud._lfFixY = (hud._lfFixY || 0) + (cr.top - lr.top); settled = false; }
-  // (the content: moved so the news icon starts one gap right of the create button, the icons centred on its height)
-  const inner = lf.firstElementChild;
-  if (inner) {
-    const ir0 = footIcon(btns[0]).getBoundingClientRect();
-    const dx = left + gap - ir0.left;
-    const dy = cr && cr.height ? (cr.top + cr.height / 2) - (ir0.top + ir0.height / 2) : 0;
-    // (moved in whole pixels: a half pixel left over is fine; at exactly .5 it moved back and forth every frame)
-    if (Math.abs(dx) > 0.75 || Math.abs(dy) > 0.75) {
-      settled = false;
-      inner._tkDx = (inner._tkDx || 0) + dx;
-      inner._tkDy = (inner._tkDy || 0) + dy;
-      inner.style.translate = `${Math.round(inner._tkDx)}px ${Math.round(inner._tkDy)}px`;
-    }
-  }
-  icons = iconsOf();
-  // (to past the clan icon; one missing yet: where it will be, one icon step on from the last one there)
-  let li = 3;
-  while (!icons[li]) li--;
-  const lastRight = icons[li].right + (3 - li) * (icons[1].left - icons[0].left);
-  // the tab that opens / closes it (his design, 0.2.12: a long list's last battle stayed under the strip): closed = only
-  // the tab, in the gap left of the news icon (no battle under it); open = the strip, the tab at its end. The strip is
-  // cut down to the tab by a clip (the buttons keep their place: the placing above measures them as always)
-  // (closed each time the battle list comes (his choice): the state lives on the footer, the game makes a new one then)
-  const open = !!lf._tkOpen;
-  const tabW = Math.max(14, Math.round(Math.min(gap * 0.8, (cr && cr.height ? cr.height : 90) * 0.28)));
-  const W = Math.max(0, Math.round(lastRight + gap - boxLeft)) + tabW;
-  const w = `${W}px`;
-  if (lf.style.width !== w) lf.style.width = w;
-  let tab = lf.querySelector(':scope > [data-tk-lftab]');
-  let ln = lf.querySelector(':scope > [data-tk-lfline]');
-  if (!tab) {
-    tab = document.createElement('div');
+  let strip = lf.parentElement.querySelector(':scope > [data-tk-lfstrip]');
+  if (!strip) {
+    strip = document.createElement('div');
+    strip.setAttribute('data-tk-lfstrip', '');
+    const tab = document.createElement('div');
     tab.setAttribute('data-tk-lftab', '');
     tab.innerHTML = '<svg viewBox="0 0 24 24"><path d="M9 5.5 15.5 12 9 18.5"/></svg>';
     for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup']) tab.addEventListener(t, (e) => e.stopPropagation());
     tab.addEventListener('click', (e) => {
       e.preventDefault(); e.stopPropagation();
-      lf._tkOpen = !lf._tkOpen;
+      strip._open = !strip._open;
       try { realListFooter(list); } catch (err) { /* the 1 s tick goes on */ }
     });
-    lf.append(tab);
+    strip.append(tab);
+    // (a copied button pressed = the game's own pressed; the clan page's way back is watched as before)
+    for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup']) strip.addEventListener(t, (e) => { if (e.target.closest('li')) e.stopPropagation(); });
+    strip.addEventListener('click', (e) => {
+      const li = e.target.closest('li');
+      if (!li || !strip.contains(li)) return;
+      e.preventDefault(); e.stopPropagation();
+      const kind = FOOT_CLS.find((c) => li.classList.contains(`FooterComponentStyle-${c}`));
+      const real = kind && lf.querySelector(`.FooterComponentStyle-${kind}`);
+      if (!real) return;
+      if (kind === 'clanButton') { hud._footRet = { kind: 'clan', at: Date.now(), phase: 'away' }; clanWatch(); }
+      real.click();
+    });
+    lf.after(strip);
   }
-  if (!ln) { ln = document.createElement('div'); ln.setAttribute('data-tk-lfline', ''); lf.append(ln); }
-  const tabLeft = open ? W - tabW : 0;
-  const ts = { left: `${tabLeft}px`, width: `${tabW}px`, borderTop: line, borderRight: line, borderTopRightRadius: rad };
-  for (const k in ts) if (tab.style[k] !== ts[k]) tab.style[k] = ts[k];
-  tab.toggleAttribute('data-open', open);
-  const ls = { width: `${tabLeft}px`, height: lm ? `${lm[1]}px` : '1px', background: lm ? lm[2] : 'rgba(255,255,255,.15)' };
-  for (const k in ls) if (ln.style[k] !== ls[k]) ln.style[k] = ls[k];
-  const clip = `inset(0px ${W - (tabLeft + tabW)}px 0px 0px round 0px ${rad} 0px 0px)`;
-  if (lf.style.clipPath !== clip) lf.style.clipPath = clip;
-  if (inner) {
-    const io = open ? '' : '0';
-    if (inner.style.opacity !== io) inner.style.opacity = io;
-    const ip = open ? '' : 'none';
-    if (inner.style.pointerEvents !== ip) inner.style.pointerEvents = ip;
+  const open = !!strip._open;
+  strip.toggleAttribute('data-open', open);
+  // the copies: the game's button row as it is (its own size, so it lays out the same), rebuilt when it changes (a
+  // notification dot, the clan button coming)
+  const sig = ul.innerHTML.replace(/<span data-tk-fkey[^]*?<\/span>/g, '');
+  let copy = strip.querySelector(':scope > ul');
+  if (!copy || strip._sig !== sig) {
+    strip._sig = sig;
+    const c = ul.cloneNode(true);
+    c.removeAttribute('style');
+    c.querySelectorAll('[data-tk-fkey],[data-tk-numkey]').forEach((x) => x.remove());
+    if (copy) copy.replaceWith(c); else strip.prepend(c);
+    copy = c;
+    strip._placedKey = '';
   }
-  // (clan: its page is a screen of its own; leaving it lands on the main menu: the battle list comes back, footReturnTick)
-  if (!lf._tkClan) {
-    lf._tkClan = true;
-    lf.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('.FooterComponentStyle-clanButton')) { hud._footRet = { kind: 'clan', at: Date.now(), phase: 'away' }; clanWatch(); } }, true);
+  // geometry: from the game's (unseen, unmoving) row; measured anew only when the window's size changes or the row was
+  // rebuilt (copies measured on screen would move with a hovered icon's animation)
+  const key = `${innerWidth}x${innerHeight}|${cr.left.toFixed(2)},${cr.top.toFixed(2)},${cr.height.toFixed(2)}|${edge.toFixed(2)}`;
+  if (strip._placedKey !== key) {
+    const ur = ul.getBoundingClientRect();
+    const icons = btns.map((b) => (b ? footIcon(b).getBoundingClientRect() : null));
+    const gap = Math.max(0, icons[1].left - icons[0].right);
+    const step = icons[1].left - icons[0].left;
+    let li = 3;
+    while (!icons[li]) li--;
+    const lastRight = icons[li].right + (3 - li) * step - icons[0].left; // (from the news icon's left)
+    const tabW = Math.max(14, Math.round(Math.min(gap * 0.8, cr.height * 0.28)));
+    const bw = parseFloat(line) || 1;
+    const rad = `${Math.max(6, Math.round(cr.height * 0.1))}px`;
+    const op = strip.offsetParent;
+    const pr = op ? op.getBoundingClientRect() : { left: 0, top: 0 };
+    const W = Math.round(gap + lastRight + gap) + tabW + bw;
+    strip._geo = { W, tabW, bw };
+    const st = { left: `${edge - pr.left + (strip._fx || 0)}px`, top: `${cr.top - pr.top + (strip._fy || 0)}px`, height: `${cr.height}px`,
+      borderTop: line, borderRight: line, borderTopRightRadius: rad, backgroundColor: '', backgroundImage: '' };
+    const bg = footPageBg(list);
+    Object.assign(st, { backgroundColor: bg.color, backgroundImage: bg.image, backgroundAttachment: 'fixed', backgroundSize: bg.size,
+      backgroundPosition: bg.pos, backgroundRepeat: bg.repeat });
+    for (const k in st) if (strip.style[k] !== st[k]) strip.style[k] = st[k];
+    // the copied row: as wide as the game's; its news icon one gap right of the strip's edge, the icons centred on its height
+    const cs = getComputedStyle(ul);
+    copy.style.width = `${ur.width}px`;
+    copy.style.height = `${ur.height}px`;
+    copy.style.display = cs.display;
+    copy.style.left = `${gap - (icons[0].left - ur.left)}px`;
+    copy.style.top = `${(cr.height - bw) / 2 - (icons[0].top + icons[0].height / 2 - ur.top)}px`;
+    const tab = strip.querySelector('[data-tk-lftab]');
+    tab.style.width = `${tabW}px`;
+    if (btns[2]) {
+      const f = copy.querySelector('.FooterComponentStyle-friendButton');
+      if (f) keyBadge(f, keyText(ownKey('friendsKey', FRIENDS_KEY)), 'data-tk-fkey');
+    }
+    // (checked where it really is: the container's edge can shift it; the difference kept as a correction)
+    const sr = strip.getBoundingClientRect();
+    const dx = edge - sr.left, dy = cr.top - sr.top;
+    if (Math.abs(dx) > 0.1 || Math.abs(dy) > 0.1) {
+      strip._fx = (strip._fx || 0) + dx; strip._fy = (strip._fy || 0) + dy;
+      strip.style.left = `${edge - pr.left + strip._fx}px`;
+      strip.style.top = `${cr.top - pr.top + strip._fy}px`;
+    }
+    strip._placedKey = key;
   }
-  if (btns[2]) keyBadge(btns[2], keyText(ownKey('friendsKey', FRIENDS_KEY)), 'data-tk-fkey');
-  footPad(list, open ? lf.getBoundingClientRect().top : Infinity); // (closed: the tab covers no battle, no room needed)
-  // (shown once it sits right; until then placed again every frame (not the 1 s tick: it came in slowly), at most 60)
-  if (settled) { if (!lf.hasAttribute('data-tk-lfok')) lf.setAttribute('data-tk-lfok', ''); lf._tkTries = 0; } else if ((lf._tkTries = (lf._tkTries || 0) + 1) <= 60) {
-    requestAnimationFrame(() => { try { realListFooter(list); } catch (e) { /* the 1 s tick goes on */ } });
-  } else lf.setAttribute('data-tk-lfok', '');
+  const g = strip._geo;
+  const w = `${open ? g.W : g.tabW + g.bw}px`;
+  if (strip.style.width !== w) strip.style.width = w;
+  if (!strip.hasAttribute('data-ok')) requestAnimationFrame(() => strip.setAttribute('data-ok', ''));
+  // the list: room at its end only for what the game's layout cuts off; the open strip simply covers the list (his
+  // choice, 0.2.13: the room for it made the list longer the moment it opened)
+  footPad(list, Infinity);
   return true;
 }
 /*
@@ -9630,7 +9618,7 @@ function colLine(lf, col) {
   let el = document.querySelector('[data-tk-colline]');
   const r = col && lf && lf.parentElement ? col.getBoundingClientRect() : null;
   if (!r || r.bottom >= innerHeight - 0.5) { if (el) el.remove(); return; }
-  if (!el || el.previousElementSibling !== lf) {
+  if (!el || el.parentElement !== lf.parentElement) {
     if (el) el.remove();
     el = document.createElement('div');
     el.setAttribute('data-tk-colline', '');
@@ -9694,8 +9682,18 @@ function footPad(list, stripTop) {
     document.head.append(st);
   }
   if (!sc.hasAttribute('data-tk-lfpad')) sc.setAttribute('data-tk-lfpad', '');
-  const over = Math.min(sc.getBoundingClientRect().bottom, innerHeight) - stripTop;
-  const want = over > 0 ? `${Math.round(over + 8)}px` : '0px';
+  // (the scrolling box reaches below what a box around it shows: the game's layout cut the last battle's bottom off even
+  // scrolled to the end; that hidden part is room too, strip open or not, 0.2.13. Measured without the room itself:
+  // the box's own size doesn't change with it)
+  let visB = innerHeight;
+  for (let el = sc.parentElement; el && el !== document.documentElement; el = el.parentElement) {
+    const cs = getComputedStyle(el);
+    if (cs.overflowY !== 'visible' || cs.overflowX !== 'visible') visB = Math.min(visB, el.getBoundingClientRect().bottom);
+  }
+  const scB = sc.getBoundingClientRect().bottom;
+  const hidden = Math.max(0, scB - visB);
+  const covered = Math.max(0, Math.min(scB, visB) - stripTop);
+  const want = hidden + covered > 0.5 ? `${Math.round(hidden + covered + (covered > 0 ? 8 : 2))}px` : '0px';
   if (sc.style.getPropertyValue('--tk-lfpad') !== want) sc.style.setProperty('--tk-lfpad', want);
 }
 
