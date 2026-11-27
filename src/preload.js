@@ -4680,10 +4680,12 @@ function askList(nav, store) {
 function askListInvite(nav, store) {
   if (settings.friendBattles === false || !nav.inBattle(store)) return;
   if (nav.loaded(store)) { hud._invTries = 0; return; }
-  // (not on the results screen: it is an auto-pause too, its AFK countdown runs; not in a battle's first 15 s: the
-  // server drops the list as a battle starts, asks then were answered into the battle, see askList)
+  // (not on the results screen: it is an auto-pause too, its AFK countdown runs; not in a battle's first 3 s: the
+  // server drops the list as a battle starts. 15 s until 0.2.13: a margin from before patch chatTabBattle (0.1.136) fixed
+  // the real cause (an early answer woke the lobby chat's Tab in the battle); this ask runs only with that patch on, and
+  // an ask the server drops is asked again after 1.5 s)
   if (document.querySelector('.BattleKillBoardComponentStyle-tableContainer')) return;
-  if (!hud._bt || Date.now() - hud._bt.start < 15000) return;
+  if (!hud._bt || Date.now() - hud._bt.start < 3000) return;
   const box = document.querySelector(FR_INVITE);
   const br = box && box.getBoundingClientRect();
   const onScreen = !!(br && br.width && freeAt(box, br));
@@ -6848,6 +6850,8 @@ function battleTimer() {
   // (your stats go with the timer's round: new with it, stopped at its end; kept after the battle for the
   // end screen until the next one)
   const fresh = () => { hud._my = { id, dealt: 0, hits: 0, crits: 0, taken: 0, healed: 0, hp: null, dist: 0, last: null, done: false, diag: false, sup: {} }; };
+  // (the HUD hidden with its key (V) comes back with the battle: out of it, or joined into another (his find, 0.2.13))
+  if (hud._allHidden && ((!id && nav && store) || (id && t && t.id !== id))) { try { hudToggleAll(false); } catch (e) { hud.warn('hide HUD reset', e); } }
   if (!id) t = hud._bt = null;
   else if (!t || t.id !== id) { t = hud._bt = { id, start: now, done: !!s.done, end: s.done ? now : null }; fresh(); if (s.done) hud._my.done = true; } // joined (or another battle)
   else if (t.done && !s.done) { t.start = now; t.done = false; t.end = null; fresh(); } // the next round: from 0:00
@@ -9471,6 +9475,8 @@ function realListFooter(list) {
     st.textContent = '[data-tk-lfoot]{visibility:hidden!important;pointer-events:none!important}'
       + '[data-tk-lfstrip]{position:absolute;box-sizing:border-box;overflow:hidden;pointer-events:none}'
       + '[data-tk-lfstrip]:not([data-ok]){visibility:hidden}'
+      // (open, it takes the mouse itself: its empty room let it through to the battles behind, one lit up, 0.2.13)
+      + '[data-tk-lfstrip][data-open]{pointer-events:auto}'
       + '[data-tk-lfstrip][data-ok]{transition:width .25s ease}'
       + '[data-tk-lfstrip] > ul{position:absolute;margin:0;padding:0;transition:opacity .2s ease}'
       + '[data-tk-lfstrip]:not([data-open]) > ul{opacity:0;pointer-events:none!important}'

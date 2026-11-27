@@ -3,7 +3,9 @@
 ## 0.2.13
 - Garage: a paint picked with the search no longer switches to another paint by itself a little later (e.g. after going to the protection modules).
 - Garage: leaving the paints with a paint previewed that you don't have equipped shows your equipped paint again (the game showed the first paint of the open rarity tab).
-- Battle list: the news / chat / friends / clan strip no longer blinks or shifts by a pixel (also in and out of fullscreen); open, it simply covers the list. The last battle is no longer cut off at the bottom.
+- Battle list: the news / chat / friends / clan strip no longer blinks or shifts by a pixel (also in and out of fullscreen); open, it simply covers the list. The last battle is no longer cut off at the bottom, and no battle behind the open strip lights up under the mouse.
+- In a battle, your friends' battles in Invite friends show from 3 s after the battle started (was 15 s).
+- The HUD hidden with V comes back when you leave the battle or join another one.
 
 ## 0.2.12
 - Friends who join your battle are always yellow in Tab and on the end screen (a game bug sometimes left them white), and the players' menu no longer offers to add them as a friend then.

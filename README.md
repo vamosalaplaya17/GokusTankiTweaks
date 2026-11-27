@@ -15,7 +15,7 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD, Lobby HUD,
 - Start from the game's *Normal* or *Centered* layout, save your own presets and share them as a code.
 - Overdrive time left as `1:23` or `83s` instead of %.
 - Tab statistics: choose its columns, a K/D column; a battle timer (how long you've been in the battle) next to the battle's options.
-- **V** hides the whole battle HUD (the dot in the middle of the screen, the kill feed and the battle messages too) for clean screenshots and videos; V again brings it back. V is taken off the game's Drop Flag keys for that.
+- **V** hides the whole battle HUD (the dot in the middle of the screen, the kill feed and the battle messages too) for clean screenshots and videos; V again brings it back, and so does leaving the battle. V is taken off the game's Drop Flag keys for that.
 - CTF: flag taken / dropped / returned messages with the game's flag icons, a stronger flag blink, flag return timers.
 - Copy buttons in the battle chat log (e.g. to paste into a translator).
 - A **see-through end screen**: the battlefield stays visible behind the results and the battle chat stays usable, with a strip on top (map, mode, result in team colours, duration) and your own stats as the panel's footer: damage dealt, damage taken, health restored, distance driven, and the supplies you used (with the game's supply icons). Kills / deaths are called K, D and K/D. **Look around**: hold Alt, click the battlefield and move the mouse to turn the camera around your tank (wheel: closer / further); "Reset camera" brings the game's view back.
