@@ -123,6 +123,8 @@ const END_HIDE = new Set(['radar', 'score', 'fund', 'overdrive', 'sideButtons', 
 var HUD_HIDE_KEY = { code: 'KeyV' };
 var FRIENDS_KEY = { code: 'KeyF' }; // (opens the friends list in the lobby, friendsKeyScreen)
 var COPY_LINK_KEY = { code: 'KeyC', ctrl: true }; // (the battle preview's Copy link, copyLinkTarget)
+// (the battle's pause menu: Invite friends and Battle list on keys, labelled like the game's P / I; pauseMenuKeys)
+var PAUSE_KEYS = { invite: { code: 'KeyF', label: 'F' }, list: { code: 'KeyB', label: 'B' } };
 const hidNow = (id) => !!prof().hidden[id] || !!hud._allHidden || (!!hud._endHide && END_HIDE.has(id) && !!document.querySelector('.BattleKillBoardComponentStyle-tableContainer'));
 
 /*
@@ -1047,6 +1049,8 @@ const hud = {
   battleListLabel() { return 'Battle list'; },
   /** Pause menu item on? (Extras; takes effect the next time the battle's pause menu is built.) */
   battleListEnabled() { return settings.battleList !== false; },
+  /** Pause menu key labels (patch battleList, 0.2.10): F Invite friends, B Battle list; none when the game shows none. */
+  pauseKey(kind, gameLabel) { return gameLabel == null ? null : PAUSE_KEYS[kind] ? PAUSE_KEYS[kind].label : null; },
   /** Battle creation: the option switches toggle right in the list (no "Custom options" view)? */
   createInline() { return settings.createInline !== false; },
   selfMenu() { return settings.selfMenu !== false; },
@@ -1525,8 +1529,10 @@ function cssText() {
   for (const el of ELEMENTS) {
     if (el.canvas) continue;
     if (prof().hidden[el.id]) css += `${el.sel}{visibility:hidden!important}\n`;
-    // (the whole HUD hidden with its key: the chat still shows while you type in it)
-    else if (hud._allHidden) css += el.id === 'chat' ? `${el.sel}:not(:focus-within){visibility:hidden!important}\n`
+    // (the whole HUD hidden with its key: the chat still shows while you type in it. By opacity, not visibility: a hidden
+    // input can't take the focus, so opening the chat did nothing (it stayed hidden, and after the key brought the HUD
+    // back the chat was open without its input: no typing; 0.2.10)
+    else if (hud._allHidden) css += el.id === 'chat' ? `${el.sel}:not(:focus-within){opacity:0!important;pointer-events:none!important}\n`
       : el.id === 'chatLogBtn' ? '' : `${el.sel}{visibility:hidden!important}\n`;
     const l = htmlLayout(el.id);
     if (l && (l.dx || l.dy || (l.s && l.s !== 1))) {
@@ -2084,6 +2090,12 @@ const UI_CSS = `
     background: rgba(46,168,255,.16); border: 1px solid rgba(46,168,255,.45); }
   .upd button:hover { background: rgba(46,168,255,.28); }
   .upd button:disabled { opacity: .45; cursor: default; }
+  .upd button.rf { width: 24px; height: 24px; padding: 4px; display: grid; place-items: center; color: rgba(255,255,255,.7); background: transparent; border-color: transparent; }
+  .upd button.rf:hover { color: #fff; background: rgba(255,255,255,.08); }
+  .upd button.rf:disabled { opacity: 1; }
+  .upd button.rf svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+  .upd button.rf.spin svg { animation: tkRfSpin 1s linear infinite; }
+  @keyframes tkRfSpin { to { transform: rotate(360deg); } }
   .upd .bar { height: 3px; border-radius: 2px; background: rgba(255,255,255,.12); margin-top: 4px; overflow: hidden; }
   .upd .bar i { display: block; height: 100%; background: var(--accent); }
 
@@ -7550,8 +7562,19 @@ function updateLine() {
   }
   const t = h('span', { class: `ut ${cls}` }, text);
   if (bar) t.append(bar);
-  updLineEl = h('div', { class: 'upd' }, t, ...(button ? [button] : []));
+  // (an update shown or downloaded: the arrow looks again, in case a newer one came out meanwhile; 0.2.10)
+  const again = ['available', 'ready'].includes(s.status) ? updRefreshBtn(s) : null;
+  updLineEl = h('div', { class: 'upd' }, t, ...(again ? [again] : []), ...(button ? [button] : []));
   return updLineEl;
+}
+/** The small refresh arrow (F8 line): checks again; spins while it does. */
+function updRefreshBtn(s) {
+  const b = document.createElement('button');
+  b.className = `rf${s.rechecking ? ' spin' : ''}`;
+  b.innerHTML = UPD_ICON.load;
+  b.disabled = !!s.rechecking;
+  b.addEventListener('click', (e) => { e.preventDefault(); ipcRenderer.invoke('tk:update-check').catch(() => {}); });
+  return b;
 }
 
 /*
@@ -7805,6 +7828,13 @@ const UPD_CSS = `
 [data-tk-update] .x { flex: none; margin: -4px -4px 0 0; width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent;
   color: rgba(255,255,255,.45); font-size: 16px; line-height: 1; cursor: pointer; }
 [data-tk-update] .x:hover { color: #fff; background: rgba(255,255,255,.08); }
+[data-tk-update] .rf { flex: none; margin: -4px 0 0 0; width: 24px; height: 24px; padding: 4px; border: 0; border-radius: 6px; background: transparent;
+  color: rgba(255,255,255,.45); cursor: pointer; display: grid; place-items: center; }
+[data-tk-update] .rf:hover { color: #fff; background: rgba(255,255,255,.08); }
+[data-tk-update] .rf:disabled { cursor: default; color: rgba(255,255,255,.75); background: transparent; }
+[data-tk-update] .rf svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+[data-tk-update] .rf.spin svg { animation: tkUpdSpin 1s linear infinite; }
+[data-tk-update] .rf + .x { margin-left: -8px; }
 [data-tk-update] .b { display: flex; gap: 8px; margin-top: 13px; }
 [data-tk-update] .b button { flex: 1; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; padding: 8px 10px; border-radius: 8px; color: #fff;
   background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.16); transition: background .12s, border-color .12s; }
@@ -7845,7 +7875,7 @@ function updateNotice() {
   if (!document.getElementById('tk-update-css')) {
     const st = document.createElement('style'); st.id = 'tk-update-css'; st.textContent = UPD_CSS; document.head.append(st);
   }
-  const key = `${s.status}|${s.version}|${s.status === 'downloading' ? Math.floor(s.percent || 0) : ''}|${s.error || ''}`;
+  const key = `${s.status}|${s.version}|${s.status === 'downloading' ? Math.floor(s.percent || 0) : ''}|${s.status === 'error' ? s.error || '' : ''}|${!!s.rechecking}`;
   if (el && el._key === key) return;
   const fresh = !el;
   if (!el) {
@@ -7865,8 +7895,11 @@ function updateNotice() {
   el._key = key;
   el._state = s.status;
   const esc = histEsc;
+  // (available / ready: a small arrow left of the × looks again for a newer version; it spins while it does. 0.2.10)
+  const again = ['available', 'ready'].includes(s.status)
+    ? `<button class="rf${s.rechecking ? ' spin' : ''}" data-a="refresh"${s.rechecking ? ' disabled' : ''}>${UPD_ICON.load}</button>` : '';
   const head = (icon, title, sub, x = true, spin = false) => `<div class="row"><div class="ic${spin ? ' spin' : ''}">${UPD_ICON[icon]}</div>`
-    + `<div class="tx"><div class="t">${title}</div><div class="s">${sub}</div></div>${x ? '<button class="x" data-a="x">×</button>' : ''}</div>`;
+    + `<div class="tx"><div class="t">${title}</div><div class="s">${sub}</div></div>${again}${x ? '<button class="x" data-a="x">×</button>' : ''}</div>`;
   el.classList.toggle('warn', s.status === 'error');
   if (s.status === 'available') {
     el.innerHTML = head('get', 'Update available', `<b>${esc(VERSION)}</b> → <b>${esc(s.version)}</b> · <a data-a="notes">What's new ↗</a>`)
@@ -7893,6 +7926,7 @@ function updateNotice() {
     else if (act === 'later' || (act === 'x' && s.status === 'available')) { updLater.add(s.version); updHide(el); }
     else if (act === 'skip') { updLater.add(s.version); ipcRenderer.invoke('tk:update-skip', s.version).catch(() => {}); updHide(el); }
     else if (act === 'install') ipcRenderer.invoke('tk:update-install').catch(() => {});
+    else if (act === 'refresh') ipcRenderer.invoke('tk:update-check').catch(() => {});
     else if (act === 'close' || act === 'x') { updFollow = false; updHide(el); }
   };
 }
@@ -9312,6 +9346,27 @@ window.addEventListener('keydown', (e) => {
  * the focus; selected text keeps its normal Ctrl+C. The key shows as a label right of COPY LINK, in the look of the row's
  * own "I" label.
  */
+/*
+ * The battle's pause menu keys (0.2.10, his wish): F = Invite friends, B = Battle list, labelled like the game's own P / I
+ * (patch battleList passes the label as the item's hotKey text). The press runs the game's item (window.__tkPauseRun:
+ * only if it's enabled and shown, like a click), while the pause menu itself is up and nothing covers it, no text field
+ * has the focus and no client window is open.
+ */
+window.addEventListener('keydown', (e) => {
+  if (e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || keyWait || panel || editLayer) return;
+  const kind = Object.keys(PAUSE_KEYS).find((k) => PAUSE_KEYS[k].code === e.code);
+  if (!kind || typeof window.__tkPauseRun !== 'function' || !accInBattle() || hud._blOn) return;
+  if (kind === 'list' && !hud.battleListEnabled()) return;
+  const a = document.activeElement;
+  if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
+  const menu = [...document.querySelectorAll('[class*="BattlePauseMenuComponentStyle-"]')].find((x) => x.getClientRects().length && x.getBoundingClientRect().width > 0);
+  if (!menu || !freeAt(menu, menu.getBoundingClientRect())) return;
+  const item = kind === 'invite' ? window.__tkPauseInvite : window.__tkPauseList;
+  if (!item) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  try { window.__tkPauseRun(item); } catch (err) { hud.warn('pause menu key', err); }
+}, true);
+
 function copyLinkTarget() {
   for (const row of document.querySelectorAll('[class~="BattleInfoComponentStyle-invite"]')) {
     const el = row.firstElementChild;

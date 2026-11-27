@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.10
+- HUD hidden with V: opening the chat shows it again while you type (it stayed hidden, and after V it couldn't be typed in).
+- Pause menu in a battle: F opens Invite friends and B the battle list, shown on the items like the game's own P and I.
+- Updates: a small refresh arrow next to a found update (the notice in the lobby and the F8 menu's last line) looks again for a newer version, also once an update is downloaded. Until now you couldn't look again yourself, and once an update was downloaded no newer one was looked for (e.g. 0.2.8 shown while 0.2.9 was already out).
+- Updates: the notice no longer slides out and back in every 10 minutes while it shows.
+
 ## 0.2.9
 - Works again after the game update of 27 November (26 features had stopped: nicknames, Tab, battle presets, battle list in battle, score / overdrive / supply positions and more).
 - Paints opened from the paint box on the Hulls card (or the garage search) now always show the paint's own rarity; sometimes the game switched back to the rarity you last picked, with the paint not in the list.

@@ -721,9 +721,27 @@ const SCORE_PATCHES = [
           + joinApi + selectApi + friendsApi
           + `afk:function(s){return ${afk}}}}(${S}.$_$.${listKey},${S}.$_$.${sectionKey},${GoTo},${S}.$_$)),` });
       // 2) pause menu item
+      // Key labels (0.2.10, his wish): Invite friends F, Battle list B, as the game labels Back to the game (P) and Garage
+      // (I): MenuItem(label, hotKey = the label's text, ...). Shown when the game shows its own (the garage item's text
+      // isn't null; __tkHud.pauseKey(kind, that text)). The keys themselves: preload (pause menu up), through the items
+      // exposed here (window.__tkPauseInvite / __tkPauseList) and __tkPauseRun(item) = the item's handler if it's enabled
+      // and visible (MenuItem's fields by its toString). Optional: without them the menu as before.
+      const mi = one(`\\((${esc(Item)})\\)\\.toString=function\\(\\)\\{return"MenuItem\\(label="\\+this\\.${N}\\+", hotKey="\\+this\\.${N}\\+", isClassicButton="\\+this\\.${N}\\+", handler="\\+${N}\\(this\\.(${N})\\)\\+", isEnabled="\\+${N}\\(this\\.(${N})\\)\\+", isVisible="\\+${N}\\(this\\.(${N})\\)`);
+      const fnBefore = code.slice(Math.max(0, items.index - 4000), items.index);
+      const gDef = new RegExp(`[,{ ]${esc(items[1])}=new ${esc(Item)}\\((${N}),(${N}),`).exec(fnBefore);
+      const iDef = [...fnBefore.matchAll(new RegExp(`[,{ ]${esc(items[2])}=new ${esc(Item)}\\((${N}),${esc(none)},`, 'g'))];
+      let keyArg = (kind) => none, pre = '';
+      if (mi && gDef && gDef[2] !== none && iDef.length === 1) {
+        const gl = gDef[2];
+        keyArg = (kind) => `(window.__tkHud&&window.__tkHud.pauseKey&&window.__tkHud.pauseKey("${kind}",${gl})||${none})`;
+        const d = iDef[0], at = items.index - fnBefore.length + d.index + 1;
+        const old = `${items[2]}=new ${Item}(${d[1]},${none},`;
+        edits.push({ at, len: old.length, text: `${items[2]}=window.__tkPauseInvite=new ${Item}(${d[1]},${keyArg('invite')},` });
+        pre = `...((window.__tkPauseRun=function(i){return!!i&&!!i.${mi[3]}()&&!!i.${mi[4]}()&&(i.${mi[2]}(),!0)}),[]),`;
+      }
       const insAt = items.index + items[0].length - `${optVar},`.length;
       edits.push({ at: insAt, len: 0,
-        text: `...(window.__tkHud&&window.__tkHud.battleListEnabled&&!window.__tkHud.battleListEnabled()?[]:[new ${Item}(window.__tkHud&&window.__tkHud.battleListLabel?window.__tkHud.battleListLabel():"Battle list",${none},${none},function(t){return function(){return window.__tkHud&&window.__tkHud.openBattleList?window.__tkHud.openBattleList(t.was()):window.__tkNav&&t.was().cas(window.__tkNav.list()),${On}}}(t))]),` });
+        text: `${pre}...(window.__tkHud&&window.__tkHud.battleListEnabled&&!window.__tkHud.battleListEnabled()?[]:[window.__tkPauseList=new ${Item}(window.__tkHud&&window.__tkHud.battleListLabel?window.__tkHud.battleListLabel():"Battle list",${keyArg('list')},${none},function(t){return function(){return window.__tkHud&&window.__tkHud.openBattleList?window.__tkHud.openBattleList(t.was()):window.__tkNav&&t.was().cas(window.__tkNav.list()),${On}}}(t))]),` });
       for (const e of edits.sort((x, y) => y.at - x.at)) code = code.slice(0, e.at) + e.text + code.slice(e.at + e.len);
       return { matches: 1, code };
     },

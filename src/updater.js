@@ -36,7 +36,13 @@ let updater = null; // (electron-updater's autoUpdater, loaded only in the insta
  * status: 'idle' | 'checking' | 'none' (up to date) | 'available' | 'downloading' | 'ready' (downloaded, installs on
  * restart) | 'error' | 'source' (npm start) | 'portable'. version = the new one; skipped = you skipped it.
  */
-let state = { status: 'idle', current: app.getVersion(), version: null, percent: 0, error: null, skipped: false, manual: false };
+let state = { status: 'idle', current: app.getVersion(), version: null, percent: 0, error: null, skipped: false, manual: false, rechecking: false };
+/*
+ * A check while an update is already shown (available) or downloaded (ready): `rechecking` instead of 'checking', so the
+ * notice and the F8 line stay and only the refresh arrow spins (0.2.10, his wish: 0.2.8 found, 0.2.9 out meanwhile, no
+ * way to look again). A newer version found then replaces the shown one; the downloaded one stays ready otherwise.
+ */
+let downloaded = null; // (the version downloaded and waiting for a restart)
 
 const prefsFile = () => path.join(app.getPath('userData'), 'updater.json');
 function prefs() {
@@ -70,23 +76,34 @@ function ghToken() {
 
 /** A check: `manual` = you asked for it (F8): a skipped version is shown all the same. */
 async function check(manual = false) {
-  if (FAKE) { if (!['downloading', 'ready'].includes(state.status)) set({ status: 'available', version: FAKE, manual, skipped: false }); return state; }
+  if (FAKE) { fakeCheck(manual); return state; }
   if (!updater) return state;
-  if (['checking', 'downloading', 'ready'].includes(state.status)) { if (manual) set({ manual: true }); return state; }
-  set({ status: 'checking', error: null, manual });
-  const token = await ghToken();
-  if (!token) {
-    set({ status: 'error', error: 'No GitHub login: install the GitHub CLI and run "gh auth login" once' });
+  // (a download running: nothing; downloaded: only when you ask, the 10-minute checks leave it)
+  if (state.status === 'checking' || state.rechecking || state.status === 'downloading' || (state.status === 'ready' && !manual)) {
+    if (manual) set({ manual: true });
     return state;
   }
+  const re = ['available', 'ready'].includes(state.status);
+  set(re ? { rechecking: true, error: null, manual: manual || state.manual } : { status: 'checking', error: null, manual });
+  // (a failed check: shown as an error, unless an update was already shown / downloaded: that stays)
+  const failed = (error) => {
+    if (re) { log('update: check again failed:', error); set({ rechecking: false, error }); } else set({ status: 'error', error });
+  };
+  checking = true;
   try {
+    const token = await ghToken();
+    if (!token) { failed('No GitHub login: install the GitHub CLI and run "gh auth login" once'); return state; }
     updater.setFeedURL({ provider: 'github', owner: OWNER, repo: REPO, private: true, token });
     await updater.checkForUpdates();
   } catch (err) {
-    set({ status: 'error', error: shortError(err) });
+    failed(shortError(err));
+  } finally {
+    checking = false;
   }
+  if (state.rechecking) set({ rechecking: false }); // (no answer event: nothing changed)
   return state;
 }
+let checking = false; // (a check running: its errors are check()'s, not the updater's 'error' event's)
 
 function shortError(err) {
   const m = String(err && err.message || err || 'unknown');
@@ -130,7 +147,18 @@ function register(ipcMain, logger, fromGame = () => false) {
  * on GitHub (the notice, a download that takes 4 s, "Ready to install"; installing does nothing), to see the notice
  * without a release. Never in the installed client.
  */
-const FAKE = !app.isPackaged && /^\d+\.\d+\.\d+$/.test(process.env.TK_FAKE_UPDATE || '') ? process.env.TK_FAKE_UPDATE : null;
+// (several versions, "0.2.10,0.2.11": the first shows after the start, checking again finds the next: the refresh arrow, 0.2.10)
+const FAKE_LIST = app.isPackaged ? [] : String(process.env.TK_FAKE_UPDATE || '').split(',').map((x) => x.trim()).filter((x) => /^\d+\.\d+\.\d+$/.test(x));
+const FAKE = FAKE_LIST[0] || null;
+function fakeCheck(manual) {
+  if (state.status === 'downloading' || state.rechecking) return;
+  if (!['available', 'ready'].includes(state.status)) { set({ status: 'available', version: FAKE, manual, skipped: false }); return; }
+  set({ rechecking: true, manual: manual || state.manual });
+  setTimeout(() => {
+    const next = FAKE_LIST[FAKE_LIST.indexOf(state.version) + 1];
+    if (next) { downloaded = null; set({ status: 'available', version: next, skipped: false, rechecking: false }); } else set({ rechecking: false });
+  }, 1200);
+}
 function fakeDownload() {
   let p = 0;
   set({ status: 'downloading', percent: 0 });
@@ -156,14 +184,26 @@ function start() {
   updater.autoInstallOnAppQuit = true; // (downloaded but not restarted: installed when the client closes)
   updater.on('update-available', (info) => {
     const v = info && info.version;
+    // (the one already downloaded: still ready to install)
+    if (v && v === downloaded) { set({ status: 'ready', version: v, rechecking: false }); return; }
     const skipped = !!v && prefs().skip === v;
-    log(`update: ${v} available${skipped ? ' (skipped)' : ''}`);
-    set({ status: 'available', version: v, skipped });
+    if (v !== state.version || !state.rechecking) log(`update: ${v} available${skipped ? ' (skipped)' : ''}`);
+    set({ status: 'available', version: v, skipped, rechecking: false });
   });
-  updater.on('update-not-available', () => set({ status: 'none', version: null }));
+  updater.on('update-not-available', () => {
+    if (downloaded) { set({ status: 'ready', version: downloaded, rechecking: false }); return; }
+    set({ status: 'none', version: null, rechecking: false });
+  });
   updater.on('download-progress', (p) => set({ status: 'downloading', percent: Math.round((p && p.percent) || 0) }));
-  updater.on('update-downloaded', (info) => { log(`update: ${info && info.version} downloaded`); set({ status: 'ready', percent: 100 }); });
-  updater.on('error', (err) => { log('update: error:', shortError(err)); set({ status: 'error', error: shortError(err) }); });
+  updater.on('update-downloaded', (info) => {
+    downloaded = (info && info.version) || state.version;
+    log(`update: ${downloaded} downloaded`);
+    set({ status: 'ready', version: downloaded, percent: 100 });
+  });
+  updater.on('error', (err) => {
+    log('update: error:', shortError(err));
+    if (!checking) set({ status: 'error', error: shortError(err), rechecking: false });
+  });
   setTimeout(() => check(false), 15000);
   setInterval(() => check(false), EVERY);
 }
