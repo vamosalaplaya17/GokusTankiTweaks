@@ -36,7 +36,7 @@ let updater = null; // (electron-updater's autoUpdater, loaded only in the insta
  * status: 'idle' | 'checking' | 'none' (up to date) | 'available' | 'downloading' | 'ready' (downloaded, installs on
  * restart) | 'error' | 'source' (npm start) | 'portable'. version = the new one; skipped = you skipped it.
  */
-let state = { status: 'idle', current: app.getVersion(), version: null, percent: 0, error: null, skipped: false, manual: false, rechecking: false };
+let state = { status: 'idle', current: app.getVersion(), version: null, percent: 0, done: 0, total: 0, speed: 0, error: null, skipped: false, manual: false, rechecking: false };
 /*
  * A check while an update is already shown (available) or downloaded (ready): `rechecking` instead of 'checking', so the
  * notice and the F8 line stay and only the refresh arrow spins (0.2.10, his wish: 0.2.8 found, 0.2.9 out meanwhile, no
@@ -121,7 +121,7 @@ function register(ipcMain, logger, fromGame = () => false) {
     if (!fromGame(e) || !['available'].includes(state.status)) return state;
     if (FAKE) { fakeDownload(); return state; }
     if (!updater) return state;
-    set({ status: 'downloading', percent: 0 });
+    set({ status: 'downloading', percent: 0, done: 0, total: 0, speed: 0 });
     updater.downloadUpdate().catch((err) => set({ status: 'error', error: shortError(err) }));
     return state;
   });
@@ -160,12 +160,15 @@ function fakeCheck(manual) {
   }, 1200);
 }
 function fakeDownload() {
-  let p = 0;
-  set({ status: 'downloading', percent: 0 });
+  // (a pretend 96 MB file at 4-9 MB/s, one step a second like the real progress events)
+  const total = 96.4 * 1048576;
+  let done = 0;
+  set({ status: 'downloading', percent: 0, done: 0, total, speed: 0 });
   const t = setInterval(() => {
-    p = Math.min(100, p + 7 + Math.random() * 6);
-    if (p >= 100) { clearInterval(t); set({ status: 'ready', percent: 100 }); } else set({ percent: p });
-  }, 300);
+    const speed = (4 + Math.random() * 5) * 1048576;
+    done = Math.min(total, done + speed);
+    if (done >= total) { clearInterval(t); set({ status: 'ready', percent: 100, done: total, speed: 0 }); } else set({ percent: (done / total) * 100, done, speed });
+  }, 1000);
 }
 
 /** After the app is ready: set up the updater (installed version only) and check now and every few hours. */
@@ -194,7 +197,9 @@ function start() {
     if (downloaded) { set({ status: 'ready', version: downloaded, rechecking: false }); return; }
     set({ status: 'none', version: null, rechecking: false });
   });
-  updater.on('download-progress', (p) => set({ status: 'downloading', percent: Math.round((p && p.percent) || 0) }));
+  // (bytes so far / of the file (the part that changed, when only that is downloaded) / per second)
+  updater.on('download-progress', (p) => set({ status: 'downloading', percent: Math.round((p && p.percent) || 0),
+    done: (p && p.transferred) || 0, total: (p && p.total) || 0, speed: (p && p.bytesPerSecond) || 0 }));
   updater.on('update-downloaded', (info) => {
     downloaded = (info && info.version) || state.version;
     log(`update: ${downloaded} downloaded`);

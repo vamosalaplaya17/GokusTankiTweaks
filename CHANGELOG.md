@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.12
+- Friends who join your battle are always yellow in Tab and on the end screen (a game bug sometimes left them white), and the players' menu no longer offers to add them as a friend then.
+- Tab: the column icons sit right over their numbers (the game has them a few pixels off), and the columns no longer jump when Tab opens.
+- Leaving a battle: the account button, the clock and the news / chat / friends / clan buttons on the battle list are there at once (they came up to a second late).
+- Update download: shows how much is downloaded of how much (MB) and the speed (MB/s), in the notice and in F8.
+
 ## 0.2.11
 - Main menu: a rough wooden board on the game's logo with "TWEAKED" carved into it. Whenever the main menu is the first screen after the client starts or F5, it drops in from above, and the logo shakes as it lands. Under the mouse it grows a little, and a click opens the F8 menu. Can be switched off (F8 › Lobby HUD › Main menu).
 - Battle list: the mouse wheel works anywhere on the screen, not only over the battles. A long list (with a scroll bar) scrolls as usual; with Ctrl held the wheel goes through the battles one by one instead (the list scrolls along). A short list goes through the battles either way. Things that scroll themselves keep the wheel. At the first and the last battle it stops (no more going round to the other end).

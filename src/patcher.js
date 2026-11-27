@@ -1803,6 +1803,38 @@ const FRIEND_MENU_PATCHES = [{
     return { matches: 1, code };
   },
 }, {
+  // Friends yellow in Tab and on the end screen (a game bug): the row builders ask the player's RemoteUserData
+  // ("is a friend" = in the Friends state's accepted / newAccepted) and take NO when that data isn't loaded
+  // (null==v?null:v.<isFriend>(t)), so a friend who joined sometimes shows white. The fallback asks the Friends
+  // state by the player's id directly. 3 places today (Tab, end screen, the players' menu: "Add friend" for a friend).
+  id: 'friendColor',
+  label: 'Friends always yellow in Tab and on the end screen',
+  apply(code) {
+    const N = '[\\w$]+';
+    const esc = (s) => s.replace(/\$/g, '\\$');
+    if (code.includes('/*tkFr*/')) return { matches: 0 };
+    const fr = [...code.matchAll(new RegExp(`"Friends\\(userSearchState="[^;]{0,200}?", accepted="\\+${N}\\(this\\.(${N})\\)\\+", newAccepted="\\+${N}\\(this\\.(${N})\\)`, 'g'))];
+    if (fr.length !== 1) return { matches: 0 };
+    const [, ac, na] = fr[0];
+    const qs = [...code.matchAll(new RegExp(`\\.(?<q>${N})=function\\(t\\)\\{var n=t\\.(?<st>${N})\\.(?<f>${N})\\.${esc(na)}\\.h1\\(this\\.(?<id>${N})\\);return t\\.\\k<st>\\.\\k<f>\\.${esc(ac)}\\.h1\\(this\\.\\k<id>\\)\\|\\|n\\}`, 'g'))];
+    if (qs.length !== 1) return { matches: 0 };
+    const { q, st, f } = qs[0].groups;
+    const sites = [...code.matchAll(new RegExp(`null==(${N})\\?null:\\1\\.${esc(q)}\\(t\\)`, 'g'))];
+    if (sites.length < 2) return { matches: 0 };
+    const edits = [];
+    for (const s of sites) {
+      // the player's id: from the lookup that gave v, <v>=<state>.<remote users>.<map>.z2(<id>), shortly before
+      const before = code.slice(Math.max(0, s.index - 1500), s.index);
+      const look = [...before.matchAll(new RegExp(`(?:^|[,(;\\s])${esc(s[1])}=(?:t\\.${esc(st)}|${N})\\.${N}\\.${N}\\.z2\\((${N}\\.${N}(?:\\(\\))?)\\)`, 'g'))];
+      if (!look.length) return { matches: 0 };
+      const id = look[look.length - 1][1];
+      const fs = `t.${st}.${f}`;
+      edits.push({ at: s.index, len: s[0].length, text: `/*tkFr*/(null==${s[1]}?${fs}.${ac}.h1(${id})||${fs}.${na}.h1(${id}):${s[1]}.${q}(t))` });
+    }
+    for (const e of edits.sort((a, b) => b.at - a.at)) code = code.slice(0, e.at) + e.text + code.slice(e.at + e.len);
+    return { matches: 1, code };
+  },
+}, {
   // The game's store as soon as it exists (the chatSetting patch only sees it from the battle
   // HUD, so not in the lobby before the first battle): its constructor ends with the state.
   id: 'gameStore',

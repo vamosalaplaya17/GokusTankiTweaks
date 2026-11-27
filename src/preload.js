@@ -1268,24 +1268,38 @@ const TAB_TABLE = '[class*="BattleTabStatisticComponentStyle-"][class*="TableCon
  * The game gives the Tab table's cells fixed widths, so hidden columns would
  * leave an empty strip on the right. While the table is open, the nickname
  * column takes over that room (the stats stay at the right edge as usual).
- * Measured, so it fits whatever widths the game uses.
+ * Measured, so it fits whatever widths the game uses. Always (also with nothing
+ * hidden): the header cells get the widths of the row cells under them (the
+ * game's own header sits 3-4 px off its numbers, 0.2.12).
  */
 let tabFitEl = null;
 let tabFitCss = '';
 let tabFitKey = ''; // (the hidden columns the kept widths were measured for)
 let tabFitSig = ''; // (hidden columns + the table's size at the last measuring: measured again only when it changes)
 let tabKdWatch = null; // (MutationObserver: the K/D column right when Tab's rows appear)
+let tabFitLoaded = false; // (the kept widths of the last page load read)
 function tabFitTick() {
   let css = '';
   try { tabKdTick(); } catch (err) { hud.warn('tab K/D', err); }
   const key = TAB_COLS.filter((c) => !c.client && settings.tabHide[c.id]).map((c) => c.id).join(',');
-  const nick0 = key ? document.querySelector('td.BattleTabStatisticComponentStyle-nicknameCell') : null;
+  const nick0 = document.querySelector('td.BattleTabStatisticComponentStyle-nicknameCell');
   const table0 = nick0 && nick0.closest('table');
   const tr0 = table0 && table0.getBoundingClientRect();
-  const sig = tr0 && tr0.width > 20 ? `${key}|${Math.round(tr0.width)}|${Math.round(tr0.height > 0 ? 1 : 0)}` : '';
-  if (key && sig && sig === tabFitSig && tabFitKey === key) {
+  // (the widths of the last page load, same hidden columns and window size: Tab's first opening after a start / F5
+  // showed the game's widths until the first measuring, then jumped. 0.2.12)
+  if (!tabFitLoaded) {
+    tabFitLoaded = true;
+    try {
+      const k = JSON.parse(localStorage.getItem('tk-tabfit') || 'null');
+      if (k && k.key === key && k.vw === innerWidth && k.vh === innerHeight && typeof k.css === 'string') { tabFitCss = k.css; tabFitKey = key; }
+    } catch { /* (none kept) */ }
+  }
+  // (the cell counts too: the K/D cell arriving changes the widths to measure)
+  const head0 = table0 && [...table0.rows].find((tr) => tr.querySelector('th'));
+  const sig = tr0 && tr0.width > 20 ? `${key}|${Math.round(tr0.width)}|${Math.round(tr0.height > 0 ? 1 : 0)}|${head0 ? head0.cells.length : 0}|${nick0.parentElement.cells.length}` : '';
+  if (sig && sig === tabFitSig && tabFitKey === key) {
     css = tabFitCss; // (nothing changed: the widths stand)
-  } else if (key) {
+  } else {
     const nick = nick0;
     const table = table0;
     if (table) {
@@ -1302,12 +1316,39 @@ function tabFitTick() {
         return Math.max(80, Math.round(first.width + (r.right - last.right)));
       };
       const head = [...table.rows].find((tr) => tr.querySelector('th'));
-      const wTd = widen(nick.closest('tr'));
-      const wTh = head ? widen(head) : null;
+      const row = nick.closest('tr');
+      const wTd = key ? widen(row) : null; // (the nickname column takes the hidden columns' room)
       const rule = (w) => `width:${w}px!important;min-width:${w}px!important;max-width:${w}px!important;flex:0 0 ${w}px!important;box-sizing:border-box!important`;
       if (wTd) css += `td.BattleTabStatisticComponentStyle-nicknameCell{${rule(wTd)}}\n`;
+      // (the header's NICKNAME cell ends where the rows' next column starts: measured separately it came out 8 px wider
+      // than the rows' (their cells have padding and an empty protection-module cell in between), so every header icon
+      // sat ~3 px right of its numbers. The rest of both rows share the same room the same way. 0.2.12)
+      let wTh = null;
+      if (head && head.cells[0]) {
+        if (!tabFitEl || !tabFitEl.isConnected) { tabFitEl = document.createElement('style'); tabFitEl.id = 'tk-tab-fit'; (document.head || document.documentElement).append(tabFitEl); }
+        tabFitEl.textContent = css;
+        const next = [...row.cells].find((c) => c !== nick && getComputedStyle(c).display !== 'none' && c.getBoundingClientRect().width > 0);
+        if (next) wTh = Math.max(80, +(next.getBoundingClientRect().left - head.cells[0].getBoundingClientRect().left).toFixed(2));
+      }
+      if (!wTh && head && key) wTh = widen(head);
       if (wTh) css += `${TAB_TABLE} th:first-child{${rule(wTh)}}\n`;
-      if (wTd || wTh) tabFitSig = sig; // (measured: stands until the columns or the table's size change)
+      // (the other header cells as wide as the row cells under them: the rows' cells share the row's room and came out
+      // 1 px wider each than the header's fixed ones, so the icons drifted further off towards the right. 0.2.12)
+      if (head && wTh) {
+        const shown = (c) => getComputedStyle(c).display !== 'none' && c.getBoundingClientRect().width > 0;
+        const ths = [...head.cells].slice(1).filter(shown);
+        const tds = [...row.cells].filter((c) => c !== nick && shown(c));
+        if (ths.length === tds.length) {
+          ths.forEach((th, i) => {
+            const n = [...head.children].indexOf(th) + 1;
+            css += `${TAB_TABLE} th:nth-child(${n}){${rule(+tds[i].getBoundingClientRect().width.toFixed(2))}}\n`;
+          });
+        }
+      }
+      if (wTd || wTh) {
+        tabFitSig = sig; // (measured: stands until the columns or the table's size change)
+        try { localStorage.setItem('tk-tabfit', JSON.stringify({ key, vw: innerWidth, vh: innerHeight, css })); } catch { /* (kept for this page only) */ }
+      }
       if (!wTd && !wTh && tabFitKey === key) css = tabFitCss; // closed: keep the last widths for next time
     } else if (tabFitKey === key) css = tabFitCss; // (only for the same hidden columns: other columns, other room)
   }
@@ -1318,18 +1359,15 @@ function tabFitTick() {
   tabFitKey = key;
   if (!tabKdWatch && document.body) {
     // (the K/D column as soon as Tab opens or a row comes, not with the next tick: a game kills / deaths cell that is
-    // the last of its row has no K/D cell yet; numbers changing in an open Tab are taken by the tick)
-    let queued = false;
+    // the last of its row has no K/D cell yet; numbers changing in an open Tab are taken by the tick. Right in the
+    // observer, before the page is drawn: after a frame's wait Tab was drawn once without it, and the columns, which
+    // share the row's width, jumped narrower a frame later, 0.2.12)
     tabKdWatch = new MutationObserver(() => {
-      if (queued || settings.tabHide.kdr) return;
-      queued = true;
-      requestAnimationFrame(() => {
-        queued = false;
-        if (document.querySelector(`td.BattleTabStatisticComponentStyle-dlCell:last-child, ${TAB_TABLE} th:last-child:not([data-tk-kdr])`)
-          && document.querySelector('td.BattleTabStatisticComponentStyle-dlCell')) {
-          try { tabKdTick(); } catch (err) { hud.warn('tab K/D', err); }
-        }
-      });
+      if (settings.tabHide.kdr) return;
+      if (document.querySelector('td.BattleTabStatisticComponentStyle-dlCell')
+        && document.querySelector(`td.BattleTabStatisticComponentStyle-dlCell:last-child, ${TAB_TABLE} th:last-child:not([data-tk-kdr])`)) {
+        try { tabKdTick(); } catch (err) { hud.warn('tab K/D', err); }
+      }
     });
     tabKdWatch.observe(document.body, { childList: true, subtree: true });
   }
@@ -7761,7 +7799,7 @@ function updateLine() {
     case 'checking': text = 'Checking for updates…'; button = btn('Check for updates', check, true); break;
     case 'available': text = `Version ${s.version} available${s.skipped ? ' (skipped)' : ''} · you have ${VERSION}`; cls = 'new';
       button = btn('Update', () => { updFollow = true; ipcRenderer.invoke('tk:update-download').catch(() => {}); }); break;
-    case 'downloading': text = `Downloading ${s.version}… ${s.percent || 0}%`; cls = 'new';
+    case 'downloading': text = `Downloading ${s.version}… ${Math.floor(s.percent || 0)}%${updNums(s).filter(Boolean).map((x) => ` · ${x.replace(/<\/?b>/g, '')}`).join('')}`; cls = 'new';
       bar = h('div', { class: 'bar' }, h('i', { style: `width:${Math.max(2, Math.min(100, s.percent || 0))}%` })); break;
     case 'ready': text = `Version ${s.version} is ready: it installs when you restart`; cls = 'new';
       button = btn('Restart now', () => ipcRenderer.invoke('tk:update-install').catch(() => {})); break;
@@ -8054,6 +8092,8 @@ const UPD_CSS = `
   color: rgba(191,213,255,.55); cursor: pointer; }
 [data-tk-update] .skip:hover { color: #fff; text-decoration: underline; }
 [data-tk-update] .bar { position: relative; height: 6px; border-radius: 3px; background: rgba(255,255,255,.1); margin-top: 12px; overflow: hidden; }
+[data-tk-update] .nums { display: flex; justify-content: space-between; margin-top: 6px; font-size: 11.5px; color: rgba(191,213,255,.78); font-variant-numeric: tabular-nums; }
+[data-tk-update] .nums b { color: #fff; font-weight: 600; }
 [data-tk-update] .bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: linear-gradient(90deg, #76ff33, #2ea8ff); transition: width .3s; }`;
 // (the notice's icons: download, spinning arrows while it loads, a tick when ready, ! on an error)
 const UPD_ICON = {
@@ -8063,6 +8103,11 @@ const UPD_ICON = {
   warn: '<svg viewBox="0 0 24 24"><path d="M12 7v6.5M12 17.2v.3"/></svg>',
 };
 let updFollow = false; // (you clicked Update: the notice follows the download to "Restart now")
+/** The download in numbers: [<b>34.2</b> of 96.4 MB, 5.3 MB/s] ('' each while not known yet). */
+function updNums(s) {
+  const mb = (b) => (b / 1048576).toFixed(1);
+  return [s.total > 0 ? `<b>${mb(s.done || 0)}</b> of ${mb(s.total)} MB` : '', s.speed > 0 ? `${mb(s.speed)} MB/s` : ''];
+}
 /** The notice slides out the way it came, then goes. */
 function updHide(el) {
   if (!el || el._going) return;
@@ -8084,7 +8129,7 @@ function updateNotice() {
   if (!document.getElementById('tk-update-css')) {
     const st = document.createElement('style'); st.id = 'tk-update-css'; st.textContent = UPD_CSS; document.head.append(st);
   }
-  const key = `${s.status}|${s.version}|${s.status === 'downloading' ? Math.floor(s.percent || 0) : ''}|${s.status === 'error' ? s.error || '' : ''}|${!!s.rechecking}`;
+  const key = `${s.status}|${s.version}|${s.status === 'downloading' ? `${Math.floor(s.percent || 0)},${updNums(s).join(',')}` : ''}|${s.status === 'error' ? s.error || '' : ''}|${!!s.rechecking}`;
   if (el && el._key === key) return;
   const fresh = !el;
   if (!el) {
@@ -8099,6 +8144,8 @@ function updateNotice() {
     const pct = Math.max(2, Math.min(100, s.percent || 0));
     el.querySelector('.bar i').style.width = `${pct}%`;
     el.querySelector('.pct').textContent = `${Math.floor(s.percent || 0)}%`;
+    const [a, b] = updNums(s);
+    el.querySelector('.nums').innerHTML = `<span>${a}</span><span>${b}</span>`;
     return;
   }
   el._key = key;
@@ -8116,9 +8163,11 @@ function updateNotice() {
       + '<button class="skip" data-a="skip">Skip this version</button>';
   } else if (s.status === 'downloading') {
     el.innerHTML = head('load', `Downloading ${esc(s.version)}`, 'You can keep playing · <span class="pct"></span>', false, true)
-      + '<div class="bar"><i></i></div>';
+      + '<div class="bar"><i></i></div><div class="nums"></div>';
     el.querySelector('.bar i').style.width = `${Math.max(2, Math.min(100, s.percent || 0))}%`;
     el.querySelector('.pct').textContent = `${Math.floor(s.percent || 0)}%`;
+    const [a, b] = updNums(s);
+    el.querySelector('.nums').innerHTML = `<span>${a}</span><span>${b}</span>`;
   } else if (s.status === 'ready') {
     el.innerHTML = head('done', 'Ready to install', `<b>${esc(s.version)}</b> installs when the client restarts`)
       + '<div class="b"><button class="main" data-a="install">Restart now</button><button data-a="close">Later</button></div>';
@@ -9420,12 +9469,21 @@ function realListFooter(list) {
   }
   if (!lf.hasAttribute('data-tk-lfoot')) lf.setAttribute('data-tk-lfoot', '');
   const btns = FOOT_CLS.map((c) => lf.querySelector(`.FooterComponentStyle-${c}`));
-  if (!btns.every(Boolean)) return true;
+  // (the clan button comes only once the clan's data is there, up to a second after the others (0.2.12, after leaving a
+  // battle): placed without it, its room kept free. The first two are needed (the gap between icons))
+  if (!btns[0] || !btns[1]) {
+    // (not there yet: again next frame. Waiting for the next change on the page, it came ~0.3 s late after leaving a
+    // battle; 0.2.12)
+    if ((lf._tkWait = (lf._tkWait || 0) + 1) <= 60) requestAnimationFrame(() => { try { realListFooter(list); } catch (e) { /* the 1 s tick goes on */ } });
+    return true;
+  }
+  lf._tkWait = 0;
   const cell = createButtonCell();
   const cr = cell && cell.getBoundingClientRect();
   // the box first (its left edge moves the content along), then the content measured and moved, then the width
   const bg = footPageBg(list);
-  let icons = btns.map((b) => footIcon(b).getBoundingClientRect());
+  const iconsOf = () => btns.map((b) => (b ? footIcon(b).getBoundingClientRect() : null));
+  let icons = iconsOf();
   const gap = Math.max(0, icons[1].left - icons[0].right);
   // (the grey line right of the create button is the sidebar column's border, a pixel or two further right than the
   // button: the strip starts right of whichever of its parents reaches furthest there, still sidebar-sized)
@@ -9478,15 +9536,19 @@ function realListFooter(list) {
       inner.style.translate = `${Math.round(inner._tkDx)}px ${Math.round(inner._tkDy)}px`;
     }
   }
-  icons = btns.map((b) => footIcon(b).getBoundingClientRect());
-  const w = `${Math.max(0, Math.round(icons[3].right + gap - left))}px`;
+  icons = iconsOf();
+  // (to past the clan icon; one missing yet: where it will be, one icon step on from the last one there)
+  let li = 3;
+  while (!icons[li]) li--;
+  const lastRight = icons[li].right + (3 - li) * (icons[1].left - icons[0].left);
+  const w = `${Math.max(0, Math.round(lastRight + gap - left))}px`;
   if (lf.style.width !== w) lf.style.width = w;
   // (clan: its page is a screen of its own; leaving it lands on the main menu: the battle list comes back, footReturnTick)
   if (!lf._tkClan) {
     lf._tkClan = true;
     lf.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('.FooterComponentStyle-clanButton')) { hud._footRet = { kind: 'clan', at: Date.now(), phase: 'away' }; clanWatch(); } }, true);
   }
-  keyBadge(btns[2], keyText(ownKey('friendsKey', FRIENDS_KEY)), 'data-tk-fkey');
+  if (btns[2]) keyBadge(btns[2], keyText(ownKey('friendsKey', FRIENDS_KEY)), 'data-tk-fkey');
   footPad(list, lf.getBoundingClientRect().top);
   // (shown once it sits right; until then placed again every frame (not the 1 s tick: it came in slowly), at most 60)
   if (settled) { if (!lf.hasAttribute('data-tk-lfok')) lf.setAttribute('data-tk-lfok', ''); lf._tkTries = 0; } else if ((lf._tkTries = (lf._tkTries || 0) + 1) <= 60) {
@@ -10925,6 +10987,17 @@ function topBarOf(el) {
 function accFullscreenCell() {
   if (hud._accCell && hud._accCell.isConnected && hud._accCell.getBoundingClientRect().height > 0) return hud._accCell;
   hud._accCell = null;
+  // (quick: by the classes the cell had when it was last found, no 250 ms wait. After leaving a battle the buttons came
+  // ~0.25 s after the top bar: the search had just run in the battle; 0.2.12)
+  if (hud._accCellCls) {
+    for (const c of document.querySelectorAll(hud._accCellCls)) {
+      if (c.matches('[data-tk-accbtn], [data-tk-clock]') || c.closest('#tk-hud-ui') || !c.nextElementSibling) continue;
+      if (![c, ...c.querySelectorAll('*')].some((e) => [...e.childNodes].some((n) => n.nodeType === 3 && n.nodeValue.trim() === 'F11'))) continue;
+      const r = c.getBoundingClientRect();
+      const bar = topBarOf(c);
+      if (r.height > 0 && bar && r.top - bar.getBoundingClientRect().top <= 4) { hud._accCell = c; return c; }
+    }
+  }
   // (the browser's own search for an element with the text "F11"; without a top bar, e.g. in battle,
   // at most every 250 ms)
   const since = Date.now() - (hud._accLook || 0);
@@ -10951,7 +11024,11 @@ function accFullscreenCell() {
       if (r.width > 170 || r.height > 140) break;
       if (r.top - top0 <= 4 && r.width >= 40 && r.height >= 40) cell = el;
     }
-    if (cell && cell.nextElementSibling) { hud._accCell = cell; return cell; }
+    if (cell && cell.nextElementSibling) {
+      hud._accCell = cell;
+      if (cell.classList.length) hud._accCellCls = [...cell.classList].map((x) => `.${CSS.escape(x)}`).join('');
+      return cell;
+    }
   }
   return null;
 }
