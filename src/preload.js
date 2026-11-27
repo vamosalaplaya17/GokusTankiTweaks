@@ -1077,6 +1077,7 @@ const hud = {
     setTimeout(() => {
       backToBattleButton();
       try { presetButton(); } catch (e) { hud.warn('battle presets', e); }
+      try { mmSearchTick(); } catch (e) { hud.warn('Esc back to the battle', e); } // (the fullscreen Esc lock at once)
     }, 0);
   },
   /**
@@ -1089,7 +1090,7 @@ const hud = {
     if (!nav || !store) return;
     hud._blStore = store;
     hookJoin(store); hookJoin(hud._store);
-    if (blLoaded(store)) { store.cas(nav.list()); return; }
+    if (blLoaded(store)) { blOpenOnMine(store); return; }
     if (hud._blPending) return; // already asked
     try { nav.request(store); } catch (e) { hud.warn('battle list request', e); }
     // a spinner on the pause menu's "Battle list" item (battle messages are dimmed by the menu)
@@ -1102,7 +1103,7 @@ const hud = {
         pauseItemSpinner(false);
         // not if the battle went on meanwhile (pause over) or another screen is up
         const left = afkLeft(store);
-        if (!hud._blOn && left !== 0) store.cas(nav.list());
+        if (!hud._blOn && left !== 0) blOpenOnMine(store);
       } else if (Date.now() - started > 10000) {
         clearInterval(hud._blPending); hud._blPending = null;
         pauseItemSpinner(false);
@@ -3192,6 +3193,40 @@ function goToBattle(store, b) {
     store.cas(nav.select(b.battle));
     store.cas(nav.list());
   } catch (e) { hud.warn('go to battle', e); }
+}
+
+/*
+ * The battle list opened from a battle (pause menu, 0.2.10, his wish): on the battle you're in, its format tab and the
+ * battle selected (as goToBattle does), then scrolled into view once the list shows it. Matchmaking battles are never in
+ * the list: then the list as before.
+ */
+function blOpenOnMine(store) {
+  const nav = window.__tkNav;
+  let mine = null;
+  try {
+    const s = nav.matchSnap && nav.matchSnap(store);
+    const hex = s && longHex(s.battle);
+    if (hex && nav.allBattles) mine = (nav.allBattles(store) || []).find((b) => longHex(b.battle) === hex) || null;
+  } catch (e) { mine = null; }
+  if (mine) {
+    try { store.cas(nav.selectFormat(mine.format)); store.cas(nav.select(mine.battle)); } catch (e) { hud.warn('battle list on your battle', e); mine = null; }
+  }
+  store.cas(nav.list());
+  if (mine) blRevealSelected();
+}
+/** The selected battle scrolled into view, as soon as the list has drawn it (up to 3 s). */
+function blRevealSelected() {
+  const started = performance.now();
+  const step = () => {
+    const f = blItems();
+    const sel = f && f.items.find(blIsSelected);
+    if (sel) {
+      try { if (f.tiles) sel.scrollIntoView({ block: 'nearest', inline: 'center' }); else blScrollTo(sel, f.items); } catch (e) { /* stays where it is */ }
+      return;
+    }
+    if (performance.now() - started < 3000) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
 }
 
 /** A Kotlin Long (two 32-bit halves) as the game writes it in hex (friend rows' ids). */
@@ -9451,7 +9486,7 @@ function mmSearchTick() {
   if (on !== !!hud._mmOn) { hud._mmOn = on; ipcRenderer.send('tk:mm-search', on); }
   // (the lock also while news / chat / friends / clan is open: Esc closes them, escCloseTarget)
   let closable = false;
-  try { closable = !!escCloseTarget(); } catch (e) { closable = false; }
+  try { closable = !!hud._escHold || !!escCloseTarget() || blEscOk(); } catch (e) { closable = !!hud._escHold; }
   mmEscLock(on || closable);
 }
 /*
@@ -9469,7 +9504,8 @@ function mmSearchTick() {
  * keyboard lock (mmEscLock) is held while one of them is open, else Esc would leave fullscreen first.
  */
 function escCloseTarget() {
-  if (accInBattle() || panel || editLayer || hud._histOpen || hud._accOpen || document.querySelector('[data-tk-presets]')) return null;
+  // (in a battle only over its battle list: the footer opens news / chat / friends there too)
+  if ((accInBattle() && !hud._blOn) || panel || editLayer || hud._histOpen || hud._accOpen || document.querySelector('[data-tk-presets]')) return null;
   const vis = (el) => !!el && el.getClientRects().length > 0;
   if (vis(document.querySelector('[class*="NewsComponentStyle-"]'))) return 'news';
   if (vis(document.querySelector('.ChatComponentStyle-closeArea'))) return 'chat';
@@ -9504,7 +9540,50 @@ window.addEventListener('keydown', (e) => {
   if (!kind || (typing && !(kind === 'chat' && a.closest('[class*="ChatComponentStyle-"]')))) return;
   let done = false;
   try { done = escClose(kind); } catch (err) { hud.warn('Esc closes', err); }
-  if (done) { e.preventDefault(); e.stopImmediatePropagation(); }
+  if (done) { e.preventDefault(); e.stopImmediatePropagation(); escHold(); }
+}, true);
+/*
+ * An Esc the client used: the fullscreen keyboard lock stays until the key is let go (+ 0.3 s). Released at once (the
+ * screen it was held for went away on the press), the browser took the still-held Esc and left fullscreen (0.2.10, back
+ * to the battle from its list).
+ */
+function escHold() {
+  hud._escHold = true;
+  clearTimeout(hud._escHoldMax);
+  hud._escHoldMax = setTimeout(escHoldEnd, 3000); // (no keyup seen: not forever)
+}
+function escHoldEnd() {
+  clearTimeout(hud._escHoldMax);
+  if (!hud._escHold) return;
+  hud._escHold = false;
+  try { mmSearchTick(); } catch (e) { /* next tick */ }
+}
+window.addEventListener('keyup', (e) => { if (e.key === 'Escape' && hud._escHold) setTimeout(escHoldEnd, 300); }, true);
+// (the held key's repeats: not on to the screen that came back, e.g. the battle's pause menu)
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && e.repeat && hud._escHold) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+window.addEventListener('blur', () => { if (hud._escHold) escHoldEnd(); });
+/*
+ * Esc on the battle list opened from a battle (0.2.10, his wish): back to the battle (the client's "Back to the battle"),
+ * in fullscreen too (the keyboard lock is held meanwhile, mmEscLock). Only with the list itself on top: news / chat /
+ * friends over it close first (above), a game window over it (battle creation, a dialog) keeps the game's Esc; not while
+ * typing (the link field empties itself) or with a client window open.
+ */
+function blEscOk() {
+  if (!hud._blOn || !accInBattle() || panel || editLayer || wheelSt.el || hud._histOpen || hud._accOpen) return false;
+  if (document.querySelector('[data-tk-presets], [data-tk-spotify], [data-tk-worldclock]:not([data-closing])')) return false;
+  const list = [...document.querySelectorAll('.ProBattlesComponentStyle-battlesContainer, .ProBattlesComponentStyle-scrollBattlePick')].find((x) => x.getClientRects().length);
+  return !!list && freeAt(list, list.getBoundingClientRect());
+}
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+  const a = document.activeElement;
+  if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
+  let ok = false;
+  try { ok = blEscOk(); } catch (err) { ok = false; }
+  if (!ok) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  escHold();
+  try { hud.backToBattle(); } catch (err) { hud.warn('Esc back to the battle', err); }
 }, true);
 function mmEscLock(on) {
   const kb = navigator.keyboard;
@@ -9521,7 +9600,7 @@ function mmEscLock(on) {
   });
 }
 // (fullscreen on / off: the lock follows)
-document.addEventListener('fullscreenchange', () => { try { mmEscLock(!!hud._mmOn || !!escCloseTarget()); } catch (e) { /* next change */ } });
+document.addEventListener('fullscreenchange', () => { try { mmEscLock(!!hud._mmOn || !!hud._escHold || !!escCloseTarget() || blEscOk()); } catch (e) { /* next change */ } });
 // (which element the game puts into fullscreen: main.js puts it back after a reload; 0.2.5)
 document.addEventListener('fullscreenchange', () => {
   try {

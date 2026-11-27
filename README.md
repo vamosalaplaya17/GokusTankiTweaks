@@ -26,7 +26,7 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD, Lobby HUD,
 - Battle list: a map column, the fund at the end, sorting, arrow-key navigation (the mouse wheel too while the list needs no scroll bar), friends shown per team. The main menu's news, chat, friends and clan buttons next to the create button. The battle's "View list" is on L, and Ctrl+C copies its link.
 - **F** opens your friends list (main menu and battle list); **Esc** closes the news, the lobby chat, the friends list and the clan page.
 - A battle link field: paste a link, press Enter, and the battle opens (private ones too).
-- The battle list from the pause menu, to switch battles without going back to the lobby first.
+- The battle list from the pause menu, to switch battles without going back to the lobby first. It opens on your battle; Esc takes you back.
 - Friends list: which map your friends play and the score (in Pro and custom battles: the server doesn't tell for matchmaking ones).
 - Battle creation: option switches right in the list, all on / all off, and **battle presets** that create a battle in one click (Alt+C, arrow keys and Enter in their list).
 - Garage: an item search (turrets and hulls together; paints with their rarity and your favourites), a tab bar under the items, a Paints card.
@@ -86,10 +86,11 @@ To build the .exe files yourself: `npm run dist` (they land in `dist\`). It down
 | V | Hide / show the whole battle HUD |
 | F | Friends list (main menu and battle list) |
 | Ctrl+C | Battle list: copy the selected battle's link (when nothing is over the battle and no text field is in use) |
+| F / B | In a battle's pause menu: Invite friends / Battle list (opens on your battle) |
 | Alt + click | End screen: turn the camera around your tank (while Alt is held) |
 | 1-5 | Main menu: Quick battle, Pro battles, Modes, event, favourite (and the cards on the Pro battles / Modes screens) |
 | L | Battle list: the selected battle's option list (the game's key, moved from F) |
-| Esc | Leave the HUD editor; close a profile window; end a battle search on the main menu; close the news, the lobby chat, the friends list and the clan page |
+| Esc | Leave the HUD editor; close a profile window; end a battle search on the main menu; close the news, the lobby chat, the friends list and the clan page; from the battle list opened in a battle, back to the battle (fullscreen stays) |
 | F5 / Ctrl+R | Reload the game |
 | F12 | Developer tools |
 

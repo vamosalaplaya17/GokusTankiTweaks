@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.2.10
+- Battle list from a battle: it opens on your battle (its tab, selected and scrolled into view), and Esc takes you back to the battle (in fullscreen too, without leaving fullscreen). News, chat or friends opened over the list close first.
 - HUD hidden with V: opening the chat shows it again while you type (it stayed hidden, and after V it couldn't be typed in).
 - Pause menu in a battle: F opens Invite friends and B the battle list, shown on the items like the game's own P and I.
 - Updates: a small refresh arrow next to a found update (the notice in the lobby and the F8 menu's last line) looks again for a newer version, also once an update is downloaded. Until now you couldn't look again yourself, and once an update was downloaded no newer one was looked for (e.g. 0.2.8 shown while 0.2.9 was already out).
