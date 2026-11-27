@@ -195,6 +195,7 @@ const ACTIONS = {
  */
 const NOT_IN = 'Log in to Spotify in the Spotify panel (F9) first';
 async function hotkey(action) {
+  keyAt = Date.now(); // (the song change this key makes isn't "autoplay": watch() stays quiet)
   try {
     if (action === 'toggle') {
       const st = await playerState();
@@ -219,6 +220,34 @@ async function hotkey(action) {
   }
 }
 
+/*
+ * A new song by itself (autoplay, the queue, a skip in the Spotify app): main.js shows the same note as the keys
+ * (onSong(state) -> tk:spotify-hotkey 'auto'). Asks what's playing every 5 s while logged in (logged out: no request
+ * at all, looked again every 30 s); not within 5 s of one of the client's keys (that note is the key's). Only while
+ * playing; the first song seen just counts as known. (0.2.9)
+ */
+let keyAt = 0;
+function watch(onSong) {
+  let known = null;
+  const tick = async () => {
+    let wait = 5000;
+    try {
+      loadAuth();
+      if (!auth.refresh) { known = null; wait = 30000; } else {
+        const st = await playerState();
+        if (!st.loggedIn) { known = null; wait = 30000; } else if (st.retryAfter) wait = Math.max(5000, st.retryAfter * 1000);
+        else if (st.error) wait = 15000;
+        else if (st.id) {
+          if (known && st.id !== known && st.playing && Date.now() - keyAt > 5000) onSong(st);
+          known = st.id;
+        }
+      }
+    } catch (e) { wait = 15000; }
+    setTimeout(tick, wait);
+  };
+  setTimeout(tick, 5000);
+}
+
 /** fromGame(event): the request came from the game's own page (main.js); nobody else gets an answer. */
 function register(ipcMain, logger, fromGame = () => false) {
   if (logger) log = logger;
@@ -230,4 +259,4 @@ function register(ipcMain, logger, fromGame = () => false) {
   });
 }
 
-module.exports = { register, hotkey, DEFAULT_CLIENT_ID };
+module.exports = { register, hotkey, watch, DEFAULT_CLIENT_ID };

@@ -39,6 +39,28 @@ const PROFILE = (() => {
   return r;
 })();
 const settings = PROFILE.settings || {};
+/*
+ * V is the client's hide-the-HUD key; the game had it as Drop Flag's second key. Patch dropFlagV takes it out of the
+ * game's default; keys set by hand are stored as "keys.DropFlag.<i>" = "<code>,<ctrl>" (plain or the player's "<n>_"
+ * layer): a stored V comes off ONCE per storage layer (flag tk-dfv:<layer>), before the game reads its keys, so putting
+ * V back by hand later stays. (0.2.9)
+ */
+(function freeDropFlagV() {
+  try {
+    const layers = new Map();
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      const m = /^(-?\d+_)?keys\.DropFlag\.\d+$/.exec(k || '');
+      if (m) (layers.get(m[1] || '') || layers.set(m[1] || '', []).get(m[1] || '')).push(k);
+    }
+    for (const [layer, keys] of layers) {
+      const flag = `tk-dfv:${layer}`;
+      if (localStorage.getItem(flag)) continue;
+      localStorage.setItem(flag, '1');
+      for (const k of keys) if (/^KeyV,/.test(localStorage.getItem(k) || '')) localStorage.removeItem(k);
+    }
+  } catch (e) { /* the game's keys as they are */ }
+})();
 /** The game's hash of a player's id (Kotlin Long hashCode: low ^ high): the number of its "<n>_settings..." keys. */
 function userPrefix(key) {
   try {
@@ -99,6 +121,8 @@ const VANILLA = Object.freeze({ hidden: Object.freeze({}), layout: Object.freeze
 const END_HIDE = new Set(['radar', 'score', 'fund', 'overdrive', 'sideButtons', 'effects', 'supplies', 'ownBars']);
 // (the key that hides / shows the whole HUD in a battle, hudToggleAll; a var up here: TWEAK_KEYS and save() use it)
 var HUD_HIDE_KEY = { code: 'KeyV' };
+var FRIENDS_KEY = { code: 'KeyF' }; // (opens the friends list in the lobby, friendsKeyScreen)
+var COPY_LINK_KEY = { code: 'KeyC', ctrl: true }; // (the battle preview's Copy link, copyLinkTarget)
 const hidNow = (id) => !!prof().hidden[id] || !!hud._allHidden || (!!hud._endHide && END_HIDE.has(id) && !!document.querySelector('.BattleKillBoardComponentStyle-tableContainer'));
 
 /*
@@ -215,6 +239,8 @@ function savePayload() {
       clockFormat: settings.clockFormat === '12' ? '12' : '24',
       clockZones: settings.clockZones !== false,
       numberKeys: settings.numberKeys !== false,
+      listFooter: settings.listFooter !== false,
+      tankSpin: settings.tankSpin !== false,
       escCancel: settings.escCancel !== false,
       createInline: settings.createInline !== false,
       selfMenu: settings.selfMenu !== false,
@@ -225,10 +251,13 @@ function savePayload() {
       // (null = cleared / given to another row: stays null, not F9 again)
       spotifyKey: ownKey('spotifyKey', { code: 'F9' }),
       spotifyHotkeys: settings.spotifyHotkeys !== false,
+      spotifyAutoNote: settings.spotifyAutoNote !== false,
       searchKey: ownKey('searchKey', { code: 'KeyF', ctrl: true }),
       presetsKey: ownKey('presetsKey', PRESETS_KEY),
       hudWheelKey: ownKey('hudWheelKey', HUD_WHEEL_KEY),
       hudHideKey: ownKey('hudHideKey', HUD_HIDE_KEY),
+      friendsKey: ownKey('friendsKey', FRIENDS_KEY),
+      copyLinkKey: ownKey('copyLinkKey', COPY_LINK_KEY),
       hudWheel: Array.isArray(settings.hudWheel) ? settings.hudWheel.filter((x) => typeof x === 'string') : [],
       spotifyPrevKey: ownKey('spotifyPrevKey', { code: 'F10', ctrl: true }),
       spotifyToggleKey: ownKey('spotifyToggleKey', { code: 'F11', ctrl: true }),
@@ -404,6 +433,7 @@ const MENU_AREAS = [
       { feature: 'playButtons', label: 'Quick buttons under PLAY', hint: 'Quick battle, Pro battles, Modes, event: one click less; a favourite in Quick access' },
       { feature: 'escCancel', label: 'Esc ends a battle search', hint: 'on the main menu while the game searches a battle (also in fullscreen, instead of leaving it)' },
       { feature: 'numberKeys', label: 'Number keys', hint: '1-5 for the quick buttons and the favourite; on the Pro battles screen and the Modes page 1, 2, 3 ... for their cards' },
+      { feature: 'tankSpin', label: 'Fast tank spin', hint: 'flick the tank in the hangar with the mouse: it spins much faster and for much longer', patches: ['tankSpin'] },
       { feature: 'battleLink', label: 'Battle link field', hint: 'paste a battle link (main menu or battle list), Enter opens it; private battles too', patches: ['battleList', 'gameStore', 'battleLink'] },
       { feature: 'matchHistory', label: 'Match history', hint: 'records your battles; entry in the main menu', patches: ['battleList', 'gameStore'] },
       { feature: 'skipStart', label: 'Skip "press any button to start"', hint: 'from the next start of the client' },
@@ -413,7 +443,8 @@ const MENU_AREAS = [
     ] },
     { title: 'Battle list', icon: 'lobby', items: [
       { feature: 'listColumns', label: 'Battle list columns', hint: 'map column, fund at the end, even widths, sorting', patches: ['battleList', 'gameStore'] },
-      { feature: 'battleListKeys', label: 'Arrow keys in the battle list', hint: 'up/down in the list, all four in tiles' },
+      { feature: 'battleListKeys', label: 'Arrow keys in the battle list', hint: 'up/down in the list, all four in tiles; the mouse wheel too while the list has no scroll bar' },
+      { feature: 'listFooter', label: 'Main menu buttons in the battle list', hint: 'news, chat, friends, clan next to the create button', patches: ['listFooter'] },
       { feature: 'listFriends', label: 'Friends in the battle list', hint: 'friends per team beside "4 VS 4"', patches: ['battleList', 'gameStore'] },
       { feature: 'battlePresetsOn', label: 'Battle presets', hint: '"Save preset" in battle creation; the presets button above + in the battle list creates one in a click', patches: ['battlePresets'] },
       { feature: 'createInline', label: 'Battle creation: switches in the list', hint: 'private, bonus boxes ... toggle right where they are, no "Custom options" view', patches: ['createInline'] },
@@ -437,6 +468,7 @@ const MENU_AREAS = [
     { title: 'Music', icon: 'note', items: [
       { feature: 'spotify', label: 'Spotify panel', hint: 'its key (F9) in the game\'s Controls settings: the song playing, play / pause, next, shuffle, repeat, volume (Premium)' },
       { feature: 'spotifyHotkeys', label: 'Spotify keys', hint: 'Ctrl+F10 previous, Ctrl+F11 play / pause, Ctrl+F12 next (keys: game Settings › Controls) (through the panel\'s Spotify login, Premium); a short note shows the song' },
+      { feature: 'spotifyAutoNote', label: 'Next song note', hint: 'a short note at the top when a new song starts by itself (autoplay, the queue)' },
     ] },
   ] },
 ];
@@ -960,6 +992,12 @@ const hud = {
   },
   /** The battle chat on the end screen too (patch endChat; with the see-through end screen)? */
   endChat() { return settings.endScreen !== false; },
+  // patch tankSpin: the hangar tank's spin after letting go: speed cap (game 20) and slowing down per second (game 7);
+  // setting tankSpin (on: 100 / 1, his pick; a hard flick spins for well over a minute)
+  spinMax() { return settings.tankSpin === false ? 20 : 100; },
+  // patch listFooterReal: the game's own footer on the battle list screen too (setting listFooter)
+  listFooterOn() { return settings.listFooter !== false; },
+  spinDecel(d) { return settings.tankSpin === false ? d : 1; },
   // patch endCamera: every frame, after the game's camera wrote its position / rotation (only acts while Alt orbits)
   cam(pos, rot) { if (hud._orbit) orbitFrame(pos, rot); },
   /** Flag messages: text for a flag event (null = off). %s = "[clan] name". */
@@ -1047,7 +1085,7 @@ const hud = {
     if (!nav || !store) return;
     hud._blStore = store;
     hookJoin(store); hookJoin(hud._store);
-    if (blLoaded(store)) { store.gaq(nav.list()); return; }
+    if (blLoaded(store)) { store.cas(nav.list()); return; }
     if (hud._blPending) return; // already asked
     try { nav.request(store); } catch (e) { hud.warn('battle list request', e); }
     // a spinner on the pause menu's "Battle list" item (battle messages are dimmed by the menu)
@@ -1060,7 +1098,7 @@ const hud = {
         pauseItemSpinner(false);
         // not if the battle went on meanwhile (pause over) or another screen is up
         const left = afkLeft(store);
-        if (!hud._blOn && left !== 0) store.gaq(nav.list());
+        if (!hud._blOn && left !== 0) store.cas(nav.list());
       } else if (Date.now() - started > 10000) {
         clearInterval(hud._blPending); hud._blPending = null;
         pauseItemSpinner(false);
@@ -1090,8 +1128,8 @@ const hud = {
     const nav = window.__tkNav, store = hud._blStore || hud._store;
     if (!nav || !store) return;
     // the game's own "return to battle" (what the garage does), then its lobby back as a fallback
-    try { store.gaq(nav.toBattle()); } catch (e) { hud.warn('back to battle', e); }
-    setTimeout(() => { if (hud._blOn) { try { store.gaq(nav.back()); } catch (e) { hud.warn('back to battle (back)', e); } } }, 500);
+    try { store.cas(nav.toBattle()); } catch (e) { hud.warn('back to battle', e); }
+    setTimeout(() => { if (hud._blOn) { try { store.cas(nav.back()); } catch (e) { hud.warn('back to battle (back)', e); } } }, 500);
   },
   /** Current value of a game setting (only showChat for now), null if not known yet. */
   gameSetting(name) {
@@ -1126,6 +1164,19 @@ const hud = {
   /** Centered interface: show the alteration buttons the game leaves out? */
   devicesCentered() {
     return !!(settings.custom && baseOf() === 'centered' && cur().hidden.sideButtons === false);
+  },
+  /*
+   * The centered supply bar with the alteration buttons shown by the client (patch supplyButtons, 0.2.9): they're placed on
+   * their own (sideButtons), so the bar leaves them out of its width (devOut) and lays out the others first, in their
+   * order, then the alteration buttons after them (supSlot: the slot for the game's slot d; d = 0 starts a pass). So the
+   * supplies sit where they do with the alteration buttons off (they used to move a slot to the left).
+   */
+  devOut(isDev) { return !!isDev && hud.devicesCentered(); },
+  supSlot(bar, d, isDev) {
+    if (!hud.devicesCentered()) return d;
+    if (+d === 0 || !bar.__tkPass) bar.__tkPass = { other: 0, dev: 0 };
+    const p = bar.__tkPass;
+    return isDev ? (+bar.__tkS || 0) + p.dev++ : p.other++;
   },
 
   /** Called by the patched game code with an element's on-screen rectangle (canvas pixels). */
@@ -1506,6 +1557,9 @@ function cssText() {
   // strip / stats / scroll bar / Reset camera and the ESC / SPACE buttons go too: only the battlefield (opacity too:
   // a child set visible would show through visibility alone). Space / Esc still work.
   if (hud._allHidden) {
+    // (the battle messages wherever their box sits, also outside the HUD container; their rows set no visibility of
+    // their own, but opacity too to be sure)
+    css += '.BattleMessagesComponentStyle-container,.BattleMessagesComponentStyle-container *{visibility:hidden!important;opacity:0!important}\n';
     css += ':is([class*="BattleKillBoardComponentStyle-"],[class*="BattleResultNavigationComponentStyle-"],'
       + '[data-tk-mystats],[data-tk-endbar],[data-tk-endscroll],[data-tk-camreset]){visibility:hidden!important;opacity:0!important}\n';
   }
@@ -3058,9 +3112,9 @@ function afkLeft(store) {
  */
 function hookJoin(store) {
   const nav = window.__tkNav;
-  if (!nav || !nav.fightId || !store || store.__tkJoinHook || typeof store.gaq !== 'function') return;
-  const orig = store.gaq;
-  store.gaq = function (a) {
+  if (!nav || !nav.fightId || !store || store.__tkJoinHook || typeof store.cas !== 'function') return;
+  const orig = store.cas;
+  store.cas = function (a) {
     try {
       // while joining from a battle, the lobby selecting the battle you left shows your target instead
       if (hud._joinTarget != null && nav.selectId && a) {
@@ -3122,9 +3176,9 @@ function goToBattle(store, b) {
   hud._blStore = store;
   hookJoin(store); hookJoin(hud._store);
   try {
-    store.gaq(nav.selectFormat(b.format));
-    store.gaq(nav.select(b.battle));
-    store.gaq(nav.list());
+    store.cas(nav.selectFormat(b.format));
+    store.cas(nav.select(b.battle));
+    store.cas(nav.list());
   } catch (e) { hud.warn('go to battle', e); }
 }
 
@@ -3205,7 +3259,9 @@ function listTick() {
   try { listColumns(); } catch (e) { hud.warn('battle list columns', e); }
   try { listFriends(); } catch (e) { hud.warn('battle list friends', e); }
   try { numKeyTick(); } catch (e) { hud.warn('number keys', e); }
+  try { footerTick(); } catch (e) { hud.warn('footer buttons', e); }
   try { mmSearchTick(); } catch (e) { hud.warn('Esc ends the search', e); }
+  try { copyLinkBadge(); } catch (e) { hud.warn('copy link key', e); }
 }
 let listTickQueued = false;
 function watchList() {
@@ -3322,7 +3378,7 @@ const menuLinkOn = () => settings.battleLink !== false && !!window.__tkNav && !!
 // (also the client's own windows and pop-ups: the match history's / presets' dark backdrop is no game
 // layer; taken for one, it faded the main menu parts on top of the backdrop's own dimming)
 const CLIENT_PARTS = '[data-tk-playrow],[data-tk-quickrow],[data-tk-fav],[data-tk-menulink],[data-tk-optall],[data-tk-presetbtn],[data-tk-paintbox],[data-tk-gbar],[data-tk-gsearch],[data-tk-toast],[data-tk-fb],#tk-hud-ui,'
-  + '[data-tk-hist],[data-tk-presets],[data-tk-acc],[data-tk-spotify],[data-tk-linkmenu],[data-tk-gsuggest],[data-tk-accnote]';
+  + '[data-tk-hist],[data-tk-presets],[data-tk-acc],[data-tk-spotify],[data-tk-linkmenu],[data-tk-gsuggest],[data-tk-accnote],[data-tk-footer]';
 /**
  * How the game covers `el`: 'free'; 'dim' (a see-through layer over the whole screen, e.g. the servers
  * restart notice: the client's parts dim along, like the game's own); 'hidden' (a window over it).
@@ -3335,6 +3391,9 @@ function coverAt(el, r) {
   for (let x = at, i = 0; x && x !== document.body && i < 6; x = x.parentElement, i++) {
     const xr = x.getBoundingClientRect();
     if (xr.width >= innerWidth * 0.9 && xr.height >= innerHeight * 0.9) {
+      // (the lobby chat's layer over the page, ChatComponentStyle-closeArea (a 35 % grey tint, closes the chat on a click
+      // outside; found with a log 0.2.9): the game greys the page itself, the client's parts don't fade on top of it)
+      if (String(x.className).split(/\s+/).includes('ChatComponentStyle-closeArea')) return 'free';
       const bg = getComputedStyle(x).backgroundColor;
       const m = bg && bg.match(/rgba\([^)]*,\s*([\d.]+)\)/);
       if (m && +m[1] > 0 && +m[1] < 1) return 'dim';
@@ -4638,8 +4697,8 @@ function openListTab(name) {
   // a battle of that type: its format object, selected the way the game's format cards do
   const b = nav.loaded(store) ? (nav.allBattles(store) || []).find((x) => tabKey(x.formatName) === tabKey(name)) : null;
   try {
-    if (b && b.format) store.gaq(nav.selectFormat(b.format));
-    store.gaq(nav.list());
+    if (b && b.format) store.cas(nav.selectFormat(b.format));
+    store.cas(nav.list());
   } catch (e) { hud.warn('favourite', e); return; }
   if (b) return;
   // otherwise: click its tab once the list is there
@@ -4990,7 +5049,7 @@ function paintBoxFollow() {
 function openPaints() {
   const nav = window.__tkNav, store = lobbyStore();
   const paint = (garageData() || []).find((i) => i.category === 'PAINT' && i.mounted);
-  if (paint && nav && nav.garageGo && store) { try { store.gaq(nav.garageGo(paint.item)); return; } catch (e) { hud.warn('open paints', e); } }
+  if (paint && nav && nav.garageGo && store) { try { store.cas(nav.garageGo(paint.item)); return; } catch (e) { hud.warn('open paints', e); } }
   const like = document.querySelector('.MountedItemsStyle-commonBlockForTurretsHulls');
   if (!like) return;
   like.click();
@@ -5361,7 +5420,7 @@ function suggest(box) {
     input.value = ''; input.blur(); closeSuggest();
     const viaGame = () => {
       const nav = window.__tkNav, store = lobbyStore();
-      try { store.gaq(nav.garageGo(i.item)); } catch (e) { hud.warn('garage search', e); return; }
+      try { store.cas(nav.garageGo(i.item)); } catch (e) { hud.warn('garage search', e); return; }
       centreCard(i.name);
     };
     // turrets / hulls: their card in the carousel stands for one of several modifications, so the
@@ -6043,7 +6102,7 @@ function lobbyStore() {
   const nav = window.__tkNav;
   if (!nav) return null;
   for (const s of [hud._store, ...hud._stores]) {
-    try { if (s && s.faq_1) { nav.loaded(s); return s; } } catch (e) { /* not that one */ }
+    try { if (s && s.bas_1) { nav.loaded(s); return s; } } catch (e) { /* not that one */ }
   }
   return null;
 }
@@ -6351,6 +6410,53 @@ function blArrowKey(e) {
   }
   return true; // the list's key, even at its end (the game mustn't get it)
 }
+
+/*
+ * The mouse wheel through the battles (0.2.9, his wish; with the arrow keys' setting battleListKeys): list view only, and
+ * only while the list has no scroll bar (with one, the wheel scrolls as always), the mouse over the list. One notch = one
+ * battle (a trackpad's small steps add up to 100 px). At the first / last battle it stops; it goes round to the other
+ * end only with the wheel resting there 0.16 s first (each notch against the end restarts that wait: a slowly turned
+ * wheel sends its notches far apart, a "pause between turns" rule went round at once). Moves as Up / Down (blArrowKey).
+ */
+let blWheelSum = 0, blWheelEndAt = 0;
+window.addEventListener('wheel', (e) => {
+  if (settings.battleListKeys === false || panel || editLayer || keyWait || e.ctrlKey || !e.deltaY) return;
+  const box = e.target && e.target.closest && e.target.closest(`.${PB}battlesContainer`);
+  if (!box) return;
+  // (its scrolling box: a scroll bar there = the wheel scrolls)
+  for (let el = box; el && el !== document.body; el = el.parentElement) {
+    const oy = getComputedStyle(el).overflowY;
+    if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1) return;
+  }
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  const px = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+  const now = performance.now();
+  if (Math.sign(px) !== Math.sign(blWheelSum)) blWheelSum = 0;
+  blWheelSum += px;
+  const move = (key, repeat) => {
+    try { blArrowKey({ key, repeat, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, target: document.body, composedPath: () => [document.body] }); } catch (err) { hud.warn('battle list wheel', err); }
+  };
+  // (where the selection is: the game's green ring shows a moment after a click, so it's counted along here)
+  const f = blItems();
+  const n = f && !f.tiles ? f.items.length : 0;
+  let at = n ? f.items.findIndex(blIsSelected) : -1;
+  while (Math.abs(blWheelSum) >= 100) {
+    const down = blWheelSum > 0;
+    blWheelSum -= down ? 100 : -100;
+    const key = down ? 'ArrowDown' : 'ArrowUp';
+    const atEnd = at >= 0 && (down ? at === n - 1 : at === 0);
+    if (!atEnd) {
+      move(key, true);
+      at = at < 0 ? 0 : at + (down ? 1 : -1);
+      if (at === (down ? n - 1 : 0)) blWheelEndAt = now; // (arrived at the end: stops here)
+    } else if (now - blWheelEndAt > 160) {
+      move(key, false); // (rested at the end: round to the other one)
+      at = down ? 0 : n - 1;
+      blWheelEndAt = 0;
+    } else blWheelEndAt = now; // (still turning against the end: stays, the wait starts again)
+  }
+}, { capture: true, passive: false });
 
 /*
  * List view: scroll the list so the whole row shows, its green frame too (a box-shadow outside the row, which
@@ -6731,7 +6837,10 @@ html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKi
 html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer) .BattleHudComponentStyle-hudContainer [class*="ChatComponentStyle-"] * { visibility: visible !important; }
 .BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer) .BattleHudComponentStyle-hudContainer { z-index: 5 !important; }
 /* (the HUD's VICTORY / DEFEAT banner with its dark layer sits outside its container: not over the results) */
-.BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer) [class*="BattleFinishStyle-"] { display: none !important; }`;
+.BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer) [class*="BattleFinishStyle-"] { display: none !important; }
+/* (the client's own end screen parts go in the same frame as the game's results table: the timer that removes them
+   came up to a tick later, e.g. leaving before the next round) */
+body:not(:has(.BattleKillBoardComponentStyle-tableContainer)) :is([data-tk-mystats], [data-tk-endbar], [data-tk-endscroll], [data-tk-camreset]) { display: none !important; }`;
     (document.head || document.documentElement).append(css);
   } else if (!on && css) css.remove();
   // the countdown on the "next" button: from its last second on the game's own look
@@ -7152,6 +7261,10 @@ const TWEAK_KEYS = [
   { id: 'hudWheelKey', setting: 'hudWheelKey', label: 'HUD wheel', tip: 'Tapped: the next HUD of your wheel. Held: a wheel to pick one with the mouse (add HUDs in F8 › Battle HUD, wheel icon in the preset list)', def: HUD_WHEEL_KEY,
     off: () => false },
   { id: 'hudHideKey', setting: 'hudHideKey', label: 'Hide / show HUD', tip: 'In a battle: every HUD part away, or back', def: HUD_HIDE_KEY,
+    off: () => false },
+  { id: 'friendsKey', setting: 'friendsKey', label: 'Friends list', tip: 'Main menu and battle list: opens your friends list', def: FRIENDS_KEY,
+    off: () => false },
+  { id: 'copyLinkKey', setting: 'copyLinkKey', label: 'Copy battle link', tip: 'Battle list: the selected battle’s Copy link', def: COPY_LINK_KEY,
     off: () => false },
   { id: 'spotifyKey', setting: 'spotifyKey', label: 'Spotify panel', tip: 'Opens the Spotify panel', def: { code: 'F9' },
     off: () => settings.spotify === false },
@@ -8600,7 +8713,12 @@ function presetButton() {
   const battleOver = accInBattle() && !hud._blOn;
   // (covered: by a game window; our own presets panel over it doesn't count)
   if (!cell || !r.width || battleOver) { if (btn) btn.remove(); if (hud._presetOpen) closePresets(); return; }
-  if (!hud._presetOpen && !freeAt(cell, r)) { if (btn) btn.remove(); return; }
+  // (a window of the game over the create button: gone. A layer over the whole page (the lobby chat's grey, which closes
+  // the chat on a click; a see-through notice): it stays like the create button under it, greyed, and the click goes
+  // to that layer. It used to go away with the chat / news open)
+  const cover = hud._presetOpen ? 'free' : coverAt(cell, r);
+  if (cover === 'hidden') { if (btn) btn.remove(); return; }
+  const layer = !hud._presetOpen && !freeAt(cell, r);
   if (!btn) {
     btn = document.createElement('div');
     btn.setAttribute('data-tk-presetbtn', '');
@@ -8637,6 +8755,10 @@ function presetButton() {
       btn._gameKey = gameKey;
     }
     document.body.append(btn);
+  }
+  {
+    const look = { opacity: cover === 'dim' ? '.35' : '', filter: layer && cover !== 'dim' ? 'brightness(.65)' : '', pointerEvents: layer ? 'none' : '' };
+    for (const k in look) if (btn.style[k] !== look[k]) btn.style[k] = look[k];
   }
   // the label: the game's "C" look (box, letter, font) at the same spot as in its button, a fifth smaller
   // ("Alt+C" is much wider than "C": at full size it reached down onto the icon). Its text follows the key setting
@@ -8677,6 +8799,19 @@ function presetButton() {
     const p = `${Math.round(shift * 2)}px`;
     if (btn.style.paddingTop !== p) btn.style.paddingTop = p;
   }
+  presetFollow();
+}
+/*
+ * The button checked every frame while it's there: the news window slides in without a DOM change or an animationend, so
+ * the button stayed over it until the next tick (0.2.9). Ends when the button goes (covered: a page change brings it back).
+ */
+function presetFollow() {
+  if (hud._presetRaf) return;
+  hud._presetRaf = requestAnimationFrame(() => {
+    hud._presetRaf = 0;
+    if (!document.querySelector('[data-tk-presetbtn]')) return;
+    try { presetButton(); } catch (e) { hud.warn('battle presets', e); }
+  });
 }
 /*
  * Number keys (0.2.5, his design; setting numberKeys): 1-5 in the main menu (Quick battle, Pro battles, Modes, the event,
@@ -8766,6 +8901,487 @@ function numKeyTick() {
 window.addEventListener('resize', () => { hud._numLook = null; });
 
 /*
+ * The lobby footer's four buttons (news, chat, friends, clan) on the battle list too (0.2.9, his wish; setting
+ * listFooter): copied from the main menu (look and place, kept in hud._foot whenever the main menu shows them) and shown
+ * at the same spot on the battle list (next to the create button), as long as the list is up and nothing covers it. A
+ * click runs the game's own item (patch listFooter: window.__tkFooter = its MenuItems, window.__tkFooterF their field
+ * names): canShow / enabled checked, loadData first and onClick once loaded, as the footer itself does. The friends button
+ * shows its key (friendsKey, F) as a label like the game's key labels, on the main menu too.
+ */
+const FOOT_CLS = ['newsButton', 'chatButton', 'friendButton', 'clanButton'];
+/** The icon inside a footer button: its svg / img, else its smallest drawn child (the label sits at its corner). */
+function footIcon(host) {
+  const pic = host.querySelector('svg, img');
+  if (pic && pic.getBoundingClientRect().width) return pic;
+  let best = null, area = Infinity;
+  for (const el of host.querySelectorAll('*')) {
+    if (el.hasAttribute('data-tk-fkey') || el.textContent.trim()) continue; // (not a key label like the create button's "C")
+    const r = el.getBoundingClientRect();
+    if (r.width > 4 && r.height > 4 && r.width * r.height < area) { best = el; area = r.width * r.height; }
+  }
+  return best || host;
+}
+function keyBadge(host, text, attr) {
+  let b = host.querySelector(`:scope > [${attr}]`);
+  const L = text && numKeyLook();
+  if (!L) { if (b) b.remove(); return; }
+  if (!b) {
+    b = document.createElement('span');
+    b.setAttribute(attr, '');
+    if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
+    host.append(b);
+  }
+  if (b.textContent !== text) b.textContent = text;
+  // (at the icon's top right corner, overlapping it a little: the button's box is wider than its icon; a scaled
+  // copy measures in screen px, the label sits in its own px)
+  const hr = host.getBoundingClientRect(), ir = footIcon(host).getBoundingClientRect();
+  const k = host.offsetWidth ? hr.width / host.offsetWidth : 1;
+  // (just right of the icon, not over it; raised half its height)
+  // (the friends icon is a ring of dots: the label at one of its dots, at 45 degrees on the
+  // ring's outer edge; ir = the icon's box, so the point is its centre + half its size times cos/sin 45)
+  const cx = ir.left + ir.width / 2, cy = ir.top + ir.height / 2;
+  // (0.2.9, his pick: the label's TOP left corner diagonally off the ring's BOTTOM right dot (45 degrees down right on its
+  // outer edge); +2 px each way so its rounded corner doesn't sit on the dot)
+  const left = Math.round((cx + ir.width * 0.354 - hr.left) / k + 2), top = Math.round((cy + ir.height * 0.354 - hr.top) / k + 2);
+  const css = `position:absolute;left:${left}px;top:${top}px;z-index:3;display:flex;align-items:center;justify-content:center;`
+    + `box-sizing:border-box;pointer-events:none;height:${L.h}px;min-width:${L.h}px;padding:0 ${Math.round(L.h * 0.25)}px;background:${L.bg};color:${L.color};`
+    + `border-radius:${L.radius};font-family:${L.font};font-weight:${L.weight};font-size:${L.fs.toFixed(1)}px;line-height:1;text-shadow:none;letter-spacing:0`;
+  if (b._css !== css) { b._css = css; b.style.cssText = css; }
+}
+/*
+ * Round trips from the battle list's copies (0.2.9): the news window belongs to the main menu screen (from the battle list
+ * its switch only showed the next time in the lobby): the copy goes to the main menu (the lobby's back step), opens it
+ * there, and once it's closed again the battle list comes back. The clan page is a screen of its own whose back goes to
+ * the main menu: arriving there from it, the battle list comes back. hud._footRet = { kind, at, phase, seen }; footerTick
+ * runs it; given up after 10 min or in a battle.
+ */
+function footFromList(i) {
+  const nav = window.__tkNav, store = lobbyStore();
+  if (i === 0 && nav && store) {
+    hud._footRet = { kind: 'news', at: Date.now(), phase: 'toMenu' };
+    try { store.cas(nav.back()); } catch (e) { hud.warn('news from the battle list', e); hud._footRet = null; footRun(i); }
+    return;
+  }
+  if (i === 3) hud._footRet = { kind: 'clan', at: Date.now(), phase: 'away' };
+  footRun(i);
+  if (i === 3) clanWatch();
+}
+/*
+ * Clan trip from the battle list, back without the main menu (found 0.2.9 with a log of the game's screen state): on the
+ * list the game is on "Lobby.Battles.List" (history [Lobby.Home]), the clan page "Lobby.Clans.Info" (history [Home,
+ * Battles.List]); its back goes to Battles.List, whose list data was dropped meanwhile, so that screen steps back once
+ * more, to "Lobby.Home" (history empty). Watched in the store every frame (not the page): the moment it's Lobby.Home
+ * after a clan screen, the battle list opens (nav.list), before the main menu is drawn. Somewhere else (garage ...):
+ * left alone.
+ */
+function gameScreen(store) {
+  try {
+    const f = store && store.bas_1;
+    if (!f) return '';
+    if (!hud._scrKey || !f[hud._scrKey] || !String(f[hud._scrKey]).startsWith('Screen(current=')) {
+      hud._scrKey = Object.keys(f).find((k) => f[k] && typeof f[k] === 'object' && String(f[k]).startsWith('Screen(current=')) || null;
+    }
+    const scr = hud._scrKey && f[hud._scrKey];
+    const cur = scr && Object.values(scr).find((v) => v && typeof v.m === 'function');
+    return cur ? String(cur.m()) : '';
+  } catch (e) { return ''; }
+}
+function clanWatch() {
+  const nav = window.__tkNav, store = lobbyStore();
+  if (!nav || !store) return;
+  const ret = hud._footRet;
+  if (!ret || ret.kind !== 'clan') return;
+  ret.watch = true;
+  let seen = false, listSince = 0;
+  const step = () => {
+    if (hud._footRet !== ret || Date.now() - ret.at > 600000) return;
+    const name = gameScreen(store);
+    if (/^Lobby\.(Self)?Clans\./.test(name)) { seen = true; listSince = 0; } else if (seen && name === 'Lobby.Home') {
+      hud._footRet = null;
+      try { store.cas(nav.list()); } catch (e) { hud.warn('back to the battle list', e); }
+      return;
+    } else if (seen && name === 'Lobby.Battles.List') {
+      // (passing through on the way back; if it stays, the list was there after all: done)
+      if (!listSince) listSince = Date.now(); else if (Date.now() - listSince > 1500) { hud._footRet = null; return; }
+    } else if (seen && name) { hud._footRet = null; return; } // (garage, friends ...: left alone)
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+function footReturnTick() {
+  const ret = hud._footRet;
+  if (!ret) return;
+  const nav = window.__tkNav, store = lobbyStore();
+  if (!nav || !store || accInBattle() || Date.now() - ret.at > 600000) { hud._footRet = null; return; }
+  const play = document.querySelector(`.${MS}playButtonContainer`);
+  const menuFree = !!play && play.getClientRects().length > 0 && coverAt(play, play.getBoundingClientRect()) === 'free';
+  const toList = () => { hud._footRet = null; try { store.cas(nav.list()); } catch (e) { hud.warn('back to the battle list', e); } };
+  if (ret.kind === 'news') {
+    if (ret.phase === 'toMenu') {
+      if (menuFree) { ret.phase = 'open'; ret.openAt = Date.now(); footRun(0); return; }
+      // (the list opened from another screen (Pro battles ...): one back step lands there; up to 3, 1.2 s apart)
+      if ((ret.backs || 1) < 3 && Date.now() - (ret.backAt || ret.at) > 1200) {
+        ret.backs = (ret.backs || 1) + 1; ret.backAt = Date.now();
+        try { store.cas(nav.back()); } catch (e) { hud._footRet = null; }
+      } else if ((ret.backs || 1) >= 3 && Date.now() - (ret.backAt || ret.at) > 3000) hud._footRet = null;
+      return;
+    }
+    if (!menuFree) { ret.seen = true; return; } // (the news window over the main menu)
+    if (ret.seen) toList(); // (closed again)
+    else if (Date.now() - ret.openAt > 2500) hud._footRet = null; // (never showed: stays on the main menu)
+    return;
+  }
+  // clan: away on its page, then the main menu (its back): the list again (only without the store watch, clanWatch)
+  if (ret.watch) return;
+  if (!menuFree) { ret.seen = true; return; }
+  if (ret.seen || Date.now() - ret.at > 1500) toList();
+}
+function footRun(i) {
+  const F = window.__tkFooterF, it = (window.__tkFooter || [])[i];
+  if (!F || !it) return;
+  try { if (typeof it[F.canShow] === 'function' && !it[F.canShow]()) return; } catch (e) { /* as shown */ }
+  if (it[F.enabled] === false) return;
+  const go = () => { try { it[F.onClick](); } catch (e) { hud.warn('footer button', e); } };
+  const load = it[F.loadData], done = it[F.isLoaded];
+  if (typeof load !== 'function') { go(); return; }
+  try { load(); } catch (e) { /* the click still goes */ }
+  const t0 = Date.now();
+  const wait = () => {
+    let ok = true;
+    try { ok = typeof done !== 'function' || !!done(); } catch (e) { ok = true; }
+    if (ok) go(); else if (Date.now() - t0 < 5000) setTimeout(wait, 100);
+  };
+  wait();
+}
+function footerTick() {
+  try { footReturnTick(); } catch (e) { hud.warn('footer round trip', e); hud._footRet = null; }
+  const fk = keyText(ownKey('friendsKey', FRIENDS_KEY));
+  // the main menu: its own buttons; the friends one gets its key label; look and place copied
+  const real = FOOT_CLS.map((c) => document.querySelector(`.FooterComponentStyle-${c}`));
+  if (real[2] && real[2].getClientRects().length) keyBadge(real[2], fk, 'data-tk-fkey');
+  // the game's own footer on the battle list (patch listFooterReal): placed like the copies were, no copies then
+  const onList = document.querySelector(`.${PB}battlesContainer, .${PB}scrollBattlePick`);
+  if (onList && realListFooter(onList)) {
+    const old = document.querySelector('[data-tk-footer]');
+    if (old) old.remove();
+    return;
+  }
+  if (!onList && real.every((el) => el && el.getClientRects().length)) {
+    const rects = real.map((el) => el.getBoundingClientRect());
+    const sig = `${innerWidth}x${innerHeight}|${rects.map((r) => `${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.width)}`).join('|')}`;
+    if (!hud._foot || hud._foot.sig !== sig || Date.now() - hud._foot.at > 5000) {
+      const items = real.map((el, i) => {
+        const c = el.cloneNode(true);
+        c.querySelectorAll('[data-tk-fkey], [data-tk-numkey]').forEach((x) => x.remove());
+        c.removeAttribute('id');
+        // (its text size where it sits: the copies sized themselves from the battle list's and came out bigger)
+        const pcs = getComputedStyle(el.parentElement || el);
+        // (where its icon starts inside it: the copies are placed by their icons)
+        const ir = footIcon(el).getBoundingClientRect();
+        return { clone: c, r: rects[i], iconDx: ir.left - rects[i].left, iconW: ir.width, fs: pcs.fontSize, lh: pcs.lineHeight, ff: pcs.fontFamily };
+      });
+      hud._foot = { sig, at: Date.now(), W: innerWidth, H: innerHeight, items };
+    }
+  }
+  // the battle list (lobby, not covered): the copies at the same spot
+  let box = document.querySelector('[data-tk-footer]');
+  const list = document.querySelector(`.${PB}battlesContainer`) || document.querySelector(`.${PB}scrollBattlePick`);
+  const show = settings.listFooter !== false && hud._foot && window.__tkFooter && window.__tkFooterF && !accInBattle()
+    && list && list.getClientRects().length && coverAt(list, list.getBoundingClientRect()) === 'free'
+    && !hud._histOpen && !document.querySelector('[data-tk-presets]');
+  if (!show) { if (box) box.remove(); footPad(null, 0); return; }
+  if (!box || box._sig !== hud._foot.sig) {
+    if (box) box.remove();
+    box = document.createElement('div');
+    box.setAttribute('data-tk-footer', '');
+    box._sig = hud._foot.sig;
+    box.style.cssText = 'position:fixed;inset:0;z-index:5;pointer-events:none';
+    // (a strip in the page's background behind the buttons: battle rows scrolling down there slide under it instead of
+    // showing through the icons; it takes their clicks too)
+    const strip = document.createElement('div');
+    strip.setAttribute('data-strip', '');
+    strip.style.cssText = 'position:absolute;pointer-events:auto';
+    for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'wheel']) strip.addEventListener(t, (e) => e.stopPropagation());
+    box.append(strip);
+    box._items = [];
+    hud._foot.items.forEach((x, i) => {
+      const w = document.createElement('div');
+      w.style.cssText = `position:absolute;pointer-events:auto;transform-origin:0 0;font-size:${x.fs};line-height:${x.lh};font-family:${x.ff}`;
+      const c = x.clone.cloneNode(true);
+      w.append(c);
+      for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup']) w.addEventListener(t, (e) => e.stopPropagation());
+      w.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); footFromList(i); });
+      box.append(w);
+      box._items.push(w);
+    });
+    document.body.append(box);
+  }
+  // (the game scales its interface with the window: same height from the bottom, sizes along with the height; across:
+  // the first icon as far right of the create button's border as the icons are from each other (news to chat), the
+  // rest keep their spacing)
+  const s = innerHeight / hud._foot.H;
+  const its = hud._foot.items;
+  const cell = createButtonCell();
+  const cr = cell && cell.getBoundingClientRect();
+  let x0 = its[0].r.left * s;
+  if (cr && cr.width) {
+    const iconGap = ((its[1].r.left + its[1].iconDx) - (its[0].r.left + its[0].iconDx + its[0].iconW)) * s;
+    x0 = cr.right + Math.max(0, iconGap) - its[0].iconDx * s;
+  }
+  box._items.forEach((w, i) => {
+    const r = its[i].r;
+    const want = { left: `${Math.round(x0 + (r.left - its[0].r.left) * s)}px`, top: `${Math.round(innerHeight - (hud._foot.H - r.top) * s)}px`,
+      width: `${Math.round(r.width)}px`, height: `${Math.round(r.height)}px`, transform: s === 1 ? '' : `scale(${s.toFixed(4)})` };
+    for (const k in want) if (w.style[k] !== want[k]) w.style[k] = want[k];
+    if (i === 2) keyBadge(w.firstChild, fk, 'data-tk-fkey');
+  });
+  // the strip: from the create button's right edge (else a gap left of the first button) to a gap past the last one,
+  // as tall as the create button (else the buttons' height); the page's own background colour
+  const strip = box.querySelector(':scope > [data-strip]');
+  const b0 = box._items[0].getBoundingClientRect(), bN = box._items[box._items.length - 1].getBoundingClientRect();
+  const iconGap = Math.max(0, ((its[1].r.left + its[1].iconDx) - (its[0].r.left + its[0].iconDx + its[0].iconW)) * s);
+  const sx = cr && cr.width ? cr.right : b0.left - iconGap;
+  const sy = cr && cr.height ? cr.top : Math.min(b0.top, bN.top) - iconGap / 2;
+  const sh = cr && cr.height ? cr.height : Math.max(b0.bottom, bN.bottom) - sy + iconGap / 2;
+  // (right end: the clan icon's right edge plus the same gap as on the left, not its wider click area)
+  const last = its[its.length - 1];
+  const iconRight = bN.left + (last.iconDx + last.iconW) * s;
+  const bg = footPageBg(list);
+  const sw = { left: `${Math.round(sx)}px`, top: `${Math.round(sy)}px`, width: `${Math.max(0, Math.round(iconRight + iconGap - sx))}px`,
+    height: `${Math.round(sh)}px`, backgroundColor: bg.color, backgroundImage: bg.image, backgroundAttachment: 'fixed',
+    backgroundSize: bg.size, backgroundPosition: bg.pos, backgroundRepeat: bg.repeat };
+  for (const k in sw) if (strip.style[k] !== sw[k]) strip.style[k] = sw[k];
+  // the list: as much room at its end as the strip covers of it, so its last battle can be scrolled above the strip
+  footPad(list, sy);
+}
+/*
+ * The game's own footer on the battle list (patch listFooterReal; its news window and clan dialog work there as on the
+ * main menu). Its box is a full-width bar at the screen's bottom with its own background: on the battle list it starts
+ * at the create button's right edge and ends one icon gap past the clan icon, wears the page's background (pinned to
+ * the screen: the strip, rows slide under it), takes clicks only on its buttons; its content is moved so the news icon
+ * sits one icon gap (news to chat) right of the create button. -> false when there is no such footer (copies then).
+ */
+function realListFooter(list) {
+  const lf = [...document.querySelectorAll('.FooterComponentStyle-footer')].find((f) => f.parentElement && f.parentElement.contains(list));
+  if (!lf || !lf.getClientRects().length) return false;
+  if (!document.getElementById('tk-lfoot-css')) {
+    const st = document.createElement('style');
+    st.id = 'tk-lfoot-css';
+    // (overflow hidden: the moved button container stuck out left of the box; no shadow: the game's footer bar casts one
+    // (on the main menu it lifts it off the hangar), it fell on the bottom of the sidebar's border line; hidden until
+    // placed: it showed at the game's spot first and jumped, 0.2.9)
+    st.textContent = '[data-tk-lfoot]{pointer-events:none!important;overflow:hidden!important;box-shadow:none!important;filter:none!important}'
+      + '[data-tk-lfoot]:not([data-tk-lfok]){visibility:hidden!important}'
+      + '[data-tk-lfoot] [class*="FooterComponentStyle-"][class*="Button"]{pointer-events:auto!important}';
+    document.head.append(st);
+  }
+  if (!lf.hasAttribute('data-tk-lfoot')) lf.setAttribute('data-tk-lfoot', '');
+  const btns = FOOT_CLS.map((c) => lf.querySelector(`.FooterComponentStyle-${c}`));
+  if (!btns.every(Boolean)) return true;
+  const cell = createButtonCell();
+  const cr = cell && cell.getBoundingClientRect();
+  // the box first (its left edge moves the content along), then the content measured and moved, then the width
+  const bg = footPageBg(list);
+  let icons = btns.map((b) => footIcon(b).getBoundingClientRect());
+  const gap = Math.max(0, icons[1].left - icons[0].right);
+  // (the grey line right of the create button is the sidebar column's border, a pixel or two further right than the
+  // button: the strip starts right of whichever of its parents reaches furthest there, still sidebar-sized)
+  let edge = cr && cr.width ? cr.right : 0;
+  for (let el = cell, i = 0; el && el !== document.body && i < 8; el = el.parentElement, i++) {
+    const r = el.getBoundingClientRect();
+    if (r.width > innerWidth * 0.25 || r.left > cr.left + 2) break;
+    if (r.right > edge) edge = r.right;
+  }
+  const left = cr && cr.width ? edge : Math.max(0, icons[0].left - gap);
+  // (placed by top / left against its container, NOT moved with translate: a moved box drags its screen-pinned background
+  // along (the strip came out shifted), and the container doesn't start at the screen's left (it covered the create
+  // button's border). Down the screen: the game puts it at the bottom of its container, which on the battle list reaches
+  // below the screen: as tall as the create button and level with it.)
+  const op = lf.offsetParent;
+  const pr = op ? op.getBoundingClientRect() : { left: 0, top: 0 };
+  const box = { left: `${Math.round(left - pr.left + (hud._lfFixX || 0))}px`, translate: '', backgroundColor: bg.color, backgroundImage: bg.image,
+    backgroundAttachment: 'fixed', backgroundSize: bg.size, backgroundPosition: bg.pos, backgroundRepeat: bg.repeat };
+  if (cr && cr.height) Object.assign(box, { top: `${Math.round(cr.top - pr.top + (hud._lfFixY || 0))}px`, bottom: 'auto', height: `${Math.round(cr.height)}px` });
+  for (const k in box) if (lf.style[k] !== box[k]) lf.style[k] = box[k];
+  // (checked where it really is: a container edge (border, padding) shifts it; the difference is kept as a correction,
+  // for the next footer too (hud: the same container each time, it sits right at once))
+  let settled = true;
+  const lr = lf.getBoundingClientRect();
+  if (Math.abs(lr.left - left) > 0.5) { hud._lfFixX = (hud._lfFixX || 0) + (left - lr.left); settled = false; }
+  if (cr && cr.height && Math.abs(lr.top - cr.top) > 0.5) { hud._lfFixY = (hud._lfFixY || 0) + (cr.top - lr.top); settled = false; }
+  // (the content: moved so the news icon starts one gap right of the create button, the icons centred on its height)
+  const inner = lf.firstElementChild;
+  if (inner) {
+    const ir0 = footIcon(btns[0]).getBoundingClientRect();
+    const dx = left + gap - ir0.left;
+    const dy = cr && cr.height ? (cr.top + cr.height / 2) - (ir0.top + ir0.height / 2) : 0;
+    if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+      settled = false;
+      inner._tkDx = (inner._tkDx || 0) + dx;
+      inner._tkDy = (inner._tkDy || 0) + dy;
+      inner.style.translate = `${Math.round(inner._tkDx)}px ${Math.round(inner._tkDy)}px`;
+    }
+  }
+  icons = btns.map((b) => footIcon(b).getBoundingClientRect());
+  const w = `${Math.max(0, Math.round(icons[3].right + gap - left))}px`;
+  if (lf.style.width !== w) lf.style.width = w;
+  // (clan: its page is a screen of its own; leaving it lands on the main menu: the battle list comes back, footReturnTick)
+  if (!lf._tkClan) {
+    lf._tkClan = true;
+    lf.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('.FooterComponentStyle-clanButton')) { hud._footRet = { kind: 'clan', at: Date.now(), phase: 'away' }; clanWatch(); } }, true);
+  }
+  keyBadge(btns[2], keyText(ownKey('friendsKey', FRIENDS_KEY)), 'data-tk-fkey');
+  footPad(list, lf.getBoundingClientRect().top);
+  // (shown once it sits right; until then placed again every frame (not the 1 s tick: it came in slowly), at most 60)
+  if (settled) { if (!lf.hasAttribute('data-tk-lfok')) lf.setAttribute('data-tk-lfok', ''); lf._tkTries = 0; } else if ((lf._tkTries = (lf._tkTries || 0) + 1) <= 60) {
+    requestAnimationFrame(() => { try { realListFooter(list); } catch (e) { /* the 1 s tick goes on */ } });
+  } else lf.setAttribute('data-tk-lfok', '');
+  return true;
+}
+/**
+ * The page's background behind the battle list, to copy onto the strip: the first ancestor drawing one (a picture /
+ * gradient, else a colour; the colour alone came out black: the look is its gradient). Its picture is pinned to the
+ * screen at that element's box (background-attachment fixed), so the strip shows exactly the part it covers.
+ */
+function footPageBg(list) {
+  for (let el = list; el && el !== document.documentElement; el = el.parentElement) {
+    const cs = getComputedStyle(el);
+    const img = cs.backgroundImage && cs.backgroundImage !== 'none';
+    const col = cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent';
+    if (!img && !col) continue;
+    const r = el.getBoundingClientRect();
+    // (found 0.2.9: a full-screen div.-container with radial-gradient(rgb(32,48,64), rgb(3,8,13)), no colour of its own)
+    return { color: col ? cs.backgroundColor : 'transparent', image: img ? cs.backgroundImage : 'none',
+      size: img ? `${Math.round(r.width)}px ${Math.round(r.height)}px` : 'auto', pos: img ? `${Math.round(r.left)}px ${Math.round(r.top)}px` : '0px 0px',
+      repeat: img ? 'no-repeat' : 'repeat' };
+  }
+  return { color: 'rgb(10,17,25)', image: 'none', size: 'auto', pos: '0px 0px', repeat: 'repeat' };
+}
+/**
+ * Room at the end of the battle list (list view) down to `stripTop`: padding below its rows (on the rows box itself, the
+ * battlesContainer), as tall as the part of its scrolling box the strip covers (+8 px); taken off again with the strip
+ * (list null). Not on the scrolling box: that one holds the left sidebar column too, which got shorter by the padding
+ * and lost the bottom of its border line next to the create button (0.2.9). The tile view scrolls sideways: left alone.
+ */
+function footPad(list, stripTop) {
+  const old = hud._footPadEl;
+  const rows = list && list.classList.contains(`${PB}battlesContainer`) ? list : null;
+  let scroller = null;
+  for (let el = rows; el && el !== document.body; el = el.parentElement) {
+    const oy = getComputedStyle(el).overflowY;
+    if (oy === 'auto' || oy === 'scroll') { scroller = el; break; }
+  }
+  if (old && old !== rows) { old.style.paddingBottom = old._tkPad0 || ''; hud._footPadEl = null; }
+  if (!rows) return;
+  if (rows !== old) { rows._tkPad0 = rows.style.paddingBottom; hud._footPadEl = rows; }
+  const over = (scroller || rows).getBoundingClientRect().bottom - stripTop;
+  const want = over > 0 ? `${Math.round(over + 8)}px` : (rows._tkPad0 || '');
+  if (rows.style.paddingBottom !== want) rows.style.paddingBottom = want;
+}
+
+/*
+ * Friends list key (0.2.9, his wish; setting friendsKey, default F; Controls › Tanki Tweaks): opens the friends list as the
+ * lobby footer's friends button does (patch friendsKey: window.__tkFriends()), on the main menu and on the battle list
+ * (patch viewListL moved the battle preview's "View list" from F to L). Never in a battle (F = Drop Flag), while typing,
+ * with a client window open or a game window over the screen.
+ */
+function friendsKeyScreen() {
+  if (typeof window.__tkFriends !== 'function' || accInBattle()) return false;
+  if (hud._histOpen || hud._accOpen || document.querySelector('[data-tk-presets]')) return false;
+  const shown = (el) => el && el.getClientRects().length && coverAt(el, el.getBoundingClientRect()) === 'free';
+  return !!(shown(document.querySelector(`.${MS}playButtonContainer`)) || shown(document.querySelector(`.${PB}battlesContainer`))
+    || shown(document.querySelector(`.${PB}scrollBattlePick`)));
+}
+window.addEventListener('keydown', (e) => {
+  const k = ownKey('friendsKey', FRIENDS_KEY);
+  if (keyWait || panel || editLayer || !wheelKeyIs(e, k) || e.repeat) return;
+  const a = document.activeElement;
+  if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
+  let ok = false;
+  try { ok = friendsKeyScreen(); } catch (err) { ok = false; }
+  if (!ok) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  try { window.__tkFriends(); } catch (err) { hud.warn('friends key', err); }
+}, true);
+
+/*
+ * Copy battle link key (0.2.9, his wish; setting copyLinkKey, default Ctrl+C; Controls › Tanki Tweaks): clicks the battle
+ * preview's "Copy link" (the game's: it copies #/battle=<id> and shows LINK COPIED for 3 s). Its row is
+ * BattleInfoComponentStyle-invite: Copy link first, Invite friends (the game's "I" label) second. Only while nothing of
+ * the game lies over it (not even the lobby chat's grey layer, news ...), no client window is open and no text field has
+ * the focus; selected text keeps its normal Ctrl+C. The key shows as a label right of COPY LINK, in the look of the row's
+ * own "I" label.
+ */
+function copyLinkTarget() {
+  for (const row of document.querySelectorAll('[class~="BattleInfoComponentStyle-invite"]')) {
+    const el = row.firstElementChild;
+    if (el && el.getClientRects().length) return { row, el };
+  }
+  return null;
+}
+function copyLinkUsable(t) {
+  if (!t || (accInBattle() && !hud._blOn)) return false;
+  if (panel || editLayer || hud._histOpen || hud._accOpen || document.querySelector('[data-tk-presets]')) return false;
+  return freeAt(t.el, t.el.getBoundingClientRect());
+}
+function copyLinkBadge() {
+  const t = copyLinkTarget();
+  const old = document.querySelectorAll('[data-tk-copykey]');
+  const host = t && t.el;
+  for (const b of old) if (b.parentElement !== host) b.remove();
+  const text = keyText(ownKey('copyLinkKey', COPY_LINK_KEY));
+  let b = host && host.querySelector(':scope > [data-tk-copykey]');
+  if (!host || !text) { if (b) b.remove(); return; }
+  // (the look of the row's own key label, the "I" of Invite friends: its box with a background; else the top bar's)
+  let look = null;
+  const other = t.row.children[1];
+  const leaf = other && [...other.querySelectorAll('*')].find((x) => !x.children.length && /^\S{1,6}$/.test(x.textContent.trim())
+    && !x.closest('[data-tk-copykey]'));
+  for (let el = leaf; el && el !== other; el = el.parentElement) {
+    const bg = getComputedStyle(el).backgroundColor;
+    if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
+      const bs = getComputedStyle(el), ls = getComputedStyle(leaf);
+      look = { bg: bs.backgroundColor, color: ls.color, radius: bs.borderRadius, font: ls.fontFamily, weight: ls.fontWeight,
+        h: Math.round(el.getBoundingClientRect().height), fs: parseFloat(ls.fontSize) };
+      break;
+    }
+  }
+  if (!look) look = numKeyLook();
+  if (!look) return;
+  if (!b) {
+    b = document.createElement('span');
+    b.setAttribute('data-tk-copykey', '');
+    if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
+    host.append(b);
+  }
+  if (b.textContent !== text) b.textContent = text;
+  // (right of the text COPY LINK / LINK COPIED, centred on it: CSS anchor positioning, so the browser keeps it there when the
+  // text changes; measured once a tick it jumped when COPY LINK turned into LINK COPIED and back)
+  const txt = [...host.querySelectorAll('*')].find((x) => !x.children.length && x.textContent.trim() && !x.closest('[data-tk-copykey]')) || host;
+  if (txt.style.getPropertyValue('anchor-name') !== '--tk-copylink') txt.style.setProperty('anchor-name', '--tk-copylink');
+  const css = `position:absolute;position-anchor:--tk-copylink;left:calc(anchor(right) + ${Math.round(look.h * 0.45)}px);top:anchor(center);translate:0 -50%;`
+    + 'z-index:3;display:flex;align-items:center;justify-content:center;box-sizing:border-box;'
+    + `pointer-events:none;white-space:nowrap;height:${look.h}px;min-width:${look.h}px;padding:0 ${Math.round(look.h * 0.25)}px;background:${look.bg};`
+    + `color:${look.color};border-radius:${look.radius};font-family:${look.font};font-weight:${look.weight};font-size:${look.fs.toFixed(1)}px;`
+    + 'line-height:1;text-shadow:none;letter-spacing:0';
+  if (b._css !== css) { b._css = css; b.style.cssText = css; }
+}
+window.addEventListener('keydown', (e) => {
+  const k = ownKey('copyLinkKey', COPY_LINK_KEY);
+  if (keyWait || !wheelKeyIs(e, k) || e.repeat) return;
+  const a = document.activeElement;
+  if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
+  const sel = window.getSelection && window.getSelection();
+  if (sel && String(sel).trim()) return; // (selected text: copied as usual)
+  const t = copyLinkTarget();
+  let ok = false;
+  try { ok = copyLinkUsable(t); } catch (err) { ok = false; }
+  if (!ok) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  try { t.el.click(); } catch (err) { hud.warn('copy link key', err); }
+}, true);
+
+/*
  * Esc ends a battle search (0.2.5, his wish; setting escCancel): while the game's search notice (Quick battle, an event,
  * any matchmaking mode: MatchmakingWaitComponentStyle, its cancelButton) shows on the main menu. main.js catches the
  * key before the page and before the browser (in fullscreen the browser would leave fullscreen on Esc) while this page
@@ -8778,7 +9394,10 @@ function mmSearchTick() {
   const play = shows && document.querySelector(`.${MS}playButtonContainer`);
   const on = !!(shows && play && settings.escCancel !== false && coverAt(play, play.getBoundingClientRect()) === 'free');
   if (on !== !!hud._mmOn) { hud._mmOn = on; ipcRenderer.send('tk:mm-search', on); }
-  mmEscLock(on);
+  // (the lock also while news / chat / friends / clan is open: Esc closes them, escCloseTarget)
+  let closable = false;
+  try { closable = !!escCloseTarget(); } catch (e) { closable = false; }
+  mmEscLock(on || closable);
 }
 /*
  * In fullscreen the browser takes Esc for itself (leaves fullscreen) BEFORE main.js can catch it (0.2.5's first try:
@@ -8786,6 +9405,52 @@ function mmSearchTick() {
  * to the page while the page holds it; holding Esc still leaves fullscreen. Held only while Esc should end a search,
  * and only in fullscreen (it does nothing outside it).
  */
+/*
+ * Esc closes the news window, the lobby chat, the friends list and the clan page (0.2.9, his wish), each the game's own
+ * way: news = the footer's news button (it toggles, window.__tkFooter[0]), chat = a click on its ChatComponentStyle-
+ * closeArea layer (it closes on a click outside), friends / clan = the game's back step (screens Lobby.Friends.* /
+ * Lobby.Clans.* / Lobby.SelfClans.*; from the battle list, clanWatch brings the list back). Not in a battle, not with a
+ * client window / F8 open (they take Esc themselves), not while typing (except in the chat itself). In fullscreen the
+ * keyboard lock (mmEscLock) is held while one of them is open, else Esc would leave fullscreen first.
+ */
+function escCloseTarget() {
+  if (accInBattle() || panel || editLayer || hud._histOpen || hud._accOpen || document.querySelector('[data-tk-presets]')) return null;
+  const vis = (el) => !!el && el.getClientRects().length > 0;
+  if (vis(document.querySelector('[class*="NewsComponentStyle-"]'))) return 'news';
+  if (vis(document.querySelector('.ChatComponentStyle-closeArea'))) return 'chat';
+  if (/^Lobby\.(Friends|Clans|SelfClans)\./.test(gameScreen(lobbyStore()))) return 'screen';
+  return null;
+}
+function escClose(kind) {
+  if (kind === 'news') {
+    const F = window.__tkFooterF, it = (window.__tkFooter || [])[0];
+    if (F && it && typeof it[F.onClick] === 'function') { it[F.onClick](); return true; }
+    return false;
+  }
+  if (kind === 'chat') {
+    const ca = document.querySelector('.ChatComponentStyle-closeArea');
+    if (!ca) return false;
+    for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) ca.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window }));
+    return true;
+  }
+  if (kind === 'screen') {
+    const nav = window.__tkNav, store = lobbyStore();
+    if (!nav || !store) return false;
+    try { store.cas(nav.back()); return true; } catch (e) { return false; }
+  }
+  return false;
+}
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+  const a = document.activeElement;
+  const typing = a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
+  let kind = null;
+  try { kind = escCloseTarget(); } catch (err) { kind = null; }
+  if (!kind || (typing && !(kind === 'chat' && a.closest('[class*="ChatComponentStyle-"]')))) return;
+  let done = false;
+  try { done = escClose(kind); } catch (err) { hud.warn('Esc closes', err); }
+  if (done) { e.preventDefault(); e.stopImmediatePropagation(); }
+}, true);
 function mmEscLock(on) {
   const kb = navigator.keyboard;
   if (!kb || !kb.lock) return;
@@ -8801,7 +9466,7 @@ function mmEscLock(on) {
   });
 }
 // (fullscreen on / off: the lock follows)
-document.addEventListener('fullscreenchange', () => { try { mmEscLock(!!hud._mmOn); } catch (e) { /* next change */ } });
+document.addEventListener('fullscreenchange', () => { try { mmEscLock(!!hud._mmOn || !!escCloseTarget()); } catch (e) { /* next change */ } });
 // (which element the game puts into fullscreen: main.js puts it back after a reload; 0.2.5)
 document.addEventListener('fullscreenchange', () => {
   try {
@@ -9039,7 +9704,8 @@ function hudToggleAll(on) {
   document.documentElement.toggleAttribute('data-tk-hudoff', on);
   applyCss();
   for (const el of ELEMENTS) if (el.visibility) { try { hud.applyVisibility(el.id); } catch (e) { /* not there */ } }
-  try { hud.applyVisibility('aimDot'); } catch (e) { /* not there */ } // (the centre dot: patch aimDot)
+  // (the centre dot and the kill feed: patches aimDot / battleLog)
+  for (const id of ['aimDot', 'battleLog']) { try { hud.applyVisibility(id); } catch (e) { /* not there */ } }
   try { hud.requestRebuild(); } catch (e) { hud.warn('hide HUD rebuild', e); }
 }
 window.addEventListener('keydown', (e) => {
@@ -10840,23 +11506,30 @@ ipcRenderer.on('tk:toggle-spotify', () => { try { toggleSpotify(); } catch (e) {
  */
 ipcRenderer.on('tk:spotify-hotkey', (_e, action, r) => {
   try {
+    // ('auto' = a new song by itself, autoplay ...: main.js / spotify.js watch(); only with the Spotify feature on)
+    if (action === 'auto' && (settings.spotify === false || settings.spotifyAutoNote === false)) return;
     ensureHost();
     let n = root.querySelector('.tk-spnote');
     if (!n) {
       n = h('div', { class: 'tk-spnote' });
       n.style.cssText = 'position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483000;max-width:min(560px,80vw);'
         + 'padding:8px 14px;border-radius:999px;background:rgba(9,19,29,.9);border:1px solid rgba(120,190,240,.22);box-shadow:0 8px 24px rgba(0,0,0,.45);'
-        + 'color:#dcebf4;font:600 13px/1.3 system-ui,sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;transition:opacity .25s';
+        + 'color:#dcebf4;font:600 13px/1.3 system-ui,sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;'
+        // (fades in and out as quickly as the match history, 0.2.9; on a small pill 70 ms of fade alone didn't show:
+        // it also drops in 6 px from above and goes back up)
+        + 'opacity:0;translate:0 -6px;transition:opacity .07s ease,translate .12s ease';
       root.append(n);
+      void n.offsetWidth; // (so its first showing fades in too)
     }
     const st = r && r.state;
     const song = st && st.title ? `${st.title}${st.artists ? ` – ${st.artists}` : ''}` : '';
-    const sign = action === 'prev' ? '⏮' : action === 'next' ? '⏭' : r && r.playing ? '▶' : '⏸';
+    const sign = action === 'auto' ? '♪' : action === 'prev' ? '⏮' : action === 'next' ? '⏭' : r && r.playing ? '▶' : '⏸';
     n.textContent = !r || r.error ? `Spotify: ${(r && r.error) || 'didn’t work'}`
       : `${sign}  ${song || (action === 'toggle' ? (r.playing ? 'Playing' : 'Paused') : 'Spotify')}`;
     n.style.opacity = '1';
+    n.style.translate = '0 0';
     clearTimeout(hud._spNoteTimer);
-    hud._spNoteTimer = setTimeout(() => { n.style.opacity = '0'; }, 2500);
+    hud._spNoteTimer = setTimeout(() => { n.style.opacity = '0'; n.style.translate = '0 -6px'; }, 2500);
   } catch (e) { hud.warn('spotify key note', e); }
 });
 // Another window (a second account) saved settings: taken over here, so this window's next save doesn't put its

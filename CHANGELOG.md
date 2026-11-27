@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.9
+- Works again after the game update of 27 November (26 features had stopped: nicknames, Tab, battle presets, battle list in battle, score / overdrive / supply positions and more).
+- Paints opened from the paint box on the Hulls card (or the garage search) now always show the paint's own rarity; sometimes the game switched back to the rarity you last picked, with the paint not in the list.
+- Centered interface: with the alteration buttons switched on in your HUD, the supplies stay where they are without them (they moved a slot to the left, because the game kept room for the alteration buttons in the supply bar).
+- Battle list: Ctrl+C copies the selected battle's link (the same as "Copy link", which now shows the key). Only when nothing is over the battle: not with the chat, news or a client window open, not while typing in a field. The key can be changed in Controls › Tanki Tweaks.
+- Battle list: the PRESETS button stays while the chat or the news is open (greyed like the create button under it); it used to disappear.
+- End screen: leaving before the next round starts, the client's parts of the results (the strip at the top, your stats under it) now go at the same moment as the game's table.
+- V now also hides the kill feed (top right) and the battle messages.
+- V is no longer one of the game's Drop Flag keys: taken out of the game's default (R stays), and once out of Drop Flag keys you set yourself (F stays). If you put V back on Drop Flag yourself, it stays.
+- F opens your friends list on the main menu and on the battle list (like the friends button at the bottom of the main menu). The key can be changed in Controls › Tanki Tweaks.
+- Battle list: the main menu's four buttons (news, chat, friends, clan) at the same spot, next to the create button; they do the same as on the main menu. They are the game's own buttons now, so news opens right there on the battle list, and leaving the clan page brings you straight back to the battle list. A strip in the page's colour sits behind them, so battles scrolling down there slide under it, and the list has room at its end so the last battle can be scrolled above it. The friends button shows its key (F) on both screens. Can be switched off (F8 › Lobby HUD › Battle list).
+- Battle list: while the list is short enough to need no scroll bar, the mouse wheel goes through the battles like Up / Down (one notch, one battle; it stops at the first and last; after a short rest there, the next notch goes round to the other end). With a scroll bar the wheel scrolls as always.
+- Esc closes the news, the lobby chat, the friends list and the clan page (also in fullscreen).
+- Battle list: "View list" (the battle's custom options) is now on L instead of F, next to O and I.
+- The tank in the hangar spins fast again: flick it with the mouse and it turns much faster and for much longer (the game slowed it down at some point). Can be switched off (F8 › Lobby HUD › Main menu).
+- Spotify: when a new song starts by itself (autoplay, the queue, a skip in the Spotify app), the same small note as the Spotify keys shows it at the top (♪ Song – Artist); can be switched off (F8 › Music › Next song note). The Spotify notes now fade in and out quickly and drop in slightly from above.
+
 ## 0.2.8
 - End screen: the kills / deaths columns are called K, D and K/D (the game's English texts said D, L and D/L).
 - Tab: a K/D column after kills / deaths (can be switched off: F8 › Battle HUD › Tab statistics).

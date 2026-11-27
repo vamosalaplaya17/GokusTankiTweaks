@@ -59,6 +59,8 @@ const DEFAULT_SETTINGS = {
   clockFormat: '24',     // its time: '24' (21:06) or '12' (9:06 PM)
   clockZones: true,      // a click on it shows the world clock (big cities)
   numberKeys: true,      // 1-5 in the main menu, 1-n on the Pro battles screen and the Modes page (with labels)
+  listFooter: true,      // the main menu's news / chat / friends / clan buttons on the battle list too
+  tankSpin: true,        // the hangar tank spins much faster and longer after a flick (patch tankSpin)
   escCancel: true,       // Esc ends a battle search (main menu; also in fullscreen)
   selfMenu: true,        // your own name: the players' menu in Tab / end screen, top bar name opens your profile
   profileWindow: true,   // players' profiles open in a window of the client (not the browser)
@@ -68,6 +70,7 @@ const DEFAULT_SETTINGS = {
   spotify: true,         // Spotify panel (its key: spotifyKey)
   spotifyKey: { code: 'F9' }, // opens / closes the Spotify panel
   spotifyHotkeys: true,  // Ctrl+F10 / F11 / F12: Spotify previous / play-pause / next
+  spotifyAutoNote: true, // a short note when a new song starts by itself (autoplay, the queue)
   spotifyPrevKey: { code: 'F10', ctrl: true },   // (keys of the client: game's Controls settings, Tanki Tweaks)
   spotifyToggleKey: { code: 'F11', ctrl: true },
   spotifyNextKey: { code: 'F12', ctrl: true },
@@ -75,6 +78,8 @@ const DEFAULT_SETTINGS = {
   presetsKey: { code: 'KeyC', alt: true },          // battle presets open / close (Shift+C 0.1.202-0.1.211)
   hudWheelKey: { code: 'KeyH', alt: true },         // HUD wheel: tapped = next HUD of the wheel, held = the wheel
   hudHideKey: { code: 'KeyV' },                     // in a battle: hides / shows the whole HUD
+  friendsKey: { code: 'KeyF' },                     // lobby (main menu, battle list): opens the friends list
+  copyLinkKey: { code: 'KeyC', ctrl: true },         // battle list: the selected battle's Copy link
   hudWheel: [],           // HUD presets (ids) in the HUD wheel, in its order
   spotifyPos: null,      // where the Spotify panel was dragged to ({ x, y })
   skipStart: true,       // skip the "press any button to start" screen (next start)
@@ -277,7 +282,7 @@ function freshProfile(key, name, from, game) {
 const SHARE_PARTS = [
   { id: 'hud', label: 'HUD layouts', keys: ['custom', 'preset', 'presets', 'odFormat', 'toolbar', 'hudWheel'] },
   { id: 'features', label: 'Tanki Tweaks switches' },
-  { id: 'keys', label: 'Tanki Tweaks keys', keys: ['menuKeys', 'spotifyKey', 'spotifyPrevKey', 'spotifyToggleKey', 'spotifyNextKey', 'searchKey', 'presetsKey', 'hudWheelKey', 'hudHideKey'] },
+  { id: 'keys', label: 'Tanki Tweaks keys', keys: ['menuKeys', 'spotifyKey', 'spotifyPrevKey', 'spotifyToggleKey', 'spotifyNextKey', 'searchKey', 'presetsKey', 'hudWheelKey', 'hudHideKey', 'friendsKey', 'copyLinkKey'] },
   { id: 'battlePresets', label: 'Battle presets', keys: ['battlePresets'] },
   { id: 'gBattle', label: 'Game: battle', game: /^settings\.battle\./ },
   { id: 'gControl', label: 'Game: controls', game: /^settings\.control\./ },
@@ -1102,6 +1107,14 @@ function isSpotifyKey(input, s = settings) {
     && !(typing && !k.ctrl && !k.alt && TYPES.test(k.code));
 }
 spotify.register(ipcMain, (...parts) => log(...parts), fromGame);
+// a new song by itself (autoplay ...): the same note as the Spotify keys, in every game window (the page leaves it out
+// with the Spotify feature off)
+spotify.watch((st) => {
+  for (const w of BrowserWindow.getAllWindows()) {
+    const wc = w.webContents;
+    if (!wc.isDestroyed()) wc.send('tk:spotify-hotkey', 'auto', { ok: true, playing: true, state: st });
+  }
+});
 accounts.register(ipcMain, (...parts) => log(...parts), fromGame, openAccountWindow);
 updater.register(ipcMain, (...parts) => log(...parts), fromGame);
 

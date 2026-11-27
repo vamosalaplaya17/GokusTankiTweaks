@@ -15,7 +15,7 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD, Lobby HUD,
 - Start from the game's *Normal* or *Centered* layout, save your own presets and share them as a code.
 - Overdrive time left as `1:23` or `83s` instead of %.
 - Tab statistics: choose its columns, a K/D column; a battle timer (how long you've been in the battle) next to the battle's options.
-- **V** hides the whole battle HUD (the dot in the middle of the screen too) for clean screenshots and videos; V again brings it back.
+- **V** hides the whole battle HUD (the dot in the middle of the screen, the kill feed and the battle messages too) for clean screenshots and videos; V again brings it back. V is taken off the game's Drop Flag keys for that.
 - CTF: flag taken / dropped / returned messages with the game's flag icons, a stronger flag blink, flag return timers.
 - Copy buttons in the battle chat log (e.g. to paste into a translator).
 - A **see-through end screen**: the battlefield stays visible behind the results and the battle chat stays usable, with a strip on top (map, mode, result in team colours, duration) and your own stats as the panel's footer: damage dealt, damage taken, health restored, distance driven, and the supplies you used (with the game's supply icons). Kills / deaths are called K, D and K/D. **Look around**: hold Alt, click the battlefield and move the mouse to turn the camera around your tank (wheel: closer / further); "Reset camera" brings the game's view back.
@@ -23,7 +23,8 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD, Lobby HUD,
 
 **Lobby**
 - Quick buttons in place of PLAY (Quick battle, Pro battles, Modes, event) and a favourite in one click.
-- Battle list: a map column, the fund at the end, sorting, arrow-key navigation, friends shown per team.
+- Battle list: a map column, the fund at the end, sorting, arrow-key navigation (the mouse wheel too while the list needs no scroll bar), friends shown per team. The main menu's news, chat, friends and clan buttons next to the create button. The battle's "View list" is on L, and Ctrl+C copies its link.
+- **F** opens your friends list (main menu and battle list); **Esc** closes the news, the lobby chat, the friends list and the clan page.
 - A battle link field: paste a link, press Enter, and the battle opens (private ones too).
 - The battle list from the pause menu, to switch battles without going back to the lobby first.
 - Friends list: which map your friends play and the score (in Pro and custom battles: the server doesn't tell for matchmaking ones).
@@ -35,10 +36,11 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD, Lobby HUD,
 - **Profiles** (top of the game's Settings → GAME): several sets of all your settings per account (controls, mouse, graphics, sound, HUD and the client's), saved as you change them. Switch with a click, and share one as a code: pick what goes in (HUD layouts, the client's switches and keys, battle presets, the game's battle / controls / sound settings), then import it as a new profile or paste it into an existing one (also how you bring your setup to another account). Graphics are never in a code (they belong to each PC). A reset button puts the parts you pick back to the defaults. A small note confirms each change was saved.
 - Click your name in the top bar (or top left in a battle) to open your profile; profiles open in a window of the client, in front of the game.
 - The time and date in the top bar.
+- The tank in the hangar spins fast again when you flick it with the mouse.
 - Skips "Press any button to start".
 
 **Music**
-- A **Spotify panel** (F9): the song playing, play / pause, next, shuffle, repeat, volume, plus keys for previous / play-pause / next. Needs a one-time setup, see [Spotify panel](#spotify-panel).
+- A **Spotify panel** (F9): the song playing, play / pause, next, shuffle, repeat, volume, plus keys for previous / play-pause / next. A short note shows the song when one starts by itself (autoplay, the queue). Needs a one-time setup, see [Spotify panel](#spotify-panel).
 
 ## Install (Windows)
 
@@ -82,13 +84,16 @@ To build the .exe files yourself: `npm run dist` (they land in `dist\`). It down
 | Alt+C | Battle presets (in the battle list) |
 | Alt+H | HUD wheel: tapped, the next HUD of your wheel; held, a wheel to pick one |
 | V | Hide / show the whole battle HUD |
+| F | Friends list (main menu and battle list) |
+| Ctrl+C | Battle list: copy the selected battle's link (when nothing is over the battle and no text field is in use) |
 | Alt + click | End screen: turn the camera around your tank (while Alt is held) |
 | 1-5 | Main menu: Quick battle, Pro battles, Modes, event, favourite (and the cards on the Pro battles / Modes screens) |
-| Esc | Leave the HUD editor; close a profile window; end a battle search on the main menu |
+| L | Battle list: the selected battle's option list (the game's key, moved from F) |
+| Esc | Leave the HUD editor; close a profile window; end a battle search on the main menu; close the news, the lobby chat, the friends list and the clan page |
 | F5 / Ctrl+R | Reload the game |
 | F12 | Developer tools |
 
-The client's keys (F8 to V in the table) can be changed in the game's Settings → Controls, group "Tanki Tweaks", key combinations with Ctrl / Alt / Shift included.
+The client's keys (F8 to Ctrl+C in the table) can be changed in the game's Settings → Controls, group "Tanki Tweaks", key combinations with Ctrl / Alt / Shift included.
 
 ## Editing the HUD
 
@@ -158,7 +163,7 @@ The client remembers your Client ID and the login; next time, F9 is all you need
 
 ## If something shows "unavailable"
 
-Each game update ships a new game script. The client finds its places in it by code shape, not by names, so most updates change nothing. If a place can't be found, only that feature stops working (the F8 menu says which), and the game itself runs normally.
+Each game update ships a new game script. The client finds its places in it by code shape, but an update can still rename or reshape what it looks for. Then only the features it can't place stop working until the client is updated (the F8 menu says which), and the game itself runs normally.
 
 1. Press F5 once.
 2. If it stays, open an issue and attach `%APPDATA%\Goku's Tanki Tweaks\hud-log.txt`: it records whether the game script was caught and patched.
