@@ -190,9 +190,13 @@ function saveProfilesSoon() {
  * out. gameOut puts the account's own number back for the page.
  */
 // (sound is "settings:audio.*", with a colon, per player like the controls: it was missing from profiles up to 0.1.227)
-const GAME_KEY = /^(settings[.:][\w. -]{1,120}|user_changed_graphics_settings|display_battles_as_cards|display_mission_as_cards)$/;
+// (0.2.15: also the key bindings: the game keeps the keys set by hand in the player's own layer as "<n>_keys.<Action>.<i>"
+// = "<code>,<ctrl>", and reads them only with "<n>_keys.mapping" = "saved")
+const GAME_KEY = /^(settings[.:][\w. -]{1,120}|keys\.([A-Za-z]{1,40}\.\d{1,2}|mapping)|user_changed_graphics_settings|display_battles_as_cards|display_mission_as_cards)$/;
 // (what a share code carries of the game's settings: battle, sound, controls; not the graphics (the PC's) nor the rest)
-const SHARE_GAME = /^@?settings(\.(battle|control)\.|:audio\.)/;
+// (0.2.15, his wish: an import from the main account carries the game's BATTLE, SOUND and CONTROLS tabs (the key bindings
+// too), not GAME / GRAPHIC; and the battle list's list / cards view, with the Tanki Tweaks switches)
+const SHARE_GAME = /^@?(settings(\.(battle|control)\.|:audio\.)|keys\.|display_battles_as_cards$)/;
 const shareGame = (g) => Object.fromEntries(Object.entries(g || {}).filter(([k]) => SHARE_GAME.test(k)));
 function userPrefix(key) {
   try {
@@ -227,11 +231,12 @@ function gameOut(game, key) {
  * an empty group kept the storage's (= the profile or account used before). Handed to the page inside the game object
  * as the array "tk:clear" (writeGamePrefs; never a stored setting: those are strings).
  */
-const GAME_GROUPS = { gBattle: 'settings.battle', gControl: 'settings.control', gAudio: 'settings:audio' };
+// (a part's groups of the game's storage; preload's settingsGroup names them the same way)
+const GAME_GROUPS = { gBattle: ['settings.battle'], gControl: ['settings.control', 'keys'], gAudio: ['settings:audio'] };
 const ownParts = (list) => [...new Set((Array.isArray(list) ? list : []).filter((x) => x in GAME_GROUPS))];
 function gameFor(p, key) {
   const out = gameOut(p.game, key);
-  if (p.own && p.own.length) out['tk:clear'] = p.own.map((x) => GAME_GROUPS[x]);
+  if (p.own && p.own.length) out['tk:clear'] = p.own.flatMap((x) => GAME_GROUPS[x] || []);
   return out;
 }
 const winKey = new Map(); // webContents id -> the account whose profile that window works on
@@ -286,11 +291,11 @@ function freshProfile(key, name, from, game) {
  */
 const SHARE_PARTS = [
   { id: 'hud', label: 'HUD layouts', keys: ['custom', 'preset', 'presets', 'odFormat', 'toolbar', 'hudWheel'] },
-  { id: 'features', label: 'Tanki Tweaks switches' },
+  { id: 'features', label: 'Tanki Tweaks switches', game: /^display_battles_as_cards$/ },
   { id: 'keys', label: 'Tanki Tweaks keys', keys: ['menuKeys', 'spotifyKey', 'spotifyPrevKey', 'spotifyToggleKey', 'spotifyNextKey', 'searchKey', 'presetsKey', 'hudWheelKey', 'hudHideKey', 'friendsKey', 'copyLinkKey'] },
   { id: 'battlePresets', label: 'Battle presets', keys: ['battlePresets'] },
   { id: 'gBattle', label: 'Game: battle', game: /^settings\.battle\./ },
-  { id: 'gControl', label: 'Game: controls', game: /^settings\.control\./ },
+  { id: 'gControl', label: 'Game: controls', game: /^(settings\.control\.|keys\.)/ },
   { id: 'gAudio', label: 'Game: sound', game: /^settings:audio\./ },
 ];
 const PART_IDS = SHARE_PARTS.map((x) => x.id);
@@ -305,7 +310,7 @@ function partsOf(p) {
   return SHARE_PARTS.map((x) => ({
     id: x.id, label: x.label,
     n: x.id === 'hud' ? Object.entries(c.presets || {}).filter(([id, v]) => used(id, v)).length : x.id === 'battlePresets' ? (c.battlePresets || []).length
-      : x.game ? g.filter((k) => gamePart(k) === x.id).length : null,
+      : x.id in GAME_GROUPS ? g.filter((k) => gamePart(k) === x.id).length : null, // (the game's parts; the switches carry the list view along)
   }));
 }
 function exportCode(p, parts = PART_IDS) {
@@ -628,6 +633,7 @@ setInterval(() => {
  * name. Its saved login goes to its page before the game starts (tk:acc-boot, asked by preload.js).
  */
 const bootFor = new Map(); // webContents id -> { hash, twofa }
+const partOfWc = new Map(); // webContents id -> its storage's name for the login vault (accounts.js)
 ipcMain.on('tk:acc-boot', (event) => {
   if (!fromGame(event)) { event.returnValue = null; return; } // (a saved login: only for the game's own page)
   const b = bootFor.get(event.sender.id) || null;
@@ -720,6 +726,7 @@ function createWindow(acc = null) {
   });
 
   const contents = win.webContents;
+  partOfWc.set(contents.id, acc ? `tkacc-${acc.key}` : 'default');
   try { watchAssets(contents.session); } catch (err) { log('assets watch:', String(err)); }
   if (acc) {
     bootFor.set(contents.id, { hash: acc.hash, twofa: acc.twofa || null });
@@ -916,9 +923,16 @@ ipcMain.handle('tk:profile-bind', (event, key, name, game) => {
     return { ok: true, pid: profileOf(key).id };
   }
   const from = settingsFor(wc);
+  const fresh = freshPending.delete(wc.id);
   winKey.set(wc.id, key);
   if (accWin.has(wc.id) && accWin.get(wc.id) !== key) moveAccWin(wc, key, name);
   if (!a && firstProfileEver()) return { ok: true, pid: newProfile(key, name, from, cleanGame(game, key)).id };
+  // (a new account whose settings the page took before the login (tk:profile-pre): its fresh profile, no new start)
+  if (!a && fresh) {
+    const np = freshProfile(key, name, from, cleanGame(game, key));
+    log(`profiles: ${name || key} is new here: a fresh profile, taken before the login`);
+    return { ok: true, pid: np.id };
+  }
   // (a new account logged in here: its fresh profile, and the page starts again with it)
   if (!a) {
     const np = freshProfile(key, name, from, cleanGame(game, key));
@@ -930,6 +944,45 @@ ipcMain.handle('tk:profile-bind', (event, key, name, game) => {
   // (its client settings too: if the page can't start again right now it takes them over, so its next save doesn't put
   // the other account's settings into this profile)
   return { reload: true, game: gameFor(p, key), pid: p.id, settings: { ...p.client, vsync: settings.vsync } };
+});
+/*
+ * Logging in on the game's password form (0.2.15, his wish: one loading screen, not two): the page sends the name
+ * typed when the login is about to go out. A known account (a profile here, or saved in the switcher) other than the
+ * window's: the window is that account's from now on, and its profile comes back ({ game, settings, key, pid }) to be
+ * written BEFORE the game logs in (it reads the player's own settings only after the login: it needs the player id).
+ * The bind after the login then finds it right: no second start. Unknown (a new account, an e-mail): null, as before.
+ */
+// (a name not known here (a new account, or an e-mail): the page takes a new account's settings now (the defaults; the
+// game's groups cleared, its graphics kept) and the bind makes its fresh profile out of that, no second start either.
+// Until then the window's client settings aren't saved (they'd go to the account it had). webContents id -> true)
+const freshPending = new Map();
+app.on('web-contents-created', (_e, wc) => wc.on('did-start-navigation', (d) => { if (d.isMainFrame && !d.isSameDocument) freshPending.delete(wc.id); }));
+ipcMain.on('tk:profile-pre', (event, name) => {
+  event.returnValue = null;
+  if (!fromGame(event) || typeof name !== 'string') return;
+  const nm = name.trim().toLowerCase().slice(0, 64);
+  if (!nm) return;
+  const all = loadProfiles().accounts;
+  const key = Object.keys(all).find((k) => String(all[k].name || '').toLowerCase() === nm) || accounts.keyOfName(nm);
+  const p = key ? profileOf(key) : null;
+  const wc = event.sender;
+  if (!p) {
+    freshPending.set(wc.id, true);
+    const base = structuredClone(DEFAULT_SETTINGS);
+    const from = settingsFor(wc);
+    for (const k of LEARNT_KEYS) if (from && from[k] != null) base[k] = structuredClone(from[k]);
+    log('profiles: logging in with a name not known here: a new account\'s settings before the game logs in');
+    event.returnValue = { fresh: true, clear: Object.values(GAME_GROUPS).flat(), settings: { ...base, vsync: settings.vsync } };
+    return;
+  }
+  // (the same account as the window's: nothing, unless a new account's settings were taken meanwhile)
+  if (winKey.get(wc.id) === key && !freshPending.has(wc.id)) return;
+  freshPending.delete(wc.id);
+  winKey.set(wc.id, key);
+  if (accWin.has(wc.id) && accWin.get(wc.id) !== key) moveAccWin(wc, key, acctOf(key).name);
+  if (!accWin.has(wc.id) && loadProfiles().last !== key) { profiles.last = key; saveProfilesSoon(); }
+  log(`profiles: logging in as ${acctOf(key).name || key}: its profile before the game logs in`);
+  event.returnValue = { game: gameFor(p, key), pid: p.id, key, settings: { ...p.client, vsync: settings.vsync } };
 });
 /*
  * The main window's title (0.2.14, his wish, like the account windows'): "Tanki Online – <who is logged in> (Main)",
@@ -973,6 +1026,7 @@ function profSaved(wc, p, changed = null) {
 
 ipcMain.on('tk:settings-set', (event, next) => {
   if (!fromGame(event) || !next || typeof next !== 'object') return;
+  if (freshPending.has(event.sender.id)) return; // (a new account's settings, not the window's account's: see tk:profile-pre)
   const key = keyOfWin(event.sender);
   const p = profileOf(key);
   const before = p ? p.client : settings;
@@ -1126,9 +1180,12 @@ ipcMain.handle('tk:prof-reset', (e, id, parts, game) => {
   const active = a.active === id;
   if (active) profLeave(a, game, key);
   Object.assign(p, withCode(p, { parts: want, client: {}, game: {} }));
+  // (everything reset: the name too, "Profile <its place in the list>" (0.2.15, his wish); a partial reset keeps it)
+  const was = p.name;
+  if (PART_IDS.every((x) => want.includes(x))) p.name = uniqueName({ list: a.list.filter((x) => x !== p) }, `Profile ${a.list.indexOf(p) + 1}`);
   p.saved = Date.now();
   saveProfilesSoon();
-  log(`profiles: "${p.name}" of ${a.name || 'account'} reset (${want.join(' ')})`);
+  log(`profiles: "${was}" of ${a.name || 'account'} reset (${want.join(' ')})${p.name !== was ? `, now "${p.name}"` : ''}`);
   return active ? { ...profView(a), game: gameFor(p, key), pid: p.id, reload: true } : { ...profView(a), reset: partNames(want) };
 });
 // (a code (the page's paste box; the clipboard if none): a new profile of this account, selected; what a code doesn't carry
@@ -1174,12 +1231,15 @@ ipcMain.handle('tk:prof-from-main', (e, game, into) => {
   const from = acctOf(mk).name || accounts.nameOf(mk) || 'Main account';
   if (replace) {
     Object.assign(cur, withCode(cur, d));
+    // (named after where it came from, as a new one, 0.2.15, his wish)
+    cur.name = uniqueName({ list: a.list.filter((x) => x !== cur) }, `Imported from ${from}`.slice(0, 40));
     cur.saved = Date.now();
     saveProfilesSoon();
     log(`profiles: settings of the main account (${from}) into "${cur.name}" of ${a.name || 'account'}`);
     return { ...profView(a), game: gameFor(cur, me), pid: cur.id, reload: true };
   }
-  const p = { id: nextId(a), name: uniqueName(a, from), ...withCode(cur, d), saved: Date.now() };
+  // ("Imported from <name>", 0.2.15, his wish; taken: "(2)" ...)
+  const p = { id: nextId(a), name: uniqueName(a, `Imported from ${from}`.slice(0, 40)), ...withCode(cur, d), saved: Date.now() };
   a.list.push(p);
   a.active = p.id;
   saveProfilesSoon();
@@ -1282,7 +1342,8 @@ spotify.watch((st) => {
     if (!wc.isDestroyed()) wc.send('tk:spotify-hotkey', 'auto', { ok: true, playing: true, state: st });
   }
 });
-accounts.register(ipcMain, (...parts) => log(...parts), fromGame, openAccountWindow);
+// (the login vault's storage per window: the main window's default session, an account window's partition)
+accounts.register(ipcMain, (...parts) => log(...parts), fromGame, openAccountWindow, (wc) => partOfWc.get(wc.id) || 'default');
 updater.register(ipcMain, (...parts) => log(...parts), fromGame);
 
 ipcMain.handle('tk:patch-report', (e) => patchReports.get(e.sender.id) || []);

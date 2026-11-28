@@ -73,8 +73,24 @@ function touch(key) {
  * openWindow(account, focusId): main.js opens an account in a window of its own (or brings the window with
  * that webContents id to the front).
  */
-function register(ipcMain, logger, fromGame = () => false, openWindow = null) {
+function register(ipcMain, logger, fromGame = () => false, openWindow = null, partOf = () => 'default') {
   if (logger) log = logger;
+  // (the login vault: the page asks for its storage's logins before the game starts, and sends them on every change)
+  ipcMain.on('tk:vault-get', (e) => {
+    if (!fromGame(e) || !canEncrypt()) { e.returnValue = { on: false }; return; }
+    e.returnValue = { on: true, keys: vaultClean(vaultLoad()[partOf(e.sender)]) };
+  });
+  ipcMain.on('tk:vault-set', (e, keys) => {
+    if (!fromGame(e) || !canEncrypt()) { e.returnValue = false; return; }
+    const p = partOf(e.sender);
+    const next = vaultClean(keys);
+    const was = JSON.stringify(vaultLoad()[p] || {});
+    if (was !== JSON.stringify(next)) {
+      if (Object.keys(next).length) vault[p] = next; else delete vault[p];
+      vaultStore();
+    }
+    e.returnValue = true;
+  });
   let warned = false;
   const track = (sender) => {
     if (live.has(sender.id) || sender.__tkAccTracked) return;
@@ -85,6 +101,14 @@ function register(ipcMain, logger, fromGame = () => false, openWindow = null) {
       if (touch(k) && canEncrypt()) store();
     });
   };
+  // (how many accounts have a saved login: the game's Log out asks first with more than one, 0.2.15)
+  ipcMain.on('tk:acc-count', (e) => { e.returnValue = fromGame(e) ? load().filter((a) => a.hash).length : 0; });
+  // (is this account saved with a login, by its key or its name (any case)? Log out / Remember me ask by it, 0.2.15)
+  ipcMain.on('tk:acc-known', (e, q) => {
+    if (!fromGame(e) || !q || typeof q !== 'object') { e.returnValue = false; return; }
+    const name = typeof q.name === 'string' ? q.name.trim().toLowerCase() : '';
+    e.returnValue = load().some((a) => a.hash && ((typeof q.key === 'string' && a.key === q.key) || (name && String(a.name).toLowerCase() === name)));
+  });
   ipcMain.handle('tk:acc-list', (e) => (fromGame(e) ? load().map((a) => ({ key: a.key, name: a.name, clan: a.clan, rank: a.rank, saved: !!a.hash,
     used: a.used || a.saved || 0, elsewhere: liveElsewhere(e.sender, a.key), main: !!a.main })) : []));
   // (the main account, 0.2.14, his wish: one starred account; other accounts' profiles can import its settings.
@@ -164,6 +188,46 @@ function register(ipcMain, logger, fromGame = () => false, openWindow = null) {
   });
 }
 
+/*
+ * The login vault (0.2.15, his wish: a copied data folder must not log anyone in). The game keeps its "remember me" pass
+ * (and the 2FA device trust) in its localStorage, which lies on disk unencrypted. The page (preload.js) keeps those keys
+ * out of the storage: they live in the page's memory and here, per storage (the main window's = "default", an account
+ * window's = its partition), encrypted with Windows' own encryption for this Windows user (safeStorage / DPAPI): a copy
+ * on another PC or another Windows user can't decrypt them. userData logins.json { v:1, parts: { <part>: { e } } }.
+ * Without Windows' encryption: off (the game's storage as before).
+ */
+const VAULT_KEYS = new Set(['entrance_hash_key', 'name-userHash', 'single_entrance_hash_key', 'two_fa_hash_key']);
+const vaultFile = () => path.join(app.getPath('userData'), 'logins.json');
+let vault = null; // { <part>: { key: value } } (plain only in memory)
+function vaultLoad() {
+  if (vault) return vault;
+  vault = {};
+  try {
+    const raw = JSON.parse(fs.readFileSync(vaultFile(), 'utf8'));
+    for (const [p, v] of Object.entries((raw && raw.parts) || {})) {
+      const s = dec(v);
+      const o = s ? JSON.parse(s) : null;
+      if (o && typeof o === 'object') vault[p] = o;
+    }
+  } catch { /* none yet */ }
+  return vault;
+}
+function vaultStore() {
+  const parts = {};
+  for (const [p, o] of Object.entries(vault)) if (o && Object.keys(o).length) parts[p] = enc(JSON.stringify(o));
+  try {
+    const tmp = vaultFile() + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify({ v: 1, parts }));
+    fs.renameSync(tmp, vaultFile());
+  } catch (err) { log('logins: could not save:', err && err.message); }
+}
+/** A storage's logins as the page should see them (only the vault's keys, strings). */
+function vaultClean(o) {
+  const out = {};
+  for (const [k, v] of Object.entries(o || {})) if (VAULT_KEYS.has(k) && typeof v === 'string' && v.length <= 4096) out[k] = v;
+  return out;
+}
+
 /** The saved account with this login pass (main.js: which account a window starts with), or null. */
 function keyOfHash(hash) {
   if (!hash) return null;
@@ -181,4 +245,10 @@ function mainKey() {
   return a ? a.key : null;
 }
 
-module.exports = { register, keyOfHash, nameOf, mainKey };
+/** A saved account's key by its name (any case), or null. */
+function keyOfName(name) {
+  const n = String(name || '').trim().toLowerCase();
+  const a = n ? load().find((x) => String(x.name).toLowerCase() === n) : null;
+  return a ? a.key : null;
+}
+module.exports = { register, keyOfHash, nameOf, keyOfName, mainKey };

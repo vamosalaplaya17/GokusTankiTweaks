@@ -998,6 +998,8 @@ const FRIEND_MENU_PATCHES = [{
     const td = one(`"TargetTankDamage \\[";return[^;]*?"critical = "\\+this\\.(${N})\\+[^;]*?"damageAmount = "\\+this\\.(${N})\\+[^;]*?"fatal = "\\+this\\.(${N})\\+`);
     const pos = one(`(?<=[,;])(${N}\\(${N}\\(\\)\\)\\.${N}\\("position","CTest","",\\(t=this,n=function\\(n\\)\\{return function\\(t,n\\)\\{var i,r=(${N})\\(t\\)\\.(${N}),e=null==\\(i=null==r\\?null:(${N})\\(new (${N}),r\\)\\.(${N})\\)\\?null:i\\.${N}\\(0\\);n\\.${N}\\("Local tank position: "\\+e\\))`);
     if (!dmg || !td || !pos) return { matches: 0 };
+    // (0.2.15, multi-hits: the indicator's type (DAMAGE / HEAL / DEBUG_INFO) and the target's getter; optional)
+    const tdx = one(`"TargetTankDamage \\[";return[^;]*?"damageIndicatorType = "\\+this\\.(${N})\\.toString\\(\\)\\+[^;]*?"target = "\\+${N}\\(this\\.(${N})\\(\\)\\)`);
     const [, list] = dmg;
     const [, crit, amount, fatal] = td;
     const [, , , tank, comp, Cls, vec] = pos;
@@ -1042,7 +1044,7 @@ const FRIEND_MENU_PATCHES = [{
     }
     const edits = [
       { at: dmg.index + dmg[0].length,
-        text: `window.__tkHud&&window.__tkHud.dmgOut&&window.__tkHud.dmgOut(${list},{amount:${JSON.stringify(amount)},crit:${JSON.stringify(crit)},fatal:${JSON.stringify(fatal)}});` },
+        text: `window.__tkHud&&window.__tkHud.dmgOut&&window.__tkHud.dmgOut(${list},{amount:${JSON.stringify(amount)},crit:${JSON.stringify(crit)},fatal:${JSON.stringify(fatal)}${tdx ? `,type:${JSON.stringify(tdx[1])},target:${JSON.stringify(tdx[2])}` : ''}});` },
       ...(mine ? [{ at: mine.hpAt, text: `(window.__tkHud&&window.__tkHud.myHp&&window.__tkHud.myHp(n.${hp[1]},t.${mine.max})),` },
         { at: mine.stAt, text: `(window.__tkHud&&window.__tkHud.myAlive&&window.__tkHud.myAlive(${alive.fn}(n.${mine.value}),String(n.${mine.value}))),` }] : []),
       { at: own.index + own[0].length,
@@ -1272,9 +1274,33 @@ const FRIEND_MENU_PATCHES = [{
     // the enum name field (the option change handler compares it) and the format's id field
     const en = one(`if\\(!i&&"Ultimates"===n\\.(${N})\\)`);
     const bf = one(`return"BattleFormat\\(id="\\+this\\.(${N})\\+", name="\\+this\\.(${N})\\+"`);
-    const parts = { wht, zht, lt, cards, modes, maps, filt, nht, en, bf, lbl, per, mapMax };
+    // ranks (0.2.15, his wish: the editor sets them as battle creation does): the screen's config and your rank (its
+    // store mapping), the pickers' bounds (min: config's lowest .. your rank; max: your rank .. config's highest), the
+    // preselected range for a map (the map's own range within the config's) and a rank's shown name (the pickers' rows)
+    const rmap = one(`i\\.config=t\\.bas_1\\.(?<cfgS>${N})\\.(?<cfgF>${N}),i\\.userRank=t\\.bas_1\\.(?<uS>${N})\\.(?<uF>${N}),`);
+    const rb = one(`n\\.minRank=t\\.props\\.config\\.(?<xhm>${N})\\(\\)\\.(?<minF>${N}),n\\.maxRank=t\\.props\\.config\\.\\k<xhm>\\(\\)\\.(?<maxF>${N}),n\\.userRank=`);
+    const rdef = one(`(?<vat>${N})\\(0,n\\.activeMap,n\\.config\\),`);
+    const rname = one(`\\.xuh\\(${N}\\.${N}\\(this\\.(?<f>${N})\\)\\),t\\.oaq\\(${N}\\.m9m\\(\\)\\);[^;]{0,120};[^;]{0,120}\\.paq\\((?<name>${N})\\(this\\.\\k<f>\\)\\)`);
+    // the editor's mode / map / limits (0.2.15, his wish), each the screen's own rule: players (blur check: min 1 or 2
+    // by the mode, max the map's, halved in team modes), time / score maxima per mode (the config's entry for the
+    // mode), the maps offered for a mode (your rank allowed on the map, a theme of it supporting the mode)
+    const rpl = one(`r=(?<minFn>${N})\\(t\\.props\\.activeMode\\)\\?1:2,e=t\\.props\\.activeMap\\.(?<mx>${N})\\/\\(t\\.props\\.activeMode\\.equals\\((?<dm>${N})\\(\\)\\)\\?1:2\\)\\|0`);
+    const rlim = one(`r=t\\.state\\.activeMode\\.(?<ord>${N}),e=t\\.state\\.config\\.(?<uhm>${N})\\(\\)\\.(?<get>${N})\\(r\\)\\.(?<tF>${N})\\/60\\|0;[^]{0,700}?e\\.scoreLimit=t\\.state\\.config\\.\\k<uhm>\\(\\)\\.\\k<get>\\(r\\)\\.(?<sF>${N}),`);
+    const rmf = one(`=${N}\\(e\\.${N}\\.${N}\\(\\)\\),${N}=${N}\\(${N},\\((?<u>${N})=${N},function\\(t\\)\\{return (?<rankOk>${N})\\(t,\\k<u>\\)\\}\\)\\)`);
+    const rpft = one(`function ${N}\\(t,n,i\\)\\{var r;if\\(null!=i\\)\\{var e=t\\.${N}\\.${N}\\(i\\),u=null==e\\?null:e\\.(?<modesF>${N}),s=null==u\\?null:u\\.(?<has>${N})\\(n\\)`);
+    const parts = { wht, zht, lt, cards, modes, maps, filt, nht, en, bf, lbl, per, mapMax, rmap, rb, rdef, rname, rpl, rlim, rmf, rpft };
     for (const [k, v] of Object.entries(parts)) if (!v) return { matches: 0, missing: k };
-    if (![wht, zht, lt, cards, modes, filt, nht, lbl].every(inMod)) return { matches: 0, missing: 'same module' };
+    if (![wht, zht, lt, cards, modes, filt, nht, lbl, rmap, rb, rdef, rname, rpl, rlim, rmf, rpft].every(inMod)) return { matches: 0, missing: 'same module' };
+    const { minFn, mx, dm } = rpl.groups;
+    const { ord, uhm, get, tF, sF } = rlim.groups;
+    const { rankOk } = rmf.groups;
+    const { modesF, has } = rpft.groups;
+    // the game's default battle name (map name, plus " (<type>)" for a type other than the default): its function
+    const rdn = one(`function (?<dn>${N})\\(t,n,i\\)\\{return i\\.${e(lt[1])}\\+\\(n\\.equals\\(${e(lt[2])}\\(\\)\\.${e(lt[3])}\\(\\)\\)\\?"":" \\("\\+n\\.${e(lt[4])}\\+"\\)"\\)\\}`);
+    if (!rdn) return { matches: 0, missing: 'default name' };
+    const dn = rdn.groups.dn;
+    const { cfgS, cfgF, uS, uF } = rmap.groups;
+    const { xhm, minF, maxF } = rb.groups;
     const { fOpts, List, iter, hasNext, next, allowed, add, toSet } = wht.groups;
     const label = lbl[1];
     const num = zht[1];
@@ -1288,7 +1314,9 @@ const FRIEND_MENU_PATCHES = [{
       + 'return{'
       + `snap:function(cs,ls){var o=[];L(ls.selectedOptions).forEach(function(x){o.push(x.${E})});var m=cs.activeMap,f=cs.activeFormat;`
       + `return{format:f?f.${fId}:null,formatName:f&&f.${fName}?f.${fName}:null,mode:cs.activeMode?cs.activeMode.${E}:null,map:m?String(m.${mapId}):null,`
-      + `mapName:m?m.${mapName}:null,theme:m&&m.${mapTheme}?m.${mapTheme}.${E}:null,name:ls.name,maxPlayers:ls.maxPlayers,timeLimit:ls.timeLimit,`
+      // (the battle's name: empty when it's the screen's default name (0.2.15): the preset then takes the default of
+      // its map / type at creation, also after a map change in the editor)
+      + `mapName:m?m.${mapName}:null,theme:m&&m.${mapTheme}?m.${mapTheme}.${E}:null,name:null!=cs.defaultName&&ls.name===cs.defaultName?"":ls.name,maxPlayers:ls.maxPlayers,timeLimit:ls.timeLimit,`
       + 'scoreLimit:ls.scoreLimit,minRank:ls.selectedMinUserRank,maxRank:ls.selectedMaxUserRank,options:o}},'
       // the preset's map picture (as the creation card shows it), or null
       + `image:function(s,p){var P=null;try{L(s.bas_1.${maps[1]}.${groupsF}.${valuesF}()).forEach(function(g){L(g.${themesF}.${valuesF}()).forEach(function(v){String(v.${mapId})===p.map&&(!p.theme||v.${mapTheme}&&v.${mapTheme}.${E}===p.theme)&&(P=v)})});`
@@ -1309,13 +1337,33 @@ const FRIEND_MENU_PATCHES = [{
       + `L(${modes[1]}).forEach(function(x){x.${E}===p.mode&&(M=x)});return P&&M?${per[1]}(0,P.${mapMax[1]},M):null}catch(e){return null}},`
       // team mode? (players then count per team)
       + `teams:function(p){return p.mode!==${per[2]}().${E}},`
+      // the ranks for a preset: { min, max (the config's bounds), user (your rank), defMin, defMax (its map's default) }
+      + `ranks:function(s,p){try{var C=s.bas_1.${cfgS}.${cfgF},R=C.${xhm}(),P=null;L(s.bas_1.${maps[1]}.${groupsF}.${valuesF}()).forEach(function(g){L(g.${themesF}.${valuesF}()).forEach(function(v){String(v.${mapId})===p.map&&(!p.theme||v.${mapTheme}&&v.${mapTheme}.${E}===p.theme)&&(P=v)})});`
+      + `var d=P?${rdef.groups.vat}(0,P,C):null;return{min:R.${minF},max:R.${maxF},user:s.bas_1.${uS}.${uF},defMin:d?d.${minF}:null,defMax:d?d.${maxF}:null}}catch(e){return null}},`
+      + `rankName:function(r){try{return String(${rname.groups.name}(r))}catch(e){return null}},`
+      // a preset's limits as battle creation checks them: { minPlayers, maxPlayers (per team in team modes; null: map
+      // not found), maxTime (minutes), maxScore }
+      + `limits:function(s,p){try{var M=null,P=null;L(${modes[1]}).forEach(function(x){x.${E}===p.mode&&(M=x)});if(!M)return null;`
+      + `L(s.bas_1.${maps[1]}.${groupsF}.${valuesF}()).forEach(function(g){L(g.${themesF}.${valuesF}()).forEach(function(v){String(v.${mapId})===p.map&&(!p.theme||v.${mapTheme}&&v.${mapTheme}.${E}===p.theme)&&(P=v)})});`
+      + `var c=s.bas_1.${cfgS}.${cfgF}.${uhm}().${get}(M.${ord});return{minPlayers:${minFn}(M)?1:2,maxPlayers:P?P.${mx}/(M.equals(${dm}())?1:2)|0:null,maxTime:c.${tF}/60|0,maxScore:c.${sF}}}catch(e){return null}},`
+      // the battle types as battle creation's FORMAT cards list them (all offered, no conditions): [{ id, name }]
+      + `formats:function(){var o=[];L(${Reg}().${cards[1]}).forEach(function(f){o.push({id:f.${fId},name:String(f.${fName})})});`
+      + `var d=${Reg}().${regDefault}();d&&!o.some(function(x){return x.id===d.${fId}})&&o.unshift({id:d.${fId},name:String(d.${fName})});return o},`
+      // the battle name the game gives a preset's battle without its own (map + type), or null
+      + `defaultName:function(s,p){try{var F=null,P=null;L(${Reg}().${cards[1]}).forEach(function(f){f.${fId}===p.format&&(F=f)});if(!F){var d=${Reg}().${regDefault}();d&&d.${fId}===p.format&&(F=d)}`
+      + `L(s.bas_1.${maps[1]}.${groupsF}.${valuesF}()).forEach(function(g){L(g.${themesF}.${valuesF}()).forEach(function(v){String(v.${mapId})===p.map&&(!p.theme||v.${mapTheme}&&v.${mapTheme}.${E}===p.theme)&&(P=v)})});`
+      + `return F&&P?String(${dn}(0,F,P)):null}catch(e){return null}},`
+      // the GAME MODE tab's modes (names), and the maps the screen offers for a mode: [{ map, theme, name }]
+      + `modes:function(){var o=[];L(${modes[1]}).forEach(function(x){o.push(x.${E})});return o},`
+      + `maps:function(s,mode){try{var M=null,o=[],u=s.bas_1.${uS}.${uF};L(${modes[1]}).forEach(function(x){x.${E}===mode&&(M=x)});if(!M)return null;`
+      + `L(s.bas_1.${maps[1]}.${groupsF}.${valuesF}()).forEach(function(g){if(!${rankOk}(g,u))return;L(g.${themesF}.${valuesF}()).forEach(function(v){v.${modesF}&&v.${modesF}.${has}(M)&&o.push({map:String(v.${mapId}),theme:v.${mapTheme}?v.${mapTheme}.${E}:null,name:String(v.${mapName})})})});return o}catch(e){return null}},`
       + `create:function(s,p){var F=null,M=null,P=null;L(${Reg}().${cards[1]}).forEach(function(f){f.${fId}===p.format&&(F=f)});`
       + `if(!F){var d=${Reg}().${regDefault}();d&&d.${fId}===p.format&&(F=d)}`
       + `L(${modes[1]}).forEach(function(x){x.${E}===p.mode&&(M=x)});`
       + `L(s.bas_1.${maps[1]}.${groupsF}.${valuesF}()).forEach(function(g){L(g.${themesF}.${valuesF}()).forEach(function(v){String(v.${mapId})===p.map&&(!p.theme||v.${mapTheme}&&v.${mapTheme}.${E}===p.theme)&&(P=v)})});`
       + 'if(!F)return"format "+p.format+" not found";if(!M)return"mode "+p.mode+" not found";if(!P)return"map "+(p.mapName||p.map)+" not found";'
       + `var O=${List}();L(F.${fOpts}).forEach(function(x){(p.options||[]).indexOf(x.${E})>=0&&O.${add}(x)});`
-      + `s.cas(new ${Create}(new ${Opt}(F,M,P,String(p.name||P.${mapName}),nm(p.maxPlayers),nm(p.timeLimit),nm(p.scoreLimit),p.maxRank,p.minRank,${toSet}(O))));`
+      + `s.cas(new ${Create}(new ${Opt}(F,M,P,String(p.name||${dn}(0,F,P)),nm(p.maxPlayers),nm(p.timeLimit),nm(p.scoreLimit),p.maxRank,p.minRank,${toSet}(O))));`
       + `s.cas(new ${After}(M));return null}}};`;
     // at the module's top level: right before the last function declaration ahead of START's launch
     const decl = [...code.slice(modStart, launch.index).matchAll(/}function [\w$]+\(/g)].pop();
@@ -1960,6 +2008,86 @@ const FRIEND_MENU_PATCHES = [{
     ].sort((a, b) => b.at - a.at);
     for (const e of edits) code = code.slice(0, e.at) + e.text + code.slice(e.at + e.len);
     return { matches: 1, code };
+  },
+}, {
+  /*
+   * "Remember me" (0.2.15, his wish). The login form's box starts ticked (the login state's rememberMe defaults to true);
+   * the 2FA step's box (the same flag, SetRememberMe) always started unticked although the flag was on: it now shows the
+   * flag. Unticking either asks first (window.__tkHud.rememberOff(run, login): true = asked; run() = untick after all;
+   * login = the state's login field, the name typed): without it a login not saved in the account switcher can't be added.
+   */
+  id: 'rememberMe',
+  label: 'Remember me: stays on unless you confirm',
+  apply(code) {
+    if (code.includes('window.__tkHud.rememberOff(')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const esc = (s) => s.replace(/\$/g, '\\$');
+    // the login state: its rememberMe field (toString) and its store slot (the 2FA request reads it from there)
+    const f = [...code.matchAll(new RegExp(`return"LoginByPasswordState\\(login="\\+this\\.(${N})\\+", password="\\+this\\.${N}\\+", rememberMe="\\+this\\.(${N})\\+`, 'g'))];
+    if (f.length !== 1) return { matches: 0, missing: 'state' };
+    const [, login, rem] = f[0];
+    const slots = new Set([...code.matchAll(new RegExp(`\\.bas_1\\.(${N})\\.${esc(rem)}\\)`, 'g'))].map((m) => m[1]));
+    if (slots.size !== 1) return { matches: 0, missing: 'slot' };
+    const slot = [...slots][0];
+    // the two boxes: "checked = <start>, onClicked = dispatch SetRememberMe(<ticked>)"; <Set> must be SetRememberMe
+    const boxes = [...code.matchAll(new RegExp(`return n\\.checked=(?<start>!0|!1),n\\.onClicked=function\\(t\\)\\{return function\\(n\\)\\{return (?<disp>t\\.(?<was>${N})\\(\\)\\.(?<cas>${N})\\(new (?<set>${N})\\(n\\)\\)),(?<unit>${N})\\}\\}\\(t\\)`, 'g'))]
+      .filter((m) => {
+        // (the class behind <set>: imported in this module under an export key; one of the classes exported under that
+        // key prints "SetRememberMe(")
+        const head = code.lastIndexOf(':(t,n,i)=>{', m.index);
+        const imp = new RegExp(`[,{ ]${esc(m.groups.set)}=${N}\\.\\$_\\$\\.(${N})[,;]`).exec(code.slice(head, m.index));
+        if (!imp) return false;
+        const classes = [...code.matchAll(new RegExp(`\\$_\\$\\.${esc(imp[1])}=(${N})[,;}]`, 'g'))].map((y) => y[1]);
+        return classes.some((cls) => code.includes(`(${cls}).toString=function(){return"SetRememberMe(`));
+      });
+    if (boxes.length !== 2 || boxes.filter((m) => m.groups.start === '!1').length !== 1) return { matches: boxes.length, missing: 'boxes' };
+    const edits = [];
+    for (const m of boxes) {
+      const g = m.groups;
+      const s = m[0];
+      let t = s.replace(`return ${g.disp},${g.unit}`,
+        `return (n||!window.__tkHud||!window.__tkHud.rememberOff||!window.__tkHud.rememberOff(function(){t.${g.was}().${g.cas}(new ${g.set}(!1))},t.${g.was}().bas_1.${slot}.${login}))&&${g.disp},${g.unit}`);
+      // (the 2FA step's: the flag as it is)
+      if (g.start === '!1') t = t.replace('n.checked=!1,', `n.checked=!!t.${g.was}().bas_1.${slot}.${rem},`);
+      edits.push({ at: m.index, len: s.length, text: t });
+    }
+    for (const e of edits.sort((a, b) => b.at - a.at)) code = code.slice(0, e.at) + e.text + code.slice(e.at + e.len);
+    return { matches: 1, code };
+  },
+}, {
+  /*
+   * Log out asks first (0.2.15, his wish): the game's logout step (a thunk: removes the one-time, "remember me" and
+   * invite keys, then the login screen) runs only after the client's box is confirmed, when the account switcher has more
+   * than one saved account (window.__tkHud.logoutAsk(run): true = asked, the step waits; run() = the step after all).
+   * Found by its key removal: the method it calls second removes "entrance_hash_key" and "name-userHash". Held is the
+   * function that dispatches it and then reloads the page (the top bar's exit button, the app bridge's logout).
+   */
+  id: 'logoutAsk',
+  label: 'Log out asks first (with several saved accounts)',
+  apply(code) {
+    if (code.includes('window.__tkHud.logoutAsk(')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const esc = (s) => s.replace(/\$/g, '\\$');
+    const all = [...code.matchAll(new RegExp(`function (?<f>${N})\\(t\\)\\{return (?<o>${N})\\(\\)\\.${N}\\(\\),\\k<o>\\(\\)\\.(?<rm>${N})\\(\\),\\k<o>\\(\\)\\.${N}\\(\\),t\\.(?<cas>${N})\\(new ${N}\\(null\\)\\),t\\.\\k<cas>\\(new ${N}\\(t\\.bas_1\\.${N}\\.${N},null\\)\\),(?<unit>${N})\\}`, 'g'))];
+    const m = all.filter((x) => new RegExp(`\\.${esc(x.groups.rm)}=function\\(\\)\\{var t=${N}\\(this\\)\\.${N}\\(\\);t\\.${N}\\("entrance_hash_key"\\),t\\.${N}\\("name-userHash"\\)\\}`).test(code));
+    if (m.length !== 1) return { matches: m.length };
+    const { f, unit } = m[0].groups;
+    // (the step is the action class's thunk: "function <Z>(){<L>=this,<base>.call(this,<f>)}"; it's dispatched by one
+    // function only, which reloads the page right after: "function <v>(t){return ...,t.cas((null==<L>&&new <Z>,<L>)),
+    // <reload>(),<unit>}". That one is held: holding only the step let the reload through, a refresh without log out)
+    const act = [...code.matchAll(new RegExp(`function (?<z>${N})\\(\\)\\{(?<l>${N})=this,${N}\\.call\\(this,${esc(f)}\\)\\}`, 'g'))];
+    if (act.length !== 1) return { matches: 0, missing: 'action' };
+    const { z, l } = act[0].groups;
+    const go = [...code.matchAll(new RegExp(`function (?<v>${N})\\(t\\)\\{return [^{}]{0,80}?t\\.${N}\\(\\(null==${esc(l)}&&new ${esc(z)},${esc(l)}\\)\\),${N}\\(\\),${esc(unit)}\\}`, 'g'))];
+    if (go.length !== 1) return { matches: 0, missing: 'dispatch' };
+    const v = go[0].groups.v;
+    const at = go[0].index + `function ${v}(t){`.length;
+    const ask = `if(!window.__tkLogoutOk&&window.__tkHud&&window.__tkHud.logoutAsk&&window.__tkHud.logoutAsk(function(){window.__tkLogoutOk=!0;try{${v}(t)}finally{window.__tkLogoutOk=!1}}))return ${unit};`;
+    // (a mark that the patch is in, set when the module runs: only then the page hides the game's own "Exit the game"
+    // box (window.noLogoutConfirmation); without the patch the game's box stays)
+    const end = go[0].index + go[0][0].length;
+    code = code.slice(0, end) + 'window.__tkLogoutPatched=!0;' + code.slice(end);
+    return { matches: 1, code: code.slice(0, at) + ask + code.slice(at) };
   },
 }, {
   /*

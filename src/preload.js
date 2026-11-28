@@ -23,6 +23,61 @@ if (location.protocol !== 'https:' || !/(^|\.)tankionline\.com$/.test(location.h
   throw new Error(`Goku's Tanki Tweaks: not the game's page (${location.hostname || location.protocol}), client off here`);
 }
 
+/*
+ * The login vault (0.2.15, his wish: a copied data folder must not log anyone in). The game's "remember me" pass and its
+ * 2FA device trust (entrance_hash_key, name-userHash, single_entrance_hash_key, two_fa_hash_key) never reach its
+ * localStorage (on disk, unencrypted): window.localStorage is a stand-in that keeps those four in this page's memory and
+ * in accounts.js's vault (encrypted with Windows' encryption for this Windows user), everything else in the real storage.
+ * The game reads and writes them as before, both ways it does (getItem / setItem / removeItem and storage[key] = value):
+ * logins, Log out, the account switcher work as they did. Keys found in the real storage (from before) move into the
+ * vault at the first start. Without Windows' encryption (vault off): the storage as before.
+ */
+// (the real storage, also for the client's own storage watch below: window.localStorage is the stand-in from here on)
+const REAL_LS = (() => { try { return window.localStorage; } catch (e) { return null; } })();
+(function loginVault() {
+  const real = REAL_LS;
+  let v = null;
+  try { v = ipcRenderer.sendSync('tk:vault-get'); } catch (e) { v = null; }
+  if (!real || !v || !v.on) return;
+  const SECRET = new Set(['entrance_hash_key', 'name-userHash', 'single_entrance_hash_key', 'two_fa_hash_key']);
+  const mem = new Map(Object.entries(v.keys || {}));
+  const persist = () => { try { ipcRenderer.sendSync('tk:vault-set', Object.fromEntries(mem)); } catch (e) { /* kept in memory */ } };
+  // (from before: into the vault (the storage's newer than the vault's), out of the storage)
+  let moved = false;
+  for (const k of SECRET) {
+    let s = null;
+    try { s = real.getItem(k); } catch (e) { s = null; }
+    if (s == null) continue;
+    mem.set(k, s);
+    try { real.removeItem(k); } catch (e) { /* stays */ }
+    moved = true;
+  }
+  if (moved) { persist(); ipcRenderer.send('tk:log', 'logins: moved out of the game’s storage into the encrypted vault'); }
+  const isS = (k) => typeof k === 'string' && SECRET.has(k);
+  const api = {
+    getItem: (k) => { k = String(k); return isS(k) ? (mem.has(k) ? mem.get(k) : null) : real.getItem(k); },
+    setItem: (k, val) => { k = String(k); if (isS(k)) { const s = String(val); if (mem.get(k) !== s) { mem.set(k, s); persist(); } } else real.setItem(k, val); },
+    removeItem: (k) => { k = String(k); if (isS(k)) { if (mem.delete(k)) persist(); } else real.removeItem(k); },
+    clear: () => { real.clear(); if (mem.size) { mem.clear(); persist(); } },
+    key: (i) => real.key(i),
+  };
+  const proxy = new Proxy(real, {
+    get(t, p) {
+      if (Object.prototype.hasOwnProperty.call(api, p)) return api[p];
+      if (p === 'length') return real.length;
+      if (isS(p)) return mem.has(p) ? mem.get(p) : undefined;
+      const x = Reflect.get(real, p);
+      return typeof x === 'function' ? x.bind(real) : x;
+    },
+    set(t, p, val) { if (isS(p)) api.setItem(p, val); else real[p] = val; return true; },
+    deleteProperty(t, p) { if (isS(p)) api.removeItem(p); else delete real[p]; return true; },
+    has(t, p) { return isS(p) ? mem.has(p) : p in real; },
+  });
+  try {
+    Object.defineProperty(window, 'localStorage', { configurable: true, enumerable: true, get: () => proxy });
+  } catch (e) { ipcRenderer.send('tk:log', `logins: vault not installed (${e && e.message})`); }
+})();
+
 // ===================================================================== 1. settings
 
 const VERSION = ipcRenderer.sendSync('tk:version') || '';
@@ -76,7 +131,8 @@ function userPrefix(key) {
  */
 // (a function declaration, not a const: PROFILE above calls writeGamePrefs before this line runs; as a const it threw
 // there, caught silently, and a window that started with another account kept the storage's game settings, 0.1.228)
-function settingsGroup(k) { const m = /^(-?\d+_)?(settings[.:][a-z]+)/i.exec(k); return m ? `${m[1] ? 'own:' : ''}${m[2]}` : null; }
+// (0.2.15: the key bindings "keys.<Action>.<n>" are the group "keys")
+function settingsGroup(k) { const m = /^(-?\d+_)?(settings[.:][a-z]+|keys(?=\.))/i.exec(k); return m ? `${m[1] ? 'own:' : ''}${m[2]}` : null; }
 function writeGamePrefs(game, key) {
   try {
     const pre = key ? `${userPrefix(key)}_` : null;
@@ -93,7 +149,8 @@ function writeGamePrefs(game, key) {
       // if the profile has any (since 0.1.183). Sound ("settings:audio", only in profiles since 0.1.228) only when the
       // profile has or owns that group: older profiles keep the storage's sound (0.1.236: 0.1.228 had narrowed every
       // group to that rule, so a group at its defaults in one profile kept the values of the profile used before)
-      const audio = /settings:audio$/.test(g);
+      // (the key bindings, in profiles since 0.2.15: the same as sound, an older profile without any keeps the storage's)
+      const audio = /settings:audio$|^(own:)?keys$/.test(g);
       if (groups.has(g) || (!audio && (!own || ownAny))) localStorage.removeItem(k);
     }
     for (const [k, v] of Object.entries(game)) if (typeof v === 'string') localStorage.setItem(k, v);
@@ -958,6 +1015,7 @@ const hud = {
       const s = hud._my;
       if (!s || s.done || !list) return;
       const arr = Array.isArray(list) ? list : Object.values(list).find(Array.isArray) || [];
+      let enemies = 0;
       for (const d of arr) {
         if (!d) continue;
         const a = +d[f.amount];
@@ -965,7 +1023,11 @@ const hud = {
         // killing hit can't be cut to what its target had left)
         if (a > 0) { s.dealt += a; s.hits++; }
         if (d[f.crit]) s.crits++;
+        if (a > 0 && myHitEnemy(d, f)) enemies++;
       }
+      // (multi-hits, 0.2.15, his wish: one shot hitting 2, 3 ... enemies; the server reports a shot's hits together,
+      // a tank already destroyed takes no damage, so all of them were alive)
+      if (enemies >= 2) { s.multi = s.multi || {}; s.multi[enemies] = (s.multi[enemies] || 0) + 1; }
     } catch (e) { /* the battle goes on */ }
   },
   /**
@@ -1086,6 +1148,10 @@ const hud = {
   },
   /** The players' menu's "Report the gameplay (n)" (its VOTE_FOR_USER item, in a battle): left out on your own name. */
   selfExtras(isLocal) { return !!isLocal && settings.selfMenu !== false; },
+  /** The game's Log out (patch logoutAsk): asked first with several saved accounts; true = asked, run() logs out. */
+  logoutAsk(run) { try { return logoutAsk(run); } catch (e) { hud.warn('log out', e); return false; } },
+  /** "Remember me" unticked on the login screen (patch rememberMe): asked first; true = asked, run() unticks. */
+  rememberOff(run, login) { try { return rememberOff(run, login); } catch (e) { hud.warn('remember me', e); return false; } },
   battleScreen(on) {
     if (hud._blOn === !!on) return;
     hud._blOn = !!on;
@@ -3437,6 +3503,30 @@ const FR_BOX = `.FriendListComponentStyle-blockOnline, ${FR_INVITE}`;
   });
   hud._skipReset = () => { asks = 0; };
 })();
+/*
+ * The game's own "Exit the game" box before a log out shows unless window.noLogoutConfirmation is set (a URL flag, read
+ * each time the top bar is built). With the account switcher on, the client's own question (logoutAsk) always asks
+ * instead: one box, not two in a row (0.2.15). Always, not "when the account is saved": right after a start the client
+ * didn't know the account yet, and the game's box came (and the client's after it).
+ */
+(() => {
+  let val;
+  Object.defineProperty(window, 'noLogoutConfirmation', {
+    configurable: true,
+    // (only with the patch in (its mark): a game update breaking it brings the game's box back, never no question)
+    get() { return val || (settings.accounts !== false && !!window.__tkLogoutPatched); },
+    set(v) { val = v; },
+  });
+})();
+/** Who is logged in here ({ key, name }), straight from the game (the account switcher's hud._accMe comes a tick later). */
+function accNow() {
+  try {
+    const nav = window.__tkNav, store = lobbyStore();
+    const me = nav && nav.me && store ? nav.me(store) : null;
+    if (me) return { key: longHex(me.id) || String(me.id), name: String(me.name || '') };
+  } catch (e) { /* not yet */ }
+  return hud._accMe || null;
+}
 function friendsTick() {
   // (in the main menu: the start screen's 3 automatic tries are back for the next disconnect)
   if (hud._skipReset && document.querySelector(`.${MS}playButtonContainer`)) hud._skipReset();
@@ -3459,6 +3549,7 @@ function listTick() {
   try { menuLinkBox(); } catch (e) { hud.warn('menu link box', e); }
   try { historyButton(); } catch (e) { hud.warn('match history button', e); }
   try { accCapture(); accButton(); } catch (e) { hud.warn('account switcher', e); }
+  try { loginBack(); } catch (e) { hud.warn('2FA back', e); }
   try { topClock(); } catch (e) { hud.warn('top bar clock', e); }
   try { tweakedPlank(); } catch (e) { hud.warn('tweaked plank', e); }
   try { profileName(); } catch (e) { hud.warn('profile name', e); }
@@ -3494,6 +3585,8 @@ function watchList() {
       try { topClock(); } catch (e) { hud.warn('top bar clock', e); }
       try { profileName(); } catch (e) { hud.warn('profile name', e); }
       try { mmSearchTick(); } catch (e) { hud.warn('Esc ends the search', e); } // (the search notice: Esc at once)
+      // (the 2FA step's Back: at once, not on the next tick; only while nobody is logged in: no cost in the lobby / battles)
+      try { if (!hud._accMe || document.querySelector('[data-tk-2faback]')) loginBack(); } catch (e) { hud.warn('2FA back', e); }
       if (document.querySelector(`.${PB}battlesContainer, .${PB}scrollBattlePick, .${ANN}mainContainer, [data-tk-menulink], .${MS}playButtonContainer, [data-tk-playrow], [data-tk-presetbtn], .${BP}modeCards, ${FR_BOX}, ${MODE_CARD}, .GarageCommonStyle-garageContainer, [data-tk-gbar], [data-tk-paintbox], [data-tk-gsearch], .BattleOptionsComponentStyle-commonBlockCheckBoxCreateBattle, .SettingsComponentStyle-scrollingMenu, [data-tk-profiles], [class*="ScrollingCardsComponentStyle-"]`)) listTick();
     });
   }).observe(document.body, { childList: true, subtree: true });
@@ -3789,6 +3882,7 @@ function matchTick() {
   if (my && my.id === id) {
     cur.my = { dealt: Math.round(my.dealt), hits: my.hits, crits: my.crits, taken: Math.round(my.taken), healed: Math.round(my.healed), dist: Math.round(my.dist) };
     if (my.sup && Object.values(my.sup).some((n) => n > 0)) cur.my.sup = { ...my.sup };
+    if (my.multi && Object.values(my.multi).some((n) => n > 0)) cur.my.multi = { ...my.multi };
   }
   cur.end = Date.now();
   if (s.done && !cur._staleDone) {
@@ -7405,6 +7499,56 @@ const END_ICON = {
   dist: '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="18" r="2.2"/><path d="M8 17.2c4-1 2-5.2 6-6.4s3.6-4 3.6-4"/><path d="M15.2 4.6 18 3.8l.6 2.9"/></svg>',
 };
 /** Your stats of a round as a strip (the end screen's footer, the match history): stats with icons | supplies used. */
+/*
+ * A hit of yours on an enemy (multi-hits): damage, not a heal (the indicator's type: DAMAGE / HEAL / DEBUG_INFO), and the
+ * target not a teammate: its player id (a Kotlin Long somewhere in the target object; looked for by value among the
+ * battle's players) on another team than yours, or no teams (DM). Not found: counted (an enemy, as far as can be told).
+ */
+let myHitPl = null, myHitPlAt = 0, myHitDiag = 0;
+function myHitEnemy(d, f) {
+  if (f.type && d[f.type] != null && String(d[f.type]) !== 'DAMAGE') return false;
+  let t = null;
+  try { t = f.target && typeof d[f.target] === 'function' ? d[f.target]() : null; } catch (e) { t = null; }
+  if (!t) return true;
+  const now = Date.now();
+  if (!myHitPl || now - myHitPlAt > 1000) {
+    myHitPlAt = now;
+    myHitPl = null;
+    try {
+      const nav = window.__tkNav, store = hud._store || lobbyStore();
+      const snap = nav && nav.matchSnap && store ? nav.matchSnap(store) : null;
+      if (snap && snap.players) {
+        const byId = new Map(snap.players.map((p) => [longHex(p.id), p]));
+        const meObj = nav.me ? nav.me(store) : null;
+        const me = meObj ? byId.get(longHex(meObj.id)) : null;
+        myHitPl = { byId, team: me ? String(me.team) : null };
+      }
+    } catch (e) { myHitPl = null; }
+  }
+  if (!myHitPl) return true;
+  // the target's player: the first value in it (own fields, one level down) that is a player's id
+  let p = null;
+  const look = (o, deep) => {
+    if (!o || typeof o !== 'object') return;
+    for (const v of Object.values(o)) {
+      if (p) return;
+      const h = longHex(v);
+      if (h && myHitPl.byId.has(h)) { p = myHitPl.byId.get(h); return; }
+      if (deep && v && typeof v === 'object' && !Array.isArray(v)) look(v, false);
+    }
+  };
+  look(t, true);
+  if (myHitDiag < 3) {
+    myHitDiag++;
+    let keys = '';
+    try { keys = Object.keys(t).slice(0, 12).join(','); } catch (e) { keys = '?'; }
+    ipcRenderer.send('tk:log', `DIAG multi-hit target: ${String(t).slice(0, 60)} keys=${keys} player=${p ? p.name + ' ' + p.team : 'not found'} myTeam=${myHitPl.team}`);
+  }
+  if (!p) return true;
+  const team = String(p.team);
+  return !myHitPl.team || !/^TEAM_[AB]$/.test(myHitPl.team) || team !== myHitPl.team;
+}
+const MULTI_NAME = { 2: 'Double', 3: 'Triple', 4: 'Quadruple', 5: 'Quintuple' };
 function myStatsHtml(s) {
   // a stat: its small title, under it an icon (the supplies' style) and the number; a 0 dimmed (it says nothing)
   const DIM = 'rgba(255,255,255,.4)';
@@ -7419,6 +7563,19 @@ function myStatsHtml(s) {
   const stats = item('DAMAGE DEALT', END_ICON.dealt, fmtNum(dealt), !dealt, s.hits ? `${s.hits} hits${s.crits ? ` · ${s.crits} crits` : ''}` : '')
     + item('DAMAGE TAKEN', END_ICON.taken, fmtNum(taken), !taken)
     + (healed > 0 ? item('HEALTH RESTORED', END_ICON.healed, fmtNum(healed), false) : '')
+    // (multi-hits, once there are any: how many shots hit several enemies, under it how many of each)
+    + (() => {
+      const m = s.multi || {};
+      const ks = Object.keys(m).map(Number).filter((k) => k >= 2 && m[k] > 0).sort((a, b) => a - b);
+      if (!ks.length) return '';
+      const total = ks.reduce((n, k) => n + m[k], 0);
+      // (names up to 5 (double ... quintuple), from 6 on the number ("1 7-hit", "2 12-hits"); at most 4 kinds in the
+      // line: with more, the first three and the biggest one ("best 39-hit"), 0.2.15, his wish: up to 39 enemies a shot)
+      const one = (k) => `${m[k]} ${MULTI_NAME[k] ? MULTI_NAME[k].toLowerCase() : `${k}-hit`}${m[k] > 1 ? 's' : ''}`;
+      const big = ks[ks.length - 1];
+      const sub = ks.length <= 4 ? ks.map(one).join(' · ') : `${ks.slice(0, 3).map(one).join(' · ')} · best ${MULTI_NAME[big] ? MULTI_NAME[big].toLowerCase() : `${big}-hit`}`;
+      return item('MULTI-HITS', END_ICON.dealt, fmtNum(total), false, sub);
+    })()
     + item('DISTANCE', END_ICON.dist, fmtDist(s.dist), Math.round((s.dist || 0) / UNITS_PER_M) === 0);
   const sup = s.sup || {};
   let supGroup = '';
@@ -9685,6 +9842,75 @@ function gameScreen(store) {
     return cur ? String(cur.m()) : '';
   } catch (e) { return ''; }
 }
+/*
+ * The 2FA step ("Security code", screen Entrance.Login2FA) has no way back to the password form (0.2.15, his wish):
+ * a "Back" link left in the row of the game's "Cannot enter" link, in its look. Click = the game's own back (the step
+ * was pushed onto the screen stack: GoTo(Entrance.Login2FA, history)); still there 0.4 s later: the page starts again
+ * (no login saved yet: the login screen).
+ */
+function loginBack() {
+  try { loginFocus(); } catch (e) { hud.warn('login focus', e); }
+  const nav = window.__tkNav, store = lobbyStore();
+  let el = document.querySelector('[data-tk-2faback]');
+  const input = store && nav && gameScreen(store) === 'Entrance.Login2FA'
+    && [...document.querySelectorAll('input')].find((x) => x.offsetParent && !/^(hidden|checkbox|password)$/.test(x.type));
+  if (!input) { if (el) el.remove(); return; }
+  // (the code field gets the focus once per showing of the step: type the code right away, 0.2.15, his wish; the
+  // form also has a hidden decoy text input: the code field is the one limited to 6)
+  const code = document.querySelector('form input[maxlength="6"]') || input;
+  if (hud._2faFocus !== code) {
+    hud._2faFocus = code;
+    const a = document.activeElement;
+    if (!(a && a !== code && /^(INPUT|TEXTAREA)$/.test(a.tagName) && a.offsetParent)) { try { code.focus(); } catch (e) { /* */ } }
+  }
+  const ir = input.getBoundingClientRect();
+  // ("Cannot enter": the lowest text under the field, within its width and 160 px)
+  let link = null, lr = null;
+  for (const x of document.querySelectorAll('body *')) {
+    if (x.closest('[data-tk-2faback]') || ![...x.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
+    const r = x.getBoundingClientRect();
+    if (!r.width || r.top < ir.bottom || r.top > ir.bottom + 160 || r.left < ir.left - 4 || r.right > ir.right + 4) continue;
+    if (!lr || r.top > lr.top) { link = x; lr = r; }
+  }
+  if (!link) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement('div');
+    el.setAttribute('data-tk-2faback', '');
+    el.textContent = 'Back';
+    el.style.cssText = 'position:fixed;z-index:2147483000;cursor:pointer;white-space:nowrap;';
+    el.addEventListener('mouseenter', () => { el.style.textDecoration = 'underline'; });
+    el.addEventListener('mouseleave', () => { el.style.textDecoration = ''; });
+    el.addEventListener('click', () => {
+      el.remove();
+      const s = lobbyStore();
+      try { s.cas(window.__tkNav.back()); } catch (e) { hud.warn('2FA back', e); }
+      setTimeout(() => { if (gameScreen(lobbyStore()) === 'Entrance.Login2FA') location.reload(); }, 400);
+    });
+    document.body.append(el);
+  }
+  const cs = getComputedStyle(link);
+  for (const k of ['fontFamily', 'fontSize', 'fontWeight', 'color', 'lineHeight', 'letterSpacing']) if (el.style[k] !== cs[k]) el.style[k] = cs[k];
+  const left = `${Math.round(ir.left)}px`, top = `${Math.round(lr.top)}px`;
+  if (el.style.left !== left) el.style.left = left;
+  if (el.style.top !== top) el.style.top = top;
+}
+window.addEventListener('resize', () => { try { if (document.querySelector('[data-tk-2faback]')) loginBack(); } catch (e) { /* next tick */ } });
+/*
+ * The login form (Entrance.LoginByPassword, 0.2.15, his wish): its first empty field (the name; after the 2FA step's
+ * Back the password) gets the focus once per showing of the form: type right away. Not while another field has it.
+ */
+function loginFocus() {
+  if (gameScreen(lobbyStore()) !== 'Entrance.LoginByPassword') { hud._loginFocus = null; return; }
+  const vis = (x) => x && x.offsetParent;
+  const name = [...document.querySelectorAll('form input:not([type=password]):not([type=hidden]):not([type=checkbox])')].find(vis);
+  const pass = [...document.querySelectorAll('form input[type=password]')].find(vis);
+  if (!name || hud._loginFocus === name) return;
+  hud._loginFocus = name;
+  const a = document.activeElement;
+  if (a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && vis(a)) return;
+  const to = !name.value ? name : pass && !pass.value ? pass : null;
+  if (to) { try { to.focus(); } catch (e) { /* */ } }
+}
 function clanWatch() {
   const nav = window.__tkNav, store = lobbyStore();
   if (!nav || !store) return;
@@ -9760,6 +9986,12 @@ function footerTick() {
   if (real[2] && real[2].getClientRects().length) keyBadge(real[2], fk, 'data-tk-fkey');
   // the game's own footer on the battle list (patch listFooterReal): placed like the copies were, no copies then
   const onList = document.querySelector(`.${PB}battlesContainer, .${PB}scrollBattlePick`);
+  // (no battle list: the strip goes, and the game's footer is its own again. 0.2.15: nothing removed it; where the game
+  // kept the footer's container into another screen, the strip's tab stayed on screen)
+  if (!onList) {
+    document.querySelectorAll('[data-tk-lfstrip]').forEach((x) => x.remove());
+    document.querySelectorAll('[data-tk-lfoot]').forEach((x) => x.removeAttribute('data-tk-lfoot'));
+  }
   if (onList && realListFooter(onList)) {
     const old = document.querySelector('[data-tk-footer]');
     if (old) old.remove();
@@ -9877,6 +10109,7 @@ function realListFooter(list) {
     st.textContent = '[data-tk-lfoot]{visibility:hidden!important;pointer-events:none!important;position:absolute!important;left:0;bottom:0}'
       + '[data-tk-lfstrip]{position:absolute;box-sizing:border-box;overflow:hidden;pointer-events:none}'
       + '[data-tk-lfstrip]:not([data-ok]){visibility:hidden}'
+      + '[data-tk-lfstrip][data-off],[data-tk-lfstrip][data-off] *{visibility:hidden!important;pointer-events:none!important}'
       // (open, it takes the mouse itself: its empty room let it through to the battles behind, one lit up, 0.2.13)
       + '[data-tk-lfstrip][data-open]{pointer-events:auto}'
       + '[data-tk-lfstrip][data-ok]{transition:width .25s ease}'
@@ -10022,6 +10255,10 @@ function realListFooter(list) {
   const g = strip._geo;
   const w = `${open ? g.W : g.tabW + g.bw}px`;
   if (strip.style.width !== w) strip.style.width = w;
+  // (unseen while the list itself isn't shown: still on the page but not displayed, or a battle over the lobby)
+  let off = !list.getClientRects().length;
+  try { off = off || (accInBattle() && !hud._blOn); } catch (e) { /* as it is */ }
+  strip.toggleAttribute('data-off', off);
   if (!strip.hasAttribute('data-ok')) requestAnimationFrame(() => strip.setAttribute('data-ok', ''));
   // the list: room at its end only for what the game's layout cuts off; the open strip simply covers the list (his
   // choice, 0.2.13: the room for it made the list longer the moment it opened)
@@ -10414,7 +10651,13 @@ window.addEventListener('keydown', (e) => {
  * shows and isn't under a window of the game: the presets panel's search, augments, garage items, the battle list's
  * link field, the main menu's. Not while typing in one of the game's own fields (chat ...).
  */
-const SEARCH_FIELDS = ['.tkp-search input', '[data-tk-asearch] input', '[data-tk-gsearch] input', '[data-tk-linkbox] input', '[data-tk-menulink] input'];
+// (0.2.15: also the game's own friends list search: its shared search component inside the friends screen,
+// FriendListComponentStyle-containerFriends > ... > SearchInputComponentStyle-searchInput > input; seen in his DOM)
+const SEARCH_FIELDS = ['.tkp-search input', '[data-tk-asearch] input', '[data-tk-gsearch] input', '[data-tk-linkbox] input', '[data-tk-menulink] input',
+  '.FriendListComponentStyle-containerFriends .SearchInputComponentStyle-searchInput input',
+  '[class*="FriendRequestComponentStyle-"] .SearchInputComponentStyle-searchInput input',
+  // (the pause menu's Invite friends screen in a battle: the same search, in its header)
+  '.InvitationWindowsComponentStyle-header .SearchInputComponentStyle-searchInput input'];
 function searchFieldOnScreen() {
   for (const sel of SEARCH_FIELDS) {
     for (const input of document.querySelectorAll(sel)) {
@@ -10647,6 +10890,8 @@ const PRESET_CSS = `
 .tkp-panel { width: min(640px, 92vw); max-height: 82vh; display: flex; flex-direction: column; border-radius: 10px; overflow: hidden;
   background: linear-gradient(180deg, #0d2230 0%, #07141c 100%); border: 1px solid rgba(255,255,255,.1); box-shadow: 0 20px 60px rgba(0,0,0,.65);
   translate: 0 10px; transition: translate .18s ease; }
+/* (with an editor open the window may be taller: card + editor fit as a whole on smaller screens too, 0.2.15) */
+.tkp-panel:has(.tkp-edit) { max-height: 94vh; }
 [data-tk-presets].tkp-in .tkp-panel { translate: 0 0; }
 .tkp-head { flex: none; display: flex; align-items: center; gap: 14px; padding: 14px 18px; border-bottom: 1px solid rgba(255,255,255,.08); }
 .tkp-title { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; letter-spacing: .05em; white-space: nowrap; }
@@ -10680,12 +10925,25 @@ const PRESET_CSS = `
 .tkp-stats { display: flex; gap: 8px; margin-top: 2px; }
 .tkp-stat { display: flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 99px; background: rgba(0,0,0,.3); font-weight: 700; font-size: 13px; }
 .tkp-stat svg { width: 13px; height: 13px; color: rgb(191,213,255); }
+.tkp-stat img { width: 16px; height: 16px; object-fit: contain; }
+.tkp-stat.tkp-rk { min-width: 0; white-space: nowrap; }
+.tkp-stat.tkp-rk span { overflow: hidden; text-overflow: ellipsis; }
+.tkp-stat.tkp-rk b { font-weight: 400; color: rgba(255,255,255,.45); }
+.tkp-stats { min-width: 0; }
 .tkp-acts { position: absolute; top: 8px; right: 8px; display: flex; gap: 4px; visibility: hidden; }
 .tkp-card:hover .tkp-acts, .tkp-acts.tkp-show { visibility: visible; }
-.tkp-x { border: 0; border-radius: 4px; padding: 2px 7px; cursor: pointer; background: rgba(255,255,255,.06); color: rgba(255,255,255,.6); font: inherit; font-size: 12px; }
+.tkp-x { min-width: 30px; height: 28px; border: 0; border-radius: 5px; padding: 0 9px; cursor: pointer; background: rgba(255,255,255,.07); color: rgba(255,255,255,.65); font: inherit; font-size: 15px; }
 .tkp-x:hover { color: #fff; background: rgba(255,255,255,.12); }
+/* (on hover: edit in the cards' green frame colour, delete in red; 0.2.15, his wish) */
+.tkp-x[data-edit] { transition: color .12s, background .12s; }
+.tkp-x[data-edit]:hover { color: rgb(118,255,51); background: rgba(118,255,51,.14); }
+.tkp-x[data-del] { transition: color .12s, background .12s; }
+.tkp-x[data-del]:hover { color: rgb(255,110,110); background: rgba(255,90,90,.16); }
 .tkp-x.tkp-sure { color: rgb(255,120,120); font-weight: 700; }
 .tkp-card.tkp-editing { border-color: rgba(191,213,255,.6); border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+/* (a card being edited isn't a button: no green "press to create" look, no hand) */
+.tkp-card.tkp-editing, .tkp-card.tkp-editing:hover, .tkp-card.tkp-editing.tkp-sel { cursor: default; background: rgba(255,255,255,.035);
+  border-color: rgba(191,213,255,.6); box-shadow: none; }
 .tkp-edit { margin-top: -9px; padding: 12px 14px 14px; border: 1px solid rgba(191,213,255,.6); border-top: 0; border-radius: 0 0 8px 8px; background: rgba(0,0,0,.22);
   display: flex; flex-direction: column; gap: 12px; cursor: default; }
 .tkp-row { display: flex; gap: 10px; align-items: flex-end; }
@@ -10725,6 +10983,55 @@ const PRESET_CSS = `
   white-space: nowrap; background: #0f2633; border: 1px solid rgba(255,255,255,.18); color: #fff; font-size: 12px; font-weight: 400;
   box-shadow: 0 6px 16px rgba(0,0,0,.5); pointer-events: none; }
 .tkp-note { font-size: 11px; color: rgba(255,255,255,.45); }
+.tkp-rank { display: flex; align-items: center; gap: 7px; width: 190px; height: 32px; padding: 0 9px 0 6px; border-radius: 5px; border: 1px solid rgba(255,255,255,.2);
+  background: rgba(0,0,0,.3); color: #fff; font: inherit; font-size: 14px; font-weight: 400; letter-spacing: 0; cursor: pointer; text-align: left; }
+.tkp-rank:hover, .tkp-rank.tkp-open { border-color: rgba(191,213,255,.7); }
+.tkp-rank img, .tkp-rlist img { flex: none; width: 22px; height: 22px; object-fit: contain; }
+.tkp-rank span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tkp-rank i { flex: none; font-style: normal; font-size: 10px; color: rgba(255,255,255,.5); }
+.tkp-rlist { position: fixed; z-index: 2147483001; max-height: 260px; overflow-y: auto; padding: 4px; box-sizing: border-box; border-radius: 6px;
+  background: #0a1a24; border: 1px solid rgba(191,213,255,.45); box-shadow: 0 10px 24px rgba(0,0,0,.6); font: 13px RubikRegular, sans-serif; color: #fff;
+  scrollbar-width: thin; }
+.tkp-rlist div { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
+.tkp-rlist div:hover { background: rgba(191,213,255,.12); }
+.tkp-rlist div.tkp-cur { background: rgba(118,255,51,.16); color: rgb(150,255,100); }
+.tkp-modes { display: flex; gap: 4px; }
+.tkp-mb { height: 32px; min-width: 42px; padding: 0 8px; border-radius: 5px; border: 1px solid rgba(255,255,255,.2); background: rgba(0,0,0,.3);
+  color: rgba(255,255,255,.75); font: inherit; font-size: 12px; font-weight: 700; letter-spacing: .03em; cursor: pointer; }
+.tkp-mb:hover { border-color: rgba(191,213,255,.7); color: #fff; }
+.tkp-mb.on { border-color: rgba(118,255,51,.8); background: rgba(118,255,51,.14); color: rgb(150,255,100); cursor: default; }
+.tkp-map, .tkp-row3 .tkp-rank { width: 100%; }
+.tkp-row3 .tkp-f { flex: 1; min-width: 0; }
+.tkp-map img { width: 40px !important; height: 24px !important; object-fit: cover !important; border-radius: 3px; }
+.tkp-mlist img { width: 64px !important; height: 38px !important; object-fit: cover !important; border-radius: 4px; }
+.tkp-mlist { max-height: 340px; padding-top: 0; scroll-padding-top: 40px; }
+.tkp-mlist .tkp-ls { position: sticky; top: 0; z-index: 1; display: block; padding: 4px 0 4px; background: #0a1a24; cursor: default; }
+.tkp-mlist .tkp-ls:hover { background: #0a1a24; }
+.tkp-mlist .tkp-ls input { width: 100%; height: 28px; padding: 0 8px; border-radius: 4px; border: 1px solid rgba(255,255,255,.2); background: rgba(0,0,0,.3);
+  color: #fff; font: inherit; outline: 0; box-sizing: border-box; }
+.tkp-mlist .tkp-ls input:focus { border-color: rgba(191,213,255,.7); }
+.tkp-mlist .tkp-none { color: rgba(255,255,255,.45); cursor: default; }
+.tkp-mlist .tkp-none:hover { background: none; }
+.tkp-rank:disabled { opacity: .5; cursor: default; border-color: rgba(255,255,255,.2); }
+.tkp-name-in { flex: 0 1 15em; min-width: 0; height: 26px; padding: 0 7px; border-radius: 5px; border: 1px solid rgba(255,255,255,.25); background: rgba(0,0,0,.3);
+  color: #fff; font: inherit; font-weight: 700; font-size: 16px; outline: 0; }
+.tkp-name-in:focus { border-color: rgba(191,213,255,.7); }
+.tkp-f input::placeholder { color: rgba(255,255,255,.35); }
+.tkp-rlist div.tkp-hl { background: rgba(191,213,255,.16); }
+.tkp-rlist div.tkp-cur.tkp-hl { background: rgba(118,255,51,.26); }
+.tkp-row2 .tkp-f.tkp-num input { width: 58px; }
+/* (hover, 0.2.15, his wish: a colour change and a little grow, no glow. The grow is more room around the text, not a
+   scale: scaled text was drawn bolder and the browser switched between both looks. Save and + grow as one block; a
+   calmer green than the game's bright one) */
+.tkp-btn.tkp-save, .tkp-split .tkp-plus { background: rgb(96,214,44); }
+.tkp-btns .tkp-btn { transition: background-color .15s ease, color .15s ease, padding .15s ease, margin .15s ease; }
+.tkp-btns .tkp-btn:hover { filter: none; }
+.tkp-btns > .tkp-btn:not(.tkp-dis):hover { padding: 8px 18px; margin: -1px -2px; }
+.tkp-split { transition: width .15s ease, margin .15s ease; }
+.tkp-split:not(:has(.tkp-dis)):hover { width: 156px; margin: -1px -3px; }
+.tkp-split:not(:has(.tkp-dis)):hover .tkp-btn { padding-top: 8px; padding-bottom: 8px; }
+.tkp-btns .tkp-btn.tkp-save:not(.tkp-dis):hover, .tkp-split .tkp-plus:hover { background: rgb(118,232,62); }
+.tkp-btns .tkp-btn.tkp-cancel:hover { background: rgba(255,255,255,.16); color: #fff; }
 .tkp-msg { flex: none; padding: 0 18px 12px; font-size: 12px; color: rgb(255,140,140); }
 `;
 const PRESET_STAT_ICON = {
@@ -10758,19 +11065,27 @@ function openPresets() {
   input._onEnter = () => { const list = presetFiltered(), it = list[Math.min(hud._presetSel || 0, list.length - 1)]; if (it) presetCreate(it.p); };
   input._onEscape = () => { if (input.value) { input.value = ''; hud._presetQuery = ''; renderPresets(); } else closePresets(); };
   hud._presetKeys = (e) => {
-    if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); if (input.value) input._onEscape(); else closePresets(); }
+    // (an open rank list closes first)
+    if (e.key === 'Escape' && document.querySelector('.tkp-rlist')) { e.stopPropagation(); e.preventDefault(); presetRankClose(); }
+    else if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); if (input.value) input._onEscape(); else closePresets(); }
     else if (e.key === 'Enter' && (document.activeElement === input || !/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test((document.activeElement || {}).tagName || ''))) { e.stopPropagation(); e.preventDefault(); input._onEnter(); }
     // (up / down through the cards, not while a preset is being edited: its fields)
     else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && hud._presetEdit == null) {
       e.stopPropagation(); e.preventDefault();
       presetSelMove(e.key === 'ArrowDown' ? 1 : -1);
     }
+    // (every other key stays away from the game while the presets are open, 0.2.15: its Shift joined the battle open
+    // behind them (left team). The game listens on the window after this; F-keys pass. The client's own fields got
+    // their keys already, its own lists listen here too)
+    else if (!/^F\d+$/.test(e.key)) e.stopPropagation();
   };
+  hud._presetKeysUp = (e) => { if (!/^F\d+$/.test(e.key)) e.stopPropagation(); };
   // (in the search field the client's text-field handler takes the keys first: arrows from there too)
   input._onKey = (e) => {
     if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && hud._presetEdit == null) { e.preventDefault(); presetSelMove(e.key === 'ArrowDown' ? 1 : -1); }
   };
   window.addEventListener('keydown', hud._presetKeys, true);
+  window.addEventListener('keyup', hud._presetKeysUp, true);
   document.body.append(el);
   requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('tkp-in')));
   renderPresets();
@@ -10779,6 +11094,7 @@ function openPresets() {
 function closePresets() {
   hud._presetOpen = false;
   window.removeEventListener('keydown', hud._presetKeys, true);
+  window.removeEventListener('keyup', hud._presetKeysUp, true);
   document.querySelectorAll('[data-tk-presets]').forEach((x) => { x.classList.remove('tkp-in'); x.style.pointerEvents = 'none'; setTimeout(() => x.remove(), 200); });
 }
 /** The presets matching the search (every word in name, map, mode or type), with their place in the list. */
@@ -10825,7 +11141,16 @@ function renderPresets(msg) {
         return `<span class="tkp-stat">${PRESET_STAT_ICON.players}${histEsc(teams && n !== '∞' ? `${n}v${n}` : n)}</span>`;
       })()
       + `<span class="tkp-stat">${PRESET_STAT_ICON.time}${histEsc(presetLimit(p.timeLimit))}</span>`
-      + `<span class="tkp-stat">${PRESET_STAT_ICON.score}${histEsc(presetLimit(p.scoreLimit))}</span></div></div>`
+      + `<span class="tkp-stat">${PRESET_STAT_ICON.score}${histEsc(presetLimit(p.scoreLimit))}</span>`
+      // (who can join, 0.2.15, his wish: the range as the battle would get it (your rank now), pictures + names)
+      + (() => {
+        const rk = presetRanks(api, store, p);
+        const lo = rk ? rk.min : +p.minRank || 0, hi = rk ? rk.max : +p.maxRank || 0;
+        if (!lo || !hi) return '';
+        const one = (r) => { const u = rankPicUrl(r); return `${u ? `<img src="${histEsc(u)}" alt="">` : ''}<span>${histEsc(presetRankName(api, r))}</span>`; };
+        return `<span class="tkp-stat tkp-rk">${lo === hi ? one(lo) : `${one(lo)}<b>→</b>${one(hi)}`}</span>`;
+      })()
+      + '</div></div>'
       + `<div class="tkp-acts${sure || hud._presetEdit === i ? ' tkp-show' : ''}"><button type="button" class="tkp-x" data-edit>✎</button>`
       + `<button type="button" class="tkp-x${sure ? ' tkp-sure' : ''}" data-del>${sure ? 'Delete?' : '✕'}</button></div>`;
     
@@ -10849,18 +11174,33 @@ function renderPresets(msg) {
     }
     card.addEventListener('click', (e) => {
       if (e.target.closest('[data-del]')) {
-        if (hud._presetSure === i) { settings.battlePresets = all.filter((_, j) => j !== i); save(); hud._presetSure = null; hud._presetEdit = null; }
+        // (Shift + click: gone at once, no "Delete?" first; 0.2.15, his wish)
+        if (hud._presetSure === i || e.shiftKey) { settings.battlePresets = all.filter((_, j) => j !== i); save(); hud._presetSure = null; hud._presetEdit = null; }
         else hud._presetSure = i;
         renderPresets();
         return;
       }
-      if (e.target.closest('[data-edit]')) { hud._presetEdit = hud._presetEdit === i ? null : i; hud._presetSure = null; renderPresets(); return; }
+      if (e.target.closest('[data-edit]')) { hud._presetEdit = hud._presetEdit === i ? null : i; hud._presetSure = null; hud._presetReveal = hud._presetEdit; renderPresets(); return; }
+      // (a card being edited creates nothing, 0.2.15, his wish: only its edit / delete buttons act)
+      if (hud._presetEdit === i) return;
       presetCreate(p);
     });
     grid.append(card);
-    if (hud._presetEdit === i) grid.append(presetEditor(p, i, api));
+    if (hud._presetEdit === i) grid.append(presetEditor(p, i, api, true, card));
   }
   el.querySelector('.tkp-msg').textContent = msg || '';
+  // (an editor just opened: its card and the editor in view as a whole, the card's top first if both don't fit;
+  // 0.2.15, his wish: it opened half outside the list)
+  if (hud._presetReveal != null && hud._presetReveal === hud._presetEdit) {
+    hud._presetReveal = null;
+    requestAnimationFrame(() => {
+      const ed = grid.querySelector('.tkp-edit'), cd = grid.querySelector('.tkp-card.tkp-editing');
+      if (!ed || !cd) return;
+      const g = grid.getBoundingClientRect(), top = cd.getBoundingClientRect().top - g.top - 6, bottom = ed.getBoundingClientRect().bottom - g.bottom + 6;
+      const by = bottom > 0 ? Math.min(bottom, top) : top < 0 ? top : 0;
+      if (by) grid.scrollBy({ top: by, behavior: 'smooth' });
+    });
+  }
   presetSelShow(true);
 }
 function presetSelMove(d) {
@@ -10901,7 +11241,8 @@ function presetClan() {
 function presetWhy(row, o, ev) {
   document.querySelectorAll('.tkp-why').forEach((x) => x.remove());
   const n = o.needs || [];
-  const list = n.length > 1 ? `${n.slice(0, -1).map((x) => `"${x}"`).join(', ')} or "${n[n.length - 1]}"` : n.length ? `"${n[0]}"` : '';
+  const q = (x) => `"${presetOptText(x)}"`;
+  const list = n.length > 1 ? `${n.slice(0, -1).map(q).join(', ')} or ${q(n[n.length - 1])}` : n.length ? q(n[0]) : '';
   presetNote(row, list ? `Needs ${list} on.` : 'The game doesn’t offer this with the options on now.', ev ? ev.clientX - 14 : null);
 }
 /*
@@ -10945,24 +11286,188 @@ function presetNameBad(btn) {
   btn._tkBad = setTimeout(() => btn.classList.remove('tkp-bad'), 700);
   presetNote(btn, 'Preset name already taken', null, true);
 }
-function presetEditor(p, i, api) {
+/*
+ * A preset's rank range by the game's rule (battle creation's two pickers, 0.2.15, his wish): the lowest rank from the
+ * config's lowest up to your rank, the highest from your rank up to the config's highest (your rank is always inside).
+ * Unset: the map's default range. -> { lo, hi, user, min, max } or null (the game's data not there).
+ */
+function presetRanks(api, store, p) {
+  let r = null;
+  try { r = api && api.ranks && store ? api.ranks(store, p) : null; } catch (e) { r = null; }
+  if (!r || !(+r.user > 0) || !(+r.min > 0) || !(+r.max >= +r.min)) return null;
+  const lo = +r.min, hi = Math.min(+r.max, lo + 500), user = Math.min(Math.max(+r.user, lo), hi);
+  const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
+  return { lo, hi, user, min: clamp(+p.minRank || +r.defMin || lo, lo, user), max: clamp(+p.maxRank || +r.defMax || hi, user, hi) };
+}
+const presetRankName = (api, r) => { let n = null; try { n = api && api.rankName ? api.rankName(r) : null; } catch (e) { n = null; } return n || (r > 30 ? `Legend ${r - 30}` : `Rank ${r}`); };
+function presetRankClose() {
+  document.querySelectorAll('.tkp-rlist').forEach((x) => x.remove());
+  document.querySelectorAll('.tkp-rank.tkp-open').forEach((x) => x.classList.remove('tkp-open'));
+}
+/** A rank picker's list under its button: ranks a..b, the current one marked and in view; pick(rank). */
+function presetRankList(btn, a, b, cur, api, pick) {
+  const items = [];
+  for (let r = a; r <= b; r++) {
+    const pic = rankPicUrl(r);
+    items.push({ html: `${pic ? `<img src="${histEsc(pic)}" alt="">` : ''}<span>${histEsc(presetRankName(api, r))}</span>`, cur: r === cur, pick: () => pick(r) });
+  }
+  presetPickList(btn, items);
+}
+/*
+ * A picker's list under its button (ranks, maps, themes): items [{ html, cur, pick, q }], the current one marked and in
+ * view. search: a field on top filtering by q (the map list, 0.2.15, his wish): Enter picks the first one shown.
+ */
+function presetPickList(btn, items, cls = '', search = false) {
+  const was = btn.classList.contains('tkp-open');
+  presetRankClose();
+  if (was) return;
+  const host = btn.closest('[data-tk-presets]') || document.body;
+  const list = document.createElement('div');
+  list.className = `tkp-rlist ${cls}`;
+  const rows = [];
+  for (const it of items) {
+    const row = document.createElement('div');
+    if (it.cur) row.className = 'tkp-cur';
+    row.innerHTML = it.html;
+    row.addEventListener('click', (e) => { e.stopPropagation(); presetRankClose(); it.pick(); });
+    rows.push({ row, it });
+    list.append(row);
+  }
+  // (keys, 0.2.15, his wish: up / down move a highlight over the rows shown (from the current one), Enter picks it)
+  let hl = -1;
+  const shownRows = () => rows.filter((x) => x.row.style.display !== 'none');
+  // (scroll: into view for the keys only; the mouse's highlight scrolled a half-shown row in at the edges, the next row
+  // came under the pointer, and the list ran on by itself)
+  const setHl = (x, scroll = true) => {
+    rows.forEach((r) => r.row.classList.remove('tkp-hl'));
+    hl = x ? rows.indexOf(x) : -1;
+    if (x) { x.row.classList.add('tkp-hl'); if (scroll) x.row.scrollIntoView({ block: 'nearest' }); }
+  };
+  const move = (d) => {
+    const vis = shownRows();
+    if (!vis.length) return;
+    const at = vis.indexOf(rows[hl]);
+    setHl(vis[at < 0 ? (d > 0 ? 0 : vis.length - 1) : Math.min(vis.length - 1, Math.max(0, at + d))]);
+  };
+  const pickHl = () => { const x = rows[hl] && rows[hl].row.style.display !== 'none' ? rows[hl] : shownRows()[0]; if (x) { presetRankClose(); x.it.pick(); } };
+  for (const r of rows) r.row.addEventListener('mousemove', () => { if (rows[hl] !== r) setHl(r, false); });
+  if (search) {
+    const bar = document.createElement('div');
+    bar.className = 'tkp-ls';
+    bar.innerHTML = '<input data-tk-input spellcheck="false" placeholder="Search maps">';
+    const none = document.createElement('div');
+    none.className = 'tkp-none';
+    none.textContent = 'No map matches.';
+    none.style.display = 'none';
+    list.prepend(bar);
+    list.append(none);
+    const inp = bar.querySelector('input');
+    const filter = () => {
+      const words = inp.value.toLowerCase().split(/\s+/).filter(Boolean);
+      let n = 0;
+      for (const { row, it } of rows) {
+        const hit = words.every((w) => String(it.q || '').toLowerCase().includes(w));
+        row.style.display = hit ? '' : 'none';
+        if (hit) n++;
+      }
+      none.style.display = n ? 'none' : '';
+      setHl(shownRows()[0] || null);
+      list.scrollTop = 0; // (the matches from the top while typing, 0.2.15, his wish)
+    };
+    inp.addEventListener('input', filter);
+    inp.addEventListener('click', (e) => e.stopPropagation());
+    inp._onEnter = pickHl;
+    inp._onKey = (e) => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); move(e.key === 'ArrowDown' ? 1 : -1); } };
+    inp._onEscape = () => { if (inp.value) { inp.value = ''; filter(); } else presetRankClose(); };
+    setTimeout(() => inp.focus(), 0);
+  }
+  list.addEventListener('click', (e) => e.stopPropagation());
+  host.append(list);
+  btn.classList.add('tkp-open');
+  const br = btn.getBoundingClientRect();
+  list.style.minWidth = `${Math.round(br.width)}px`;
+  const below = innerHeight - br.bottom - 8;
+  list.style.left = `${Math.round(Math.min(br.left, innerWidth - list.offsetWidth - 8))}px`;
+  if (below >= Math.min(list.offsetHeight, 160)) list.style.top = `${Math.round(br.bottom + 4)}px`;
+  else list.style.top = `${Math.round(Math.max(8, br.top - list.offsetHeight - 4))}px`;
+  const c = list.querySelector('.tkp-cur');
+  if (c) list.scrollTop = c.offsetTop - list.clientHeight / 2 + c.offsetHeight / 2;
+  const curRow = rows.find((x) => x.it.cur);
+  if (curRow) { hl = rows.indexOf(curRow); curRow.row.classList.add('tkp-hl'); }
+  const keys = (e) => {
+    if (!list.isConnected) { window.removeEventListener('keydown', keys, true); return; }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Enter') return;
+    e.stopPropagation(); e.preventDefault();
+    if (e.key === 'Enter') pickHl(); else move(e.key === 'ArrowDown' ? 1 : -1);
+  };
+  if (!search) window.addEventListener('keydown', keys, true);
+  // (gone with the editor, or on a click anywhere else)
+  const off = (e) => { if (!list.contains(e.target) && e.target !== btn && !btn.contains(e.target)) { presetRankClose(); window.removeEventListener('pointerdown', off, true); } };
+  window.addEventListener('pointerdown', off, true);
+  const keep = setInterval(() => { if (!btn.isConnected || !list.isConnected) { clearInterval(keep); list.remove(); window.removeEventListener('pointerdown', off, true); window.removeEventListener('keydown', keys, true); } }, 300);
+}
+// (the score field's name by the mode: what the score counts there)
+const PRESET_SCORE_NAME = { DM: 'KILLS', TDM: 'KILLS', CTF: 'FLAGS', RUGBY: 'GOALS', CP: 'POINTS', AS: 'POINTS', SGE: 'POINTS' };
+/** An option's name as shown in the editor: the game's CAPITALS in sentence case (PRIVATE -> Private), 0.2.15, his wish. */
+const presetOptText = (t) => { const x = String(t || ''); return x && x === x.toUpperCase() ? x.charAt(0) + x.slice(1).toLowerCase() : x; };
+/** A battle type's name as the cards show it (no type: PRO battles). */
+const presetTypeName = (id, name) => (id && id !== 'NO_FORMAT' && name ? String(name) : 'PRO battles');
+/** A map theme's name as shown (SUMMER -> Summer). */
+const presetThemeName = (t) => (t ? String(t).charAt(0) + String(t).slice(1).toLowerCase().replace(/_/g, ' ') : '');
+/*
+ * The editor (0.2.15, his wish: mode, map and limits like battle creation). `p` = the preset or a draft of it (a mode or
+ * map change builds the editor again from what's typed); maxPlayers 'max' = the map's maximum (the game sets that on a
+ * mode / map change). The limits follow the game's checks on leaving a field: players empty = the mode's minimum,
+ * else between it and the map's maximum; minutes / score empty or 0 = ∞, above the mode's maximum = the maximum; never
+ * both ∞ (the game's START needs one of them).
+ */
+function presetEditor(p, i, api, focus = true, card = null) {
   const box = document.createElement('div');
   box.className = 'tkp-edit';
   const store = lobbyStore();
+  // (the battle's own name (0.2.15): empty = the game's default for its map / type, shown as "Default"; an older
+  // preset that kept the default as its name counts as empty)
+  let dflt = null;
+  try { dflt = api && api.defaultName && store ? api.defaultName(store, p) : null; } catch (e) { dflt = null; }
+  if (p.name && dflt && p.name === dflt) p = { ...p, name: '' };
   const clan = presetClan();
   const on = new Set(p.options || []);
   const teams = api && api.teams ? api.teams(p) : true;
-  let max = null;
-  try { max = api && store ? api.maxPlayers(store, p) : null; } catch (e) { max = null; }
+  let lim = null;
+  try { lim = api && api.limits && store ? api.limits(store, p) : null; } catch (e) { lim = null; }
+  let max = lim && lim.maxPlayers > 0 ? lim.maxPlayers : null;
+  if (max == null) { try { max = api && store ? api.maxPlayers(store, p) : null; } catch (e) { max = null; } }
+  const minPl = lim && lim.minPlayers > 0 ? lim.minPlayers : 1;
+  const maxTime = lim && lim.maxTime > 0 ? lim.maxTime : 999, maxScore = lim && lim.maxScore > 0 ? lim.maxScore : 999;
+  let modes = null, maps = null;
+  try { modes = api && api.modes ? api.modes() : null; } catch (e) { modes = null; }
+  try { maps = api && api.maps && store ? api.maps(store, p.mode) : null; } catch (e) { maps = null; }
+  if (maps) maps.sort((a, b) => a.name.localeCompare(b.name) || String(a.theme).localeCompare(String(b.theme)));
+  // (the battle types, 0.2.15, his wish: battle creation offers every type card; a type only sets the options there
+  // are and the default battle name)
+  let formats = null;
+  try { formats = api && api.formats ? api.formats() : null; } catch (e) { formats = null; }
+  if (formats && !formats.length) formats = null;
+  const rk = presetRanks(api, store, p);
   const field = (label, value, cls, ph, tip) => `<label class="tkp-f ${cls}">${label}<input data-tk-input spellcheck="false" maxlength="${cls === 'tkp-wide' ? 40 : 3}" value="${histEsc(value)}" placeholder="${ph || ''}"></label>`;
   const inf = (v) => (v == null || v === '' || v === '∞' || !+v ? '' : String(+v));
+  const plStart = p.maxPlayers === 'max' ? String(max || minPl) : p.maxPlayers;
+  // (rows, 0.2.15, his wish: battle name + map; mode + players / minutes / score; theme + ranks)
   box.innerHTML = '<div class="tkp-row">'
-    + field('NAME', p.label, 'tkp-wide')
-    + field(teams ? 'PER TEAM' : 'PLAYERS', p.maxPlayers, 'tkp-num', '', `${teams ? 'Players per team' : 'Players'}${max ? ` (at most ${max} on this map)` : ''}`)
+    + field('BATTLE NAME', p.name || '', 'tkp-wide', 'Default')
+    + (maps ? '<div class="tkp-f tkp-wide">MAP<button type="button" class="tkp-rank tkp-map"></button></div>' : '') + '</div>'
+    + '<div class="tkp-row tkp-row2">'
+    + (modes ? `<div class="tkp-f" style="margin-right:auto">MODE<div class="tkp-modes">${modes.map((m) => `<button type="button" class="tkp-mb${m === p.mode ? ' on' : ''}" data-m="${histEsc(m)}">${histEsc(modeShort(m) || m)}</button>`).join('')}</div></div>` : '')
+    + field(teams ? 'PER TEAM' : 'PLAYERS', plStart, 'tkp-num', '')
     + field('MINUTES', inf(p.timeLimit), 'tkp-num', '∞')
-    + field('SCORE', inf(p.scoreLimit), 'tkp-num', '∞') + '</div>'
+    + field(PRESET_SCORE_NAME[p.mode] || 'SCORE', inf(p.scoreLimit), 'tkp-num', '∞') + '</div>'
+    + (maps || rk || formats ? '<div class="tkp-row tkp-row3">'
+      + (formats ? '<div class="tkp-f">TYPE<button type="button" class="tkp-rank tkp-type"></button></div>' : '')
+      + (maps ? '<div class="tkp-f">THEME<button type="button" class="tkp-rank tkp-theme"></button></div>' : '')
+      + (rk ? '<div class="tkp-f">MIN RANK<button type="button" class="tkp-rank" data-r="min"></button></div>'
+        + '<div class="tkp-f">MAX RANK<button type="button" class="tkp-rank" data-r="max"></button></div>' : '') + '</div>' : '')
     + '<div class="tkp-opts"></div>'
-    + '<div class="tkp-btns"><span class="tkp-note" style="margin-right:auto;align-self:center">Map, mode and type: in battle creation, saved under the same name.</span>'
+    + `<div class="tkp-btns">${modes && maps && formats ? '' : '<span class="tkp-note" style="margin-right:auto;align-self:center">Map, mode and type: in battle creation.</span>'}`
     + '<button type="button" class="tkp-btn tkp-cancel">Cancel</button>'
     + '<span class="tkp-split"><button type="button" class="tkp-btn tkp-save">Save</button><button type="button" class="tkp-btn tkp-plus" data-tip="Save as a new preset">+</button></span></div>';
   // the switches: what the game shows for the options on right now (again after every switch)
@@ -10986,7 +11491,7 @@ function presetEditor(p, i, api) {
     for (const o of opts) {
       const row = document.createElement('div');
       row.className = `tkp-opt${on.has(o.name) ? ' tkp-on' : ''}${o.available ? '' : ' tkp-off'}`;
-      row.innerHTML = `<span>${histEsc(o.label)}</span><span class="tkp-sw"></span>`;
+      row.innerHTML = `<span>${histEsc(presetOptText(o.label))}</span><span class="tkp-sw"></span>`;
       if (o.available) row.addEventListener('click', () => { if (on.has(o.name)) on.delete(o.name); else on.add(o.name); paintOpts(); });
       // (greyed out: a click says why, 0.2.14, his wish: the game offers it only with one of these on too; outside the
       // row's dimmed look, so the note isn't see-through)
@@ -10996,24 +11501,141 @@ function presetEditor(p, i, api) {
     }
   };
   paintOpts();
+  // the rank pickers (the game's rule: presetRanks)
+  const paintRank = (btn) => {
+    const r = rk[btn.dataset.r];
+    const pic = rankPicUrl(r);
+    btn.innerHTML = `${pic ? `<img src="${histEsc(pic)}" alt="">` : ''}<span>${histEsc(presetRankName(api, r))}</span><i>▾</i>`;
+  };
+  if (rk) {
+    for (const btn of box.querySelectorAll('.tkp-rank[data-r]')) {
+      paintRank(btn);
+      const isMin = btn.dataset.r === 'min';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        presetRankList(btn, isMin ? rk.lo : rk.user, isMin ? rk.user : rk.hi, rk[btn.dataset.r], api, (r) => { rk[btn.dataset.r] = r; paintRank(btn); });
+      });
+    }
+  }
   const [name, players, time, score] = [...box.querySelectorAll('input')];
   const cancel = () => { hud._presetEdit = null; renderPresets(); };
+  // the limits as the game checks them on leaving a field (see above); digits only while typing
+  const fixPlayers = () => {
+    const v = String(players.value).trim(), n = parseInt(v, 10);
+    const c = !v || !Number.isFinite(n) ? minPl : Math.min(Math.max(n, minPl), max || 99);
+    if (String(c) !== v) players.value = String(c);
+  };
+  const fixLimit = (inp, most) => {
+    const v = String(inp.value).trim(), n = parseInt(v, 10);
+    const c = !v || !Number.isFinite(n) || n <= 0 ? '' : String(Math.min(n, most));
+    if (c !== v) inp.value = c;
+  };
+  for (const inp of [players, time, score]) inp.addEventListener('input', () => { const c = inp.value.replace(/[^0-9]/g, ''); if (c !== inp.value) inp.value = c; });
+  players.addEventListener('blur', fixPlayers);
+  time.addEventListener('blur', () => fixLimit(time, maxTime));
+  score.addEventListener('blur', () => fixLimit(score, maxScore));
+  // (options the game doesn't show for this preset stay as they were)
+  const optsNow = () => (p.options || []).filter((x) => shown && !shown.has(x)).concat([...on].filter((x) => !shown || shown.has(x)));
+  // the battle type: a list of battle creation's types (the options and the default battle name follow it)
+  const typeBtn = box.querySelector('.tkp-type');
+  if (typeBtn && formats) {
+    const cur = formats.find((x) => x.id === p.format);
+    typeBtn.innerHTML = `<span>${histEsc(presetTypeName(cur ? cur.id : p.format, cur ? cur.name : p.formatName))}</span><i>▾</i>`;
+    typeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      presetPickList(typeBtn, formats.map((x) => ({ html: `<span>${histEsc(presetTypeName(x.id, x.name))}</span>`, cur: x === cur,
+        pick: () => { if (x !== cur) rebuild({ format: x.id, formatName: x.name }); } })));
+    });
+  }
+  // the preset's own name: in its card's title while editing (0.2.15, his wish); the field stays through rebuilds
+  let title = card && card.querySelector('.tkp-name-in');
+  if (card && !title) {
+    const nm = card.querySelector('.tkp-name');
+    if (nm) {
+      title = document.createElement('input');
+      title.className = 'tkp-name-in';
+      title.setAttribute('data-tk-input', '');
+      title.spellcheck = false;
+      title.maxLength = 40;
+      title.value = p.label || '';
+      title.placeholder = p.label || '';
+      for (const t of ['click', 'mousedown', 'pointerdown']) title.addEventListener(t, (e) => e.stopPropagation());
+      nm.replaceWith(title);
+    }
+  }
+  const labelNow = () => (title ? title.value.trim() : '') || p.label;
+  // what's typed and picked now (a mode / map change builds the editor again from it)
+  const draft = () => ({ ...p, label: labelNow(), name: name.value.trim(), maxPlayers: String(players.value).trim(), timeLimit: String(time.value).trim() || '∞',
+    scoreLimit: String(score.value).trim() || '∞', options: optsNow(), ...(rk ? { minRank: rk.min, maxRank: rk.max } : {}) });
+  const rebuild = (changes) => {
+    presetRankClose();
+    const nb = presetEditor({ ...draft(), ...changes }, i, api, false, card);
+    box.replaceWith(nb);
+  };
+  // the mode: the map stays if it has the mode, else the same map in another theme, else the first one offered
+  for (const b of box.querySelectorAll('.tkp-mb')) {
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const m = b.dataset.m;
+      if (m === p.mode) return;
+      let ml = null;
+      try { ml = api.maps(store, m); } catch (err) { ml = null; }
+      ml = (ml || []).sort((a, c) => a.name.localeCompare(c.name));
+      const keep = ml.find((x) => x.map === p.map && (x.theme || null) === (p.theme || null)) || ml.find((x) => x.name === p.mapName) || ml[0];
+      rebuild({ mode: m, maxPlayers: 'max', ...(keep ? { map: keep.map, theme: keep.theme, mapName: keep.name } : {}) });
+    });
+  }
+  // the map and its theme (0.2.15, his wish: apart). Map: each map the game offers for the mode once (by name), with
+  // a search; picked, its theme stays if it has it. Theme: the themes of that map the game offers for the mode.
+  const mapBtn = box.querySelector('.tkp-map'), themeBtn = box.querySelector('.tkp-theme');
+  if (mapBtn && maps) {
+    const pics = new Map();
+    const picOf = (x) => {
+      const k = `${x.map}|${x.theme}`;
+      if (!pics.has(k)) { let u = null; try { u = api.image(store, x); } catch (e) { u = null; } pics.set(k, u); }
+      return pics.get(k);
+    };
+    const img = (x) => { const u = picOf(x); return u ? `<img src="${histEsc(u)}" alt="">` : ''; };
+    const byName = new Map();
+    for (const x of maps) { if (!byName.has(x.name)) byName.set(x.name, []); byName.get(x.name).push(x); }
+    const cur = maps.find((x) => x.map === p.map && (x.theme || null) === (p.theme || null));
+    const sameName = cur ? byName.get(cur.name) : (byName.get(p.mapName) || null);
+    mapBtn.innerHTML = cur ? `${img(cur)}<span>${histEsc(cur.name)}</span><i>▾</i>` : `<span>${histEsc(p.mapName || 'Pick a map')}</span><i>▾</i>`;
+    mapBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const items = [...byName.entries()].map(([nm, vs]) => {
+        const show = vs.find((x) => (x.theme || null) === (p.theme || null)) || vs[0];
+        return { html: `${img(show)}<span>${histEsc(nm)}</span>`, q: nm, cur: !!cur && cur.name === nm,
+          pick: () => { if (!cur || cur.name !== nm) rebuild({ map: show.map, theme: show.theme, mapName: nm, maxPlayers: 'max' }); } };
+      });
+      presetPickList(mapBtn, items, 'tkp-mlist', true);
+    });
+    if (themeBtn) {
+      themeBtn.innerHTML = cur ? `<span>${histEsc(presetThemeName(cur.theme) || '—')}</span><i>▾</i>` : '<span>—</span><i>▾</i>';
+      if (!sameName || sameName.length < 2) themeBtn.disabled = true;
+      themeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!sameName) return;
+        presetPickList(themeBtn, sameName.map((x) => ({ html: `${img(x)}<span>${histEsc(presetThemeName(x.theme) || '—')}</span>`, cur: x === cur,
+          pick: () => { if (x !== cur) rebuild({ map: x.map, theme: x.theme, mapName: x.name, maxPlayers: 'max' }); } })), 'tkp-mlist');
+      });
+    }
+  }
   // the edited preset (or a message what's wrong)
   const read = () => {
-    const num = (inp, lim) => { const v = String(inp.value).trim(); if (!v || v === '∞' || v === '0') return null; const n = parseInt(v, 10); return Number.isFinite(n) && n > 0 && n <= lim ? String(n) : undefined; };
-    const pl = num(players, max || 99), tm = num(time, 999), sc = num(score, 999);
-    if (!pl) return `${teams ? 'Players per team' : 'Players'}: a number from 1${max ? ` to ${max}` : ''}.`;
-    if (tm === undefined || sc === undefined) return 'Minutes and score: a number, or empty for no limit (∞).';
-    // (options the game doesn't show for this preset stay as they were)
-    const options = (p.options || []).filter((x) => shown && !shown.has(x)).concat([...on].filter((x) => !shown || shown.has(x)));
-    return { ...p, label: name.value.trim() || p.label, maxPlayers: pl, timeLimit: tm || '∞', scoreLimit: sc || '∞', options };
+    fixPlayers();
+    fixLimit(time, maxTime);
+    fixLimit(score, maxScore);
+    const tm = String(time.value).trim(), sc = String(score.value).trim();
+    if (!tm && !sc) return `Minutes and ${(PRESET_SCORE_NAME[p.mode] || 'score').toLowerCase()} can't both be ∞: set one of them.`;
+    return { ...draft(), maxPlayers: String(players.value).trim(), timeLimit: tm || '∞', scoreLimit: sc || '∞' };
   };
   // (0.2.14, his wish: no two presets with one name: Save / Create preset greyed out while the name is taken, a press
   // = red, a shake and "Preset name already taken")
   const saveBtn = box.querySelector('.tkp-save');
-  const nameCheck = () => saveBtn.classList.toggle('tkp-dis', presetNameTaken(name.value.trim() || p.label, i));
+  const nameCheck = () => saveBtn.classList.toggle('tkp-dis', presetNameTaken(labelNow(), i));
   const commit = () => {
-    if (presetNameTaken(name.value.trim() || p.label, i)) { presetNameBad(saveBtn); return; }
+    if (presetNameTaken(labelNow(), i)) { presetNameBad(saveBtn); return; }
     const np = read();
     if (typeof np === 'string') { presetMsg(np); return; }
     const list = (settings.battlePresets || []).slice();
@@ -11052,14 +11674,18 @@ function presetEditor(p, i, api) {
     btns.querySelector('.tkp-cancel').addEventListener('click', () => renderPresets());
     setTimeout(() => { nn.focus(); nn.select(); }, 0);
   };
-  for (const inp of [name, players, time, score]) { inp._onEnter = commit; inp._onEscape = cancel; }
-  name.addEventListener('input', nameCheck);
+  for (const inp of [title, name, players, time, score]) if (inp) { inp._onEnter = commit; inp._onEscape = cancel; }
+  // (a property, not a listener: the title field outlives a rebuild, its check must be this editor's)
+  if (title) title.oninput = nameCheck;
   nameCheck();
   box.querySelector('.tkp-save').addEventListener('click', commit);
   box.querySelector('.tkp-plus').addEventListener('click', asNew);
   box.querySelector('.tkp-cancel').addEventListener('click', cancel);
   box.addEventListener('click', (e) => e.stopPropagation());
-  setTimeout(() => name.focus(), 0);
+  // (the values into the game's ranges at once: a draft from a mode / map change (players: the map's maximum), and a
+  // saved preset whose numbers don't fit any more, e.g. more players than its map takes)
+  fixPlayers(); fixLimit(time, maxTime); fixLimit(score, maxScore);
+  if (focus) setTimeout(() => (title || name).focus(), 0);
   return box;
 }
 /** A preset's battle, at once: the game's CreateBattle with the preset's setup. */
@@ -11068,7 +11694,21 @@ function presetCreate(p) {
   const store = lobbyStore();
   if (!api || !store) { renderPresets('The game isn\'t ready for that yet.'); return; }
   let err;
-  try { err = api.create(store, p); } catch (e) { err = String(e && e.message || e); }
+  // (the ranks by the game's rule with your rank now: a rank up since saving could leave it outside the range)
+  const rk = presetRanks(api, store, p);
+  const q = rk ? { ...p, minRank: rk.min, maxRank: rk.max } : { ...p };
+  // (and the numbers into the game's ranges: players by the mode / map, minutes / score by the mode)
+  let lim = null;
+  try { lim = api.limits ? api.limits(store, p) : null; } catch (e) { lim = null; }
+  if (lim) {
+    const n = parseInt(q.maxPlayers, 10);
+    q.maxPlayers = String(Math.min(Math.max(Number.isFinite(n) ? n : lim.minPlayers, lim.minPlayers), lim.maxPlayers || 99));
+    for (const [k, most] of [['timeLimit', lim.maxTime], ['scoreLimit', lim.maxScore]]) {
+      const v = parseInt(q[k], 10);
+      if (Number.isFinite(v) && v > 0 && most > 0 && v > most) q[k] = String(most);
+    }
+  }
+  try { err = api.create(store, q); } catch (e) { err = String(e && e.message || e); }
   if (err) { ipcRenderer.send('tk:log', `battle preset "${p.label}": ${err}`); renderPresets(`Couldn't create it: ${err}`); return; }
   ipcRenderer.send('tk:log', `battle preset "${p.label}": created`);
   closePresets();
@@ -11108,7 +11748,11 @@ function gamePrefs() {
       const k = localStorage.key(i);
       // (also the per-player ones, "<n>_settings.control...": main.js keeps the account's own)
       // (sound: "settings:audio.*", with a colon)
-      if (/^(-?\d+_)?settings[.:]/.test(k) || /^(user_changed_graphics_settings|display_battles_as_cards|display_mission_as_cards)$/.test(k)) out[k] = localStorage.getItem(k);
+      // (and the key bindings "keys.<Action>.<n>", 0.2.15)
+      // (the list / cards views are per player too, "<n>_display_battles_as_cards": the game reads and writes them only
+      // in the player's layer; without the prefix they never reached a profile, so "Import from main account" missed it)
+      // (an own regex, not GAME_PREF_KEY: writeGamePrefs calls this at start, before that const exists)
+      if (/^(-?\d+_)?(settings[.:]|keys\.([A-Za-z]+\.\d+|mapping)$|display_battles_as_cards$|display_mission_as_cards$)|^user_changed_graphics_settings$/.test(k)) out[k] = localStorage.getItem(k);
     }
   } catch (e) { /* none */ }
   return out;
@@ -11140,6 +11784,42 @@ function accCapture() {
  * at most every 3 s, and when the page closes). Another account with a profile: its game settings are written and
  * the page starts once more (at most once a minute, so a mix-up can't loop).
  */
+/** Another profile's client settings into this page, in place (no new start). */
+function takeClientSettings(s) {
+  for (const k of Object.keys(s)) settings[k] = s[k];
+  normalizePresets(); // (plain objects again: these settings may lack presets, or carry odd ones)
+  applyCss();
+}
+/*
+ * Logging in on the game's password form (0.2.15, his wish: one loading screen instead of two): when the login is about
+ * to go out (a press / Enter there), the name typed goes to main.js (tk:profile-pre); a known account other than the
+ * window's comes back with its profile, written now, before the game logs in and reads the player's settings. The bind
+ * after the login then finds it right (no second start). Unknown names: the bind's new start, as before.
+ */
+let preBoundName = '';
+function loginPreBind() {
+  if (hud._profKey || hud._accBusy) return;
+  if (gameScreen(lobbyStore()) !== 'Entrance.LoginByPassword') return;
+  const f = document.querySelector('input:not([type=password]):not([type=hidden]):not([type=checkbox])');
+  const name = f ? String(f.value || '').trim() : '';
+  if (!name || name.toLowerCase() === preBoundName) return;
+  preBoundName = name.toLowerCase();
+  let r = null;
+  try { r = ipcRenderer.sendSync('tk:profile-pre', name); } catch (e) { r = null; }
+  if (!r || (!r.key && !r.fresh)) return;
+  // (a new account (r.fresh): the game's battle / controls / sound / GAME tab at its defaults, this PC's graphics kept;
+  // the bind after the login makes its profile out of that)
+  let game = r.game;
+  if (r.fresh) {
+    game = { 'tk:clear': Array.isArray(r.clear) ? r.clear : [] };
+    for (const [k, v] of Object.entries(gamePrefs())) if (/^settings\.graphics\./.test(k)) game[k] = v;
+  }
+  hud._profSwitching = true; // (the client's own write: not a change of yours for the storage watch)
+  try { if (game && Object.keys(game).length) writeGamePrefs(game, r.key || null); } finally { hud._profSwitching = false; }
+  if (r.settings && typeof r.settings === 'object') takeClientSettings(r.settings);
+}
+window.addEventListener('pointerdown', () => { try { loginPreBind(); } catch (e) { hud.warn('login profile', e); } }, true);
+window.addEventListener('keydown', (e) => { if (e.key === 'Enter') { try { loginPreBind(); } catch (err) { hud.warn('login profile', err); } } }, true);
 function profileBind() {
   if (hud._accBusy || hud._profBinding) return;
   const nav = window.__tkNav, store = lobbyStore();
@@ -11150,7 +11830,9 @@ function profileBind() {
   hud._profBinding = true;
   ipcRenderer.invoke('tk:profile-bind', key, String(me.name || ''), gamePrefs()).then((r) => {
     hud._profBinding = false;
-    if (r && r.ok) { hud._profKey = key; hud._profPid = r.pid; hud._profSent = JSON.stringify(gamePrefs()); return; }
+    // (the storage as it is goes into the profile once (0.2.15): marked as sent right away, what the profile lacked (the
+    // key bindings, new in profiles) never got there until something changed)
+    if (r && r.ok) { hud._profKey = key; hud._profPid = r.pid; hud._profSent = null; return; }
     if (r && r.reload) {
       let last = 0;
       try { last = +sessionStorage.getItem('tk-prof-reload') || 0; } catch (e) { /* none */ }
@@ -11170,9 +11852,7 @@ function profileBind() {
       } else if (r.settings && typeof r.settings === 'object') {
         // (no second start within a minute: this page takes the account's client settings over now, so its next save
         // doesn't put the previous account's into this profile; the game's own settings come with the next start)
-        for (const k of Object.keys(r.settings)) settings[k] = r.settings[k];
-        normalizePresets(); // (plain objects again: these settings may lack presets, or carry odd ones)
-        applyCss();
+        takeClientSettings(r.settings);
         ipcRenderer.send('tk:log', `profiles: another account than expected, its client settings taken over (${canRestart ? 'no second start within a minute' : 'no saved login to start again with'})`);
       }
     }
@@ -11195,7 +11875,7 @@ setInterval(() => { try { if (!gameSaveTimer) profileGameSave(); } catch (e) { /
  * localStorage calls; installed after the start-up write of the profile's settings).
  */
 let gameSaveTimer = null;
-const GAME_PREF_KEY = /^(-?\d+_)?settings[.:]|^(user_changed_graphics_settings|display_battles_as_cards|display_mission_as_cards)$/;
+const GAME_PREF_KEY = /^(-?\d+_)?(settings[.:]|keys\.([A-Za-z]+\.\d+|mapping)$|display_battles_as_cards$|display_mission_as_cards$)|^user_changed_graphics_settings$/;
 function gamePrefTouched(k) {
   if (!GAME_PREF_KEY.test(String(k)) || hud._profSwitching || hud._accBusy) return;
   savedBusy();
@@ -11209,8 +11889,9 @@ function gamePrefTouched(k) {
 }
 try {
   const SP = Storage.prototype, set = SP.setItem, rem = SP.removeItem;
-  SP.setItem = function (k, v) { const r = set.call(this, k, v); try { if (this === window.localStorage) gamePrefTouched(k); } catch (e) { /* */ } return r; };
-  SP.removeItem = function (k) { const r = rem.call(this, k); try { if (this === window.localStorage) gamePrefTouched(k); } catch (e) { /* */ } return r; };
+  // (REAL_LS: the stand-in of the login vault passes the game's writes on to the real storage)
+  SP.setItem = function (k, v) { const r = set.call(this, k, v); try { if (this === REAL_LS) gamePrefTouched(k); } catch (e) { /* */ } return r; };
+  SP.removeItem = function (k) { const r = rem.call(this, k); try { if (this === REAL_LS) gamePrefTouched(k); } catch (e) { /* */ } return r; };
 } catch (e) { /* the 2 s check still saves them */ }
 
 /*
@@ -12545,9 +13226,17 @@ async function renderAccounts() {
           else { hud._accSure = a.key; renderAccounts(); }
           return;
         }
-        if (e.target.closest('.tka-w') || a.elsewhere) { if (a.saved || a.elsewhere) accOpenWindow(a, row); return; }
+        // (Shift + click = the window button, 0.2.15, his wish: in a battle too)
+        if (e.target.closest('.tka-w') || a.elsewhere || e.shiftKey) { if (a.saved || a.elsewhere) accOpenWindow(a, row); return; }
         if (canSwitch) accSwitch(a.key, row);
       });
+      // (no text selection by Shift + click)
+      row.addEventListener('mousedown', (e) => { if (e.shiftKey) e.preventDefault(); });
+      // (with Shift held over it the grey line says so, 0.2.15, his wish)
+      if (a.saved && !a.elsewhere) {
+        row.dataset.tkShift = status.charAt(0).toUpperCase() + status.slice(1);
+        for (const t of ['mouseenter', 'mousemove', 'mouseleave']) row.addEventListener(t, (e) => accShiftText(t !== 'mouseleave' && e.shiftKey, t === 'mouseleave' ? null : row));
+      }
     }
     box.append(row);
   }
@@ -12571,6 +13260,135 @@ async function renderAccounts() {
     foot.querySelector('.tka-no').addEventListener('click', () => { hud._accAsk = null; renderAccounts(); });
   }
 }
+/*
+ * The game's Log out (patch logoutAsk, 0.2.15, his wish): with more than one saved account in the switcher, a box asks
+ * first, saying what it means for the switcher; Log out = the game's own logout after all, Cancel / Esc / a click
+ * beside it = nothing happens. -> true = asked (the game's step waits for run()).
+ */
+const LOGOUT_CSS = `
+[data-tk-logout] { position: fixed; inset: 0; z-index: 2147483300; display: flex; align-items: center; justify-content: center;
+  background: rgba(0,0,0,.55); font: 13px/1.45 RubikRegular, sans-serif; color: #fff; opacity: 0; transition: opacity .14s ease; }
+[data-tk-logout].in { opacity: 1; }
+[data-tk-logout] .box { width: min(380px, 90vw); box-sizing: border-box; padding: 18px 20px 16px; border-radius: 12px;
+  background: linear-gradient(180deg, #0f2533 0%, #08151d 100%); border: 1px solid rgba(255,255,255,.14); box-shadow: 0 18px 50px rgba(0,0,0,.6);
+  translate: 0 6px; transition: translate .14s ease; }
+[data-tk-logout].in .box { translate: 0 0; }
+[data-tk-logout] h3 { margin: 0 0 8px; font-size: 16px; font-weight: 700; }
+[data-tk-logout] p { margin: 0 0 16px; color: rgba(255,255,255,.72); }
+[data-tk-logout] .row { display: flex; gap: 8px; justify-content: flex-end; }
+[data-tk-logout] .tick { display: flex; align-items: center; gap: 8px; margin: -6px 0 16px; cursor: pointer; color: rgba(255,255,255,.85); user-select: none; }
+[data-tk-logout] .tick input { width: 15px; height: 15px; margin: 0; accent-color: rgb(255,110,110); cursor: pointer; }
+[data-tk-logout] .tick:hover { color: #fff; }
+[data-tk-logout] button { min-width: 96px; padding: 8px 14px; border-radius: 7px; font: 700 13px RubikRegular, sans-serif; cursor: pointer;
+  border: 1px solid rgba(255,255,255,.22); background: rgba(255,255,255,.06); color: rgba(255,255,255,.9); }
+[data-tk-logout] button:hover { border-color: #fff; color: #fff; }
+[data-tk-logout] button.go { border-color: rgba(255,90,90,.6); background: rgba(255,90,90,.16); color: rgb(255,150,150); }
+[data-tk-logout] button.go:hover { background: rgba(255,90,90,.28); color: #fff; }
+[data-tk-logout] button.keep { border-color: rgba(118,255,51,.6); background: rgba(118,255,51,.16); color: rgb(118,255,51); }
+[data-tk-logout] button.keep:hover { background: rgba(118,255,51,.28); color: rgb(150,255,100); }`;
+/*
+ * A question box over the game (0.2.15: Log out, Remember me): title, text, the go button (red unless keep = the safe
+ * one is green) and the other one; Esc / a click beside it = the other one. The first button has the focus (Enter).
+ */
+// (tick: a checkbox's label (unticked at first); onGo gets whether it's ticked)
+function tkAsk({ title, text, go, no, onGo, onNo, safeFirst = false, tick = '' }) {
+  if (document.querySelector('[data-tk-logout]')) return false;
+  if (!document.getElementById('tk-logout-css')) { const st = document.createElement('style'); st.id = 'tk-logout-css'; st.textContent = LOGOUT_CSS; document.head.append(st); }
+  const el = document.createElement('div');
+  el.setAttribute('data-tk-logout', '');
+  el.innerHTML = `<div class="box"><h3>${histEsc(title)}</h3><p>${histEsc(text)}</p>`
+    + (tick ? `<label class="tick"><input type="checkbox"><span>${histEsc(tick)}</span></label>` : '')
+    + '<div class="row"></div></div>';
+  const row = el.querySelector('.row');
+  const tickBox = el.querySelector('.tick input');
+  const bNo = document.createElement('button'); bNo.type = 'button'; bNo.className = safeFirst ? 'keep' : 'no'; bNo.textContent = no;
+  const bGo = document.createElement('button'); bGo.type = 'button'; bGo.className = 'go'; bGo.textContent = go;
+  row.append(bNo, bGo);
+  const done = (yes) => {
+    window.removeEventListener('keydown', keys, true);
+    el.classList.remove('in');
+    setTimeout(() => el.remove(), 150);
+    try { if (yes) onGo(!!(tickBox && tickBox.checked)); else if (onNo) onNo(); } catch (e) { hud.warn('question box', e); }
+  };
+  const keys = (e) => { e.stopImmediatePropagation(); if (e.key === 'Escape') { e.preventDefault(); done(false); } };
+  for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'wheel', 'contextmenu']) el.addEventListener(t, (e) => e.stopPropagation());
+  el.addEventListener('click', (e) => { if (e.target === el) done(false); });
+  bNo.addEventListener('click', () => done(false));
+  bGo.addEventListener('click', () => done(true));
+  window.addEventListener('keydown', keys, true);
+  document.body.append(el);
+  requestAnimationFrame(() => el.classList.add('in'));
+  setTimeout(() => { try { bNo.focus(); } catch (e) { /* */ } }, 0);
+  return true;
+}
+function logoutAsk(run) {
+  if (document.querySelector('[data-tk-logout]')) return true;
+  if (settings.accounts === false) return false; // (the game's own box asked already)
+  const me = accNow();
+  const name = (me && me.name) || 'this account';
+  let saved = false;
+  try { saved = !!(me && me.key && ipcRenderer.sendSync('tk:acc-known', { key: me.key })); } catch (e) { saved = false; }
+  // (0.2.15: the game's log out only clears this window's login, the switcher's keeps working; tested by him. Saved
+  // there: it stays unless ticked; not saved: a plain question, in place of the game's)
+  return tkAsk({
+    title: `Log out of ${name}?`,
+    text: saved ? 'It stays in the account switcher: you can switch back to it any time.' : 'It isn’t saved in the account switcher: you’d log in with your password again.',
+    tick: saved ? 'Also remove it from the account switcher' : '',
+    go: 'Log out', no: 'Cancel',
+    onGo: (remove) => {
+      ipcRenderer.send('tk:log', `log out: confirmed${remove ? ', removed from the switcher' : ''}`);
+      if (!remove) { run(); return; }
+      hud._accBusy = true; // (not saved again before the page goes)
+      ipcRenderer.invoke('tk:acc-remove', me.key).catch(() => {}).finally(run);
+    },
+    onNo: () => ipcRenderer.send('tk:log', 'log out: cancelled'),
+  });
+}
+/*
+ * "Remember me" unticked on the login screen (patch rememberMe, 0.2.15, his wish): asked first. Keep it on = the box
+ * clicked again (it ticks itself and sets the flag back); Turn off = run().
+ */
+let tkLastClick = null;
+window.addEventListener('pointerdown', (e) => { tkLastClick = e.composedPath ? e.composedPath()[0] : e.target; }, true);
+function rememberOff(run, login) {
+  if (settings.accounts === false) return false;
+  // (asked only for a login not saved in the account switcher yet, 0.2.15: a saved one keeps its saved login. The name
+  // from the game's login state, else the login field; an e-mail never matches: asked)
+  // (on the form the name field as typed: the state kept the name of an earlier try (2FA step, Back, another name);
+  // on the 2FA step, where the only field is the code, the state's)
+  const state = typeof login === 'string' ? login.trim() : '';
+  let name = '';
+  if (gameScreen(lobbyStore()) !== 'Entrance.Login2FA') {
+    const f = document.querySelector('input:not([type=password]):not([type=hidden]):not([type=checkbox])');
+    name = f ? String(f.value || '').trim() : '';
+  }
+  name = name || state;
+  try { if (name && ipcRenderer.sendSync('tk:acc-known', { name })) return false; } catch (e) { /* asked */ }
+  const box = tkLastClick;
+  return tkAsk({
+    title: 'Turn off Remember me?',
+    text: 'Without it, this account can’t be added to the account switcher, and the game asks for your login at every start.',
+    go: 'Turn off', no: 'Keep it on', safeFirst: true,
+    onGo: () => run(),
+    // (a click event, not .click(): the pointer may have been on the box's tick mark, an SVG without click())
+    onNo: () => { try { if (box && box.isConnected) box.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window })); } catch (e) { /* stays unticked */ } },
+  });
+}
+/*
+ * Shift held over an account row (account switcher): its grey line reads "Open in a new window" (Shift + click does
+ * that); back to its own text without Shift or the mouse. `over` = the row under the mouse (null: none).
+ */
+let accShiftRow = null;
+function accShiftText(shift, over = accShiftRow) {
+  accShiftRow = over && over.isConnected ? over : null;
+  for (const r of document.querySelectorAll('[data-tk-acc] .tka-row[data-tk-shift]')) {
+    const s = r.querySelector('.tka-s');
+    const text = shift && r === accShiftRow ? 'Open in a new window' : r.dataset.tkShift;
+    if (s && s.textContent !== text) s.textContent = text;
+  }
+}
+for (const t of ['keydown', 'keyup']) window.addEventListener(t, (e) => { if (e.key === 'Shift' && accShiftRow) accShiftText(t === 'keydown'); }, true);
+window.addEventListener('blur', () => { if (accShiftRow) accShiftText(false); });
 /** An account in a window of its own (its own session, logged in with its saved pass); open already: that window to the front. */
 async function accOpenWindow(a, row) {
   const r = await ipcRenderer.invoke('tk:acc-open', a.key, gamePrefs()).catch(() => 'failed');
