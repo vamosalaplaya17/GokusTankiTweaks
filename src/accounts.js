@@ -10,7 +10,7 @@
  * login screen. Only the game's own page gets answers (fromGame, from main.js).
  *
  * IPC: tk:acc-list -> [{ key, name, clan, rank, saved }] (no hashes), tk:acc-save { key, name, clan,
- * rank, hash, twofa }, tk:acc-get key -> { hash, twofa }, tk:acc-remove key.
+ * rank, hash, twofa }, tk:acc-get key -> { hash, twofa }, tk:acc-remove key, tk:acc-main key (star / unstar the main account).
  */
 
 const { app, safeStorage } = require('electron');
@@ -36,12 +36,12 @@ function load() {
   list = [];
   try {
     const raw = JSON.parse(fs.readFileSync(file(), 'utf8'));
-    if (Array.isArray(raw)) list = raw.map((a) => ({ key: a.key, name: a.name, clan: a.clan || '', rank: a.rank || null, saved: a.saved || 0, used: a.used || 0, hash: dec(a.hash), twofa: dec(a.twofa) }));
+    if (Array.isArray(raw)) list = raw.map((a) => ({ key: a.key, name: a.name, clan: a.clan || '', rank: a.rank || null, saved: a.saved || 0, used: a.used || 0, main: !!a.main, hash: dec(a.hash), twofa: dec(a.twofa) }));
   } catch { /* none yet */ }
   return list;
 }
 function store() {
-  const out = list.map((a) => ({ key: a.key, name: a.name, clan: a.clan, rank: a.rank, saved: a.saved, used: a.used || 0, hash: enc(a.hash), twofa: enc(a.twofa) }));
+  const out = list.map((a) => ({ key: a.key, name: a.name, clan: a.clan, rank: a.rank, saved: a.saved, used: a.used || 0, ...(a.main ? { main: true } : {}), hash: enc(a.hash), twofa: enc(a.twofa) }));
   try {
     const tmp = file() + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(out));
@@ -86,7 +86,21 @@ function register(ipcMain, logger, fromGame = () => false, openWindow = null) {
     });
   };
   ipcMain.handle('tk:acc-list', (e) => (fromGame(e) ? load().map((a) => ({ key: a.key, name: a.name, clan: a.clan, rank: a.rank, saved: !!a.hash,
-    used: a.used || a.saved || 0, elsewhere: liveElsewhere(e.sender, a.key) })) : []));
+    used: a.used || a.saved || 0, elsewhere: liveElsewhere(e.sender, a.key), main: !!a.main })) : []));
+  // (the main account, 0.2.14, his wish: one starred account; other accounts' profiles can import its settings.
+  // The same one again = none)
+  ipcMain.handle('tk:acc-main', (e, key) => {
+    if (!fromGame(e) || typeof key !== 'string') return false;
+    load();
+    const a = list.find((x) => x.key === key);
+    if (!a) return false;
+    const on = !a.main;
+    for (const x of list) x.main = false;
+    a.main = on;
+    if (canEncrypt()) store();
+    log(`accounts: main account ${on ? a.name : 'none'}`);
+    return true;
+  });
   ipcMain.handle('tk:acc-save', (e, a) => {
     if (!fromGame(e)) return false;
     if (!a || typeof a.key !== 'string' || typeof a.name !== 'string' || typeof a.hash !== 'string' || !a.hash) return false;
@@ -107,9 +121,12 @@ function register(ipcMain, logger, fromGame = () => false, openWindow = null) {
       if (x.key !== a.key && x.hash && x.hash === a.hash) { log(`accounts: ${x.name} had ${a.name}'s login pass: cleared, log in again with Add account`); x.hash = null; x.twofa = null; fixed = true; }
     }
     const cur = list.find((x) => x.key === a.key);
+    // (the first account ever saved is the main account, 0.2.14, his wish; the star can be moved or taken off)
+    const first = !cur && !list.length;
     const next = { key: a.key, name: a.name.slice(0, 64), clan: typeof a.clan === 'string' ? a.clan.slice(0, 16) : '', rank: a.rank || null,
       hash: a.hash, twofa: typeof a.twofa === 'string' && a.twofa ? a.twofa : (cur && cur.twofa) || null, saved: Date.now() };
     if (!cur) next.used = Date.now();
+    if (first) next.main = true;
     if (!fixed && !used && cur && cur.hash === next.hash && cur.twofa === next.twofa && cur.name === next.name && cur.clan === next.clan && cur.rank === next.rank) return true;
     if (cur) Object.assign(cur, next); else list.push(next);
     store();
@@ -158,4 +175,10 @@ function nameOf(key) {
   return a ? a.name : '';
 }
 
-module.exports = { register, keyOfHash, nameOf };
+/** The starred main account's key, or null. */
+function mainKey() {
+  const a = load().find((x) => x.main);
+  return a ? a.key : null;
+}
+
+module.exports = { register, keyOfHash, nameOf, mainKey };

@@ -163,7 +163,9 @@ function loadProfiles() {
           .map((x) => ({ id: x.id, name: String(x.name || 'Profile').slice(0, 40), client: freshClient(x.client), game: cleanGame(x.game), saved: x.saved || 0,
             own: ownParts(x.own) }));
         if (!list.length) continue;
-        profiles.accounts[k] = { name: String(a.name || '').slice(0, 64), active: list.some((x) => x.id === a.active) ? a.active : list[0].id, list };
+        // (main: the account's main profile, 0.2.14: deleting the one in use goes back to it; the first one if none)
+        profiles.accounts[k] = { name: String(a.name || '').slice(0, 64), active: list.some((x) => x.id === a.active) ? a.active : list[0].id,
+          main: list.some((x) => x.id === a.main) ? a.main : list[0].id, list };
       }
     }
   } catch { /* none yet */ }
@@ -247,11 +249,13 @@ const nextId = (a) => String(1 + Math.max(0, ...a.list.map((x) => parseInt(x.id,
 function uniqueName(a, base) {
   const names = new Set(a.list.map((x) => x.name.toLowerCase()));
   if (!names.has(base.toLowerCase())) return base;
-  for (let i = 2; ; i++) if (!names.has(`${base} ${i}`.toLowerCase())) return `${base} ${i}`;
+  // ("Name (2)", 0.2.14, his wish; a name that has a number already counts on from its base: no "Name (2) (2)")
+  const stem = base.replace(/ \(\d+\)$/, '');
+  for (let i = 2; ; i++) if (!names.has(`${stem} (${i})`.toLowerCase())) return `${stem} (${i})`;
 }
 /** An account's first profile (a copy of `client` / `game`). */
 function newProfile(key, name, client, game) {
-  const a = { name: String(name || '').slice(0, 64), active: '1', list: [{ id: '1', name: 'Profile 1', client: freshClient(client || settings), game: cleanGame(game), saved: Date.now() }] };
+  const a = { name: String(name || '').slice(0, 64), active: '1', main: '1', list: [{ id: '1', name: 'Default', client: freshClient(client || settings), game: cleanGame(game), saved: Date.now() }] };
   loadProfiles().accounts[key] = a;
   saveProfilesSoon();
   log(`profiles: new profile for ${a.name || key}`);
@@ -315,10 +319,31 @@ function exportCode(p, parts = PART_IDS) {
   const json = JSON.stringify({ v: 1, name: p.name, parts: [...want], client, game });
   return 'TKPROF1.' + zlib.deflateRawSync(Buffer.from(json, 'utf8'), { level: 9 }).toString('base64url');
 }
+/*
+ * What a full code of the profile carries, in a fixed key order (0.2.14: "Import from main account" greyed out when one of
+ * your profiles has exactly the main account's settings already; names, graphics and what the client learnt don't count).
+ */
+function shareSame(p, q) {
+  const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object'
+    ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
+  const data = (x) => {
+    const d = importCode(exportCode({ ...x, name: '' }, PART_IDS));
+    if (typeof d === 'string') return null;
+    // (a setting a profile lacks = its default: an imported profile has them all)
+    const client = {};
+    for (const k of Object.keys(DEFAULT_SETTINGS)) {
+      if (LEARNT_KEYS.includes(k) || DEVICE_KEYS.includes(k)) continue;
+      client[k] = k in d.client ? d.client[k] : DEFAULT_SETTINGS[k];
+    }
+    return JSON.stringify(canon({ client, game: d.game }));
+  };
+  const a = data(p);
+  return a != null && a === data(q);
+}
 /** A share code -> { name, parts, client, game } or an error text. */
 function importCode(code) {
   const m = /TKPROF1\.([A-Za-z0-9_-]{8,})/.exec(String(code || ''));
-  if (!m) return 'No profile code in the clipboard';
+  if (!m) return 'That is no profile code';
   let d;
   try { d = JSON.parse(zlib.inflateRawSync(Buffer.from(m[1], 'base64url'), { maxOutputLength: 2e6 }).toString('utf8')); } catch { return 'That profile code is broken'; }
   if (!d || typeof d !== 'object' || d.v !== 1 || typeof d.client !== 'object' || !d.client) return 'That profile code is broken';
@@ -537,6 +562,64 @@ async function interceptGameScript(contents) {
   log('interception ready for', GAME_SCRIPT_PATTERN);
 }
 
+/*
+ * "Downloading assets" (0.2.14, his wish after a friend's first start on a slow line: the game's pictures came one by one,
+ * the menus' buttons empty meanwhile): the game's open downloads per session (observers only, nothing held up; the game's
+ * service worker fetches without a window, so counted per session), sent to its windows as tk:assets = how many are open
+ * while some have taken over a second, else 0. A request open for over a minute isn't counted any more.
+ */
+const ASSET_TYPES = new Set(['image', 'media', 'font', 'script', 'stylesheet', 'xhr', 'other']);
+const assetReqs = new Map(); // session -> Map(request id -> started)
+function watchAssets(ses) {
+  if (assetReqs.has(ses)) return;
+  const open = new Map();
+  assetReqs.set(ses, open);
+  const filter = { urls: ['https://*.tankionline.com/*'] };
+  // (not the game script: the client answers it itself (CDP Fetch), its end may never come here)
+  ses.webRequest.onSendHeaders(filter, (d) => {
+    if (d.method === 'GET' && ASSET_TYPES.has(d.resourceType) && !GAME_SCRIPT_RE.test(d.url)) open.set(d.id, Date.now());
+  });
+  const done = (d) => { open.delete(d.id); };
+  ses.webRequest.onCompleted(filter, done);
+  ses.webRequest.onErrorOccurred(filter, done);
+}
+const assetsSent = new Map(); // webContents id -> last count sent
+/*
+ * Testing, source only: TK_FAKE_ASSETS=1 shows "Downloading assets" without a slow line (a throttled line kept the game
+ * from loading at all): from 8 s after the start, 40 files counting down to 0 over 30 s.
+ */
+const FAKE_ASSETS_AT = process.env.TK_FAKE_ASSETS && !app.isPackaged ? Date.now() + 8000 : 0;
+function fakeAssets(now) {
+  if (!FAKE_ASSETS_AT || now < FAKE_ASSETS_AT) return 0;
+  const left = 1 - (now - FAKE_ASSETS_AT) / 30000;
+  return left > 0 ? Math.ceil(40 * left) : 0;
+}
+const assetsLogged = new Set(); // (sessions whose slow downloads were logged)
+setInterval(() => {
+  if (!app.isReady()) return;
+  const now = Date.now();
+  const count = new Map();
+  for (const [ses, open] of assetReqs) {
+    let all = 0, slow = 0;
+    for (const [id, at] of open) {
+      if (now - at > 60000) { open.delete(id); continue; }
+      all++;
+      if (now - at > 1000) slow++;
+    }
+    count.set(ses, slow ? all : fakeAssets(now));
+    // (logged once per session: the notice had something to show)
+    if (slow && !assetsLogged.has(ses)) { assetsLogged.add(ses); log(`assets: downloads taking long (${all} open): "Downloading assets" shown`); }
+  }
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (w.isDestroyed() || w === profileWin) continue;
+    const wc = w.webContents;
+    const n = count.get(wc.session) || 0;
+    if (assetsSent.get(wc.id) === n) continue;
+    assetsSent.set(wc.id, n);
+    wc.send('tk:assets', n);
+  }
+}, 500);
+
 // ------------------------------------------------------------------- window
 
 /*
@@ -621,7 +704,7 @@ function createWindow(acc = null) {
     height: 800,
     show: false,
     backgroundColor: '#001926',
-    title: acc ? `Tanki Online – ${acc.name}` : 'Tanki Online',
+    title: acc ? `Tanki Online – ${acc.name}` : 'Tanki Online (Main)',
     ...(keptIcon() ? { icon: keptIcon() } : {}), // (the game's icon turned 180°, refreshIcon)
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -637,13 +720,14 @@ function createWindow(acc = null) {
   });
 
   const contents = win.webContents;
+  try { watchAssets(contents.session); } catch (err) { log('assets watch:', String(err)); }
   if (acc) {
     bootFor.set(contents.id, { hash: acc.hash, twofa: acc.twofa || null });
     accWin.set(contents.id, acc.key);
     win.__tkAcc = String(acc.name).slice(0, 40);
     // (keeps the account's name as its title: the game sets "Tanki Online")
     win.on('page-title-updated', (e) => e.preventDefault());
-  }
+  } else win.on('page-title-updated', (e) => e.preventDefault()); // (the main window too: mainTitle, 0.2.14)
 
   // (shown when the game page is ready, or after 5 s whatever happens: a start that got stuck before the page loaded
   // left an invisible client running, 0.2.4)
@@ -824,6 +908,7 @@ ipcMain.handle('tk:profile-bind', (event, key, name, game) => {
   if (!fromGame(event) || typeof key !== 'string' || !/^[0-9a-z]{1,32}$/i.test(key)) return null;
   const wc = event.sender;
   const cur = winKey.get(wc.id) || null;
+  try { mainTitle(wc, name || (acctOf(key) || {}).name); } catch { /* only the title */ }
   if (!accWin.has(wc.id) && loadProfiles().last !== key) { profiles.last = key; saveProfilesSoon(); }
   const a = acctOf(key);
   if (cur === key && a) {
@@ -846,6 +931,17 @@ ipcMain.handle('tk:profile-bind', (event, key, name, game) => {
   // the other account's settings into this profile)
   return { reload: true, game: gameFor(p, key), pid: p.id, settings: { ...p.client, vsync: settings.vsync } };
 });
+/*
+ * The main window's title (0.2.14, his wish, like the account windows'): "Tanki Online – <who is logged in> (Main)",
+ * from the page's own report of who that is (tk:profile-bind, every 3 s).
+ */
+function mainTitle(wc, name) {
+  const w = BrowserWindow.fromWebContents(wc);
+  if (!w || w.isDestroyed() || accWin.has(wc.id)) return;
+  const nm = String(name || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40);
+  const t = nm ? `Tanki Online – ${nm} (Main)` : 'Tanki Online (Main)';
+  if (w.getTitle() !== t) w.setTitle(t);
+}
 /** An account window now runs another account (switched inside it): its account, name and title follow. */
 function moveAccWin(wc, key, name) {
   accWin.set(wc.id, key);
@@ -900,12 +996,21 @@ ipcMain.on('tk:settings-set', (event, next) => {
  * the new profile's (the page writes them and starts again: the game reads its settings only at its start).
  */
 const profAcct = (event) => (fromGame(event) ? acctOf(keyOfWin(event.sender)) : null);
-const profView = (a) => ({ name: a.name, active: a.active, list: a.list.map((x) => ({ id: x.id, name: x.name, saved: x.saved })) });
+const profView = (a) => ({ name: a.name, active: a.active, main: a.main || (a.list[0] && a.list[0].id), list: a.list.map((x) => ({ id: x.id, name: x.name, saved: x.saved })) });
 function profLeave(a, game, key) {
   const cur = a.list.find((x) => x.id === a.active);
   if (cur && game) { cur.game = cleanGame(game, key); cur.saved = Date.now(); }
 }
-ipcMain.handle('tk:prof-list', (e) => { const a = profAcct(e); return a ? profView(a) : null; });
+ipcMain.handle('tk:prof-list', (e) => {
+  const a = profAcct(e);
+  if (!a) return null;
+  // (the starred main account, when it isn't this one and has settings here: "Import from main account")
+  const mk = accounts.mainKey();
+  const fromMain = mk && mk !== keyOfWin(e.sender) && profileOf(mk) ? (acctOf(mk).name || accounts.nameOf(mk) || 'main account') : null;
+  const src = fromMain && profileOf(mk);
+  const fromMainHave = src ? (a.list.find((x) => shareSame(x, src)) || {}).name || null : null;
+  return { ...profView(a), fromMain, fromMainHave };
+});
 ipcMain.handle('tk:prof-select', (e, id, game) => {
   const a = profAcct(e);
   const p = a && a.list.find((x) => x.id === id);
@@ -944,9 +1049,31 @@ ipcMain.handle('tk:prof-delete', (e, id) => {
   if (!a || a.list.length < 2 || !a.list.some((x) => x.id === id)) return null;
   const was = a.active === id;
   a.list = a.list.filter((x) => x.id !== id);
-  if (was) a.active = a.list[0].id;
+  // (the main profile deleted: the first one is the main one now; the one in use deleted: back to the main one)
+  if (!a.list.some((x) => x.id === a.main)) a.main = a.list[0].id;
+  if (was) a.active = a.main;
   saveProfilesSoon();
-  return was ? { ...profView(a), game: gameFor(a.list[0], keyOfWin(e.sender)), pid: a.active, reload: true } : profView(a);
+  const next = a.list.find((x) => x.id === a.active);
+  return was ? { ...profView(a), game: gameFor(next, keyOfWin(e.sender)), pid: a.active, reload: true } : profView(a);
+});
+// (the account's main profile, 0.2.14, his wish: a star on one of them)
+ipcMain.handle('tk:prof-main', (e, id) => {
+  const a = profAcct(e);
+  if (!a || !a.list.some((x) => x.id === id)) return a ? profView(a) : null;
+  a.main = id;
+  saveProfilesSoon();
+  return profView(a);
+});
+// (the list's order, dragged by its grip, 0.2.14: ids in the new order, exactly the account's profiles)
+ipcMain.handle('tk:prof-order', (e, ids) => {
+  const a = profAcct(e);
+  if (!a || !Array.isArray(ids) || ids.length !== a.list.length) return a ? profView(a) : null;
+  const by = new Map(a.list.map((x) => [x.id, x]));
+  const next = ids.map((id) => by.get(id));
+  if (next.some((x) => !x) || new Set(ids).size !== ids.length) return profView(a);
+  a.list = next;
+  saveProfilesSoon();
+  return profView(a);
 });
 // (the share dialog: which parts the profile has)
 ipcMain.handle('tk:prof-parts', (e, id) => {
@@ -954,26 +1081,26 @@ ipcMain.handle('tk:prof-parts', (e, id) => {
   const p = a && a.list.find((x) => x.id === id);
   return p ? partsOf(p) : null;
 });
-ipcMain.handle('tk:prof-export', (e, id, parts) => {
+ipcMain.handle('tk:prof-export', (e, id, parts, look) => {
   const a = profAcct(e);
   const p = a && a.list.find((x) => x.id === id);
   if (!p) return null;
   const want = Array.isArray(parts) ? parts : PART_IDS;
   if (!want.some((x) => PART_IDS.includes(x))) return null;
   const code = exportCode(p, want);
-  clipboard.writeText(code);
-  return code.length;
+  if (look !== true) clipboard.writeText(code); // (look = the share panel's live box, 0.2.14: not copied)
+  return code;
 });
 /*
- * A share code (clipboard) INTO an existing profile: its settings replaced by the code's, its name kept (0.1.227: so a
+ * A share code (the page's paste box; the clipboard if none) INTO an existing profile: its settings replaced by the code's, its name kept (0.1.227: so a
  * new account's "Profile 1" can get your setup without an extra profile). The one in use: the page starts again with
  * it (`game` = the page's game settings now, saved into it first like any change of profile).
  */
-ipcMain.handle('tk:prof-paste', async (e, id, game) => {
+ipcMain.handle('tk:prof-paste', async (e, id, game, code) => {
   const a = profAcct(e);
   const p = a && a.list.find((x) => x.id === id);
   if (!p) return { error: 'Not ready yet' };
-  const d = importCode(String((await clipboard.readText()) ?? ''));
+  const d = importCode(typeof code === 'string' ? code.slice(0, 200000) : String((await clipboard.readText()) ?? ''));
   if (typeof d === 'string') return { error: d };
   const key = keyOfWin(e.sender);
   const active = a.active === id;
@@ -1004,12 +1131,13 @@ ipcMain.handle('tk:prof-reset', (e, id, parts, game) => {
   log(`profiles: "${p.name}" of ${a.name || 'account'} reset (${want.join(' ')})`);
   return active ? { ...profView(a), game: gameFor(p, key), pid: p.id, reload: true } : { ...profView(a), reset: partNames(want) };
 });
-// (from the clipboard: a new profile of this account, selected; what a code doesn't carry stays as in yours)
-ipcMain.handle('tk:prof-import', async (e, game) => {
+// (a code (the page's paste box; the clipboard if none): a new profile of this account, selected; what a code doesn't carry
+// stays as in yours)
+ipcMain.handle('tk:prof-import', async (e, game, code) => {
   const a = profAcct(e);
   if (!a) return { error: 'Not ready yet' };
   if (a.list.length >= 30) return { error: 'Too many profiles (30)' };
-  const d = importCode(String((await clipboard.readText()) ?? ''));
+  const d = importCode(typeof code === 'string' ? code.slice(0, 200000) : String((await clipboard.readText()) ?? ''));
   if (typeof d === 'string') return { error: d };
   profLeave(a, game, keyOfWin(e.sender));
   const cur = profileOf(keyOfWin(e.sender));
@@ -1019,6 +1147,44 @@ ipcMain.handle('tk:prof-import', async (e, game) => {
   saveProfilesSoon();
   log(`profiles: "${p.name}" imported for ${a.name || 'account'}`);
   return { ...profView(a), game: gameFor(p, keyOfWin(e.sender)), pid: p.id, reload: true };
+});
+
+/*
+ * "Import from main account" (0.2.14, his wish; the profiles' bottom bar, not on the main account itself): the starred
+ * main account's selected profile becomes a new profile here, in use, like "Import code" with all parts: HUD, switches,
+ * keys, battle presets, the game's battle / controls / sound. Not the graphics (withCode: this PC's, yours stay) nor
+ * what the client learnt.
+ */
+ipcMain.handle('tk:prof-from-main', (e, game, into) => {
+  const a = profAcct(e);
+  if (!a) return { error: 'Not ready yet' };
+  // (into = 'current': the profile in use gets them, its name kept, like a pasted code; 0.2.14, his wish)
+  const replace = into === 'current';
+  if (!replace && a.list.length >= 30) return { error: 'Too many profiles (30)' };
+  const mk = accounts.mainKey();
+  const me = keyOfWin(e.sender);
+  if (!mk) return { error: 'No main account (star one in the account switcher)' };
+  if (mk === me) return { error: 'This is the main account' };
+  const src = profileOf(mk);
+  if (!src) return { error: 'The main account has no settings here yet' };
+  const d = importCode(exportCode(src, PART_IDS));
+  if (typeof d === 'string') return { error: d };
+  profLeave(a, game, me);
+  const cur = profileOf(me);
+  const from = acctOf(mk).name || accounts.nameOf(mk) || 'Main account';
+  if (replace) {
+    Object.assign(cur, withCode(cur, d));
+    cur.saved = Date.now();
+    saveProfilesSoon();
+    log(`profiles: settings of the main account (${from}) into "${cur.name}" of ${a.name || 'account'}`);
+    return { ...profView(a), game: gameFor(cur, me), pid: cur.id, reload: true };
+  }
+  const p = { id: nextId(a), name: uniqueName(a, from), ...withCode(cur, d), saved: Date.now() };
+  a.list.push(p);
+  a.active = p.id;
+  saveProfilesSoon();
+  log(`profiles: settings of the main account (${from}) imported as "${p.name}" for ${a.name || 'account'}`);
+  return { ...profView(a), game: gameFor(p, me), pid: p.id, reload: true };
 });
 
 // The menu key(s), set in the game's Controls settings (default F8). A key that

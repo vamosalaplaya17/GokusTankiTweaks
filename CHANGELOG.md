@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.2.14
+- Battle list from a battle: Leave battle (one click), Back to the battle and the AFK time in one bar; leaving there, or being kicked for AFK while it's open (with the game's own message), brings you to the normal battle list on the battle you left; your battle scrolls into view (the list moved it after it was scrolled to).
+- Battle list from a battle: the strip next to the create button shows only the friends button (news, chat and clan don't work there), and the friends key (F) opens the friends list there too.
+- Pause menu › Battle list: going back to the battle while the list is still loading no longer opens it over the battle once it arrives.
+- Battle list: the preview's join buttons no longer jump up and down between battles (the hidden lobby footer took room at the bottom).
+- The main window's title shows who is logged in, like the account windows: "Tanki Online – <name> (Main)".
+- F8: on a PC without the GitHub login the updates need, the menu shows just the version (no warning).
+- Battle presets: editing a preset shows all its options again (only the greyed-out ones showed since 0.2.5). A click on a greyed-out option says which option to switch on for it. Two presets can't have the same name any more: Save / Create preset is greyed out while the name is taken (a click says so), and a copy's suggested name skips numbers in use. Presets can be put in your order: drag a card by its grip (⠿) on the left.
+- DM: the score box shows your own score again (it stayed 0 after the HUD was hidden with V, the window resized or the HUD switched).
+- Matchmaking results: the VICTORY / DEFEAT / #1 PLACE banner and the battle HUD no longer stay over the MISSIONS and REWARDS pages, and the page keeps the game's own background (the battle behind it went white).
+- Results strip in DM: your place (#1 ...) instead of "DRAW 0 : 0".
+- Spotify song card: now at the bottom of the screen, and not shown while the Spotify panel (F9) is open.
+- Matchmaking Tab: the battle's name on the left and the timer on the right (both sat in the middle).
+- "Downloading assets" bottom right while the game's files take a while to come (first start, slow internet); its "i" says what it's about.
+- The friends button's F label waits for the button's icon (with a slow line it sat beside it), and so does the battle list's strip.
+- The installer always installs for all users (installing "only for me" over an existing install failed).
+- Uninstalling removes everything of the client: settings, profiles, saved logins, match history and caches too (updates keep them).
+- The battle timer keeps running through F5, or when you close the client and come back into the same battle within 10 minutes; your end screen stats and the match history entry go on with it.
+- Tab with the F8 menu open: the battle timer stays in the Tab title (it sat at the screen's right edge).
+- End screen: "Damage taken" and "Health restored" count only your own tank (your teammates' health counted too: damage taken came out about double), and damage taken now includes the hit that destroys you and the first hit after a respawn (both were left out).
+- The chat history (the lines above the chat that fade after 10 s) no longer comes back when you switch fullscreen (in or out) or the window size changes.
+- Account switcher: star one account as your main account (the star sits left of the rank; the first account you add gets it; moving or removing it asks first). On any other account, Game settings › Profiles has "Import from main account": the main account's settings become a new profile there or replace the one in use (its own graphics stay). Greyed out while one of your profiles has exactly those settings already.
+- Profiles: drag a profile by its grip (⠿) to put the list in your order, and star one as the account's main profile: deleting the profile in use goes back to it. The four buttons on a profile, and the account switcher's window and remove buttons, say what they do when you point at them. A new account's first profile is called "Default", and a name that's taken gets its number in brackets ("Name (2)").
+- Profiles: sharing shows the code in a line above Copy code, kept up to date with the ticks and your changes; a click in it selects it all (Ctrl+C copies the whole code). Copy code turns green when copied. Paste and Import open a box to paste the code into, then Replace / Import.
+- HUD editor: the chat log button (the red one at the chat input) can be picked, moved and resized while the chat is closed, once it has shown in a battle (it was "not on screen"). The chat box's frame is the size of the chat input (it was wider), and the button snaps to the chat box's edges and middle. Hold Shift while dragging to move anything without snapping.
+- Esc closes the Tanki Tweaks menu (F8), in fullscreen too.
+
 ## 0.2.13
 - Garage: a paint picked with the search no longer switches to another paint by itself a little later (e.g. after going to the protection modules).
 - Garage: leaving the paints with a paint previewed that you don't have equipped shows your equipped paint again (the game showed the first paint of the open rarity tab).

@@ -34,7 +34,8 @@ let log = () => {};
 let updater = null; // (electron-updater's autoUpdater, loaded only in the installed version)
 /*
  * status: 'idle' | 'checking' | 'none' (up to date) | 'available' | 'downloading' | 'ready' (downloaded, installs on
- * restart) | 'error' | 'source' (npm start) | 'portable'. version = the new one; skipped = you skipped it.
+ * restart) | 'error' | 'nologin' (no GitHub login on this PC: the menu shows just the version, 0.2.14) | 'source' (npm start) |
+ * 'portable'. version = the new one; skipped = you skipped it.
  */
 let state = { status: 'idle', current: app.getVersion(), version: null, percent: 0, done: 0, total: 0, speed: 0, error: null, skipped: false, manual: false, rechecking: false };
 /*
@@ -83,6 +84,13 @@ async function check(manual = false) {
     if (manual) set({ manual: true });
     return state;
   }
+  // (no GitHub login here, 0.2.14, his wish: no warning, just the version (the releases are private: only a PC logged
+  // in to the repo can update); asked first, so such a PC never shows "Checking for updates")
+  if (asking) return state; // (a check asking for the login right now)
+  asking = true;
+  let token = null;
+  try { token = await ghToken(); } finally { asking = false; }
+  if (!token) { if (!['available', 'ready', 'downloading'].includes(state.status)) set({ status: 'nologin', error: null, manual: false }); return state; }
   const re = ['available', 'ready'].includes(state.status);
   set(re ? { rechecking: true, error: null, manual: manual || state.manual } : { status: 'checking', error: null, manual });
   // (a failed check: shown as an error, unless an update was already shown / downloaded: that stays)
@@ -91,8 +99,6 @@ async function check(manual = false) {
   };
   checking = true;
   try {
-    const token = await ghToken();
-    if (!token) { failed('No GitHub login: install the GitHub CLI and run "gh auth login" once'); return state; }
     updater.setFeedURL({ provider: 'github', owner: OWNER, repo: REPO, private: true, token });
     await updater.checkForUpdates();
   } catch (err) {
@@ -103,6 +109,7 @@ async function check(manual = false) {
   if (state.rechecking) set({ rechecking: false }); // (no answer event: nothing changed)
   return state;
 }
+let asking = false; // (check(): the GitHub login being looked up)
 let checking = false; // (a check running: its errors are check()'s, not the updater's 'error' event's)
 
 function shortError(err) {

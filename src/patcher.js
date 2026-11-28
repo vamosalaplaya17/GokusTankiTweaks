@@ -1025,11 +1025,26 @@ const FRIEND_MENU_PATCHES = [{
     }
     // (a killing hit counts in full, as the server reports it: what the target had left isn't known to your
     // client: the health setter runs for your own tank only (tested 0.1.174), enemy health is never sent)
+    // 5) (0.2.14) The handlers above belong to the bar OVER a tank (one per tank: teammates' health came in too, damage
+    //    taken came out about double). They only give the alive check (<alive>). The hooks go into the battle's supplies
+    //    component instead, which is added to YOUR tank only (with the one that tells the DM box who you are) and gets
+    //    the same health and tank state events: its low-health hint "function(n){return <x>(t)&&n.<health>>0&&
+    //    n.<health><.25*t.<max>&&..." (max = your tank's max HP, set by o12a-like setter), its state handler
+    //    "...}(t,n),t.<state>=n.<value>,..." in the 1500 characters before.
+    let mine = null;
+    if (hp && alive) {
+      const lo = all(`function\\(t\\)\\{return function\\(n\\)\\{return (?=${N}\\(t\\)&&n\\.(${esc(hp[1])})>0&&n\\.\\1<\\.25\\*t\\.(${N})&&)`);
+      if (lo.length === 1) {
+        const from = Math.max(0, lo[0].index - 1500);
+        const st = [...code.slice(from, lo[0].index).matchAll(new RegExp(`\\}\\(t,n\\),(?=t\\.${N}=n\\.(${N}),)`, 'g'))];
+        if (st.length === 1) mine = { hpAt: lo[0].index + lo[0][0].length, max: lo[0][2], stAt: from + st[0].index + st[0][0].length, value: st[0][1] };
+      }
+    }
     const edits = [
       { at: dmg.index + dmg[0].length,
         text: `window.__tkHud&&window.__tkHud.dmgOut&&window.__tkHud.dmgOut(${list},{amount:${JSON.stringify(amount)},crit:${JSON.stringify(crit)},fatal:${JSON.stringify(fatal)}});` },
-      ...(hp ? [{ at: hp.index + hp[0].length, text: `window.__tkHud&&window.__tkHud.myHp&&window.__tkHud.myHp(n.${hp[1]},${hp[2]}(t).${hp[3]}),` }] : []),
-      ...(alive ? [{ at: alive.at, text: `window.__tkHud&&window.__tkHud.myAlive&&window.__tkHud.myAlive(${alive.fn}(n.${alive.state})),` }] : []),
+      ...(mine ? [{ at: mine.hpAt, text: `(window.__tkHud&&window.__tkHud.myHp&&window.__tkHud.myHp(n.${hp[1]},t.${mine.max})),` },
+        { at: mine.stAt, text: `(window.__tkHud&&window.__tkHud.myAlive&&window.__tkHud.myAlive(${alive.fn}(n.${mine.value}),String(n.${mine.value}))),` }] : []),
       { at: own.index + own[0].length,
         text: `(window.__tkPos=function(e){return function(){return null==e?null:${comp}(new ${Cls},e).${vec}}}(r.${own[1]})),`
           + '(window.__tkHud&&window.__tkHud.mySpawn&&window.__tkHud.mySpawn()),' },
@@ -1284,7 +1299,11 @@ const FRIEND_MENU_PATCHES = [{
       + `if(!F){var d=${Reg}().${regDefault}();d&&d.${fId}===p.format&&(F=d)}L(${modes[1]}).forEach(function(x){x.${E}===p.mode&&(M=x)});`
       + `if(!F||!M)return null;var S=${List}(),A=${List}();L(F.${fOpts}).forEach(function(x){A.${add}(x);(on||[]).indexOf(x.${E})>=0&&S.${add}(x)});S=${toSet}(S);A=${toSet}(A);`
       // every option that can show at all (with everything on), and whether it shows with the options on now
-      + `var o=[];L(F.${fOpts}).forEach(function(x){try{if(${allowed}(x,M,!!clan,F.${fOpts},A))o.push({name:x.${E},label:String(${label}(x)),available:!!${allowed}(x,M,!!clan,F.${fOpts},S)})}catch(e){}});return o},`
+      // (0.2.14: a greyed-out one's "needs": the options of which any one, switched on as well, makes it available)
+      + `var o=[];L(F.${fOpts}).forEach(function(x){try{if(${allowed}(x,M,!!clan,F.${fOpts},A)){var av=!!${allowed}(x,M,!!clan,F.${fOpts},S),nd=null;`
+      + `if(!av){nd=[];L(F.${fOpts}).forEach(function(y){if(y===x||(on||[]).indexOf(y.${E})>=0)return;var T=${List}();L(S).forEach(function(z){T.${add}(z)});T.${add}(y);`
+      + `try{${allowed}(x,M,!!clan,F.${fOpts},${toSet}(T))&&nd.push(String(${label}(y)))}catch(e){}})}`
+      + `o.push({name:x.${E},label:String(${label}(x)),available:av,needs:nd})}}catch(e){}});return o},`
       // the most players for a preset's map and mode (per team in team modes), or null
       + `maxPlayers:function(s,p){var P=null,M=null;try{L(s.bas_1.${maps[1]}.${groupsF}.${valuesF}()).forEach(function(g){L(g.${themesF}.${valuesF}()).forEach(function(v){String(v.${mapId})===p.map&&(!p.theme||v.${mapTheme}&&v.${mapTheme}.${E}===p.theme)&&(P=v)})});`
       + `L(${modes[1]}).forEach(function(x){x.${E}===p.mode&&(M=x)});return P&&M?${per[1]}(0,P.${mapMax[1]},M):null}catch(e){return null}},`
@@ -1862,6 +1881,108 @@ const FRIEND_MENU_PATCHES = [{
     const at = m[0].index + m[0][0].length - 1 - g.disp.length;
     const text = `/*tkPl*/(${g.r}.${cur}.equals(${g.cat}())&&(${g.disp}))`;
     return { matches: 1, code: code.slice(0, at) + text + code.slice(at + g.disp.length) };
+  },
+}, {
+  /*
+   * DM score box (0.2.14, found from his friend's screenshot: blue = yours stayed 0): the box (the class that handles
+   * UpdateKillScoreHudMessage) shows the leader's score and that of "you", a user id it learns once, from the event sent
+   * when your tank's entity is set up (handler: you = <query>(this.<entity>, tank).<userId>). A HUD built again later (the
+   * client does that on V, a window resize, a HUD switch) never gets that event: its "you" stays 0 = no player. The id is
+   * kept (window.__tkDmMe) and a new box starts with it.
+   */
+  id: 'dmMe',
+  label: 'Your score in the DM score box',
+  apply(code) {
+    const N = '[\\w$]+';
+    const esc = (s) => s.replace(/\$/g, '\\$');
+    if (code.includes('window.__tkDmMe')) return { matches: 0 };
+    const cls = [...code.matchAll(new RegExp(`(${N})\\)\\.toString=function\\(\\)\\{return"UpdateKillScoreHudMessage\\(`, 'g'))];
+    if (cls.length !== 1) return { matches: cls.length };
+    const reg = [...code.matchAll(new RegExp(`${N}\\(${esc(cls[0][1])}\\),0,!1,`, 'g'))];
+    if (reg.length !== 1) return { matches: reg.length };
+    const from = Math.max(0, reg[0].index - 4000);
+    const win = code.slice(from, reg[0].index);
+    const hs = [...win.matchAll(new RegExp(`function\\(t\\)\\{return function\\(n\\)\\{var i=n\\.${N};return t\\.(?<me>${N})=(?=${N}\\(t\\.(?<ent>${N}),i\\)\\.${N},${N}\\}\\}\\(this\\))`, 'g'))];
+    if (hs.length !== 1) return { matches: hs.length };
+    const { me, ent } = hs[0].groups;
+    const ctor = [...code.matchAll(new RegExp(`this\\.${esc(me)}=(?=new ${N}\\(0,0\\),this\\.${esc(ent)}=new ${N}\\})`, 'g'))];
+    if (ctor.length !== 1) return { matches: ctor.length };
+    const edits = [
+      { at: from + hs[0].index + hs[0][0].length, text: 'window.__tkDmMe=' },
+      { at: ctor[0].index + ctor[0][0].length, text: 'window.__tkDmMe||' },
+    ].sort((a, b) => b.at - a.at);
+    for (const e of edits) code = code.slice(0, e.at) + e.text + code.slice(e.at);
+    return { matches: 1, code };
+  },
+}, {
+  /*
+   * The chat history coming back after fullscreen (0.2.14, found with a log): the lines show while now < last message +
+   * 10 s (the component's own "last" time). Its canvas laid out again ("onChatRebuild") sends its hide time to a keeper,
+   * which replays the last lines (each sets "last" = now) and then sends the hide time back. A HUD built anew (the client
+   * does that on a window resize, so on F11) makes a NEW component with "last" = 0: its first layout pass replayed the
+   * lines before it could take the time back, so "last" = now, and the next pass told the keeper that: the old lines
+   * showed for 10 s again. Now a new component starts with the old one's "last" (window.__tkChatLast, kept when one goes;
+   * cleared for a new battle in preload), and a layout pass never changes it. Also (found next): its state subscription's
+   * first call at setup set "last" = now (see below).
+   */
+  id: 'chatKeep',
+  label: 'Chat history stays faded when the HUD is rebuilt',
+  apply(code) {
+    const N = '[\\w$]+';
+    const esc = (s) => s.replace(/\$/g, '\\$');
+    if (code.includes('window.__tkChatLast')) return { matches: 0 };
+    const cb = [...code.matchAll(new RegExp(`var (?<i>${N}),(?<r>${N});return \\k<r>=n,(?<Y>${N})\\(\\k<i>=t\\)\\.(?<send>${N})\\(new ${N}\\((?<X>${N})\\(\\k<i>\\)\\)\\),\\k<i>\\.(?<m>${N})\\.${N}=\\k<r>,\\k<Y>\\(\\k<i>\\)\\.\\k<send>\\(\\k<i>\\.\\k<m>\\),(?<G>${N})\\}\\)\\.callableName="onChatRebuild"`, 'g'))];
+    if (cb.length !== 1) return { matches: cb.length };
+    const g = cb[0].groups;
+    // ("last": the field the hide time is made of, X(t) = plus(t.<last>, 10 s))
+    const xf = [...code.matchAll(new RegExp(`function ${esc(g.X)}\\(t\\)\\{return ${N}\\(t\\.(${N}),`, 'g'))];
+    if (xf.length !== 1) return { matches: 0 };
+    const last = xf[0][1];
+    const ctor = [...code.matchAll(new RegExp(`function (${N})\\(\\)\\{[^{}]{0,200}?this\\.${esc(last)}=(${N}\\(0\\)),`, 'g'))];
+    if (ctor.length !== 1) return { matches: ctor.length };
+    const cls = ctor[0][1];
+    const pz = [...code.matchAll(new RegExp(`\\(${esc(cls)}\\)\\.${N}=function\\(\\)\\{(?=[^{}]{0,300}?\\.${esc(g.send)}\\(new ${N}\\(${esc(g.X)}\\(this\\)\\)\\))`, 'g'))];
+    if (pz.length !== 1) return { matches: pz.length };
+    // its state subscription (input open, show chat) sets "last" = now on a change, so the lines show again; it also
+    // runs once when the component starts (old state null): a new component showed the old lines for 10 s (the real
+    // cause of F11 in / out). Now only a real change does.
+    const sc = [...code.matchAll(new RegExp(`function\\((?<a>${N}),(?<b>${N})\\)\\{var (?<r>${N}),(?<e>${N});return \\k<e>=\\k<a>,\\(\\k<r>=t\\)\\.${esc(last)}=(?=\\k<r>\\.${N}\\(\\)\\.${N}\\(\\),[^]{0,300}?callableName="onStateChange")`, 'g'))];
+    if (sc.length !== 1) return { matches: sc.length };
+    const edits = [
+      { at: sc[0].index + sc[0][0].length, len: 0, text: `null==${sc[0].groups.b}?${sc[0].groups.r}.${last}:` },
+      // the layout pass: "last" as it was before it
+      { at: cb[0].index, len: cb[0][0].length, text: cb[0][0].replace(`var ${g.i},${g.r};return `, `var ${g.i},${g.r},__tkL=t.${last};return `)
+        .replace(`,${g.G}})`, `,t.${last}=__tkL,${g.G}})`) },
+      // a new component: the old one's "last"
+      { at: ctor[0].index + ctor[0][0].length - ctor[0][2].length - 1, len: ctor[0][2].length, text: `(window.__tkChatLast!=null?window.__tkChatLast:${ctor[0][2]})` },
+      // one going: its "last" kept
+      { at: pz[0].index + pz[0][0].length, len: 0, text: `window.__tkChatLast=this.${last};` },
+    ].sort((a, b) => b.at - a.at);
+    for (const e of edits) code = code.slice(0, e.at) + e.text + code.slice(e.at + e.len);
+    return { matches: 1, code };
+  },
+}, {
+  /*
+   * The battle taken out of the background (0.2.14, his wish: the AFK kick over the battle list as professional as
+   * possible). The game stops running the battle while it isn't shown (a store watcher: hidden or not in front ->
+   * "enter background", else "leave background"; it only acts when that changes). The pause menu's battle list hides
+   * it, so the server's AFK kick (and its "removed from battle due to inactivity" box) waited until the battle was
+   * shown again. window.__tkBattleFront() sends the watcher's own "leave background" action: the battle runs on behind
+   * the list, the kick and its box come as from the pause menu.
+   */
+  id: 'battleFront',
+  label: 'AFK kick over the battle list (with the game\'s message)',
+  apply(code) {
+    if (code.includes('window.__tkBattleFront=')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const m = [...code.matchAll(new RegExp(`this\\.${N}=new ${N}\\(${N},\\((?<u>${N})=this,function\\(t\\)\\{return t\\?\\k<u>\\.(?<st>${N})\\.(?<cas>${N})\\((?<bg>${N})\\):\\k<u>\\.\\k<st>\\.\\k<cas>\\((?<fg>${N})\\),${N}\\}\\)\\)`, 'g'))];
+    if (m.length !== 1) return { matches: m.length };
+    const { u, st, cas, fg } = m[0].groups;
+    // (it must be the BattleViewState watcher: the same constructor reads the battle view's "hidden" first)
+    const before = code.slice(Math.max(0, m[0].index - 600), m[0].index);
+    if (!/callableName="onChange"/.test(before)) return { matches: 0 };
+    const at = m[0].index + m[0][0].length;
+    return { matches: 1, code: code.slice(0, at) + `,window.__tkBattleFront=function(){${u}.${st}.${cas}(${fg})}` + code.slice(at) };
   },
 }, {
   // The game's store as soon as it exists (the chatSetting patch only sees it from the battle

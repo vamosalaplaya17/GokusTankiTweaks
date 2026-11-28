@@ -125,7 +125,10 @@ var FRIENDS_KEY = { code: 'KeyF' }; // (opens the friends list in the lobby, fri
 var COPY_LINK_KEY = { code: 'KeyC', ctrl: true }; // (the battle preview's Copy link, copyLinkTarget)
 // (the battle's pause menu: Invite friends and Battle list on keys, labelled like the game's P / I; pauseMenuKeys)
 var PAUSE_KEYS = { invite: { code: 'KeyF', label: 'F' }, list: { code: 'KeyB', label: 'B' } };
-const hidNow = (id) => !!prof().hidden[id] || !!hud._allHidden || (!!hud._endHide && END_HIDE.has(id) && !!document.querySelector('.BattleKillBoardComponentStyle-tableContainer'));
+// (the results screen, any of its pages: pro battles show the table at once, matchmaking opens on MISSIONS (0.2.14); its
+// ESC / SPACE bar is on every page)
+var RESULTS_SEL = '.BattleKillBoardComponentStyle-tableContainer, [class*="BattleResultNavigationComponentStyle-"]';
+const hidNow = (id) => !!prof().hidden[id] || !!hud._allHidden || (!!hud._endHide && END_HIDE.has(id) && !!document.querySelector(RESULTS_SEL));
 
 /*
  * 0.1.20: presets have a name and a base (which of the game's two interfaces
@@ -967,7 +970,8 @@ const hud = {
   },
   /**
    * Your HP (patch myStats: the own HP bar's health event): a drop is damage taken, a rise health restored
-   * (healing turrets, repair kits). A respawn (mySpawn) starts the count from the new tank's HP.
+   * (healing turrets, repair kits). A respawn (mySpawn) starts the count from the new tank's HP. Only your tank's (patch
+   * myStats hooks the supplies component, which only your tank has; 0.2.14: the bar over every tank counted teammates).
    */
   myHp(hp, max) {
     try {
@@ -982,15 +986,26 @@ const hud = {
       else if (hp > last && !(last <= 0 && hp >= +max * 0.99)) s.healed += hp - last; // (not dead -> full)
     } catch (e) { /* never into the game's health event */ }
   },
-  /** Your tank was (re)spawned: its HP is the new starting point. */
-  mySpawn() { try { if (hud._my) { hud._my.hp = null; } } catch (e) { /* the game goes on */ } },
-  /** Your tank's state (patch myStats, 0.2.8): dead -> alive again starts the HP count anew (respawn). */
-  myAlive(alive) {
+  /** Your tank was (re)spawned: its HP is the new starting point (the respawn's full HP, if it came already). */
+  mySpawn() { try { if (hud._my && !(hud._my.hp > 0)) { hud._my.hp = null; } } catch (e) { /* the game goes on */ } },
+  /**
+   * Your tank's state (patch myStats, 0.2.8): dead -> alive again starts the HP count anew (respawn).
+   * 0.2.14: the killing hit: the game sets your health to 0 only AFTER the state turned dead (the health component
+   * answers the dead state with health 0), and that came in while dead = ignored: every killing hit was lost. What
+   * was left counts as taken the moment you die (state DEAD / DEAD_PHANTOM; not DISABLED, the other not-alive state).
+   * The respawn's full HP (it comes while dead) stays the starting point: cleared, the first hit after a respawn was
+   * the start and didn't count.
+   */
+  myAlive(alive, state) {
     try {
       const s = hud._my;
       if (!s) return;
       alive = !!alive;
-      if (alive && s.dead) s.hp = null;
+      const died = !alive && /^DEAD/.test(String(state || ''));
+      if (died && !s.gone && !s.done && s.hp > 0) { s.taken += s.hp; s.hp = 0; }
+      if (died) s.gone = true;
+      if (alive) s.gone = false;
+      if (alive && s.dead && !(s.hp > 0)) s.hp = null;
       s.dead = !alive;
     } catch (e) { /* the game goes on */ }
   },
@@ -1098,7 +1113,16 @@ const hud = {
     // a spinner on the pause menu's "Battle list" item (battle messages are dimmed by the menu)
     if (!pauseItemSpinner(true)) battleMessage(store, 'Loading battles\u2026');
     const started = Date.now();
+    let seen = Date.now();
     hud._blPending = setInterval(() => {
+      // (back in the battle before the list came, 0.2.14, his wish: the pause menu gone for 0.3 s = the wait ends, the list
+      // doesn't open. Before: its AFK countdown is gone then (not 0), and the list opened over the battle)
+      if (pauseMenuUp()) seen = Date.now();
+      else if (Date.now() - seen > 300) {
+        clearInterval(hud._blPending); hud._blPending = null;
+        pauseItemSpinner(false);
+        return;
+      }
       pauseItemSpinner(true);
       if (blLoaded(store)) {
         clearInterval(hud._blPending); hud._blPending = null;
@@ -1584,7 +1608,7 @@ function cssText() {
   // the end screen (patch endChat: the battle's HUD under the results, only its chat showing): your player
   // info and FPS & ping show too, as set up here (not if you hid them)
   if (settings.endScreen !== false && !hud._allHidden) {
-    const B ='html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer) .BattleHudComponentStyle-hudContainer';
+    const B ='html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer, [class*="BattleResultNavigationComponentStyle-"]) .BattleHudComponentStyle-hudContainer';
     const show = [];
     if (!prof().hidden.playerInfo) show.push('.UserInfoContainerStyle-userTitleContainer');
     if (!prof().hidden.fps) show.push('.BattleHudFpsComponentStyle-container');
@@ -2141,21 +2165,29 @@ const UI_CSS = `
   .upd .bar i { display: block; height: 100%; background: var(--accent); }
 
   .copylayer { position: fixed; inset: 0; pointer-events: none; z-index: 1999999; }
-  .tk-blbar { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 2000002; display: flex; align-items: center; gap: 14px; pointer-events: none; }
-  .tk-back { pointer-events: auto; display: flex; align-items: center; gap: 10px;
-    padding: 12px 22px 12px 16px; border-radius: 10px; border: 1px solid rgba(255,255,255,.16); cursor: pointer;
-    background: rgba(12, 20, 30, .9); color: #fff; font: 700 16px/1 'RubikRegular', 'Rubik', 'Segoe UI', sans-serif; letter-spacing: .02em;
-    box-shadow: 0 6px 20px rgba(0,0,0,.45); text-transform: uppercase; }
-  .tk-back:hover { background: rgba(30, 48, 66, .95); border-color: rgba(120,200,255,.5); }
-  .tk-afk { padding: 11px 14px; border-radius: 10px; background: rgba(12, 20, 30, .85); color: #fff; white-space: nowrap;
-    font: 500 15px/1 'RubikRegular', 'Rubik', 'Segoe UI', sans-serif; box-shadow: 0 6px 20px rgba(0,0,0,.35); }
+  /* (0.2.14, his wish: three buttons side by side: Leave (icon, as wide as the time), Back to the battle (the join buttons'
+     green), the AFK time) */
+  .tk-blbar { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 2000002; display: flex; align-items: stretch; gap: 10px;
+    white-space: nowrap; pointer-events: none; }
+  .tk-blbar > * { pointer-events: auto; box-shadow: 0 6px 20px rgba(0,0,0,.45); }
+  .tk-back { display: flex; align-items: center; gap: 9px; height: 44px; box-sizing: border-box; padding: 0 20px 0 16px; border-radius: 10px; cursor: pointer;
+    border: 1px solid rgba(118,255,51,.45); background: rgba(24, 48, 20, .95); color: rgb(118,255,51);
+    font: 700 14px/1 'RubikRegular', 'Rubik', 'Segoe UI', sans-serif; letter-spacing: .03em;
+    text-transform: uppercase; white-space: nowrap; transition: background .12s, color .12s, border-color .12s; }
+  .tk-back:hover { background: rgba(36, 72, 28, .97); border-color: rgba(118,255,51,.75); }
+  .tk-back.tk-leave { justify-content: center; min-width: 44px; padding: 0; border-color: rgba(255,255,255,.16); background: rgba(12, 20, 30, .92);
+    color: rgba(255,140,140,.95); }
+  .tk-back.tk-leave:hover { background: rgba(60, 20, 22, .95); border-color: rgba(255,90,90,.55); color: rgb(255,170,170); }
+  .tk-afk { display: flex; align-items: center; height: 44px; box-sizing: border-box; padding: 0 14px; border-radius: 10px;
+    border: 1px solid rgba(255,255,255,.16); background: rgba(12, 20, 30, .92); color: rgba(255,255,255,.7);
+    font: 500 15px/1 'RubikRegular', 'Rubik', 'Segoe UI', sans-serif; }
   .tk-afk b { color: #fff; font-weight: 700; font-variant-numeric: tabular-nums; transition: color .2s; }
   .tk-afk.urgent b { color: #ff2a2a; }
   .tk-bltoast { position: fixed; left: 50%; top: 16%; transform: translate(-50%, -4px); z-index: 2000003; pointer-events: none; color: #fff;
     padding: 12px 22px; border-radius: 10px; background: rgba(12, 20, 30, .88); box-shadow: 0 6px 20px rgba(0,0,0,.45);
     font: 500 17px/1.2 'RubikRegular', 'Rubik', 'Segoe UI', sans-serif; opacity: 0; transition: opacity .15s, transform .15s; }
   .tk-bltoast.on { opacity: 1; transform: translate(-50%, 0); }
-  .tk-back svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+  .tk-back svg { flex: none; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
   .copylayer .copy {
     position: fixed; pointer-events: auto; flex: none; width: 20px; height: 20px; padding: 0; display: grid; place-items: center;
     border-radius: 5px; border: 1px solid transparent; background: transparent; color: #a9c3d4; box-shadow: none;
@@ -2570,6 +2602,7 @@ async function openMenu(page) {
   root.append(panel);
   panel.querySelector('.body').scrollTop = scroll;
   makeMenuDraggable(panel);
+  if (!again) { try { mmSearchTick(); } catch (e) { /* the next tick */ } } // (fullscreen: Esc lock while it is open)
 }
 
 // ------------------------------------------------------------ share codes
@@ -3148,6 +3181,10 @@ function longNum(v) {
 }
 
 /** Milliseconds until the AFK kick while paused, 0 if not paused, null if not known. */
+/** The battle's pause menu is on screen. */
+function pauseMenuUp() {
+  return [...document.querySelectorAll('[class*="BattlePauseMenuComponentStyle-"]')].some((x) => x.getClientRects().length && x.getBoundingClientRect().width > 0);
+}
 function afkLeft(store) {
   try {
     const nav = window.__tkNav;
@@ -3254,19 +3291,111 @@ function blOpenOnMine(store) {
   store.cas(nav.list());
   if (mine) blRevealSelected();
 }
-/** The selected battle scrolled into view, as soon as the list has drawn it (up to 3 s). */
-function blRevealSelected() {
-  const started = performance.now();
-  const step = () => {
-    const f = blItems();
-    const sel = f && f.items.find(blIsSelected);
-    if (sel) {
-      try { if (f.tiles) sel.scrollIntoView({ block: 'nearest', inline: 'center' }); else blScrollTo(sel, f.items); } catch (e) { /* stays where it is */ }
+/*
+ * Out of the battle while its battle list was up (0.2.14, his wish): left with the bar's leave button or kicked for being
+ * AFK, the in-battle list stayed in its "over a battle" state (Back to the battle, its bar) in the lobby. While that list
+ * is up, the battle you're in is kept; the moment it's gone: the in-battle mode ends, and once the lobby has the battle
+ * list (asked for after 1 s if it hasn't), the lobby's own battle list opens on that battle's tab with it selected and
+ * scrolled to (the battle itself may be gone: then just the list). Not when you left to join another battle (the join
+ * takes it from there), not when you went back to the battle (forgotten then).
+ */
+function blLeaveWatch() {
+  const nav = window.__tkNav, store = hud._blStore || lobbyStore();
+  if (!nav || !store || !nav.inBattle) return;
+  let inB = false;
+  try { inB = !!nav.inBattle(store); } catch (e) { return; }
+  if (inB) {
+    // (the list closed while still in the battle: back to it, the battle forgotten after 1.5 s. Not at once: kicked for
+    // being AFK, the game closes the list a moment before the battle is over, and that kick went unnoticed)
+    if (!hud._blOn) {
+      const L0 = hud._blLeft;
+      if (L0 && !L0.off) L0.off = Date.now();
+      // (AFK: still in the battle 5 s after the time ran out: no kick came, the client leaves)
+      if (L0 && L0.afk && !L0.forced && Date.now() - L0.off > 5000) { L0.forced = true; blLeaveNow('AFK, no kick came'); }
+      if (L0 && Date.now() - L0.off > (L0.afk ? 15000 : 1500)) hud._blLeft = null;
       return;
     }
-    if (performance.now() - started < 3000) requestAnimationFrame(step);
+    const L1 = hud._blLeft;
+    if (L1 && L1.afk) {
+      // (AFK with the list up: no kick 5 s after the battle came out of the background: the client leaves)
+      if (!L1.forced && L1.afkAt && Date.now() - L1.afkAt > 5000) { L1.forced = true; blLeaveNow('AFK, no kick came'); }
+      return;
+    }
+    try {
+      const s = nav.matchSnap && nav.matchSnap(store);
+      if (s && s.battle != null) hud._blLeft = { hex: longHex(s.battle), at: 0, asked: false, off: 0 };
+    } catch (e) { /* next tick */ }
+    return;
+  }
+  const L = hud._blLeft;
+  if (!L) return;
+  if (hud._joining || hud._joinTarget != null) { hud._blLeft = null; return; }
+  if (!L.at) {
+    L.at = Date.now();
+    try { hud.battleScreen(false); } catch (e) { /* its bar goes with the next tick */ }
+  }
+  let loaded = false;
+  try { loaded = !!nav.loaded(store); } catch (e) { loaded = false; }
+  if (!loaded) {
+    if (!L.asked && Date.now() - L.at > 1000) { L.asked = true; try { nav.request(store); } catch (e) { hud.warn('battle list after leaving', e); } }
+    if (Date.now() - L.at > 15000) hud._blLeft = null; // (no list came: left where the game put you)
+    return;
+  }
+  if (Date.now() - L.at < 800) return; // (settled in the lobby first: the game's own way back there comes after the exit)
+  hud._blLeft = null;
+  let b = null;
+  try { b = L.hex && nav.allBattles ? (nav.allBattles(store) || []).find((x) => longHex(x.battle) === L.hex) || null : null; } catch (e) { b = null; }
+  // (the game itself takes you to its battle list after a leave / an AFK kick (with its "removed from battle due to
+  // inactivity" box over it): then only the battle selected and scrolled to; opening the list again closed that box)
+  let onList = false;
+  try { onList = gameScreen(store) === 'Lobby.Battles.List'; } catch (e) { onList = false; }
+  try {
+    if (b) { store.cas(nav.selectFormat(b.format)); store.cas(nav.select(b.battle)); }
+    if (!onList) store.cas(nav.list());
+    if (b) blRevealSelected();
+    ipcRenderer.send('tk:log', `battle list after leaving the battle${b ? ': on it' : ' (the battle is gone)'}${onList ? ' (the game showed it already)' : ''}`);
+  } catch (e) { hud.warn('battle list after leaving', e); }
+}
+setInterval(() => { try { blLeaveWatch(); } catch (e) { /* next tick */ } }, 200);
+/** The selected battle scrolled into view, as soon as the list has drawn it (up to 3 s). */
+// (0.2.14: kept in view for 2 s after it showed: the list goes on changing after it came (the client's map sort moves
+// the rows a moment later, rows come in): scrolled to once, it ended up out of view. Stops at the first wheel, key or
+// click of yours)
+function blRevealSelected() {
+  const started = performance.now();
+  let found = 0, stop = false;
+  const mine = () => { stop = true; };
+  for (const t of ['wheel', 'keydown', 'pointerdown']) window.addEventListener(t, mine, { capture: true, once: true });
+  const done = () => { for (const t of ['wheel', 'keydown', 'pointerdown']) window.removeEventListener(t, mine, { capture: true }); };
+  const step = () => {
+    if (stop) { done(); return; }
+    const f = blItems();
+    const sel = f && f.items.find(blIsSelected);
+    const now = performance.now();
+    if (sel) {
+      if (!found) found = now;
+      try {
+        if (f.tiles) sel.scrollIntoView({ block: 'nearest', inline: 'center' });
+        else if (!blRowShown(sel)) blScrollTo(sel, f.items);
+      } catch (e) { /* stays where it is */ }
+    }
+    if ((found && now - found < 2000) || (!found && now - started < 3000)) requestAnimationFrame(step); else done();
   };
   requestAnimationFrame(step);
+}
+/** A list row fully inside its scrolling box (not under the table's header). */
+function blRowShown(row) {
+  let box = row.parentElement;
+  for (; box && box !== document.body; box = box.parentElement) {
+    const oy = getComputedStyle(box).overflowY;
+    if ((oy === 'auto' || oy === 'scroll') && box.scrollHeight > box.clientHeight + 1) break;
+  }
+  if (!box || box === document.body) return true;
+  const b = box.getBoundingClientRect(), r = row.getBoundingClientRect();
+  let top = b.top + box.clientTop;
+  const head = box.querySelector('.ProBattlesComponentStyle-cellPlayers.ProBattlesComponentStyle-alignment');
+  if (head) { const h = head.parentElement.getBoundingClientRect(); if (h.top <= top + 2 && h.bottom > top) top = h.bottom; }
+  return r.top >= top - 1 && r.bottom <= b.top + box.clientTop + box.clientHeight + 1;
 }
 
 /** A Kotlin Long (two 32-bit halves) as the game writes it in hex (friend rows' ids). */
@@ -3644,7 +3773,10 @@ function matchTick() {
     // (acc: the account that played it: with two account windows both record into the same file, each window's
     // history shows its own account's battles)
     const meP = (s.players || []).find((p) => p.me);
-    cur = hud._match = { key: `${id}-${Date.now()}`, id, acc: meP ? longHex(meP.id) || String(meP.id) : null, start: Date.now(), result: null, _saved: Date.now(), _staleDone: !!s.done };
+    // (the same battle after F5 / the client reopened: its entry goes on, keptBattle)
+    const kept = keptBattle(id);
+    const km = kept && kept.match && kept.match.key ? kept.match : null;
+    cur = hud._match = { key: km ? km.key : `${id}-${Date.now()}`, id, acc: meP ? longHex(meP.id) || String(meP.id) : null, start: km ? km.start : Date.now(), result: null, _saved: Date.now(), _staleDone: !!s.done };
   }
   if (cur.result) return; // ended: until you leave or the next round starts
   if (!s.done) cur._staleDone = false;
@@ -4684,7 +4816,7 @@ function askListInvite(nav, store) {
   // server drops the list as a battle starts. 15 s until 0.2.13: a margin from before patch chatTabBattle (0.1.136) fixed
   // the real cause (an early answer woke the lobby chat's Tab in the battle); this ask runs only with that patch on, and
   // an ask the server drops is asked again after 1.5 s)
-  if (document.querySelector('.BattleKillBoardComponentStyle-tableContainer')) return;
+  if (document.querySelector(RESULTS_SEL)) return;
   if (!hud._bt || Date.now() - hud._bt.start < 3000) return;
   const box = document.querySelector(FR_INVITE);
   const br = box && box.getBoundingClientRect();
@@ -6528,9 +6660,12 @@ function backToBattleButton() {
   ensureHost();
   clearTimeout(hud._blTimer);
   let bar = root.querySelector('.tk-blbar');
-  const show = hud._blOn && blLoaded(hud._blStore || hud._store);
+  // (gone at once when you're being taken out: the leave button pressed, the AFK time run out; 0.2.14, his wish: it
+  // stayed until the battle was over)
+  const show = hud._blOn && !hud._blBarOff && blLoaded(hud._blStore || hud._store);
   if (!show) {
     if (bar) bar.remove();
+    if (!hud._blOn) { hud._blAfkSeen = false; hud._blAfkLeft = false; hud._blBarOff = false; } // (the next list over a battle anew)
     if (hud._blOn) hud._blTimer = setTimeout(backToBattleButton, 200);
     return;
   }
@@ -6539,10 +6674,25 @@ function backToBattleButton() {
     const b = h('button', { class: 'tk-back' });
     b.append(svg('<path d="M19 12H5M11 6l-6 6 6 6"/>'), h('span', {}, 'Back to the battle'));
     b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); hud.backToBattle(); });
+    // (left of it: leave the battle, 0.2.14, his wish: the pause menu's own leave (ExitFromBattleAndGoToLobby); a second
+    // click within 3 s, as the client's other buttons that can't be undone)
+    const lv = h('button', { class: 'tk-back tk-leave' });
+    // (just the icon, as wide as the time (0.2.14, his wish), its label on hover)
+    lv.append(svg('<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11"/>'));
+    floatTip(lv, () => 'Leave current battle', bar);
+    // (one click, his wish; afterwards the lobby's battle list on the battle you left: blLeaveWatch)
+    lv.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      // (the battle's own store, as the pause menu's leave does (module 21300: was().cas(new Exit..(false))); the lobby's
+      // store, the battle list's, did nothing)
+      hud._blBarOff = true;
+      bar.remove();
+      blLeaveNow('button');
+    });
     const afk = h('div', { class: 'tk-afk' });
-    
     afk.append(h('b', {}, ''));
-    bar.append(b, afk);
+    floatTip(afk, () => 'Time until you are kicked from your current battle', bar);
+    bar.append(lv, b, afk);
     root.append(bar);
   }
   const left = afkLeft();
@@ -6553,7 +6703,33 @@ function backToBattleButton() {
     afk.classList.toggle('urgent', sec <= 10);
     afk.style.display = '';
   } else afk.style.display = 'none';
+  // (the leave button as wide as the time, without it its own 46 px)
+  const lv = bar.querySelector('.tk-leave');
+  const lw = left && afk.offsetWidth ? `${afk.offsetWidth}px` : '';
+  if (lv && lv.style.width !== lw) lv.style.width = lw;
+  // (the AFK time ran out over the list, 0.2.14: the game doesn't run a battle it doesn't show, so the server's kick (and
+  // the game's "removed from battle due to inactivity" box) waited behind the list ("Back to the battle" then gave a
+  // white screen). The battle is taken out of the background (patch battleFront), the list stays: the kick comes as from
+  // the pause menu, blLeaveWatch selects the battle on the game's list; no kick within 5 s: the client leaves itself.
+  // Without the patch: back to the battle view for the kick)
+  if (left > 0) hud._blAfkSeen = true;
+  else if (left === 0 && hud._blAfkSeen && !hud._blAfkLeft) {
+    hud._blAfkLeft = true;
+    hud._blBarOff = true;
+    if (bar.isConnected) bar.remove();
+    if (hud._blLeft) { hud._blLeft.afk = true; hud._blLeft.afkAt = Date.now(); }
+    const front = typeof window.__tkBattleFront === 'function';
+    ipcRenderer.send('tk:log', `battle list: AFK time ran out, ${front ? 'battle out of the background' : 'back to the battle'} for the kick`);
+    try { if (front) window.__tkBattleFront(); else hud.backToBattle(); } catch (e) { blLeaveNow('AFK time ran out'); }
+  }
   hud._blTimer = setTimeout(backToBattleButton, 250);
+}
+/** Out of the battle the way the pause menu's leave does it (the battle's own store). */
+function blLeaveNow(why) {
+  const nav = window.__tkNav, store = hud._store || hud._blStore;
+  if (!nav || !nav.leave || !store) return;
+  try { store.cas(nav.leave()); } catch (err) { hud.warn('leave the battle', err); }
+  ipcRenderer.send('tk:log', `leave battle: ${why} (${store === hud._store ? 'battle' : 'lobby'} store)`);
 }
 
 /*
@@ -6839,6 +7015,18 @@ function battleTimerEl() {
   (document.body || document.documentElement).append(el);
   return el;
 }
+/*
+ * The battle you're in, kept in the page's storage every second (0.2.14): its timer's start, your stats, the match history
+ * entry's key. A page loaded again (F5, the client reopened, a crash) coming back into the SAME battle within 10 min goes
+ * on with them (the timer started at 0 again and the history got a second entry). Cleared when you leave the battle.
+ */
+var BATTLE_KEEP = 'tk-battle';
+function keptBattle(id) {
+  try {
+    const k = JSON.parse(localStorage.getItem(BATTLE_KEEP) || 'null');
+    return k && k.id === id && Date.now() - k.at < 600000 ? k : null;
+  } catch (e) { return null; }
+}
 function battleTimer() {
   const on = settings.battleTimer !== false;
   const nav = window.__tkNav, store = lobbyStore();
@@ -6852,11 +7040,29 @@ function battleTimer() {
   const fresh = () => { hud._my = { id, dealt: 0, hits: 0, crits: 0, taken: 0, healed: 0, hp: null, dist: 0, last: null, done: false, diag: false, sup: {} }; };
   // (the HUD hidden with its key (V) comes back with the battle: out of it, or joined into another (his find, 0.2.13))
   if (hud._allHidden && ((!id && nav && store) || (id && t && t.id !== id))) { try { hudToggleAll(false); } catch (e) { hud.warn('hide HUD reset', e); } }
-  if (!id) t = hud._bt = null;
-  else if (!t || t.id !== id) { t = hud._bt = { id, start: now, done: !!s.done, end: s.done ? now : null }; fresh(); if (s.done) hud._my.done = true; } // joined (or another battle)
+  if (!id) {
+    // (left a battle this page was in: its kept time goes; at a page start (t null) nothing is cleared, the battle comes back
+    // a moment later)
+    if (t && nav && store) { try { localStorage.removeItem(BATTLE_KEEP); } catch (e) { /* */ } }
+    t = hud._bt = null;
+  } else if (!t || t.id !== id) {
+    window.__tkChatLast = null; // (patch chatKeep: the chat history's last message is the old battle's)
+    // joined (or another battle). The same battle again after F5 / the client reopened (within 10 min): its time and your
+    // stats go on from where they were (they started from 0, his friend's find, 0.2.14)
+    const k = !t ? keptBattle(id) : null;
+    if (k && k.bt && !(k.bt.done && !s.done)) {
+      t = hud._bt = { id, start: k.bt.start, done: !!s.done, end: s.done ? k.bt.end || now : null };
+      if (k.my && k.my.id === id) hud._my = { ...k.my, last: null, hp: null, diag: false, done: !!s.done }; else { fresh(); if (s.done) hud._my.done = true; }
+    } else { t = hud._bt = { id, start: now, done: !!s.done, end: s.done ? now : null }; fresh(); if (s.done) hud._my.done = true; }
+  }
   else if (t.done && !s.done) { t.start = now; t.done = false; t.end = null; fresh(); } // the next round: from 0:00
   else if (!t.done && s.done) { t.done = true; t.end = now; if (hud._my) { hud._my.done = true; myStatsLog(); } } // the round is over: stands still
   if (t && !t.done) myDistance();
+  if (t && now - (hud._btKept || 0) > 1000) {
+    hud._btKept = now;
+    const m = hud._match && hud._match.id === id ? { key: hud._match.key, start: hud._match.start } : null;
+    try { localStorage.setItem(BATTLE_KEEP, JSON.stringify({ id, at: now, bt: { start: t.start, done: t.done, end: t.end }, my: hud._my, match: m })); } catch (e) { /* only a convenience */ }
+  }
   // (the flag timers also from here: they were only updated when the game drew its score box; and the score boxes'
   // blink layers go at once when the battle is gone: they stayed until their own clean-up, up to a second)
   try { flagTimers(); } catch (e) { hud.warn('flag timers', e); }
@@ -6871,8 +7077,11 @@ function battleTimer() {
   const tt = t ? tabTitle() : null;
   try { if (tt) tabIconsCss(); } catch (e) { hud.warn('tab icons', e); }
   const tab = on ? tt : null;
-  // (no Tab / timer off: the option icons the client moved aside get their place back)
-  const unshift = (x) => { if (x && x._icons && x._icons.style.translate) x._icons.style.translate = ''; };
+  // (no Tab / timer off: the option icons and the title the client moved aside get their place back)
+  const unshift = (x) => {
+    if (x && x._icons && x._icons.style.translate) x._icons.style.translate = '';
+    if (x && x._title && x._title.style.translate) x._title.style.translate = '';
+  };
   if (!tab) { if (el) { el.classList.remove('on'); unshift(el); } return; }
   el = battleTimerEl();
   const text = fmtDur((t.done ? t.end : now) - t.start);
@@ -6888,8 +7097,17 @@ function battleTimer() {
   // the title). His choice: the timer RIGHT of them: the block is moved left by the timer's width and a gap, the timer
   // takes the end where they stopped, centred on them. Without icons: the row's end, centred on the title. Probed again
   // only when the title moves (once per Tab opening).
-  const lr = tab.leaf.getBoundingClientRect(), rr = tab.row.getBoundingClientRect();
+  // (matchmaking: the game centres the title in its row (no creator's name, no option icons) and the timer sat on it: there
+  // the title goes left, level with the table's text, the timer right, level with its end (his wish, 0.2.14). Measured
+  // where the game puts it: the client's shift taken off)
+  const tblk = tab.leaf.parentElement && tab.leaf.parentElement !== tab.row ? tab.leaf.parentElement : tab.leaf;
+  if (el._title && el._title !== tblk && el._title.style.translate) el._title.style.translate = '';
+  el._title = tblk;
+  const tShift = parseFloat(tblk.style.translate) || 0;
+  const lr0 = tab.leaf.getBoundingClientRect(), rr = tab.row.getBoundingClientRect();
+  const lr = { left: lr0.left - tShift, right: lr0.right - tShift, top: lr0.top, height: lr0.height };
   const pad = lr.left - rr.left;
+  const centred = pad > 24 && Math.abs(pad - (rr.right - lr.right)) < 6;
   const probeKey = `${Math.round(lr.right)}|${Math.round(lr.top)}|${Math.round(rr.right)}`;
   if (el._probeKey !== probeKey || (el._icons && !el._icons.isConnected)) {
     el._probeKey = probeKey;
@@ -6899,6 +7117,9 @@ function battleTimer() {
     for (let x = Math.round(lr.right + 8); x < rr.right; x += 3) {
       const hit = document.elementFromPoint(x, y);
       if (!hit || el.contains(hit) || hit.contains(tab.leaf)) continue; // (the panel / row behind the title)
+      // (something not of the Tab over it, e.g. the F8 menu: taken for the icons, the timer went to its right end, the
+      // screen's edge, and the menu was moved aside. Probed again once it's gone, 0.2.14)
+      if (!tab.panel.contains(hit)) { el._probeKey = ''; break; }
       let blk = hit;
       while (blk.parentElement && !blk.parentElement.contains(tab.leaf)) blk = blk.parentElement;
       el._icons = blk;
@@ -6908,6 +7129,18 @@ function battleTimer() {
   }
   const gap = Math.max(10, Math.round(pad * 0.6));
   let right = rr.right - pad, mid = lr.top + lr.height / 2;
+  let tWant = '';
+  if (centred && !el._icons && tab.table) {
+    const tr = tab.table.getBoundingClientRect();
+    const cells = tab.table.querySelectorAll('tr:first-child > :is(th, td)');
+    const inL = cells.length ? parseFloat(getComputedStyle(cells[0]).paddingLeft) || 0 : 0;
+    const inR = cells.length ? parseFloat(getComputedStyle(cells[cells.length - 1]).paddingRight) || 0 : 0;
+    if (tr.width > (lr.right - lr.left) * 1.5) {
+      tWant = `${Math.round(tr.left + inL - lr.left)}px 0`;
+      right = tr.right - inR;
+    }
+  }
+  if (tblk.style.translate !== tWant) tblk.style.translate = tWant;
   if (el._icons) {
     const shift = Math.round(el.offsetWidth + gap);
     const tr = `-${shift}px 0`;
@@ -6962,7 +7195,7 @@ function tabTitle() {
   const lw = leaf.getBoundingClientRect().width;
   let row = leaf.parentElement;
   while (row && row !== panel && row.getBoundingClientRect().width < lw * 2.5) row = row.parentElement;
-  return { leaf, row: row || panel };
+  return { leaf, row: row || panel, table, panel };
 }
 /*
  * Your stats of the round (hud._my): damage dealt (patch myStats -> __tkHud.dmgOut) and distance driven
@@ -7062,11 +7295,14 @@ function myStatsPanel() {
     // (the battle behind it stops being drawn when the results come; when the countdown runs out the game
     // clears it (white). So from the countdown's last second on (html[data-tk-endsolid]) the game's own results
     // screen as it is (his choice, after a copied picture of the battle didn't match). The game waits for
-    // Continue there.)
+    // Continue there. Matchmaking's results have no countdown (the game shows Continue without one) and the battle
+    // behind them goes white at some point too: there the game's own background stays, html[data-tk-endsee] = see-through
+    // only while a countdown runs, 0.2.14)
     const root = 'html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer > div:has(.BattleKillBoardComponentStyle-tableContainer)';
+    const see = 'html[data-tk-endsee]:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer > div:has(.BattleKillBoardComponentStyle-tableContainer)';
     // (the table's box: as tall as its rows, not the game's fixed height: neither the box nor the table itself
     // stretched (both had it); scrolls when there are many)
-    css.textContent = `${root}, ${root} > div { background-color: transparent !important; background-image: none !important; }
+    css.textContent = `${see}, ${see} > div { background-color: transparent !important; background-image: none !important; }
 ${root} .BattleKillBoardComponentStyle-tableContainer { height: auto !important; min-height: 0 !important; max-height: 62vh !important; overflow-y: auto !important;
   align-self: flex-start !important; flex: 0 0 auto !important;
   background: rgba(3,14,22,.8) !important; border-radius: .6em !important; padding: 4.6em .8em .6em !important; box-shadow: 0 .6em 2em rgba(0,0,0,.45) !important; }
@@ -7098,13 +7334,13 @@ ${root} .BattleResultNavigationComponentStyle-buttonNextWithTimer::before { back
 ${root} .BattleResultNavigationComponentStyle-disabledButtonWithTimer { opacity: .5; }
 /* the battle HUD under the results (patch endChat): only its chat and chat log show (your layout); above the
    results, but its hidden parts take no clicks. In the last second (the game's own look) none of it. */
-.BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer) .BattleHudComponentStyle-hudContainer,
-.BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer) .BattleHudComponentStyle-hudContainer * { visibility: hidden !important; }
-html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer) .BattleHudComponentStyle-hudContainer [class*="ChatComponentStyle-"],
-html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer) .BattleHudComponentStyle-hudContainer [class*="ChatComponentStyle-"] * { visibility: visible !important; }
-.BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer) .BattleHudComponentStyle-hudContainer { z-index: 5 !important; }
+.BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer, [class*="BattleResultNavigationComponentStyle-"]) .BattleHudComponentStyle-hudContainer,
+.BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer, [class*="BattleResultNavigationComponentStyle-"]) .BattleHudComponentStyle-hudContainer * { visibility: hidden !important; }
+html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer, [class*="BattleResultNavigationComponentStyle-"]) .BattleHudComponentStyle-hudContainer [class*="ChatComponentStyle-"],
+html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer, [class*="BattleResultNavigationComponentStyle-"]) .BattleHudComponentStyle-hudContainer [class*="ChatComponentStyle-"] * { visibility: visible !important; }
+.BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer, [class*="BattleResultNavigationComponentStyle-"]) .BattleHudComponentStyle-hudContainer { z-index: 5 !important; }
 /* (the HUD's VICTORY / DEFEAT banner with its dark layer sits outside its container: not over the results) */
-.BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer) [class*="BattleFinishStyle-"] { display: none !important; }
+.BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer, [class*="BattleResultNavigationComponentStyle-"]) [class*="BattleFinishStyle-"] { display: none !important; }
 /* (the client's own end screen parts go in the same frame as the game's results table: the timer that removes them
    came up to a tick later, e.g. leaving before the next round) */
 body:not(:has(.BattleKillBoardComponentStyle-tableContainer)) :is([data-tk-mystats], [data-tk-endbar], [data-tk-endscroll], [data-tk-camreset]) { display: none !important; }`;
@@ -7116,13 +7352,15 @@ body:not(:has(.BattleKillBoardComponentStyle-tableContainer)) :is([data-tk-mysta
   const solid = on && !Number.isNaN(secs) && secs <= 1;
   const docEl = document.documentElement;
   if (solid !== docEl.hasAttribute('data-tk-endsolid')) docEl.toggleAttribute('data-tk-endsolid', solid);
+  const see = on && !Number.isNaN(secs) && secs > 1;
+  if (see !== docEl.hasAttribute('data-tk-endsee')) docEl.toggleAttribute('data-tk-endsee', see);
   // (the game's own results look from here on: the hidden HUD (its key) comes back, all of it, for the next round)
   if (solid && hud._allHidden) hudToggleAll(false);
   let box = document.querySelector('[data-tk-mystats]');
   const table = on && !solid && document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
   // the HUD's canvas parts (radar, scoreboard, supplies ...) away while the results are up (hidNow); the radar,
   // scoreboard and fund are only laid out when the HUD is built: one rebuild as the results come
-  const endHide = on && !!document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
+  const endHide = on && !!document.querySelector(RESULTS_SEL);
   if (endHide !== !!hud._endHide) {
     hud._endHide = endHide;
     try { hud.applyVisibility('ownBars'); } catch (e) { /* not there */ }
@@ -7207,7 +7445,7 @@ function myStatsHtml(s) {
  * in the game.)
  */
 // (the end screen: the results table is up; the chat there is the HUD's own, under the results)
-const endScreenUp = () => !!document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
+const endScreenUp = () => !!document.querySelector(RESULTS_SEL);
 const isEndChat = (t) => {
   const c = t && t.closest && t.closest('.BattleChatComponentStyle-rootDesktop');
   return !!c && endScreenUp();
@@ -7395,7 +7633,8 @@ function endBar(show) {
   // the result: teams by score (yours white), without teams your place
   const me = (s.players || []).find((p) => p.me);
   const ts = s.teams || {};
-  const teamMode = ts.TEAM_A != null || ts.TEAM_B != null;
+  // (by the players' teams, as the match history: DM has team score fields too, 0 : 0 (it showed "DRAW 0 : 0"), 0.2.14)
+  const teamMode = (s.players || []).some((p) => p.team != null && /^TEAM_[AB]$/.test(String(p.team)));
   let res = '', col = '#fff', score = '';
   if (me && teamMode) {
     const a = +ts.TEAM_A || 0, b = +ts.TEAM_B || 0;
@@ -7485,6 +7724,81 @@ function battleResultsUp() {
   return false;
 }
 setInterval(() => { try { battleTimer(); } catch (e) { hud.warn('battle timer', e); } }, 250);
+setInterval(() => { try { chatBtnMeasure(); } catch (e) { /* next tick */ } }, 500);
+
+/*
+ * The chat log button (the red one at the chat input's right end) only exists while the chat input is open: in the HUD
+ * editor (chat closed) it was "not on screen" and could never be picked (0.2.14). Each time it shows, its place inside
+ * the chat box is kept (localStorage tk-chatbtn: its centre from the chat box's bottom left and its size, with the
+ * layouts it had then); the editor draws its frame from that while the button itself is gone.
+ */
+const CHATBTN_KEEP = 'tk-chatbtn';
+const CHATIN_KEEP = 'tk-chatin';
+const CHAT_INPUT = '[class*="BattleChatComponentStyle-inputContainer"]';
+function chatBtnMeasure() {
+  chatInMeasure();
+  const def = byId.chatLogBtn, chat = byId.chat;
+  if (!def || !chat || prof().hidden.chatLogBtn) return;
+  const node = document.querySelector(def.sel), root = node && document.querySelector(chat.sel);
+  if (!node || !root) return;
+  const b = node.getBoundingClientRect(), r = root.getBoundingClientRect();
+  if (b.width < 2 || b.height < 2 || r.width < 2) return;
+  const own = htmlLayout('chatLogBtn') || {}, ps = parentScale(def);
+  const rec = { x: b.left + b.width / 2 - r.left, y: b.top + b.height / 2 - r.bottom, w: b.width, h: b.height,
+    dx: own.dx || 0, dy: own.dy || 0, s: own.s || 1, ps };
+  const old = hud._chatBtn;
+  if (old && ['x', 'y', 'w', 'h', 'dx', 'dy', 's', 'ps'].every((k) => Math.abs(old[k] - rec[k]) < 0.5)) return;
+  hud._chatBtn = rec;
+  try { localStorage.setItem(CHATBTN_KEEP, JSON.stringify(rec)); } catch (e) { /* kept for this page only */ }
+}
+/*
+ * The chat box's frame in the editor (0.2.14): the chat element is wider than what shows (it holds the red button's
+ * room too), so the frame is the input field: live while the chat is open, else its kept place (localStorage
+ * tk-chatin: from the chat element's bottom left, with the chat's scale then). Never seen: the whole element, as before.
+ */
+function chatInMeasure() {
+  const root = byId.chat && document.querySelector(byId.chat.sel);
+  const inp = root && root.querySelector(CHAT_INPUT);
+  if (!inp) return;
+  const b = inp.getBoundingClientRect(), r = root.getBoundingClientRect();
+  if (b.width < 2 || b.height < 2 || r.width < 2) return;
+  const s = (htmlLayout('chat') || {}).s || 1;
+  const rec = { x: b.left + b.width / 2 - r.left, y: b.top + b.height / 2 - r.bottom, w: b.width, h: b.height, s };
+  const old = hud._chatIn;
+  if (old && ['x', 'y', 'w', 'h', 's'].every((k) => Math.abs(old[k] - rec[k]) < 0.5)) return;
+  hud._chatIn = rec;
+  try { localStorage.setItem(CHATIN_KEEP, JSON.stringify(rec)); } catch (e) { /* kept for this page only */ }
+}
+function chatInRect(root) {
+  const inp = root.querySelector(CHAT_INPUT);
+  if (inp) {
+    const b = inp.getBoundingClientRect();
+    if (b.width >= 2 && b.height >= 2) return { left: b.left, top: b.top, width: b.width, height: b.height };
+  }
+  let rec = hud._chatIn;
+  if (!rec) { try { rec = hud._chatIn = JSON.parse(localStorage.getItem(CHATIN_KEEP) || 'null'); } catch (e) { rec = null; } }
+  if (!rec) return null;
+  const r = root.getBoundingClientRect();
+  if (r.width < 2) return null;
+  const k = ((htmlLayout('chat') || {}).s || 1) / (rec.s || 1);
+  const w = rec.w * k, h = rec.h * k;
+  return { left: r.left + rec.x * k - w / 2, top: r.bottom + rec.y * k - h / 2, width: w, height: h };
+}
+/** Where the chat log button would be (editor, chat closed), or null if it was never seen. */
+function chatBtnGhost() {
+  let rec = hud._chatBtn;
+  if (!rec) { try { rec = hud._chatBtn = JSON.parse(localStorage.getItem(CHATBTN_KEEP) || 'null'); } catch (e) { rec = null; } }
+  const root = rec && document.querySelector(byId.chat.sel);
+  if (!root) return null;
+  const r = root.getBoundingClientRect();
+  if (r.width < 2) return null;
+  const own = htmlLayout('chatLogBtn') || {}, ps = parentScale(byId.chatLogBtn), k = ps / (rec.ps || 1);
+  // (its own shift is in the chat box's scaled space, its own scale around its centre)
+  const cx = (rec.x - rec.dx * rec.ps) * k + (own.dx || 0) * ps;
+  const cy = (rec.y - rec.dy * rec.ps) * k + (own.dy || 0) * ps;
+  const f = ((own.s || 1) / (rec.s || 1)) * k, w = rec.w * f, h = rec.h * f;
+  return { left: r.left + cx - w / 2, top: r.bottom + cy - h / 2, width: w, height: h };
+}
 // (the Tab statistics open and close with the Tab key: the timer follows right away, not with the next
 // quarter-second tick: checked over the next frames after each press / release)
 for (const type of ['keydown', 'keyup']) {
@@ -7803,6 +8117,7 @@ function updateLine() {
   let text, cls = '', button = null, bar = null;
   switch (s.status) {
     case 'source': text = v; break; // (run from the source code: no updates here; his choice, no explanation)
+    case 'nologin': text = v; break; // (no GitHub login on this PC: no warning, 0.2.14, his wish)
     case 'portable': text = v; button = btn('Open releases', () => window.open(RELEASES)); break;
     case 'checking': text = 'Checking for updates…'; button = btn('Check for updates', check, true); break;
     case 'available': text = `Version ${s.version} available${s.skipped ? ' (skipped)' : ''} · you have ${VERSION}`; cls = 'new';
@@ -8208,10 +8523,81 @@ ipcRenderer.on('tk:update', (_e, s) => {
 // (a battle ending / starting: the notice follows)
 setInterval(() => { try { updateNotice(); } catch (e) { /* next time */ } }, 2000);
 
+/*
+ * "Downloading assets" bottom right (0.2.14, his wish after a friend's first start on a slow line: menus without their
+ * pictures for a while, no sign why). main.js counts the game's open downloads (tk:assets = how many, sent while some
+ * take over a second). Not in a battle (its loading screen has its own bar); above the update notice when that shows;
+ * goes 0.6 s after the last one is in.
+ */
+const ASSETS_CSS = `
+[data-tk-assets] { position: fixed; right: 18px; bottom: 18px; z-index: 2147483000; display: flex; flex-direction: column;
+  box-sizing: border-box; padding: 9px 14px 9px 9px; border-radius: 12px; overflow: hidden; pointer-events: none; color: #fff;
+  font: 13px RubikRegular, system-ui, sans-serif; background: linear-gradient(160deg, rgba(14,36,50,.97), rgba(6,18,27,.97));
+  border: 1px solid rgba(255,255,255,.1); box-shadow: 0 14px 40px rgba(0,0,0,.6), 0 0 0 1px rgba(0,0,0,.3);
+  opacity: 0; transform: translateX(24px); transition: opacity .22s ease, transform .22s ease, bottom .22s ease; }
+[data-tk-assets].in { opacity: 1; transform: none; }
+[data-tk-assets]::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: linear-gradient(90deg, #76ff33, #2ea8ff); }
+[data-tk-assets] .ic { flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
+  background: rgba(46,168,255,.14); color: #2ea8ff; box-shadow: inset 0 0 0 1px rgba(46,168,255,.35); }
+[data-tk-assets] .ic svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; animation: tkUpdSpin 1s linear infinite; }
+[data-tk-assets] .t { font-weight: 700; }
+[data-tk-assets] .n { margin-left: 6px; color: rgba(191,213,255,.78); font-size: 12px; font-variant-numeric: tabular-nums; }
+[data-tk-assets] .row { display: flex; align-items: center; gap: 10px; }
+[data-tk-assets] .i { pointer-events: auto; flex: none; width: 18px; height: 18px; margin-left: 2px; padding: 0; border-radius: 50%; cursor: pointer;
+  border: 1px solid rgba(191,213,255,.45); background: transparent; color: rgba(191,213,255,.85); font: italic 700 11px Georgia, serif; line-height: 16px; }
+[data-tk-assets] .i:hover, [data-tk-assets].open .i { color: #fff; border-color: #fff; background: rgba(255,255,255,.08); }
+[data-tk-assets] .more { max-width: 250px; max-height: 0; overflow: hidden; opacity: 0; font-size: 11.5px; line-height: 1.4; color: rgba(255,255,255,.7);
+  transition: max-height .2s ease, opacity .2s ease, margin .2s ease; }
+[data-tk-assets].open .more { max-height: 120px; opacity: 1; margin-top: 8px; }
+@keyframes tkUpdSpin { to { transform: rotate(360deg); } }`;
+let assetsOpen = 0, assetsOffAt = 0;
+function assetsNote() {
+  if (!document.body) return;
+  let el = document.querySelector('[data-tk-assets]');
+  let inBattle = false;
+  try { inBattle = accInBattle(); } catch (e) { inBattle = false; }
+  const want = assetsOpen > 0 && !inBattle;
+  if (!want) {
+    if (el && el.classList.contains('in') && !assetsOffAt) assetsOffAt = Date.now();
+    if (el && el.classList.contains('in') && (inBattle || Date.now() - assetsOffAt >= 600)) {
+      el.classList.remove('in');
+      const gone = el;
+      setTimeout(() => { if (!gone.classList.contains('in')) gone.remove(); }, 250);
+    }
+    return;
+  }
+  assetsOffAt = 0;
+  if (!document.getElementById('tk-assets-css')) {
+    const st = document.createElement('style'); st.id = 'tk-assets-css'; st.textContent = ASSETS_CSS; (document.head || document.documentElement).append(st);
+  }
+  if (!el) {
+    el = document.createElement('div');
+    el.setAttribute('data-tk-assets', '');
+    // (the i: what this is about, folded out below on a click, 0.2.14, his wish)
+    el.innerHTML = '<div class="row"><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9"/></svg></span><span class="t">Downloading assets</span>'
+      + '<span class="n"></span><button type="button" class="i">i</button></div>'
+      + '<div class="more">The game is downloading its pictures, sounds and maps. This happens on the first start and after game updates, and takes longer on a slow line: until it’s done, some buttons and menus may stay empty.</div>';
+    const ib = el.querySelector('.i');
+    for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) ib.addEventListener(t, (e) => e.stopPropagation());
+    ib.addEventListener('click', (e) => { e.stopPropagation(); el.classList.toggle('open'); });
+    document.body.append(el);
+    requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('in')));
+  } else el.classList.add('in');
+  const n = `${assetsOpen} ${assetsOpen === 1 ? 'file' : 'files'}`;
+  const nEl = el.querySelector('.n');
+  if (nEl.textContent !== n) nEl.textContent = n;
+  const u = document.querySelector('[data-tk-update]:not([data-going])');
+  const bottom = `${u && u.offsetHeight ? 18 + u.offsetHeight + 10 : 18}px`;
+  if (el.style.bottom !== bottom) el.style.bottom = bottom;
+}
+ipcRenderer.on('tk:assets', (_e, n) => { assetsOpen = Math.max(0, Number(n) || 0); try { assetsNote(); } catch (e) { /* only a notice */ } });
+setInterval(() => { if (assetsOpen || document.querySelector('[data-tk-assets]')) { try { assetsNote(); } catch (e) { /* next time */ } } }, 300);
+
 function closeMenu() {
   if (panel) panel.remove();
   panel = null;
   fbPreviewClose(); // (the feedback picture's big view goes with the menu)
+  try { mmSearchTick(); } catch (e) { /* the next tick */ } // (the Esc lock let go, unless something else needs it)
 }
 
 // ----------------------------------------------------------------- editor
@@ -8228,7 +8614,7 @@ function openEditor() {
   const note = h('span', { class: 'note' });
   const grip = h('span', { class: 'grip' }, '⠿');
   const toolbar = h('div', { class: 'toolbar' },
-    grip, h('span', {}, 'Drag to move · corners to resize · snaps to center and to other elements · Esc to finish'), note, resetSel, doneBtn);
+    grip, h('span', {}, 'Drag to move · corners to resize · snaps to center and to other elements (Shift: no snapping) · Esc to finish'), note, resetSel, doneBtn);
   editLayer = h('div', { class: 'edit' },
     h('div', { class: 'guide v' }),
     h('div', { class: 'guide h' }),
@@ -8361,7 +8747,8 @@ function rectOf(el) {
   if (el.canvas) return null; // supplies etc.: toggle only
   if (prof().hidden[el.id]) return null;
   const node = document.querySelector(el.sel);
-  if (!node) return null;
+  if (!node) return el.id === 'chatLogBtn' ? chatBtnGhost() : null; // (only there while the chat input is open)
+  if (el.id === 'chat') { const c = chatInRect(node); if (c) return c; } // (the input field, not the wider element)
   if (el.content) {
     // Union of the parts that actually show something (e.g. visible messages).
     let u = null;
@@ -8486,7 +8873,9 @@ function showGuides(v, hz, gx = innerWidth / 2, gy = innerHeight / 2) {
  * Returns the correction and where to draw the guide.
  */
 function snapToOthers(el, rect) {
-  const skip = new Set([el.id, el.parent, el.follows, ...ELEMENTS.filter((x) => x.parent === el.id || x.follows === el.id).map((x) => x.id)]);
+  // (a part inside another one snaps to it too: the chat log button to the chat box, 0.2.14; the other way not, the
+  // button moves along with the chat)
+  const skip = new Set([el.id, el.follows, ...ELEMENTS.filter((x) => x.parent === el.id || x.follows === el.id).map((x) => x.id)]);
   const xs = [rect.left, rect.left + rect.width / 2, rect.left + rect.width];
   const ys = [rect.top, rect.top + rect.height / 2, rect.top + rect.height];
   let bx = null, by = null;
@@ -8519,18 +8908,20 @@ function onDragMove(e) {
     let my = ddy;
     const cx = r0.left + r0.width / 2 + mx;
     const cy = r0.top + r0.height / 2 + my;
-    const snapV = Math.abs(cx - innerWidth / 2) < SNAP;
-    const snapH = Math.abs(cy - innerHeight / 2) < SNAP;
+    // (Shift held: no snapping at all, 0.2.14, his wish)
+    const free = e.shiftKey;
+    const snapV = !free && Math.abs(cx - innerWidth / 2) < SNAP;
+    const snapH = !free && Math.abs(cy - innerHeight / 2) < SNAP;
     if (snapV) mx += innerWidth / 2 - cx;
     if (snapH) my += innerHeight / 2 - cy;
     // otherwise line up with other elements (edges and centers)
     let gx, gy;
-    const o = snapToOthers(el, { left: r0.left + mx, top: r0.top + my, width: r0.width, height: r0.height });
+    const o = free ? {} : snapToOthers(el, { left: r0.left + mx, top: r0.top + my, width: r0.width, height: r0.height });
     if (!snapV && o.bx) { mx += o.bx.d; gx = o.bx.at; }
     if (!snapH && o.by) { my += o.by.d; gy = o.by.at; }
     // elements with a place of their own (flag timers beside the score) snap back into it
     drag.home = false;
-    const home = homeCenter(el);
+    const home = !free && homeCenter(el);
     if (home) {
       const hx = home.x - (r0.left + r0.width / 2 + ddx), hy = home.y - (r0.top + r0.height / 2 + ddy);
       if (Math.abs(hx) < SNAP * 1.5 && Math.abs(hy) < SNAP * 1.5) {
@@ -8598,9 +8989,8 @@ function onDragMove(e) {
   const next = { ...drag.layout0, s: Math.round(s * 1000) / 1000 };
   setLayout(el.id, next);
   // Scaling happens around the element's center; shift it so the fixed corner stays put.
-  const node = document.querySelector(el.sel);
-  if (!node) return;
-  const r = node.getBoundingClientRect();
+  const r = rectOf(el); // (the chat log button: its kept place while the chat is closed)
+  if (!r) return;
   const now = cornerPoint(r, OPPOSITE[drag.corner]);
   const ps = parentScale(el);
   setLayout(el.id, { ...next, dx: Math.round(next.dx + (F.x - now.x) / ps), dy: Math.round(next.dy + (F.y - now.y) / ps) });
@@ -9213,6 +9603,13 @@ const FOOT_CLS = ['newsButton', 'chatButton', 'friendButton', 'clanButton'];
 function footIcon(host) {
   const pic = host.querySelector('svg, img');
   if (pic && pic.getBoundingClientRect().width) return pic;
+  const pics = [...host.querySelectorAll('svg, img')];
+  // (a picture still loading (slow internet): none yet; the smallest child was another part of the button, the label sat
+  // beside the ring, 0.2.14. Only an img that hasn't loaded: a picture that is just never drawn (a hidden badge) made the
+  // battle list's strip wait for ever)
+  // (at most 5 s: an img that never loads)
+  if (!host._tkSeen) host._tkSeen = Date.now();
+  if (pics.some((p) => p.tagName === 'IMG' && !p.complete) && Date.now() - host._tkSeen < 5000) return null;
   let best = null, area = Infinity;
   for (const el of host.querySelectorAll('*')) {
     if (el.hasAttribute('data-tk-fkey') || el.textContent.trim()) continue; // (not a key label like the create button's "C")
@@ -9234,7 +9631,9 @@ function keyBadge(host, text, attr) {
   if (b.textContent !== text) b.textContent = text;
   // (at the icon's top right corner, overlapping it a little: the button's box is wider than its icon; a scaled
   // copy measures in screen px, the label sits in its own px)
-  const hr = host.getBoundingClientRect(), ir = footIcon(host).getBoundingClientRect();
+  const icon = footIcon(host);
+  if (!icon) { b.remove(); return; } // (back once its picture is drawn)
+  const hr = host.getBoundingClientRect(), ir = icon.getBoundingClientRect();
   const k = host.offsetWidth ? hr.width / host.offsetWidth : 1;
   // (just right of the icon, not over it; raised half its height)
   // (the friends icon is a ring of dots: the label at one of its dots, at 45 degrees on the
@@ -9378,7 +9777,7 @@ function footerTick() {
         // (its text size where it sits: the copies sized themselves from the battle list's and came out bigger)
         const pcs = getComputedStyle(el.parentElement || el);
         // (where its icon starts inside it: the copies are placed by their icons)
-        const ir = footIcon(el).getBoundingClientRect();
+        const ir = (footIcon(el) || el).getBoundingClientRect();
         return { clone: c, r: rects[i], iconDx: ir.left - rects[i].left, iconW: ir.width, fs: pcs.fontSize, lh: pcs.lineHeight, ff: pcs.fontFamily };
       });
       hud._foot = { sig, at: Date.now(), W: innerWidth, H: innerHeight, items };
@@ -9472,7 +9871,10 @@ function realListFooter(list) {
   if (!document.getElementById('tk-lfoot-css')) {
     const st = document.createElement('style');
     st.id = 'tk-lfoot-css';
-    st.textContent = '[data-tk-lfoot]{visibility:hidden!important;pointer-events:none!important}'
+    // (out of the page's flow too, 0.2.14: unseen, it still took its room at the bottom of the screen: the battle preview
+    // ended above it with a short player list (room for the game's version line) and reached the bottom with a long one:
+    // the join buttons jumped; in the browser (no footer there) the preview always reaches the bottom)
+    st.textContent = '[data-tk-lfoot]{visibility:hidden!important;pointer-events:none!important;position:absolute!important;left:0;bottom:0}'
       + '[data-tk-lfstrip]{position:absolute;box-sizing:border-box;overflow:hidden;pointer-events:none}'
       + '[data-tk-lfstrip]:not([data-ok]){visibility:hidden}'
       // (open, it takes the mouse itself: its empty room let it through to the battles behind, one lit up, 0.2.13)
@@ -9481,6 +9883,7 @@ function realListFooter(list) {
       + '[data-tk-lfstrip] > ul{position:absolute;margin:0;padding:0;transition:opacity .2s ease}'
       + '[data-tk-lfstrip]:not([data-open]) > ul{opacity:0;pointer-events:none!important}'
       + '[data-tk-lfstrip] li{pointer-events:auto}'
+      + '[data-tk-lfstrip] li[data-tk-lfhide]{visibility:hidden!important;pointer-events:none!important}'
       + '[data-tk-lftab]{position:absolute;top:0;bottom:0;right:0;pointer-events:auto;cursor:pointer;display:flex;align-items:center;'
       + 'justify-content:center;background:rgba(255,255,255,.07);color:rgb(191,213,255);transition:background .12s,color .12s}'
       + '[data-tk-lftab]:hover{background:rgba(255,255,255,.15);color:#fff}'
@@ -9493,14 +9896,20 @@ function realListFooter(list) {
   const btns = FOOT_CLS.map((c) => lf.querySelector(`.FooterComponentStyle-${c}`));
   // (the clan button comes only once the clan's data is there, up to a second after the others: placed without it, its
   // room kept free. The first two are needed (the gap between icons); not there yet: again next frame)
-  if (!ul || !btns[0] || !btns[1]) {
-    if ((lf._tkWait = (lf._tkWait || 0) + 1) <= 60) requestAnimationFrame(() => { try { realListFooter(list); } catch (e) { /* the 1 s tick goes on */ } });
+  // (and their pictures drawn: on a slow line they load late, the row was laid out from other parts of the buttons and
+  // kept, 0.2.14)
+  // (not ready: again next frame, up to 6 s (then the 1 s tick); one chain at a time. 0.2.14: 1 s before, and the create
+  // button not laid out yet (the list coming in from a battle) waited for the 1 s tick: the strip came late)
+  const later = () => {
+    if (lf._tkRaf || (lf._tkWait = (lf._tkWait || 0) + 1) > 360) return true;
+    lf._tkRaf = requestAnimationFrame(() => { lf._tkRaf = 0; try { realListFooter(list); } catch (e) { /* the 1 s tick goes on */ } });
     return true;
-  }
-  lf._tkWait = 0;
+  };
+  if (!ul || !btns[0] || !btns[1] || btns.some((b) => b && !footIcon(b))) return later();
   const cell = createButtonCell();
   const cr = cell && cell.getBoundingClientRect();
-  if (!cr || !cr.width || !cr.height) return true;
+  if (!cr || !cr.width || !cr.height) return later();
+  lf._tkWait = 0;
   // (the grey line right of the create button is the sidebar column's border: the strip starts at that column's right
   // edge, its line and colour copied)
   let edge = cr.right, line = null, lineEl = null;
@@ -9559,7 +9968,11 @@ function realListFooter(list) {
   }
   // geometry: from the game's (unseen, unmoving) row; measured anew only when the window's size changes or the row was
   // rebuilt (copies measured on screen would move with a hovered icon's animation)
-  const key = `${innerWidth}x${innerHeight}|${cr.left.toFixed(2)},${cr.top.toFixed(2)},${cr.height.toFixed(2)}|${edge.toFixed(2)}`;
+  // (in a battle (its battle list from the pause menu) only the friends button: news, chat and clan do nothing there,
+  // 0.2.14, his wish)
+  let only = false;
+  try { only = accInBattle() && !!btns[2]; } catch (e) { only = false; }
+  const key = `${innerWidth}x${innerHeight}|${cr.left.toFixed(2)},${cr.top.toFixed(2)},${cr.height.toFixed(2)}|${edge.toFixed(2)}|${only}`;
   if (strip._placedKey !== key) {
     const ur = ul.getBoundingClientRect();
     const icons = btns.map((b) => (b ? footIcon(b).getBoundingClientRect() : null));
@@ -9567,7 +9980,8 @@ function realListFooter(list) {
     const step = icons[1].left - icons[0].left;
     let li = 3;
     while (!icons[li]) li--;
-    const lastRight = icons[li].right + (3 - li) * step - icons[0].left; // (from the news icon's left)
+    const first = only ? 2 : 0; // (the icon at the strip's start)
+    const lastRight = only ? icons[2].width : icons[li].right + (3 - li) * step - icons[0].left; // (from the first shown icon's left)
     const tabW = Math.max(14, Math.round(Math.min(gap * 0.8, cr.height * 0.28)));
     const bw = parseFloat(line) || 1;
     const rad = `${Math.max(6, Math.round(cr.height * 0.1))}px`;
@@ -9586,7 +10000,8 @@ function realListFooter(list) {
     copy.style.width = `${ur.width}px`;
     copy.style.height = `${ur.height}px`;
     copy.style.display = cs.display;
-    copy.style.left = `${gap - (icons[0].left - ur.left)}px`;
+    copy.style.left = `${gap - (icons[first].left - ur.left)}px`;
+    for (const l of copy.querySelectorAll(':scope > li')) l.toggleAttribute('data-tk-lfhide', only && !l.matches('.FooterComponentStyle-friendButton') && !l.querySelector('.FooterComponentStyle-friendButton'));
     copy.style.top = `${(cr.height - bw) / 2 - (icons[0].top + icons[0].height / 2 - ur.top)}px`;
     const tab = strip.querySelector('[data-tk-lftab]');
     tab.style.width = `${tabW}px`;
@@ -9710,7 +10125,8 @@ function footPad(list, stripTop) {
  * with a client window open or a game window over the screen.
  */
 function friendsKeyScreen() {
-  if (typeof window.__tkFriends !== 'function' || accInBattle()) return false;
+  // (in a battle only over its battle list (pause menu): the battle is paused there, F isn't the flag drop; 0.2.14)
+  if (typeof window.__tkFriends !== 'function' || (accInBattle() && !hud._blOn)) return false;
   if (hud._histOpen || hud._accOpen || document.querySelector('[data-tk-presets]')) return false;
   const shown = (el) => el && el.getClientRects().length && coverAt(el, el.getBoundingClientRect()) === 'free';
   return !!(shown(document.querySelector(`.${MS}playButtonContainer`)) || shown(document.querySelector(`.${PB}battlesContainer`))
@@ -9841,7 +10257,7 @@ function mmSearchTick() {
   if (on !== !!hud._mmOn) { hud._mmOn = on; ipcRenderer.send('tk:mm-search', on); }
   // (the lock also while news / chat / friends / clan is open: Esc closes them, escCloseTarget)
   let closable = false;
-  try { closable = !!hud._escHold || !!escCloseTarget() || blEscOk(); } catch (e) { closable = !!hud._escHold; }
+  try { closable = !!hud._escHold || !!panel || !!escCloseTarget() || blEscOk(); } catch (e) { closable = !!hud._escHold; }
   mmEscLock(on || closable);
 }
 /*
@@ -9955,7 +10371,7 @@ function mmEscLock(on) {
   });
 }
 // (fullscreen on / off: the lock follows)
-document.addEventListener('fullscreenchange', () => { try { mmEscLock(!!hud._mmOn || !!hud._escHold || !!escCloseTarget() || blEscOk()); } catch (e) { /* next change */ } });
+document.addEventListener('fullscreenchange', () => { try { mmEscLock(!!hud._mmOn || !!hud._escHold || !!panel || !!escCloseTarget() || blEscOk()); } catch (e) { /* next change */ } });
 // (which element the game puts into fullscreen: main.js puts it back after a reload; 0.2.5)
 document.addEventListener('fullscreenchange', () => {
   try {
@@ -10248,6 +10664,11 @@ const PRESET_CSS = `
 .tkp-card { position: relative; display: flex; align-items: stretch; gap: 14px; padding: 8px; border-radius: 8px; cursor: pointer;
   background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.08); transition: border-color .12s, background .12s, box-shadow .12s; }
 .tkp-card:hover, .tkp-card.tkp-sel { background: rgba(255,255,255,.06); border-color: rgba(118,255,51,.85); box-shadow: 0 0 0 1px rgba(118,255,51,.3); }
+.tkp-card > .tkp-grip { flex: none; align-self: stretch; display: flex; align-items: center; margin: -8px -10px -8px -4px; padding: 0 4px; font-size: 15px;
+  color: rgba(191,213,255,.3); cursor: grab; user-select: none; touch-action: none; }
+.tkp-card > .tkp-grip:hover, .tkp-card.drag > .tkp-grip { color: #fff; }
+.tkp-card.drag { z-index: 3; cursor: grabbing; background: #10283a; box-shadow: 0 10px 24px rgba(0,0,0,.55); }
+.tkp-card.drag * { cursor: grabbing; }
 .tkp-pic { flex: none; width: 136px; height: 77px; border-radius: 5px; background: #12293a center / cover no-repeat; border: 1px solid rgba(255,255,255,.08); }
 .tkp-info { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 4px; }
 .tkp-top { display: flex; align-items: center; gap: 8px; padding-right: 2.2em; }
@@ -10281,7 +10702,16 @@ const PRESET_CSS = `
 .tkp-sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #cfd8e6; transition: left .15s, background .15s; }
 .tkp-opt.tkp-on .tkp-sw { background: rgba(118,255,51,.35); }
 .tkp-opt.tkp-on .tkp-sw::after { left: 18px; background: rgb(118,255,51); }
-.tkp-opt.tkp-off { opacity: .35; cursor: default; }
+.tkp-opt.tkp-off { opacity: .35; cursor: help; }
+.tkp-opt { position: relative; }
+.tkp-why { position: fixed; z-index: 2147483000; max-width: 260px; padding: 6px 10px; border-radius: 6px; font: 12px/1.35 RubikRegular, sans-serif; box-sizing: border-box;
+  color: #fff; background: #0a1a24; border: 1px solid rgba(255,204,0,.45); box-shadow: 0 6px 16px rgba(0,0,0,.55); pointer-events: none;
+  opacity: 0; translate: 0 3px; transition: opacity .12s ease, translate .12s ease; }
+.tkp-why.in { opacity: 1; translate: 0 0; }
+.tkp-why.bad { border-color: rgba(255,102,102,.6); }
+.tkp-btn.tkp-dis, .tkp-btn.tkp-dis:hover { opacity: .45; filter: grayscale(1) !important; cursor: default !important; }
+.tkp-btn.tkp-bad, .tkp-split .tkp-btn.tkp-bad { opacity: .5; filter: none; background: rgb(255,90,90) !important; color: #fff !important; animation: tkp-shake .4s ease; }
+@keyframes tkp-shake { 0%, 100% { translate: 0; } 20% { translate: -5px; } 40% { translate: 5px; } 60% { translate: -3px; } 80% { translate: 3px; } }
 .tkp-btns { display: flex; justify-content: flex-end; gap: 8px; }
 .tkp-btn { padding: 7px 16px; border-radius: 5px; border: 0; cursor: pointer; font: inherit; font-weight: 700; font-size: 13px; }
 .tkp-btn.tkp-save { background: rgb(118,255,51); color: #08151d; }
@@ -10375,13 +10805,16 @@ function renderPresets(msg) {
   for (const { p, i } of shown) {
     const card = document.createElement('div');
     card.className = 'tkp-card';
+    card._tkI = i;
     let pic = null;
     try { pic = api && store ? api.image(store, p) : null; } catch (e) { /* no picture */ }
     const type = p.format && p.format !== 'NO_FORMAT' ? p.formatName : 'PRO battles';
     const priv = (p.options || []).some((o) => /private/i.test(o));
     const sure = hud._presetSure === i;
     // the map's picture small on the left, everything else to its right
-    card.innerHTML = `<div class="tkp-pic"${pic ? ` style="background-image:url(&quot;${histEsc(pic)}&quot;)"` : ''}></div>`
+    // (a grip to drag it into another place, 0.2.14, his wish: not while searching, only with more than one)
+    const dragOk = all.length > 1 && !String(hud._presetQuery || '').trim();
+    card.innerHTML = (dragOk ? '<span class="tkp-grip">⠿</span>' : '') + `<div class="tkp-pic"${pic ? ` style="background-image:url(&quot;${histEsc(pic)}&quot;)"` : ''}></div>`
       + `<div class="tkp-info"><div class="tkp-top"><div class="tkp-name">${histEsc(p.label)}</div>`
       + `<span class="tkp-mode">${histEsc(modeShort(p.mode) || p.mode || '')}</span>`
       + (priv ? `<span class="tkp-lock">${PRESET_STAT_ICON.lock}</span>` : '') + '</div>'
@@ -10397,6 +10830,23 @@ function renderPresets(msg) {
       + `<button type="button" class="tkp-x${sure ? ' tkp-sure' : ''}" data-del>${sure ? 'Delete?' : '✕'}</button></div>`;
     
     if (hud._presetEdit === i) card.classList.add('tkp-editing');
+    const grip = card.querySelector('.tkp-grip');
+    if (grip) {
+      grip.addEventListener('click', (e) => e.stopPropagation());
+      grip.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        grid.querySelectorAll('.tkp-edit').forEach((x) => x.remove()); // (an open editor closes: it hangs under its card)
+        grid.querySelectorAll('.tkp-editing').forEach((x) => x.classList.remove('tkp-editing'));
+        hud._presetEdit = null; hud._presetSure = null;
+        listDrag(e, grid, card, grip, '.tkp-card', (cards) => {
+          const list = settings.battlePresets || [];
+          settings.battlePresets = cards.map((c) => list[c._tkI]).filter(Boolean);
+          hud._presetSel = cards.indexOf(card);
+          save();
+          renderPresets();
+        });
+      });
+    }
     card.addEventListener('click', (e) => {
       if (e.target.closest('[data-del]')) {
         if (hud._presetSure === i) { settings.battlePresets = all.filter((_, j) => j !== i); save(); hud._presetSure = null; hud._presetEdit = null; }
@@ -10447,6 +10897,54 @@ function presetClan() {
  * while you switch, as in battle creation; one that goes is switched off). Save keeps it; + saves a copy
  * under a new name. Map, mode and type: in battle creation (saved under the same name: replaced).
  */
+/** A greyed-out option clicked: which option(s) to switch on for it, for 2.5 s above it. */
+function presetWhy(row, o, ev) {
+  document.querySelectorAll('.tkp-why').forEach((x) => x.remove());
+  const n = o.needs || [];
+  const list = n.length > 1 ? `${n.slice(0, -1).map((x) => `"${x}"`).join(', ')} or "${n[n.length - 1]}"` : n.length ? `"${n[0]}"` : '';
+  presetNote(row, list ? `Needs ${list} on.` : 'The game doesn’t offer this with the options on now.', ev ? ev.clientX - 14 : null);
+}
+/*
+ * A short note floating over the page above `el` for 2.5 s (0.2.14, his wish: may stick out of the presets window):
+ * starting at x (the pointer) or centred on el, inside the window, below el without room; goes when el goes.
+ */
+function presetNote(el, text, x0 = null, bad = false) {
+  document.querySelectorAll('.tkp-why').forEach((x) => x.remove());
+  const why = document.createElement('div');
+  why.className = `tkp-why${bad ? ' bad' : ''}`;
+  why.textContent = text;
+  const r = el.getBoundingClientRect();
+  document.body.append(why);
+  const w = why.offsetWidth, hgt = why.offsetHeight;
+  const x = Math.max(8, Math.min(innerWidth - w - 8, x0 != null ? x0 : r.left + r.width / 2 - w / 2));
+  const y = r.top - hgt - 6 >= 8 ? r.top - hgt - 6 : r.bottom + 6;
+  why.style.left = `${Math.round(x)}px`;
+  why.style.top = `${Math.round(y)}px`;
+  requestAnimationFrame(() => why.classList.add('in'));
+  const gone = () => { why.classList.remove('in'); setTimeout(() => why.remove(), 150); };
+  setTimeout(gone, 2500);
+  const keep = setInterval(() => { if (!el.isConnected) { clearInterval(keep); gone(); } }, 200);
+  setTimeout(() => clearInterval(keep), 2700);
+}
+/** Another preset (not number `except`) has this name already (any case)? */
+function presetNameTaken(label, except = -1) {
+  const n = String(label || '').trim().toLowerCase();
+  return !!n && (settings.battlePresets || []).some((x, j) => j !== except && String((x && x.label) || '').trim().toLowerCase() === n);
+}
+/** "Name (2)", "(3)" ... the first one free (a name with a number counts on from its base). */
+function presetFreeName(label) {
+  const stem = String(label || '').trim().replace(/ (d+)$/, '');
+  for (let k = 2; ; k++) if (!presetNameTaken(`${stem} (${k})`)) return `${stem} (${k})`;
+}
+/** A button pressed while its name is taken: red, a shake, the note above it. */
+function presetNameBad(btn) {
+  btn.classList.remove('tkp-bad');
+  void btn.offsetWidth; // (the shake again on another press)
+  btn.classList.add('tkp-bad');
+  clearTimeout(btn._tkBad);
+  btn._tkBad = setTimeout(() => btn.classList.remove('tkp-bad'), 700);
+  presetNote(btn, 'Preset name already taken', null, true);
+}
 function presetEditor(p, i, api) {
   const box = document.createElement('div');
   box.className = 'tkp-edit';
@@ -10490,7 +10988,10 @@ function presetEditor(p, i, api) {
       row.className = `tkp-opt${on.has(o.name) ? ' tkp-on' : ''}${o.available ? '' : ' tkp-off'}`;
       row.innerHTML = `<span>${histEsc(o.label)}</span><span class="tkp-sw"></span>`;
       if (o.available) row.addEventListener('click', () => { if (on.has(o.name)) on.delete(o.name); else on.add(o.name); paintOpts(); });
-      else 
+      // (greyed out: a click says why, 0.2.14, his wish: the game offers it only with one of these on too; outside the
+      // row's dimmed look, so the note isn't see-through)
+      else row.addEventListener('click', (e) => presetWhy(row, o, e));
+      // (0.2.14: a dangling "else" left from the tooltips' removal (0.2.5) put only the greyed-out ones in)
       grid.append(row);
     }
   };
@@ -10507,7 +11008,12 @@ function presetEditor(p, i, api) {
     const options = (p.options || []).filter((x) => shown && !shown.has(x)).concat([...on].filter((x) => !shown || shown.has(x)));
     return { ...p, label: name.value.trim() || p.label, maxPlayers: pl, timeLimit: tm || '∞', scoreLimit: sc || '∞', options };
   };
+  // (0.2.14, his wish: no two presets with one name: Save / Create preset greyed out while the name is taken, a press
+  // = red, a shake and "Preset name already taken")
+  const saveBtn = box.querySelector('.tkp-save');
+  const nameCheck = () => saveBtn.classList.toggle('tkp-dis', presetNameTaken(name.value.trim() || p.label, i));
   const commit = () => {
+    if (presetNameTaken(name.value.trim() || p.label, i)) { presetNameBad(saveBtn); return; }
     const np = read();
     if (typeof np === 'string') { presetMsg(np); return; }
     const list = (settings.battlePresets || []).slice();
@@ -10523,12 +11029,17 @@ function presetEditor(p, i, api) {
     const np = read();
     if (typeof np === 'string') { presetMsg(np); return; }
     const btns = box.querySelector('.tkp-btns');
-    btns.innerHTML = `<label class="tkp-f tkp-wide">NEW PRESET'S NAME<input data-tk-input spellcheck="false" maxlength="40" value="${histEsc(`${np.label} (2)`)}"></label>`
+    const def = presetFreeName(np.label);
+    btns.innerHTML = `<label class="tkp-f tkp-wide">NEW PRESET'S NAME<input data-tk-input spellcheck="false" maxlength="40" value="${histEsc(def)}" placeholder="${histEsc(def)}"></label>`
       + '<button type="button" class="tkp-btn tkp-cancel">Back</button><button type="button" class="tkp-btn tkp-save">Create preset</button>';
     btns.style.alignItems = 'flex-end';
     const nn = btns.querySelector('input');
+    const mk = btns.querySelector('.tkp-save');
+    const check = () => mk.classList.toggle('tkp-dis', presetNameTaken(nn.value.trim() || def));
+    nn.addEventListener('input', check);
     const make = () => {
-      const label = nn.value.trim() || `${np.label} (2)`;
+      const label = nn.value.trim() || def;
+      if (presetNameTaken(label)) { presetNameBad(mk); return; }
       settings.battlePresets = [...(settings.battlePresets || []), { ...np, label, saved: Date.now() }];
       save();
       hud._presetEdit = null;
@@ -10537,11 +11048,13 @@ function presetEditor(p, i, api) {
     };
     nn._onEnter = make;
     nn._onEscape = () => renderPresets();
-    btns.querySelector('.tkp-save').addEventListener('click', make);
+    mk.addEventListener('click', make);
     btns.querySelector('.tkp-cancel').addEventListener('click', () => renderPresets());
     setTimeout(() => { nn.focus(); nn.select(); }, 0);
   };
   for (const inp of [name, players, time, score]) { inp._onEnter = commit; inp._onEscape = cancel; }
+  name.addEventListener('input', nameCheck);
+  nameCheck();
   box.querySelector('.tkp-save').addEventListener('click', commit);
   box.querySelector('.tkp-plus').addEventListener('click', asNew);
   box.querySelector('.tkp-cancel').addEventListener('click', cancel);
@@ -10787,7 +11300,32 @@ const PM_CSS = `
 [data-tk-profiles] .tkp-row { display: flex; align-items: center; gap: .6em; padding: .5em .5em .5em .8em; border-radius: .35em;
   background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); cursor: pointer; }
 [data-tk-profiles] .tkp-row:hover { border-color: rgba(191,213,255,.55); }
-[data-tk-profiles] .tkp-row.on { border-color: rgb(118,255,51); background: rgba(118,255,51,.09); cursor: default; }
+[data-tk-profiles] .tkp-row.on { border-color: rgb(118,255,51); background: linear-gradient(90deg, rgba(118,255,51,.16), rgba(118,255,51,.05) 60%); cursor: default;
+  box-shadow: inset .28em 0 0 rgb(118,255,51), 0 0 .9em rgba(118,255,51,.18); }
+[data-tk-profiles] .tkp-row { gap: .5em; }
+[data-tk-profiles] .tkp-row .tkp-ic { --c: 191,213,255; width: 2.2em; height: 2.2em; padding: 0; justify-content: center; border-radius: 50%;
+  color: rgb(var(--c)); background: rgba(var(--c),.12); transition: background .12s, color .12s, box-shadow .12s; }
+[data-tk-profiles] .tkp-row .tkp-ic svg { width: 1.3em; height: 1.3em; }
+[data-tk-profiles] .tkp-row .tkp-ic:hover { color: #fff; background: rgba(var(--c),.32); box-shadow: 0 0 0 1px rgba(var(--c),.6); }
+[data-tk-profiles] .tkp-row .c-share { --c: 96,164,255; }
+[data-tk-profiles] .tkp-row .c-reset { --c: 255,188,9; }
+[data-tk-profiles] .tkp-row .c-paste { --c: 180,140,255; }
+[data-tk-profiles] .tkp-row .c-del { --c: 255,102,102; }
+[data-tk-profiles] .tkp-row .tkp-ic.del:hover, [data-tk-profiles] .tkp-row .tkp-ic.del.sure { color: #fff; }
+[data-tk-profiles] .tkp-row .tkp-ic.sure { width: auto; padding: 0 .75em; border-radius: 1.1em; background: rgba(var(--c),.32); }
+[data-tk-profiles] .tkp-big.prime { background: rgb(118,255,51); border-color: rgb(118,255,51); color: #08151d; font-weight: 700; }
+[data-tk-profiles] .tkp-big.prime:hover { background: rgb(150,255,100); border-color: rgb(150,255,100); }
+[data-tk-profiles] .tkp-row.multi { padding-left: .3em; }
+[data-tk-profiles] .tkp-grip { flex: none; align-self: stretch; display: flex; align-items: center; padding: 0 .15em; margin-right: -.2em; font-size: 1.1em;
+  color: rgba(191,213,255,.3); cursor: grab; user-select: none; touch-action: none; }
+[data-tk-profiles] .tkp-grip:hover, [data-tk-profiles] .tkp-row.drag .tkp-grip { color: #fff; }
+[data-tk-profiles] .tkp-row.drag { position: relative; z-index: 3; cursor: grabbing; box-shadow: 0 .5em 1.2em rgba(0,0,0,.55); }
+[data-tk-profiles] .tkp-row.drag * { cursor: grabbing; }
+[data-tk-profiles] .tkp-btn.tkp-star { padding: .2em; color: rgba(191,213,255,.4); }
+[data-tk-profiles] .tkp-btn.tkp-star svg { width: 1.45em; height: 1.45em; }
+[data-tk-profiles] .tkp-btn.tkp-star svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+[data-tk-profiles] .tkp-btn.tkp-star.main { color: rgb(255,204,0); cursor: default; background: none; }
+[data-tk-profiles] .tkp-btn.tkp-star.main svg { fill: currentColor; }
 [data-tk-profiles] .tkp-dot { flex: none; width: .55em; height: .55em; border-radius: 50%; background: rgba(255,255,255,.25); }
 [data-tk-profiles] .on .tkp-dot { background: rgb(118,255,51); box-shadow: 0 0 .45em rgb(118,255,51); }
 [data-tk-profiles] .tkp-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -10797,7 +11335,34 @@ const PM_CSS = `
 [data-tk-profiles] .tkp-btn svg { width: 1.15em; height: 1.15em; }
 [data-tk-profiles] .tkp-btn:hover { background: rgba(255,255,255,.1); color: #fff; }
 [data-tk-profiles] .tkp-btn.del:hover, [data-tk-profiles] .tkp-btn.del.sure { color: rgb(255,102,102); }
-[data-tk-profiles] .tkp-bar { display: flex; gap: .6em; margin-top: .7em; }
+[data-tk-profiles] .tkp-btn[data-tip] { position: relative; }
+[data-tk-profiles] .tkp-btn[data-tip]:not(.sure):hover::after { content: attr(data-tip); position: absolute; bottom: calc(100% + .55em); left: 50%; translate: -50% 0;
+  white-space: nowrap; font-size: .9em; padding: .3em .6em; border-radius: .3em; background: #0a1a24; border: 1px solid rgba(191,213,255,.3); color: #fff;
+  box-shadow: 0 .3em .8em rgba(0,0,0,.45); pointer-events: none; z-index: 6; animation: tkp-tip .12s .35s both; }
+@keyframes tkp-tip { from { opacity: 0; translate: -50% .2em; } to { opacity: 1; translate: -50% 0; } }
+[data-tk-profiles] .tkp-bar { position: relative; display: flex; flex-wrap: wrap; gap: .6em; margin-top: .7em; }
+[data-tk-profiles] .tkp-pop { position: absolute; z-index: 5; width: 19em; padding: .85em 1em .9em; border-radius: .45em; box-sizing: border-box;
+  background: linear-gradient(180deg, #13303f 0%, #0a1a24 100%); border: 1px solid rgba(191,213,255,.3); box-shadow: 0 .8em 2em rgba(0,0,0,.55);
+  opacity: 0; translate: 0 -.4em; transition: opacity .12s ease, translate .12s ease; }
+[data-tk-profiles] .tkp-pop.in { opacity: 1; translate: 0 0; }
+[data-tk-profiles] .tkp-pop.info { width: auto; max-width: 22em; }
+[data-tk-profiles] .tkp-big.off, [data-tk-profiles] .tkp-big.off:hover { opacity: .4; border-color: rgba(255,255,255,.35); background: rgba(255,255,255,.06); cursor: default; }
+[data-tk-profiles] .tkp-pop::before { content: ''; position: absolute; top: -.4em; left: var(--tkp-arrow, 2em); width: .7em; height: .7em; rotate: 45deg;
+  background: #13303f; border-left: 1px solid rgba(191,213,255,.3); border-top: 1px solid rgba(191,213,255,.3); }
+[data-tk-profiles] .tkp-pop-t { font-size: .85em; font-weight: 700; color: #fff; }
+[data-tk-profiles] .tkp-pop-s { font-size: .75em; color: rgba(191,213,255,.75); margin-top: .3em; }
+[data-tk-profiles] .tkp-pop .tkp-sh-err { margin-top: .4em; }
+[data-tk-profiles] .tkp-pop-b { display: flex; gap: .5em; margin-top: .8em; }
+[data-tk-profiles] .tkp-pop-b button { flex: 1; font: inherit; font-size: .78em; font-weight: 700; padding: .5em; border-radius: .3em; cursor: pointer;
+  border: 1px solid rgba(255,255,255,.3); background: rgba(255,255,255,.06); color: rgba(255,255,255,.85); }
+[data-tk-profiles] .tkp-pop-b button:hover { border-color: #fff; color: #fff; }
+[data-tk-profiles] .tkp-pop-b .tkp-pop-yes { border-color: rgb(118,255,51); color: rgb(118,255,51); background: rgba(118,255,51,.1); }
+[data-tk-profiles] .tkp-pop-b .tkp-pop-yes:hover { background: rgba(118,255,51,.2); color: rgb(118,255,51); }
+[data-tk-profiles] .tkp-pop-b .tkp-pop-yes:disabled, [data-tk-profiles] .tkp-pop-b .tkp-pop-rep:disabled { opacity: .5; cursor: default; }
+[data-tk-profiles] .tkp-pop-b .tkp-pop-rep { border-color: rgb(255,188,9); color: rgb(255,188,9); background: rgba(255,188,9,.1); }
+[data-tk-profiles] .tkp-pop-b .tkp-pop-rep:hover { background: rgba(255,188,9,.2); color: rgb(255,188,9); }
+[data-tk-profiles] .tkp-pop:not(.info) { width: 25em; }
+[data-tk-profiles] .tkp-pop-b .tkp-pop-no { flex: .7; }
 [data-tk-profiles] .tkp-big { font: inherit; font-size: .8em; color: #fff; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.35);
   border-radius: .3em; padding: .55em 1.1em; cursor: pointer; text-transform: uppercase; letter-spacing: .03em; }
 [data-tk-profiles] .tkp-big:hover { border-color: #fff; background: rgba(255,255,255,.12); }
@@ -10816,6 +11381,16 @@ const PM_CSS = `
 [data-tk-profiles] .tkp-share.reset { border-color: rgba(255,102,102,.35); }
 [data-tk-profiles] .tkp-big.danger:hover, [data-tk-profiles] .tkp-big.danger.sure { border-color: rgb(255,102,102); color: rgb(255,140,140); background: rgba(255,102,102,.1); }
 [data-tk-profiles] .tkp-big:disabled { opacity: .4; cursor: default; border-color: rgba(255,255,255,.35); background: rgba(255,255,255,.06); }
+[data-tk-profiles] .tkp-code { display: block; width: 100%; box-sizing: border-box; height: 5.6em; resize: none; font: .72em/1.35 Consolas, monospace; color: #fff;
+  background: rgba(0,0,0,.35); border: 1px solid rgba(191,213,255,.35); border-radius: .3em; padding: .45em .55em; outline: none; word-break: break-all; }
+[data-tk-profiles] .tkp-code:focus { border-color: rgba(191,213,255,.8); }
+[data-tk-profiles] textarea.tkp-code { scrollbar-width: thin; scrollbar-color: rgba(191,213,255,.35) transparent; }
+[data-tk-profiles] .tkp-code.line { height: auto; margin-top: .9em; padding: .6em .75em; font-size: .75em; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; color: rgba(255,255,255,.75); cursor: text; }
+[data-tk-profiles] .tkp-code.line:focus { color: #fff; }
+[data-tk-profiles] .tkp-big.ok, [data-tk-profiles] .tkp-big.ok:hover { border-color: rgb(118,255,51); color: rgb(118,255,51); background: rgba(118,255,51,.1); }
+[data-tk-profiles] .tkp-code::placeholder { color: rgba(191,213,255,.45); }
+[data-tk-profiles] .tkp-sh-err { font-size: .75em; color: rgb(255,140,140); }
 [data-tk-profiles] .tkp-edit { flex: 1; min-width: 0; font: inherit; color: #fff; background: rgba(0,0,0,.35); border: 1px solid rgba(191,213,255,.6);
   border-radius: .25em; padding: .05em .35em; outline: none; }`;
 const PM_SHARE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>';
@@ -10860,40 +11435,60 @@ async function pmRender(box, note = '') {
     const on = p.id === v.active;
     if (on) hud._profName = p.name;
     const row = document.createElement('div');
-    row.className = `tkp-row${on ? ' on' : ''}`;
+    const multi = v.list.length > 1;
+    row.className = `tkp-row${on ? ' on' : ''}${multi ? ' multi' : ''}`;
+    row._tkId = p.id;
     const dot = document.createElement('span'); dot.className = 'tkp-dot';
     const name = document.createElement('span'); name.className = 'tkp-name'; name.textContent = p.name;
+    // (0.2.14, his wish, with more than one profile: a grip to drag the row into another place, and a star for the
+    // account's main profile: deleting the one in use goes back to it)
+    if (multi) {
+      const grip = document.createElement('span');
+      grip.className = 'tkp-grip'; grip.textContent = '⠿';
+      grip.addEventListener('pointerdown', (e) => pmDrag(e, box, list, row, grip));
+      grip.addEventListener('click', (e) => e.stopPropagation());
+      const star = document.createElement('button');
+      const isMain = p.id === v.main;
+      star.className = `tkp-btn tkp-star${isMain ? ' main' : ''}`;
+      star.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z"/></svg>';
+      star.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (isMain) return;
+        await ipcRenderer.invoke('tk:prof-main', p.id).catch(() => null);
+        pmRender(box, `"${p.name}" is the main profile`);
+      });
+      row.append(grip, star);
+    }
     row.append(dot, name);
     if (on) { const tag = document.createElement('span'); tag.className = 'tkp-tag'; tag.textContent = 'In use'; row.append(tag); }
     const share = document.createElement('button');
-    share.className = 'tkp-btn';  share.innerHTML = PM_SHARE;
+    share.className = 'tkp-btn tkp-ic c-share';  share.innerHTML = PM_SHARE; share.dataset.tip = 'Share code';
     share.addEventListener('click', (e) => { e.stopPropagation(); pmSharePanel(box, row, p, on, 'share'); });
     row.append(share);
     const reset = document.createElement('button');
-    reset.className = 'tkp-btn';  reset.innerHTML = PM_RESET;
+    reset.className = 'tkp-btn tkp-ic c-reset';  reset.innerHTML = PM_RESET; reset.dataset.tip = 'Reset';
     reset.addEventListener('click', (e) => { e.stopPropagation(); pmSharePanel(box, row, p, on, 'reset'); });
     row.append(reset);
-    // (a share code from the clipboard INTO this profile: replaces its settings, keeps its name; asks first, as delete)
+    // (a share code INTO this profile: replaces its settings, keeps its name. 0.2.14, his wish: a box to paste it into,
+    // then Replace (before: straight from the clipboard))
     const paste = document.createElement('button');
-    paste.className = 'tkp-btn del';  paste.innerHTML = PM_PASTE;
-    paste.addEventListener('click', async (e) => {
+    paste.className = 'tkp-btn tkp-ic c-paste';  paste.innerHTML = PM_PASTE; paste.dataset.tip = 'Paste code';
+    paste.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (!paste.classList.contains('sure')) {
-        paste.classList.add('sure'); paste.innerHTML = `${PM_PASTE}<span>Replace?</span>`;
-        setTimeout(() => { if (paste.isConnected) { paste.classList.remove('sure'); paste.innerHTML = PM_PASTE; } }, 3000);
-        return;
-      }
-      if (on && accInBattle()) { pmNote(box, 'Leave the battle to change the profile in use'); return; }
-      if (on) { hud._profSwitching = true; saveNow(); }
-      const r = await ipcRenderer.invoke('tk:prof-paste', p.id, on ? gamePrefs() : null).catch(() => null);
-      if (!r || r.error) { hud._profSwitching = false; pmNote(box, (r && r.error) || 'Could not paste it'); return; }
-      if (r.reload) { pmSwitchTo(r); return; }
-      pmRender(box, `"${p.name}" now has the code's ${r.parts || 'settings'}`);
+      pmCodePanel(box, row, 'paste', `Paste a code into "${p.name}": it replaces this profile's settings`, 'Replace', async (code) => {
+        if (on && accInBattle()) return 'Leave the battle to change the profile in use';
+        if (on) { hud._profSwitching = true; saveNow(); }
+        const r = await ipcRenderer.invoke('tk:prof-paste', p.id, on ? gamePrefs() : null, code).catch(() => null);
+        if (!r || r.error) { hud._profSwitching = false; return (r && r.error) || 'Could not paste it'; }
+        if (r.reload) { pmSwitchTo(r); return null; }
+        pmRender(box, `"${p.name}" now has the code's ${r.parts || 'settings'}`);
+        return null;
+      });
     });
     row.append(paste);
     if (v.list.length > 1) {
       const del = document.createElement('button');
-      del.className = 'tkp-btn del';  del.innerHTML = PM_BIN;
+      del.className = 'tkp-btn tkp-ic del c-del';  del.innerHTML = PM_BIN; del.dataset.tip = 'Delete';
       del.addEventListener('click', async (e) => {
         e.stopPropagation();
         // (Shift + click: deleted at once)
@@ -10916,7 +11511,7 @@ async function pmRender(box, note = '') {
   const bar = document.createElement('div');
   bar.className = 'tkp-bar';
   const add = document.createElement('button');
-  add.className = 'tkp-big'; add.textContent = '+ New profile'; 
+  add.className = 'tkp-big prime'; add.textContent = '+ New profile'; 
   add.addEventListener('click', async () => {
     saveNow();
     const r = await ipcRenderer.invoke('tk:prof-new', gamePrefs()).catch(() => null);
@@ -10927,15 +11522,86 @@ async function pmRender(box, note = '') {
   });
   const imp = document.createElement('button');
   imp.className = 'tkp-big'; imp.textContent = 'Import code'; 
-  imp.addEventListener('click', async () => {
-    if (accInBattle()) { pmNote(box, 'Leave the battle to import a profile'); return; }
-    hud._profSwitching = true;
-    saveNow();
-    const r = await ipcRenderer.invoke('tk:prof-import', gamePrefs()).catch(() => null);
-    if (!r || r.error) { hud._profSwitching = false; pmNote(box, (r && r.error) || 'Could not import it'); return; }
-    pmSwitchTo(r);
+  imp.addEventListener('click', () => {
+    pmCodePanel(box, bar, 'import', 'Paste a code: it becomes a new profile, in use', 'Import', async (code) => {
+      if (accInBattle()) return 'Leave the battle to import a profile';
+      hud._profSwitching = true;
+      saveNow();
+      const r = await ipcRenderer.invoke('tk:prof-import', gamePrefs(), code).catch(() => null);
+      if (!r || r.error) { hud._profSwitching = false; return (r && r.error) || 'Could not import it'; }
+      pmSwitchTo(r);
+      return null;
+    });
   });
   bar.append(add, imp);
+  // (0.2.14, his wish: the starred main account's settings as a new profile, in use, like Import code; not shown on the
+  // main account itself or without one)
+  if (v.fromMain) {
+    const fm = document.createElement('button');
+    fm.className = 'tkp-big'; fm.textContent = 'Import from main account';
+    // (one of yours has exactly its settings already, main.js shareSame: greyed out; a click says why, his wish)
+    const have = v.fromMainHave;
+    if (have) fm.classList.add('off');
+    // (asked first, his wish: a small card floating under the button, Import / Cancel; the button again, a click
+    // elsewhere or Esc closes it)
+    fm.addEventListener('click', () => {
+      const was = bar.querySelector('.tkp-pop');
+      if (was) { was._close(); return; }
+      const pop = document.createElement('div');
+      pop.className = 'tkp-pop';
+      const t = document.createElement('div');
+      t.className = 'tkp-pop-t';
+      t.textContent = have ? 'Nothing new to import' : `Import all settings from ${v.fromMain}?`;
+      const s = document.createElement('div');
+      s.className = 'tkp-pop-s';
+      s.textContent = have ? `The profile "${have}" has ${v.fromMain}'s settings already.` : `As a new profile, or into the one in use ("${(v.list.find((x) => x.id === v.active) || {}).name || 'current'}"). Your graphics stay.`;
+      const err = document.createElement('div');
+      err.className = 'tkp-sh-err';
+      const row = document.createElement('div');
+      row.className = 'tkp-pop-b';
+      // (0.2.14, his wish: a new profile, or the one in use replaced)
+      const go = document.createElement('button');
+      go.className = 'tkp-pop-yes'; go.textContent = 'New profile';
+      const rep = document.createElement('button');
+      rep.className = 'tkp-pop-rep'; rep.textContent = 'Replace current';
+      const no = document.createElement('button');
+      no.className = 'tkp-pop-no'; no.textContent = 'Cancel';
+      row.append(go, rep, no);
+      pop.append(t, s, ...(have ? [] : [err, row]));
+      if (have) pop.classList.add('info');
+      const away = (e) => { if (!e.composedPath().includes(pop) && !e.composedPath().includes(fm)) close(); };
+      const esc = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); close(); } };
+      const close = () => {
+        window.removeEventListener('pointerdown', away, true);
+        window.removeEventListener('keydown', esc, true);
+        pop.classList.remove('in');
+        setTimeout(() => pop.remove(), 120);
+      };
+      pop._close = close;
+      if (have) setTimeout(() => { if (pop.isConnected && pop.classList.contains('in')) close(); }, 3000); // (just a note: goes by itself)
+      no.addEventListener('click', close);
+      const run = async (into) => {
+        if (accInBattle()) { err.textContent = 'Leave the battle to import a profile'; return; }
+        go.disabled = rep.disabled = true;
+        hud._profSwitching = true;
+        saveNow();
+        const r = await ipcRenderer.invoke('tk:prof-from-main', gamePrefs(), into).catch(() => null);
+        if (!r || r.error) { hud._profSwitching = false; go.disabled = rep.disabled = false; err.textContent = (r && r.error) || 'Could not import it'; return; }
+        pmSwitchTo(r);
+      };
+      go.addEventListener('click', () => run('new'));
+      rep.addEventListener('click', () => run('current'));
+      // (under the button, its left edge lined up; the pointer over the button's middle)
+      pop.style.left = `${fm.offsetLeft}px`;
+      pop.style.top = `${fm.offsetTop + fm.offsetHeight + 10}px`;
+      pop.style.setProperty('--tkp-arrow', `${Math.round(fm.offsetWidth / 2) - 6}px`);
+      bar.append(pop);
+      requestAnimationFrame(() => pop.classList.add('in'));
+      window.addEventListener('pointerdown', away, true);
+      window.addEventListener('keydown', esc, true);
+    });
+    bar.append(fm);
+  }
   const nt = document.createElement('div');
   nt.className = 'tkp-note';
   nt.textContent = note;
@@ -10990,10 +11656,26 @@ async function pmSharePanel(box, row, p, on, mode = 'share') {
   const copy = document.createElement('button');
   copy.className = `tkp-big${reset ? ' danger' : ''}`; copy.textContent = reset ? 'Reset' : 'Copy code';
   const chosen = () => [...grid.querySelectorAll('input')].filter((c) => c.checked).map((c) => c.value);
+  // (share: the code in a box above Copy code, 0.2.14, his wish: follows the ticks and, for the profile in use, your
+  // changes (asked again every 1.5 s while the panel is open); a click in it selects it all, for Ctrl+C)
+  const ta = reset ? null : pmCodeBox(true);
+  const look = async () => {
+    if (!ta || !el.isConnected) return;
+    const want = chosen();
+    const code = want.length ? await ipcRenderer.invoke('tk:prof-export', p.id, want, true).catch(() => null) : '';
+    if (!el.isConnected || typeof code !== 'string' || ta.value === code) return;
+    const all = document.activeElement === ta || (root && root.activeElement === ta);
+    ta.value = code;
+    if (all) ta.select();
+  };
+  if (ta) {
+    const iv = setInterval(() => { if (!el.isConnected) clearInterval(iv); else look(); }, 1500);
+  }
   grid.addEventListener('change', () => {
     copy.disabled = !chosen().length;
     if (reset) { copy.classList.remove('sure'); copy.textContent = 'Reset'; return; } // (the reset's ticks aren't kept)
     try { localStorage.setItem(PM_SHARE_LS, JSON.stringify([...grid.querySelectorAll('input')].filter((c) => !c.checked).map((c) => c.value))); } catch (e) { /* not kept */ }
+    look();
   });
   copy.disabled = !chosen().length;
   copy.addEventListener('click', async () => {
@@ -11013,10 +11695,17 @@ async function pmSharePanel(box, row, p, on, mode = 'share') {
       pmRender(box, `"${p.name}": ${r.reset} back to the defaults`);
       return;
     }
-    const n = await ipcRenderer.invoke('tk:prof-export', p.id, want).catch(() => null);
-    el.remove();
-    const names = parts.filter((x) => want.includes(x.id)).map((x) => x.label).join(', ');
-    pmNote(box, n ? `Code of "${p.name}" copied (${names}): paste it with Import (a new profile) or into a profile (its paste button)` : 'Could not make its code');
+    if (on) { saveNow(); profileGameSave(); } // (the newest settings in it)
+    const code = await ipcRenderer.invoke('tk:prof-export', p.id, want).catch(() => null);
+    if (typeof code !== 'string') { pmNote(box, 'Could not make its code'); return; }
+    if (ta) ta.value = code;
+    // ("Copied ✓": same size; the tick comes from another font, which made the button taller)
+    if (!copy.style.width) { const b = copy.getBoundingClientRect(); copy.style.width = `${b.width}px`; copy.style.height = `${b.height}px`; }
+    copy.textContent = 'Copied ✓';
+    copy.classList.add('ok');
+    clearTimeout(copy._tkT);
+    copy._tkT = setTimeout(() => { if (copy.isConnected) { copy.textContent = 'Copy code'; copy.classList.remove('ok'); } }, 1500);
+    pmNote(box, '');
   });
   // (All on / All off, as in battle creation)
   const setAll = (v) => { grid.querySelectorAll('input').forEach((c) => { c.checked = v; }); grid.dispatchEvent(new Event('change')); };
@@ -11027,12 +11716,126 @@ async function pmSharePanel(box, row, p, on, mode = 'share') {
   allOff.className = 'tkp-btn'; allOff.textContent = 'All off';
   allOff.addEventListener('click', () => setAll(false));
   bar.append(copy, allOn, allOff);
-  el.append(head, grid, bar);
+  el.append(head, grid, ...(ta ? [ta] : []), bar);
   row.after(el);
+  if (ta) look(); // (only now: look() leaves a panel alone that isn't on the page; it came 1.5 s late)
+}
+/*
+ * A profile dragged by its grip (0.2.14, his wish): the row follows the pointer and the list makes room as it passes a
+ * neighbour's middle; let go = the new order saved (main.js tk:prof-order).
+ */
+function pmDrag(e, box, list, row, grip) {
+  box.querySelectorAll('.tkp-share').forEach((x) => x.remove()); // (an open share / paste box under a row: closed)
+  listDrag(e, list, row, grip, '.tkp-row', async (rows) => {
+    await ipcRenderer.invoke('tk:prof-order', rows.map((r) => r._tkId)).catch(() => null);
+    pmRender(box);
+  });
+}
+/*
+ * A list's row dragged by its grip (profiles, battle presets; 0.2.14): the row follows the pointer, the others make room
+ * as it passes their middle; let go = done(rows in the new order), only when the order changed.
+ */
+function listDrag(e, list, row, grip, sel, done) {
+  if (e.button !== 0) return;
+  e.preventDefault(); e.stopPropagation();
+  const rows = () => [...list.querySelectorAll(`:scope > ${sel}`)];
+  const before = rows();
+  const grab = e.clientY - row.getBoundingClientRect().top;
+  const mid = (r) => { const b = r.getBoundingClientRect(); return b.top + b.height / 2; };
+  const prevRow = () => { let p = row.previousElementSibling; while (p && !p.matches(sel)) p = p.previousElementSibling; return p; };
+  const nextRow = () => { let n = row.nextElementSibling; while (n && !n.matches(sel)) n = n.nextElementSibling; return n; };
+  row.classList.add('drag');
+  try { grip.setPointerCapture(e.pointerId); } catch (err) { /* window listeners still follow */ }
+  const move = (ev) => {
+    if (ev.pointerId !== e.pointerId) return;
+    ev.preventDefault();
+    const y = ev.clientY;
+    row.style.transform = '';
+    for (let p = prevRow(); p && y < mid(p); p = prevRow()) p.before(row);
+    for (let n = nextRow(); n && y > mid(n); n = nextRow()) n.after(row);
+    row.style.transform = `translateY(${y - grab - row.getBoundingClientRect().top}px)`;
+  };
+  const up = (ev) => {
+    if (ev.pointerId !== e.pointerId) return;
+    window.removeEventListener('pointermove', move, true);
+    window.removeEventListener('pointerup', up, true);
+    window.removeEventListener('pointercancel', up, true);
+    row.style.transform = '';
+    row.classList.remove('drag');
+    const now = rows();
+    if (now.some((r, k) => r !== before[k])) done(now);
+  };
+  window.addEventListener('pointermove', move, true);
+  window.addEventListener('pointerup', up, true);
+  window.addEventListener('pointercancel', up, true);
 }
 function pmNote(box, text) {
   const n = box.querySelector('.tkp-note');
   if (n) n.textContent = text;
+}
+/** A box for a profile code: shown (read only, selected on a click) or to paste into. */
+function pmCodeBox(readOnly) {
+  // (shown: one line, cut with "…", the whole code selected / copied; to paste into: a box of a few lines)
+  const ta = document.createElement(readOnly ? 'input' : 'textarea');
+  ta.className = readOnly ? 'tkp-code line' : 'tkp-code';
+  ta.setAttribute('data-tk-input', '');
+  ta.spellcheck = false;
+  ta.readOnly = readOnly;
+  if (readOnly) {
+    for (const t of ['focus', 'click']) ta.addEventListener(t, () => ta.select());
+    // (a click anywhere else lets go of it: the game's page keeps the focus where it is on many clicks, and the
+    // selection stayed blue)
+    ta.addEventListener('focus', () => {
+      const away = (e) => {
+        if (e.composedPath().includes(ta)) return;
+        window.removeEventListener('pointerdown', away, true);
+        if (!ta.isConnected) return;
+        try { ta.setSelectionRange(0, 0); } catch (err) { /* gone */ }
+        ta.blur();
+      };
+      window.addEventListener('pointerdown', away, true);
+    });
+  }
+  else ta.placeholder = 'Paste the code here (Ctrl+V)';
+  return ta;
+}
+/*
+ * Paste a code (0.2.14, his wish: a box to paste into, then the button; before, paste / import took the clipboard at
+ * once): a panel under `after` (a profile's row: into it; the bottom bar: Import). run(code) -> null = done, or an error
+ * text shown in the panel. The same button again closes it.
+ */
+function pmCodePanel(box, after, mode, title, label, run) {
+  const open = box.querySelector('.tkp-share');
+  if (open) { const same = open.previousElementSibling === after && open.dataset.mode === mode; open.remove(); if (same) return; }
+  const el = document.createElement('div');
+  el.className = 'tkp-share';
+  el.dataset.mode = mode;
+  const head = document.createElement('div');
+  head.className = 'tkp-sh-head';
+  head.textContent = title;
+  const ta = pmCodeBox(false);
+  const bar = document.createElement('div');
+  bar.className = 'tkp-sh-bar';
+  const go = document.createElement('button');
+  go.className = `tkp-big${mode === 'paste' ? ' danger' : ''}`; go.textContent = label;
+  const ok = () => /TKPROF1\.[A-Za-z0-9_-]{8,}/.test(ta.value);
+  go.disabled = true;
+  const err = document.createElement('span');
+  err.className = 'tkp-sh-err';
+  ta.addEventListener('input', () => { go.disabled = !ok(); err.textContent = ''; });
+  go.addEventListener('click', async () => {
+    if (!ok() || go.disabled) return;
+    go.disabled = true;
+    const msg = await run(ta.value.trim());
+    if (msg && el.isConnected) { err.textContent = msg; go.disabled = !ok(); }
+  });
+  const cancel = document.createElement('button');
+  cancel.className = 'tkp-btn'; cancel.textContent = 'Cancel';
+  cancel.addEventListener('click', () => el.remove());
+  bar.append(go, cancel, err);
+  el.append(head, ta, bar);
+  after.after(el);
+  requestAnimationFrame(() => ta.focus());
 }
 async function pmSelect(box, id) {
   if (accInBattle()) { pmNote(box, 'Leave the battle to change profiles'); return; }
@@ -11570,7 +12373,25 @@ const ACC_CSS = `
 .tka-w svg { width: 15px; height: 15px; }
 .tka-w:hover { color: #fff; background: rgba(255,255,255,.08); }
 .tka-w:disabled { opacity: .3; cursor: default; background: transparent; }
+/* (0.2.14, his ask: what the two buttons do: floating over the page above the button, floatTip) */
 .tka-row.tka-nosw { cursor: default; }
+.tka-star { flex: none; display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; border: 0; background: transparent; padding: 0;
+  border-radius: 4px; cursor: pointer; color: rgba(255,255,255,.28); }
+.tka-star svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+.tka-star:hover { color: #fff; background: rgba(255,255,255,.08); }
+.tka-star.on { color: rgb(255,204,0); }
+.tka-star.on svg { fill: currentColor; }
+.tka-row .tka-star { margin: 0 -4px 0 -2px; }
+.tka-nostar { cursor: default; pointer-events: none; }
+.tka-ask { margin: 0 0 8px; padding: 10px 12px; border-radius: 7px; background: rgba(255,204,0,.07); border: 1px solid rgba(255,204,0,.3); }
+.tka-ask b { display: block; font-size: 13px; margin-bottom: 4px; }
+.tka-ask p { margin: 0 0 10px; font-size: 11.5px; line-height: 1.4; color: rgba(255,255,255,.65); }
+.tka-ask div { display: flex; gap: 8px; }
+.tka-ask button { flex: 1; padding: 7px; border-radius: 6px; font: inherit; font-weight: 700; font-size: 12px; cursor: pointer; border: 1px solid rgba(255,255,255,.25);
+  background: transparent; color: rgba(255,255,255,.85); }
+.tka-ask button:hover { border-color: #fff; color: #fff; }
+.tka-ask button.tka-yes { border-color: rgb(255,204,0); color: rgb(255,204,0); background: rgba(255,204,0,.1); }
+.tka-ask button.tka-yes:hover { background: rgba(255,204,0,.2); }
 .tka-add:disabled { opacity: .4; cursor: default; border-color: rgba(255,255,255,.25); }
 .tka-foot { padding: 8px; border-top: 1px solid rgba(255,255,255,.08); }
 .tka-add { width: 100%; border: 1px dashed rgba(255,255,255,.25); background: transparent; color: rgba(255,255,255,.85); border-radius: 7px; padding: 9px; font: inherit; font-weight: 700; cursor: pointer; }
@@ -11594,6 +12415,48 @@ function accAgo(t) {
   return `${mon}${full ? '' : '.'} ${d.getDate()}${d.getFullYear() !== new Date().getFullYear() ? `, ${d.getFullYear()}` : ''}`;
 }
 const accColor = (s) => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return `hsl(${h % 360},65%,68%)`; };
+/*
+ * A button's label floating over the page (0.2.14, his wish: it may stick out of a client window; the account
+ * switcher's buttons): after 0.35 s on it, above it and centred, inside the window (below it without room); gone when
+ * the pointer leaves, on a press or when the button goes. text() = '' shows none.
+ */
+const FTIP_CSS = `.tk-ftip { position: fixed; z-index: 2147483600; pointer-events: none; white-space: nowrap; box-sizing: border-box; padding: 4px 8px; border-radius: 5px;
+  font: 11.5px/1.3 RubikRegular, sans-serif; color: #fff; background: #0a1a24; border: 1px solid rgba(191,213,255,.3); box-shadow: 0 4px 12px rgba(0,0,0,.5);
+  opacity: 0; translate: 0 3px; transition: opacity .12s ease, translate .12s ease; }
+.tk-ftip.in { opacity: 1; translate: 0 0; }
+.tk-ftip.bad { border-color: rgba(255,102,102,.6); }`;
+// (box: the element whose top / bottom it keeps clear of, e.g. the bar a button sits in; el itself if none)
+function floatTip(el, text, box = null) {
+  let timer = 0, tip = null, watch = 0;
+  const hide = () => {
+    clearTimeout(timer); clearInterval(watch);
+    if (tip) { const t = tip; tip = null; t.classList.remove('in'); setTimeout(() => t.remove(), 130); }
+  };
+  // (show(text, bad): at once, e.g. after a first click; bad = a red edge)
+  const show = (s, bad = false) => {
+    hide();
+    if (!s || !el.isConnected) return;
+    if (!document.getElementById('tk-ftip-css')) { const st = document.createElement('style'); st.id = 'tk-ftip-css'; st.textContent = FTIP_CSS; document.head.append(st); }
+    document.querySelectorAll('.tk-ftip').forEach((x) => x.remove());
+    tip = document.createElement('div');
+    tip.className = `tk-ftip${bad ? ' bad' : ''}`;
+    tip.textContent = s;
+    document.body.append(tip);
+    const r = el.getBoundingClientRect(), v = box ? box.getBoundingClientRect() : r, w = tip.offsetWidth, h = tip.offsetHeight;
+    tip.style.left = `${Math.round(Math.max(6, Math.min(innerWidth - w - 6, r.left + r.width / 2 - w / 2)))}px`;
+    tip.style.top = `${Math.round(v.top - h - 8 >= 6 ? v.top - h - 8 : v.bottom + 8)}px`;
+    const t = tip;
+    requestAnimationFrame(() => t.classList.add('in'));
+    watch = setInterval(() => { if (!el.isConnected) hide(); }, 200);
+  };
+  el.addEventListener('pointerenter', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => show(text()), 350);
+  });
+  el.addEventListener('pointerleave', hide);
+  el.addEventListener('pointerdown', hide);
+  return { show, hide };
+}
 function openAccounts() {
   if (hud._accOpen) return;
   const btn = document.querySelector('[data-tk-accbtn]');
@@ -11601,6 +12464,7 @@ function openAccounts() {
   if (!document.getElementById('tk-acc-css')) { const st = document.createElement('style'); st.id = 'tk-acc-css'; st.textContent = ACC_CSS; document.head.append(st); }
   hud._accOpen = true;
   hud._accSure = null;
+  hud._accAsk = null; // (the star's "sure?" box)
   const el = document.createElement('div');
   el.setAttribute('data-tk-acc', '');
   el.innerHTML = '<div class="tka-head">ACCOUNTS</div><div class="tka-list"></div><div class="tka-foot"></div>';
@@ -11613,7 +12477,11 @@ function openAccounts() {
   requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('tka-in')));
   // closes on a click elsewhere or Esc
   hud._accOutside = (e) => { if (!e.target.closest('[data-tk-acc], [data-tk-accbtn]')) closeAccounts(); };
-  hud._accKeys = (e) => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); closeAccounts(); } };
+  hud._accKeys = (e) => {
+    if (e.key !== 'Escape') return;
+    e.stopPropagation(); e.preventDefault();
+    if (hud._accAsk) { hud._accAsk = null; renderAccounts(); } else closeAccounts(); // (the star's question first)
+  };
   window.addEventListener('mousedown', hud._accOutside, true);
   window.addEventListener('keydown', hud._accKeys, true);
   renderAccounts();
@@ -11638,6 +12506,10 @@ async function renderAccounts() {
   // remove it from the list. Not for your own (active) one; an account open in another window: its window
   // comes to the front instead (it can't run twice)
   const inBattle = accInBattle();
+  const main = (list || []).find((a) => a.main);
+  hud._accMain = main ? main.key : null;
+  const listed = new Set((list || []).map((a) => a.key));
+  const STAR = '<svg viewBox="0 0 24 24"><path d="M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z"/></svg>';
   const WIN_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
     + '<rect x="3" y="5" width="13" height="13" rx="2"/><path d="M13 3h8v8M21 3l-9 9"/></svg>';
   for (const a of accs) {
@@ -11653,13 +12525,19 @@ async function renderAccounts() {
     const rk = cur && me && me.rank != null ? me.rank : a.rank;
     const pic = rankPicUrl(rk);
     const rkName = +rk > 30 ? `Legend ${+rk - 30}` : rk ? `Rank ${rk}` : '';
-    row.innerHTML = (pic ? `<div class="tka-av tka-rank"><img src="${pic}" alt=""></div>`
+    // (the star left of the rank, his pick; a gap of its size for an account that can't be starred: rows stay in line)
+    row.innerHTML = (listed.has(a.key) ? `<button type="button" class="tka-star${a.main ? ' on' : ''}">${STAR}</button>` : '<span class="tka-star tka-nostar"></span>')
+      + (pic ? `<div class="tka-av tka-rank"><img src="${pic}" alt=""></div>`
       : `<div class="tka-av" style="background:${accColor(a.name)}">${histEsc(String(a.name || '?').charAt(0).toUpperCase())}</div>`)
       + `<div class="tka-nm"><div class="tka-n">${a.clan ? `<i>[${histEsc(a.clan)}]</i> ` : ''}${histEsc(a.name)}</div>`
       + `<div class="tka-s">${status.charAt(0).toUpperCase()}${status.slice(1)}</div></div>`
       + (cur ? '<span class="tka-tag">ACTIVE</span>'
-        : `<button type="button" class="tka-w"${a.saved || a.elsewhere ? '' : ' disabled'}>${WIN_ICON}</button>`
-          + `<button type="button" class="tka-x${hud._accSure === a.key ? ' tka-sure' : ''}">${hud._accSure === a.key ? 'Remove?' : '✕'}</button>`);
+        : `<button type="button" class="tka-w" data-tip="${a.elsewhere ? 'Show its window' : 'Open in a new window'}"${a.saved || a.elsewhere ? '' : ' disabled'}>${WIN_ICON}</button>`
+          + `<button type="button" class="tka-x${hud._accSure === a.key ? ' tka-sure' : ''}" data-tip="Remove from the list">${hud._accSure === a.key ? 'Remove?' : '✕'}</button>`);
+    row.querySelectorAll('[data-tip]').forEach((b) => floatTip(b, () => (b.disabled || b.classList.contains('tka-sure') ? '' : b.dataset.tip)));
+    // (the star: this one is the main account; the starred one again: none, 0.2.14; asked first, his wish)
+    const star = row.querySelector('.tka-star');
+    if (star) star.addEventListener('click', (e) => { e.stopPropagation(); hud._accAsk = a.key; renderAccounts(); });
     if (!cur) {
       row.addEventListener('click', (e) => {
         if (e.target.closest('.tka-x')) {
@@ -11675,10 +12553,23 @@ async function renderAccounts() {
   }
   if (!accs.length) box.innerHTML = '<div class="tka-note">No accounts yet.</div>';
   const foot = el.querySelector('.tka-foot');
-  foot.innerHTML = (me && !me.hasHash ? '<div class="tka-note tka-warn">This account isn’t remembered by the game, so it can’t be saved: log out and in again with "Remember me" on.</div>' : '')
+  // (a star clicked: what it changes, Make main / Remove or Cancel, 0.2.14)
+  const ask = hud._accAsk && accs.find((a) => a.key === hud._accAsk);
+  const askHtml = !ask ? '' : ask.main
+    ? `<div class="tka-ask"><b>Remove ${histEsc(ask.name)} as main account?</b><p>Other accounts can't import its settings then (Game settings › Profiles).</p>`
+      + '<div><button type="button" class="tka-yes">Remove</button><button type="button" class="tka-no">Cancel</button></div></div>'
+    : `<div class="tka-ask"><b>Make ${histEsc(ask.name)} your main account?</b><p>${main ? `${histEsc(main.name)} won’t be the main account any more. ` : ''}`
+      + 'Your other accounts can import its settings in Game settings › Profiles (Import from main account; graphics stay their own).</p>'
+      + '<div><button type="button" class="tka-yes">Make main</button><button type="button" class="tka-no">Cancel</button></div></div>';
+  foot.innerHTML = askHtml
+    + (me && !me.hasHash ? '<div class="tka-note tka-warn">This account isn’t remembered by the game, so it can’t be saved: log out and in again with "Remember me" on.</div>' : '')
     + `<button type="button" class="tka-add"${inBattle ? ' disabled' : ''}>+ Add account</button>`
     + `<div class="tka-note">${inBattle ? 'In a battle: open accounts in a window of their own; switching and adding after the battle.' : 'Opens the game’s login screen: log in there with "Remember me" (2FA as always). Your saved accounts stay saved.'}</div>`;
   foot.querySelector('.tka-add').addEventListener('click', accAdd);
+  if (ask) {
+    foot.querySelector('.tka-yes').addEventListener('click', () => { hud._accAsk = null; ipcRenderer.invoke('tk:acc-main', ask.key).then(() => renderAccounts()).catch(() => renderAccounts()); });
+    foot.querySelector('.tka-no').addEventListener('click', () => { hud._accAsk = null; renderAccounts(); });
+  }
 }
 /** An account in a window of its own (its own session, logged in with its saved pass); open already: that window to the front. */
 async function accOpenWindow(a, row) {
@@ -11799,6 +12690,7 @@ document.addEventListener('pointerlockchange', () => {
 });
 function openSpotify() {
   if (sp.el || settings.spotify === false) return;
+  try { const nn = root && root.querySelector('.tk-spnote'); if (nn) nn.classList.remove('in'); } catch (e) { /* no note */ }
   sp.lockEl = null;
   const held = document.pointerLockElement;
   if (held) { sp.lockEl = held; try { document.exitPointerLock(); } catch (e) { /* nothing held */ } }
@@ -12005,17 +12897,17 @@ function spRender() {
 }
 ipcRenderer.on('tk:toggle-spotify', () => { try { toggleSpotify(); } catch (e) { hud.warn('spotify panel', e); } });
 /*
- * After a Spotify key (default Ctrl+F10 / F11 / F12, main.js) or a song starting by itself: a small card at the top
- * centre for 2.5 s, in the F9 panel's look (0.2.12, his wish: the pill was plain): the cover with what happened on it
+ * After a Spotify key (default Ctrl+F10 / F11 / F12, main.js) or a song starting by itself: a small card at the bottom
+ * centre for 2.5 s (0.2.14: was the top; none while the F9 panel is open), in the F9 panel's look (0.2.12, his wish: the pill was plain): the cover with what happened on it
  * (⏮ ⏭ ▶ ⏸ ♪), the title, the artist below; or why it didn't work. Fades like the panel (0.2 s). Out of the way of
  * the battle (not the big toast).
  */
 const SPN_CSS = `
-.tk-spnote { position: fixed; top: 14px; left: 50%; z-index: 2147483000; display: flex; align-items: center; gap: 10px;
+.tk-spnote { position: fixed; bottom: 14px; left: 50%; z-index: 2147483000; display: flex; align-items: center; gap: 10px;
   max-width: min(420px, 80vw); padding: 7px 14px 7px 7px; border-radius: 10px; box-sizing: border-box; pointer-events: none;
   background: linear-gradient(180deg, #0f2533 0%, #08151d 100%); border: 1px solid rgba(255,255,255,.12);
   box-shadow: 0 10px 30px rgba(0,0,0,.55); color: #fff; font: 13px/1.25 RubikRegular, system-ui, sans-serif;
-  opacity: 0; transform: translate(-50%, -14px); transition: opacity .2s ease, transform .2s ease; }
+  opacity: 0; transform: translate(-50%, 14px); transition: opacity .2s ease, transform .2s ease; }
 .tk-spnote.in { opacity: 1; transform: translate(-50%, 0); }
 .tk-spnote .cv { position: relative; flex: none; width: 40px; height: 40px; border-radius: 6px; display: flex; align-items: center;
   justify-content: center; color: rgba(255,255,255,.3); background: rgba(255,255,255,.06) center/cover no-repeat; }
@@ -12032,6 +12924,8 @@ ipcRenderer.on('tk:spotify-hotkey', (_e, action, r) => {
   try {
     // ('auto' = a new song by itself, autoplay ...: main.js / spotify.js watch(); only with the Spotify feature on)
     if (action === 'auto' && (settings.spotify === false || settings.spotifyAutoNote === false)) return;
+    // (the F9 panel open: it shows the song itself; only a failure still gets a note)
+    if (sp.el && r && !r.error) return;
     ensureHost();
     if (!root.querySelector('#tk-spnote-css')) root.append(h('style', { id: 'tk-spnote-css' }, SPN_CSS));
     let n = root.querySelector('.tk-spnote');
@@ -12128,7 +13022,17 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     e.stopImmediatePropagation();
     closeEditor();
+    return;
   }
+  // Esc closes the F8 menu (0.2.14, his wish). What is open inside it closes first (its own Esc handlers, added later:
+  // the preset list, the share / delete box, the feedback picture's big view; text fields with their own Esc are taken
+  // before this). In fullscreen the keyboard lock is held while the menu is open (mmSearchTick), held on to the keyup.
+  if (e.key !== 'Escape' || e.repeat || !panel || keyWait || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+  if (presetUi.list || presetUi.mode === 'share' || presetUi.mode === 'delete' || hud._fbPrevKey) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  escHold();
+  closeMenu();
 }, true);
 
 let resizeTimer = null;
