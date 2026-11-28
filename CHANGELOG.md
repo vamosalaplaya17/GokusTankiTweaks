@@ -14,7 +14,7 @@
 - Account switcher: Shift + click on an account opens it in a new window (like its window button) instead of switching to it; with Shift held over an account its grey line says "Open in a new window".
 - Logins are no longer kept unencrypted on disk: the game's "remember me" pass and 2FA device trust are kept encrypted for your Windows user, so a copied data folder can't log anyone in on another PC or Windows user. Your current logins move over by themselves at the first start.
 - Uninstalling asks with one tick whether your settings, profiles, saved logins and match history go too (they stay unless you tick it).
-- The installer asks again whether to install for all users or only for you (on a fresh install; over an existing install it keeps that kind by itself).
+- The installer asks again whether to install for all users or only for you; over an existing install that kind is already picked (updates through the client don't ask).
 - Fixed: the arrow tab of the battle list's button strip could stay on screen after leaving the battle list.
 
 ## 0.2.14
