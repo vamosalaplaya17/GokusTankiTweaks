@@ -1471,11 +1471,39 @@ function tabFitTick() {
  * the NICKNAME header's font. React leaves cells it doesn't know alone; a cell it adds later is put before ours again.
  */
 function kdText(k, d) { return (d ? k / d : k).toFixed(2); }
+// DIAG (0.2.16, a friend not yellow in Tab): per player in the battle, is he in the friends lists of the battle's store
+// and of the lobby's store (the game's Friends state: accepted / newAccepted, decimal ids)? 3 times a page, Tab open
+let frDiagN = 0, frDiagAt = 0;
+function friendDiag() {
+  if (frDiagN >= 3 || Date.now() - frDiagAt < 20000) return;
+  frDiagAt = Date.now();
+  frDiagN++;
+  try {
+    const listsOf = (s) => {
+      const f = s && s.bas_1 ? Object.values(s.bas_1).find((v) => v && typeof v === 'object' && String(v).startsWith('Friends(')) : null;
+      if (!f) return null;
+      const str = String(f);
+      const ids = (k) => { const m = new RegExp(`, ${k}=\\[([^\\]]*)\\]`).exec(str); const set = new Set(); if (m) for (const t of m[1].split(',')) { const x = t.trim(); if (/^\d+$/.test(x)) set.add(BigInt(x).toString(16)); } return set; };
+      return { acc: ids('accepted'), nacc: ids('newAccepted') };
+    };
+    const nav = window.__tkNav, bs = hud._store, ls = lobbyStore();
+    const B = listsOf(bs), Lb = ls && ls !== bs ? listsOf(ls) : null;
+    const snap = nav && nav.matchSnap && bs ? nav.matchSnap(bs) : null;
+    const pl = snap && snap.players ? snap.players : [];
+    const who = pl.map((p) => {
+      const h = longHex(p.id);
+      const tag = (L) => (!L ? '-' : L.acc.has(h) ? 'A' : L.nacc.has(h) ? 'N' : '.');
+      return `${p.name}:${tag(B)}${tag(Lb)}`;
+    }).join(' ');
+    ipcRenderer.send('tk:log', `DIAG friends in Tab: battle store ${B ? `${B.acc.size}+${B.nacc.size}` : 'none'}, lobby store ${Lb ? `${Lb.acc.size}+${Lb.nacc.size}` : ls === bs ? 'same' : 'none'} | ${who}`);
+  } catch (e) { ipcRenderer.send('tk:log', `DIAG friends in Tab: failed ${e && e.message}`); }
+}
 function tabKdTick() {
   const mine = document.querySelectorAll('[data-tk-kdr]');
   if (settings.tabHide.kdr) { mine.forEach((el) => el.remove()); return; }
   const dls = document.querySelectorAll('td.BattleTabStatisticComponentStyle-dlCell');
   if (!dls.length) return;
+  friendDiag();
   const tables = new Set();
   for (const dl of dls) {
     const tr = dl.parentElement;
@@ -3859,6 +3887,9 @@ function matchTick() {
     return;
   }
   // another battle, or the next round of this one after its end
+  // (the next round never continues the kept entry (0.2.16): the kept key is the round before's, every new round of a
+  // battle overwrote the one before, one entry with the first round's start for a whole evening in one battle)
+  const nextRound = !!(cur && cur.id === id && cur.result && !s.done);
   if (cur && (cur.id !== id || (cur.result && !s.done))) { end(cur); cur = hud._match = null; }
   if (!cur) {
     // (a result already there when the client first sees the battle: the round you came into just
@@ -3867,8 +3898,9 @@ function matchTick() {
     // history shows its own account's battles)
     const meP = (s.players || []).find((p) => p.me);
     // (the same battle after F5 / the client reopened: its entry goes on, keptBattle)
-    const kept = keptBattle(id);
-    const km = kept && kept.match && kept.match.key ? kept.match : null;
+    const kept = nextRound ? null : keptBattle(id);
+    // (nor an entry whose round was over (F5 on the results): it's finished, the next round gets its own)
+    const km = kept && kept.match && kept.match.key && !kept.match.over ? kept.match : null;
     cur = hud._match = { key: km ? km.key : `${id}-${Date.now()}`, id, acc: meP ? longHex(meP.id) || String(meP.id) : null, start: km ? km.start : Date.now(), result: null, _saved: Date.now(), _staleDone: !!s.done };
   }
   if (cur.result) return; // ended: until you leave or the next round starts
@@ -7154,7 +7186,7 @@ function battleTimer() {
   if (t && !t.done) myDistance();
   if (t && now - (hud._btKept || 0) > 1000) {
     hud._btKept = now;
-    const m = hud._match && hud._match.id === id ? { key: hud._match.key, start: hud._match.start } : null;
+    const m = hud._match && hud._match.id === id ? { key: hud._match.key, start: hud._match.start, over: !!hud._match.result } : null;
     try { localStorage.setItem(BATTLE_KEEP, JSON.stringify({ id, at: now, bt: { start: t.start, done: t.done, end: t.end }, my: hud._my, match: m })); } catch (e) { /* only a convenience */ }
   }
   // (the flag timers also from here: they were only updated when the game drew its score box; and the score boxes'
@@ -7437,7 +7469,10 @@ html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKi
 .BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer, [class*="BattleResultNavigationComponentStyle-"]) [class*="BattleFinishStyle-"] { display: none !important; }
 /* (the client's own end screen parts go in the same frame as the game's results table: the timer that removes them
    came up to a tick later, e.g. leaving before the next round) */
-body:not(:has(.BattleKillBoardComponentStyle-tableContainer)) :is([data-tk-mystats], [data-tk-endbar], [data-tk-endscroll], [data-tk-camreset]) { display: none !important; }`;
+body:not(:has(.BattleKillBoardComponentStyle-tableContainer)) :is([data-tk-mystats], [data-tk-endbar], [data-tk-endscroll], [data-tk-camreset]) { display: none !important; }
+/* (GS: the numbers on their last digit, 0.2.16, his wish: centred, "9 001" and "9 999" stood apart. A block as wide as
+   "10 000", centred under GS as before, the number at its right; digits of one width where the font has them) */
+.BattleKillBoardComponentStyle-col2 > span[class*="GearScoreStyle-"] { display: inline-block; min-width: 3.3em; text-align: right; font-variant-numeric: tabular-nums; }`;
     (document.head || document.documentElement).append(css);
   } else if (!on && css) css.remove();
   // the countdown on the "next" button: from its last second on the game's own look
@@ -7504,7 +7539,7 @@ const END_ICON = {
  * target not a teammate: its player id (a Kotlin Long somewhere in the target object; looked for by value among the
  * battle's players) on another team than yours, or no teams (DM). Not found: counted (an enemy, as far as can be told).
  */
-let myHitPl = null, myHitPlAt = 0, myHitDiag = 0;
+let myHitPl = null, myHitPlAt = 0;
 function myHitEnemy(d, f) {
   if (f.type && d[f.type] != null && String(d[f.type]) !== 'DAMAGE') return false;
   let t = null;
@@ -7538,12 +7573,7 @@ function myHitEnemy(d, f) {
     }
   };
   look(t, true);
-  if (myHitDiag < 3) {
-    myHitDiag++;
-    let keys = '';
-    try { keys = Object.keys(t).slice(0, 12).join(','); } catch (e) { keys = '?'; }
-    ipcRenderer.send('tk:log', `DIAG multi-hit target: ${String(t).slice(0, 60)} keys=${keys} player=${p ? p.name + ' ' + p.team : 'not found'} myTeam=${myHitPl.team}`);
-  }
+  // (checked 2026-11-28 in a Railgun CTF battle: the target's player is found by its id, team against yours)
   if (!p) return true;
   const team = String(p.team);
   return !myHitPl.team || !/^TEAM_[AB]$/.test(myHitPl.team) || team !== myHitPl.team;
@@ -7822,6 +7852,16 @@ function endBar(show) {
   const want = { left: `${Math.round(r.left + 1.2 * fs)}px`, width: `${Math.round(r.width - 2.4 * fs)}px`, top: `${Math.round(r.top + 0.8 * fs)}px`,
     height: `${Math.max(Math.round(2.6 * fs), Math.round(hr.top - r.top - 1.8 * fs))}px`, fontSize: `${fs}px` };
   for (const k in want) if (bar.style[k] !== want[k]) bar.style[k] = want[k];
+  // (a part with something of the game over it, e.g. a friend's invitation box, goes unseen until it's gone: the strip
+  // sits above the whole page, its duration stood on the invitation, 0.2.16, his find)
+  const panel = table.closest('.BattleComponentStyle-canvasContainer > div') || table;
+  for (const part of bar.children) {
+    const pr = part.getBoundingClientRect();
+    const pts = [[0.5, 0.5], [0.05, 0.1], [0.95, 0.1], [0.05, 0.9], [0.95, 0.9]];
+    const hid = !!pr.width && pts.some(([x, y]) => !freeAt(panel, { left: pr.left + pr.width * x, top: pr.top + pr.height * y, width: 0, height: 0 }));
+    const v = hid ? 'hidden' : '';
+    if (part.style.visibility !== v) part.style.visibility = v;
+  }
 }
 /*
  * Many players: the results panel scrolls (mouse wheel), its own bar hidden; the client's slim bar runs right

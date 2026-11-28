@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.16
+- End screen: the GS numbers line up on their last digit ("9 001", "9 999" and "10 000" no longer stand apart).
+- Fixed: end screen: the strip at the top (battle, result, duration) showed through game boxes over it, e.g. a friend's invitation; the covered part now waits until the box is gone.
+- Fixed: match history: several rounds in the same battle were saved as one entry (each new round replaced the one before, with the first round's start time). Every round is an entry of its own again.
+
 ## 0.2.15
 - Profiles: resetting everything (all ticks on) also resets the profile's name to "Profile <n>".
 - "Import from main account" now brings everything over: all Tanki Tweaks settings (HUDs, switches, keys), all battle presets, the battle list's list / cards view, and the game's Battle, Sound and Controls settings with your key bindings (not the Game and Graphics tabs). The new profile is called "Imported from <name>". Profiles keep your key bindings now, and profile codes carry them too.
