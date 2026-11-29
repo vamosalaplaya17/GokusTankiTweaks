@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.17
+- Faster reloads: F5 (and every further window) no longer prepares the game script anew (about 4 s saved each time), and while it is prepared (at the start, after a game update) the other windows no longer freeze: an F5 in one window kept the mouse and keys of the others stuck for a few seconds.
+- Tab: friends in the enemy team are yellow too (the game only colours friends in your own team there).
+- Tab: a player who lost the connection (F5, window closed) stays in the list, greyed out, with the time until the game removes him (1:30); back in the battle he's normal again, removed or left he's gone. Players who really leave disappear as before. Can be switched off (F8 › Battle HUD › In battle).
+- Spotify: when nothing is playing (also with Spotify open but nothing played since it started), the Spotify panel (F9) has a "Play on this PC" button and the play key (Ctrl+F11) does the same: playback moves to this PC's Spotify and goes on where it stopped. If Spotify isn't running, it's started first (minimized). The back / next keys (Ctrl+F10 / Ctrl+F12) work then too, and the song note always shows the song (it could say just "Playing").
+- Spotify panel (F9): shows where the song plays from (playlist, album, Liked Songs ...); a click opens your playlists (with a search, arrow keys and Enter) and plays the one you pick. Next / back and shuffle then stay in that playlist. Needs one more Spotify login (for the permission to read your playlists).
+- Updates: every installed client looks for new versions now, also without a GitHub login, as long as the releases are public. The first look is as soon as the lobby has loaded (was 15 s after the start). When they aren't public, the F8 menu says "updates paused" (the i next to it explains) and keeps checking by itself.
+- Fixed: Medal (added as a game) lost the client a few seconds after every start and didn't clip until it was added again. The main window's title changed to your name after the login, and Medal went by the old title. The title now stays "Tanki Online" (clips go to Medal's "Tanki Online" folder); account windows keep their names. Once after installing: remove the client from Medal's game list and add it again.
+- Fixed: battle list: the button strip next to the create button could end up shifted to the left (over the create button) until F5; it now puts itself back in place.
+- Fixed: Tab: the columns no longer move into place a moment after Tab opens (the first time in a battle).
+- Fixed: end screen: the GS numbers line up on their last digit also with 9 999 (drawn by the game in another style, it still stood apart).
+- F8 menu: the pages have as much room at the bottom as at the sides (the last box sat almost on the line above the footer).
+- Battle presets: a preset under the mouse gets a grey frame; green is only the selected one (arrow keys, Enter creates it). Both were green.
+- End screen: your team's score at the top is always blue and the other team's red, like the teams in the table below it (before: ALFA red, BRAVO blue).
+
 ## 0.2.16
 - End screen: the GS numbers line up on their last digit ("9 001", "9 999" and "10 000" no longer stand apart).
 - Fixed: end screen: the strip at the top (battle, result, duration) showed through game boxes over it, e.g. a friend's invitation; the covered part now waits until the box is gone.

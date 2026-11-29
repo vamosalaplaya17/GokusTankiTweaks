@@ -489,6 +489,7 @@ const IN_BATTLE = { title: 'In battle', icon: 'battle', always: true, items: [
   { feature: 'endCamera', label: 'Look around on the end screen', hint: 'hold Alt, click the battlefield, move the mouse (wheel: closer / further)', patches: ['endCamera'] },
   { feature: 'battleList', label: 'Battle list in the pause menu', hint: 'browse & join battles during a battle', patches: ['battleList'] },
   { feature: 'battleTimer', label: 'Battle timer', hint: 'in the Tab statistics, right of the battle’s name: counts up from when you join, starts again with the next round', patches: ['battleList'] },
+  { feature: 'tabAway', label: 'Disconnected players in Tab', hint: 'who lost the connection (F5, window closed) stays in Tab, greyed out, with the time until the game removes them', patches: ['tabAway', 'battleList'] },
 ] };
 const MENU_AREAS = [
   { id: 'lobby', title: 'Lobby HUD', icon: 'home', sections: [
@@ -957,8 +958,10 @@ const hud = {
       }
       fs.seen = now;
       st.dropAt = fs.dropAt;
-      // where the game really draws the box (through its anchor: moved / resized panel)
-      const vw = view();
+      // where the game really draws the box (through its anchor: moved / resized panel); only when it's needed: blinking,
+      // a return timer up, the HUD editor, not known yet (0.2.17: measured on all ~290 calls a second, two thirds of the
+      // client's time in a CTF battle)
+      const vw = blinkOn || st.dropAt != null || editLayer || !st.rect ? viewNow() : null;
       if (vw) {
         const o = makeRect(names);
         bg[names.place]({ [names.w]: () => vw.W, [names.h]: () => vw.H }, o);
@@ -1368,7 +1371,9 @@ let tabFitKey = ''; // (the hidden columns the kept widths were measured for)
 let tabFitSig = ''; // (hidden columns + the table's size at the last measuring: measured again only when it changes)
 let tabKdWatch = null; // (MutationObserver: the K/D column right when Tab's rows appear)
 let tabFitLoaded = false; // (the kept widths of the last page load read)
-function tabFitTick() {
+// (once: one measuring from the Tab watcher, without starting another timer chain)
+let tabWasOpen = false;
+function tabFitTick(once) {
   let css = '';
   try { tabKdTick(); } catch (err) { hud.warn('tab K/D', err); }
   const key = TAB_COLS.filter((c) => !c.client && settings.tabHide[c.id]).map((c) => c.id).join(',');
@@ -1453,6 +1458,17 @@ function tabFitTick() {
     // observer, before the page is drawn: after a frame's wait Tab was drawn once without it, and the columns, which
     // share the row's width, jumped narrower a frame later, 0.2.12)
     tabKdWatch = new MutationObserver(() => {
+      // (Tab just opened: the column widths right here too, before the first frame (0.2.17, his find: the timer measured up
+      // to 0.6 s later, the columns visibly moved into place the first time))
+      const open = !!document.querySelector('td.BattleTabStatisticComponentStyle-nicknameCell');
+      if (open && !tabWasOpen) { tabWasOpen = true; try { tabFitTick(true); } catch (err) { hud.warn('tab widths', err); } }
+      else if (!open) tabWasOpen = false;
+      // (disconnected players' rows greyed out in the same frame as Tab draws them)
+      if (open && tabAway.map.size) { try { tabAwayRows(); } catch (err) { hud.warn('tab away rows', err); } }
+      // (the end screen's GS numbers lined up here too, before the frame: on the 250 ms tick they snapped into place, 0.2.17)
+      if (settings.endScreen !== false && document.querySelector('.BattleKillBoardComponentStyle-tableContainer td.BattleKillBoardComponentStyle-col2')) {
+        try { gsAlign(); } catch (err) { hud.warn('end screen GS', err); }
+      }
       if (settings.tabHide.kdr) return;
       if (document.querySelector('td.BattleTabStatisticComponentStyle-dlCell')
         && document.querySelector(`td.BattleTabStatisticComponentStyle-dlCell:last-child, ${TAB_TABLE} th:last-child:not([data-tk-kdr])`)) {
@@ -1461,7 +1477,7 @@ function tabFitTick() {
     });
     tabKdWatch.observe(document.body, { childList: true, subtree: true });
   }
-  setTimeout(tabFitTick, document.querySelector('td.BattleTabStatisticComponentStyle-nicknameCell') ? 200 : 600);
+  if (once !== true) setTimeout(tabFitTick, document.querySelector('td.BattleTabStatisticComponentStyle-nicknameCell') ? 200 : 600);
 }
 
 /*
@@ -1471,39 +1487,11 @@ function tabFitTick() {
  * the NICKNAME header's font. React leaves cells it doesn't know alone; a cell it adds later is put before ours again.
  */
 function kdText(k, d) { return (d ? k / d : k).toFixed(2); }
-// DIAG (0.2.16, a friend not yellow in Tab): per player in the battle, is he in the friends lists of the battle's store
-// and of the lobby's store (the game's Friends state: accepted / newAccepted, decimal ids)? 3 times a page, Tab open
-let frDiagN = 0, frDiagAt = 0;
-function friendDiag() {
-  if (frDiagN >= 3 || Date.now() - frDiagAt < 20000) return;
-  frDiagAt = Date.now();
-  frDiagN++;
-  try {
-    const listsOf = (s) => {
-      const f = s && s.bas_1 ? Object.values(s.bas_1).find((v) => v && typeof v === 'object' && String(v).startsWith('Friends(')) : null;
-      if (!f) return null;
-      const str = String(f);
-      const ids = (k) => { const m = new RegExp(`, ${k}=\\[([^\\]]*)\\]`).exec(str); const set = new Set(); if (m) for (const t of m[1].split(',')) { const x = t.trim(); if (/^\d+$/.test(x)) set.add(BigInt(x).toString(16)); } return set; };
-      return { acc: ids('accepted'), nacc: ids('newAccepted') };
-    };
-    const nav = window.__tkNav, bs = hud._store, ls = lobbyStore();
-    const B = listsOf(bs), Lb = ls && ls !== bs ? listsOf(ls) : null;
-    const snap = nav && nav.matchSnap && bs ? nav.matchSnap(bs) : null;
-    const pl = snap && snap.players ? snap.players : [];
-    const who = pl.map((p) => {
-      const h = longHex(p.id);
-      const tag = (L) => (!L ? '-' : L.acc.has(h) ? 'A' : L.nacc.has(h) ? 'N' : '.');
-      return `${p.name}:${tag(B)}${tag(Lb)}`;
-    }).join(' ');
-    ipcRenderer.send('tk:log', `DIAG friends in Tab: battle store ${B ? `${B.acc.size}+${B.nacc.size}` : 'none'}, lobby store ${Lb ? `${Lb.acc.size}+${Lb.nacc.size}` : ls === bs ? 'same' : 'none'} | ${who}`);
-  } catch (e) { ipcRenderer.send('tk:log', `DIAG friends in Tab: failed ${e && e.message}`); }
-}
 function tabKdTick() {
   const mine = document.querySelectorAll('[data-tk-kdr]');
   if (settings.tabHide.kdr) { mine.forEach((el) => el.remove()); return; }
   const dls = document.querySelectorAll('td.BattleTabStatisticComponentStyle-dlCell');
   if (!dls.length) return;
-  friendDiag();
   const tables = new Set();
   for (const dl of dls) {
     const tr = dl.parentElement;
@@ -1760,6 +1748,15 @@ function applyCss() {
  * at the lowest resolution (half size) every client part on the HUD came out twice too big and too far right (the
  * flag blink, its return timer off screen; 0.2.5, found with a logged measurement). At full resolution both are equal.
  */
+/** view() kept for a frame (8 ms): the game's per-frame hooks (both flags' score boxes) share one measuring. */
+let viewAt = -1, viewVal = null;
+function viewNow() {
+  const t = performance.now();
+  if (t - viewAt < 8) return viewVal;
+  viewAt = t;
+  viewVal = view();
+  return viewVal;
+}
 function view() {
   const c = document.querySelector('.BattleComponentStyle-canvasContainer canvas');
   if (!c || !c.width || !c.height) return null;
@@ -2006,7 +2003,9 @@ const UI_CSS = `
   .x { flex: none; width: 26px; height: 26px; padding: 0; display: grid; place-items: center; border-radius: 7px; background: transparent; border: 0; color: #8fb2c6; font-size: 17px; cursor: pointer; }
   .x:hover { background: rgba(255,255,255,.08); color: #fff; }
 
-  .body { padding: 12px 14px 4px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #2b4a5e transparent; }
+  /* (bottom as much as the sides, 0.2.17, his find: it was 4 px over the footer; a last child's own bottom margin doesn't add to it) */
+  .body { padding: 12px 14px 14px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #2b4a5e transparent; }
+  .body > :last-child { margin-bottom: 0; }
 
   /* master switch card */
   .master {
@@ -2245,6 +2244,18 @@ const UI_CSS = `
   .upd .ut { flex: 1; min-width: 0; }
   .upd .ut.new { color: #fff; }
   .upd .ut.warn { color: #ffcf70; }
+  /* (the i after "updates paused": what it means, on hover; looks like the "Downloading assets" notice's i, 0.2.17) */
+  .upd .ut.hasinf { display: flex; align-items: center; gap: 6px; }
+  .upd .inf { position: relative; flex: none; display: grid; place-items: center; width: 15px; height: 15px; border-radius: 50%; box-sizing: border-box;
+    border: 1px solid rgba(191,213,255,.45); color: rgba(191,213,255,.85); font: italic 700 10px/1 Georgia, serif; cursor: default; }
+  .upd .inf:hover { color: #fff; border-color: #fff; background: rgba(255,255,255,.08); }
+  .upd .inf::after { content: attr(data-tip); position: absolute; left: 50%; bottom: calc(100% + 8px); translate: -50% 3px; width: max-content; max-width: 250px;
+    white-space: normal; padding: 6px 9px; border-radius: 5px; font: normal 11.5px/1.35 RubikRegular, sans-serif; color: #fff; text-align: left; background: #0a1a24;
+    border: 1px solid rgba(191,213,255,.3); box-shadow: 0 4px 12px rgba(0,0,0,.5); opacity: 0; pointer-events: none; transition: opacity .12s ease, translate .12s ease; z-index: 5; }
+  .upd .inf:hover::after, .upd .inf.show::after { opacity: 1; translate: -50% 0; }
+  .upd .inf.show { color: #fff; border-color: #fff; background: rgba(255,255,255,.08); }
+  /* (greyed but clickable: a click shows the i's text; no hover look, his wish) */
+  .upd button.off, .upd button.off:hover { opacity: .45; cursor: default; background: rgba(46,168,255,.16); }
   .upd button { flex: none; font: inherit; font-size: 11.5px; font-weight: 600; color: #fff; cursor: pointer; padding: 5px 10px; border-radius: 6px;
     background: rgba(46,168,255,.16); border: 1px solid rgba(46,168,255,.45); }
   .upd button:hover { background: rgba(46,168,255,.28); }
@@ -7470,9 +7481,8 @@ html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKi
 /* (the client's own end screen parts go in the same frame as the game's results table: the timer that removes them
    came up to a tick later, e.g. leaving before the next round) */
 body:not(:has(.BattleKillBoardComponentStyle-tableContainer)) :is([data-tk-mystats], [data-tk-endbar], [data-tk-endscroll], [data-tk-camreset]) { display: none !important; }
-/* (GS: the numbers on their last digit, 0.2.16, his wish: centred, "9 001" and "9 999" stood apart. A block as wide as
-   "10 000", centred under GS as before, the number at its right; digits of one width where the font has them) */
-.BattleKillBoardComponentStyle-col2 > span[class*="GearScoreStyle-"] { display: inline-block; min-width: 3.3em; text-align: right; font-variant-numeric: tabular-nums; }`;
+/* (GS: digits of one width where the font has them; the numbers' right edges are lined up by gsAlign()) */
+.BattleKillBoardComponentStyle-col2 > span[class*="GearScoreStyle-"] { font-variant-numeric: tabular-nums; }`;
     (document.head || document.documentElement).append(css);
   } else if (!on && css) css.remove();
   // the countdown on the "next" button: from its last second on the game's own look
@@ -7497,6 +7507,7 @@ body:not(:has(.BattleKillBoardComponentStyle-tableContainer)) :is([data-tk-mysta
     try { hud.requestRebuild(); } catch (e) { hud.warn('end screen rebuild', e); }
   }
   try { endBar(on && !solid); } catch (e) { hud.warn('end screen bar', e); }
+  try { if (on) gsAlign(); } catch (e) { hud.warn('end screen GS', e); }
   try { endScroll(table || null); } catch (e) { hud.warn('end screen scroll bar', e); }
   const s = hud._my;
   const r = table && table.getBoundingClientRect();
@@ -7791,6 +7802,36 @@ window.addEventListener('unhandledrejection', (e) => logPageError('promise', e.r
  * the score (instead of the game's VICTORY header, hidden), right the battle's duration (the battle timer:
  * from when you joined to the round's end).
  */
+/*
+ * End screen GS column (0.2.17, his find: still off with 0.2.16's CSS width): the numbers' right edges lined up. Measured,
+ * not guessed: from 9 999 on the game draws the number in another style (bestGS: gradient text, its own font class) plus
+ * a blurred copy as its glow (a second span), and a fixed width didn't fit that. Each cell's number (and its glow) is
+ * moved with `translate` so its right edge sits where the widest number's would, centred in the column: the table's own
+ * layout is untouched. Layout values only (offsetLeft / offsetWidth: a translate doesn't change them).
+ */
+function gsAlign() {
+  const cells = document.querySelectorAll('.BattleKillBoardComponentStyle-tableContainer td.BattleKillBoardComponentStyle-col2');
+  if (!cells.length) return;
+  const rows = [];
+  let widest = 0;
+  for (const td of cells) {
+    const spans = [...td.children].filter((x) => x.tagName === 'SPAN' && /GearScoreStyle-/.test(x.className));
+    const main = spans.find((x) => !/bestGsLight/.test(x.className)) || spans[0];
+    if (!main || !main.offsetWidth) continue;
+    const w = main.getBoundingClientRect().width;
+    rows.push({ td, main, spans });
+    if (w > widest) widest = w;
+  }
+  for (const { td, main, spans } of rows) {
+    // (where the right edge goes: the widest number centred in the cell; on screen, minus the shift it has already)
+    const tr = td.getBoundingClientRect(), mr = main.getBoundingClientRect();
+    const had = parseFloat(main.style.translate) || 0;
+    const want = tr.left + (tr.width + widest) / 2;
+    const dx = Math.round((want - (mr.right - had)) * 10) / 10;
+    const v = Math.abs(dx) < 0.3 ? '' : `${dx}px`;
+    for (const s of spans) if (s.style.translate !== v) s.style.translate = v;
+  }
+}
 function endBar(show) {
   let bar = document.querySelector('[data-tk-endbar]');
   const table = show && document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
@@ -7828,8 +7869,9 @@ function endBar(show) {
     const mine = me.team === 'TEAM_A' ? a : b, other = me.team === 'TEAM_A' ? b : a;
     res = mine > other ? 'VICTORY' : mine < other ? 'DEFEAT' : 'DRAW';
     col = mine > other ? 'rgb(118,255,51)' : mine < other ? 'rgb(255,102,102)' : '#fff';
-    // (ALFA red, BRAVO blue as in the match history; your team's number bright, the other's dimmed)
-    const n = (v, tm) => `<span style="color:${tm === 'TEAM_A' ? 'rgb(255,112,92)' : 'rgb(96,164,255)'};opacity:${me.team === tm ? 1 : 0.55}">${v}</span>`;
+    // (your team's number blue, the other's red, as the game's table draws the teams (yours always blue), 0.2.17, his
+    // wish; ALFA / BRAVO colours before. Yours bright, the other's dimmed)
+    const n = (v, tm) => `<span style="color:${me.team === tm ? 'rgb(96,164,255)' : 'rgb(255,112,92)'};opacity:${me.team === tm ? 1 : 0.55}">${v}</span>`;
     score = `${n(a, 'TEAM_A')}<span style="color:rgba(255,255,255,.35);padding:0 .3em">:</span>${n(b, 'TEAM_B')}`;
   } else if (me) {
     const place = 1 + (s.players || []).filter((p) => !p.me && p.score > me.score).length;
@@ -8311,10 +8353,21 @@ function updateLine() {
     return b;
   };
   const check = () => ipcRenderer.invoke('tk:update-check').catch(() => {});
-  let text, cls = '', button = null, bar = null;
+  let text, cls = '', button = null, bar = null, info = '';
+  let infEl = null, infTimer = 0;
+  // (the i's text shown as on hover, for 4 s or until the pointer leaves the button that asked)
+  const infShow = () => {
+    if (!infEl) return;
+    clearTimeout(infTimer);
+    infEl.classList.add('show');
+    infTimer = setTimeout(() => infEl.classList.remove('show'), 4000);
+  };
   switch (s.status) {
     case 'source': text = v; break; // (run from the source code: no updates here; his choice, no explanation)
-    case 'nologin': text = v; break; // (no GitHub login on this PC: no warning, 0.2.14, his wish)
+    // (the releases not public right now (private repository, no login that sees them): sounds intended, the i says more; 0.2.17, his wording)
+    case 'unavailable': text = `${v} · updates paused`; info = 'Updates aren’t public right now. The client keeps checking and offers the next version once they are.';
+      // (greyed: it checks by itself every 10 minutes; a click shows the i's text instead, his wish)
+      button = btn('Check for updates', () => infShow()); button.classList.add('off'); break;
     case 'portable': text = v; button = btn('Open releases', () => window.open(RELEASES)); break;
     case 'checking': text = 'Checking for updates…'; button = btn('Check for updates', check, true); break;
     case 'available': text = `Version ${s.version} available${s.skipped ? ' (skipped)' : ''} · you have ${VERSION}`; cls = 'new';
@@ -8328,6 +8381,12 @@ function updateLine() {
     default: text = v; button = btn('Check for updates', check);
   }
   const t = h('span', { class: `ut ${cls}` }, text);
+  if (info) {
+    t.classList.add('hasinf');
+    infEl = h('span', { class: 'inf', 'data-tip': info }, 'i');
+    t.append(infEl);
+    if (button) button.addEventListener('pointerleave', () => { clearTimeout(infTimer); infEl.classList.remove('show'); });
+  }
   if (bar) t.append(bar);
   // (an update shown or downloaded: the arrow looks again, in case a newer one came out meanwhile; 0.2.10)
   const again = ['available', 'ready'].includes(s.status) ? updRefreshBtn(s) : null;
@@ -8719,6 +8778,11 @@ ipcRenderer.on('tk:update', (_e, s) => {
 });
 // (a battle ending / starting: the notice follows)
 setInterval(() => { try { updateNotice(); } catch (e) { /* next time */ } }, 2000);
+// (the first update check as soon as the lobby is loaded, 0.2.17, his wish (was 15 s after the start): told once per page;
+// updater.js checks then if it hasn't yet)
+const updLoadedTimer = setInterval(() => {
+  try { if (!accInBattle() && accFullscreenCell()) { clearInterval(updLoadedTimer); ipcRenderer.send('tk:update-loaded'); } } catch (e) { /* next time */ }
+}, 500);
 
 /*
  * "Downloading assets" bottom right (0.2.14, his wish after a friend's first start on a slow line: menus without their
@@ -10291,6 +10355,16 @@ function realListFooter(list) {
       strip.style.top = `${cr.top - pr.top + strip._fy}px`;
     }
     strip._placedKey = key;
+  } else {
+    // (placed: still where it belongs? A correction measured while the game animated the lobby in kept the strip off by
+    // that much (his find, 0.2.17: shifted left over the create button until F5). More than 1 px off: placed anew, the
+    // correction measured again)
+    const sr = strip.getBoundingClientRect();
+    if (Math.abs(sr.left - edge) > 1 || Math.abs(sr.top - cr.top) > 1) {
+      strip._fx = 0; strip._fy = 0; strip._placedKey = '';
+      try { realListFooter(list); } catch (e) { /* the next tick */ }
+      return true;
+    }
   }
   const g = strip._geo;
   const w = `${open ? g.W : g.tabW + g.bw}px`;
@@ -10948,7 +11022,9 @@ const PRESET_CSS = `
 .tkp-empty { grid-column: 1 / -1; padding: 50px 20px; text-align: center; color: rgba(255,255,255,.5); line-height: 1.5; }
 .tkp-card { position: relative; display: flex; align-items: stretch; gap: 14px; padding: 8px; border-radius: 8px; cursor: pointer;
   background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.08); transition: border-color .12s, background .12s, box-shadow .12s; }
-.tkp-card:hover, .tkp-card.tkp-sel { background: rgba(255,255,255,.06); border-color: rgba(118,255,51,.85); box-shadow: 0 0 0 1px rgba(118,255,51,.3); }
+/* (hover grey, the selected one (arrow keys, Enter creates it) green: both looked the same, 0.2.17, his wish) */
+.tkp-card:hover { background: rgba(255,255,255,.06); border-color: rgba(255,255,255,.32); }
+.tkp-card.tkp-sel, .tkp-card.tkp-sel:hover { background: rgba(255,255,255,.06); border-color: rgba(118,255,51,.85); box-shadow: 0 0 0 1px rgba(118,255,51,.3); }
 .tkp-card > .tkp-grip { flex: none; align-self: stretch; display: flex; align-items: center; margin: -8px -10px -8px -4px; padding: 0 4px; font-size: 15px;
   color: rgba(191,213,255,.3); cursor: grab; user-select: none; touch-action: none; }
 .tkp-card > .tkp-grip:hover, .tkp-card.drag > .tkp-grip { color: #fff; }
@@ -13479,6 +13555,7 @@ const SP_ICON = {
   repeat: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg>',
   vol: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>',
   mute: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 9v6h4l5 5V4L7 9H3zm13.59 3L19 9.59 17.59 8.17 15.17 10.6 12.76 8.17 11.34 9.59 13.76 12l-2.42 2.41 1.42 1.42 2.41-2.42 2.42 2.42L19 14.41z"/></svg>',
+  list: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 6h12v2H3zm0 5h12v2H3zm0 5h8v2H3zm14-10h4v2h-2v8.5a2.5 2.5 0 1 1-2-2.45z"/></svg>',
 };
 const SP_CSS = `
 [data-tk-spotify] { position: fixed; z-index: 2147480500; width: 340px; border-radius: 10px; overflow: hidden; font-family: RubikRegular, sans-serif;
@@ -13530,6 +13607,32 @@ const SP_CSS = `
 .tks-login:disabled { opacity: .6; cursor: default; }
 .tks-link { margin-top: 10px; font-size: 11px; color: rgba(255,255,255,.45); cursor: pointer; text-decoration: underline; }
 .tks-id { margin-top: 8px; width: 100%; padding: 7px 9px; border-radius: 6px; border: 1px solid rgba(255,255,255,.18); background: rgba(0,0,0,.25); color: #fff; font: inherit; font-size: 12px; outline: 0; user-select: text; }
+/* (where the song plays from, and the playlists page, 0.2.17) */
+.tks-ctx { display: flex; align-items: center; gap: 8px; margin-top: 12px; padding: 7px 9px; border-radius: 6px; cursor: pointer;
+  background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.08); transition: background .12s, border-color .12s; }
+.tks-ctx:hover { background: rgba(255,255,255,.09); border-color: rgba(30,215,96,.45); }
+.tks-ctx .ic { flex: none; display: flex; color: #1ed760; }
+.tks-ctx .ic svg { width: 16px; height: 16px; }
+.tks-ctx .tx { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: rgba(255,255,255,.85); }
+.tks-ctx .tx b { font-weight: 700; color: rgba(255,255,255,.5); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; margin-right: 4px; }
+.tks-ctx i { flex: none; font-style: normal; font-size: 10px; color: rgba(255,255,255,.5); }
+.tks-pl-top { display: flex; align-items: center; gap: 8px; }
+.tks-pl-back { flex: none; border: 0; background: rgba(255,255,255,.07); color: rgba(255,255,255,.8); width: 28px; height: 28px; border-radius: 6px; cursor: pointer;
+  font: inherit; font-size: 16px; line-height: 1; }
+.tks-pl-back:hover { background: rgba(255,255,255,.14); color: #fff; }
+.tks-pl-q { flex: 1; min-width: 0; height: 28px; padding: 0 9px; border-radius: 6px; border: 1px solid rgba(255,255,255,.18); background: rgba(0,0,0,.25);
+  color: #fff; font: inherit; font-size: 12px; outline: 0; user-select: text; }
+.tks-pl-q:focus { border-color: rgba(30,215,96,.6); }
+.tks-pl-list { margin-top: 10px; max-height: 300px; overflow-y: auto; scrollbar-width: thin; }
+.tks-pl { display: flex; align-items: center; gap: 10px; padding: 5px 6px; border-radius: 6px; cursor: pointer; }
+.tks-pl.hl { background: rgba(255,255,255,.08); }
+.tks-pl.cur .n { color: #1ed760; }
+.tks-pl .pc { flex: none; width: 40px; height: 40px; border-radius: 4px; background: rgba(255,255,255,.06) center/cover no-repeat; display: flex;
+  align-items: center; justify-content: center; color: rgba(255,255,255,.25); }
+.tks-pl .pc svg { width: 18px; height: 18px; }
+.tks-pl .n { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tks-pl .m { margin-top: 2px; font-size: 11px; color: rgba(255,255,255,.45); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tks-pl-none { padding: 8px 6px; color: rgba(255,255,255,.5); }
 .tks-foot { display: flex; justify-content: flex-end; margin-top: 10px; }
 .tks-foot span { font-size: 11px; color: rgba(255,255,255,.35); cursor: pointer; }
 .tks-foot span:hover { color: rgba(255,255,255,.7); text-decoration: underline; }
@@ -13585,6 +13688,7 @@ function openSpotify() {
 }
 function closeSpotify() {
   clearTimeout(sp.timer); clearInterval(sp.tick);
+  sp.view = null; // (opened again: the player, not the playlists page)
   // the mouse back to the game (it held it when the panel opened)
   const lockEl = sp.lockEl;
   sp.lockEl = null;
@@ -13657,12 +13761,26 @@ function spRender() {
     return;
   }
   if (!s) { if (body._key !== 'wait') { body._key = 'wait'; body.innerHTML = '<div class="tks-msg">Asking Spotify…</div>'; } return; }
+  // (the playlists page, 0.2.17: opened from the player's "from" row or the idle page's link)
+  if (sp.view === 'lists') { spListsRender(body); return; }
   if (!s.active || !s.title) {
-    const key = `idle|${sp.err}`;
+    // (Play on this PC, 0.2.17, his wish: Spotify open but nothing played since its start counts as no device at all;
+    // the button moves playback to this PC's Spotify and starts it, the app started first if it isn't running)
+    const key = `idle|${sp.err}|${sp.waking}`;
     if (body._key === key) return;
     body._key = key;
-    body.innerHTML = '<div class="tks-msg">Nothing is playing. Start a song in the Spotify app (PC or phone), then it shows up here.</div>' + err
+    body.innerHTML = '<div class="tks-msg">Nothing is playing right now.</div>'
+      + `<button type="button" class="tks-login tks-wake"${sp.waking ? ' disabled' : ''}>${sp.waking ? 'Starting Spotify…' : 'Play on this PC'}</button>`
+      + `<div class="tks-ctx" data-lists><span class="ic">${SP_ICON.list}</span><span class="tx">Choose a playlist</span><i>▾</i></div>` + err
       + '<div class="tks-foot"><span data-out>Log out</span></div>';
+    body.querySelector('[data-lists]').addEventListener('click', () => { sp.view = 'lists'; spRender(); });
+    body.querySelector('.tks-wake').addEventListener('click', async () => {
+      sp.waking = true; sp.err = ''; spRender();
+      const r = await spCall('wake');
+      sp.waking = false;
+      if (r && r.error) sp.err = r.error;
+      spPoll();
+    });
     body.querySelector('[data-out]').addEventListener('click', async () => { await spCall('logout'); sp.state = null; spPoll(); });
     return;
   }
@@ -13677,7 +13795,9 @@ function spRender() {
       + `<button type="button" class="tks-b" data-a="next">${SP_ICON.next}</button>`
       + `<button type="button" class="tks-b tks-sm" data-a="repeat">${SP_ICON.repeat}</button></div>`
       + `<div class="tks-vol"><span data-mute></span><input type="range" min="0" max="100" step="1" data-tk-input><span class="tks-pct"></span></div>`
+      + `<div class="tks-ctx" data-lists><span class="ic">${SP_ICON.list}</span><span class="tx"></span><i>▾</i></div>`
       + '<div class="tks-err"></div><div class="tks-foot"><span data-out>Log out</span></div>';
+    body.querySelector('[data-lists]').addEventListener('click', () => { sp.view = 'lists'; spRender(); });
     body.querySelector('.tks-bar').addEventListener('click', (e) => {
       const st = sp.state; if (!st || !st.duration) return;
       const r = e.currentTarget.getBoundingClientRect();
@@ -13750,8 +13870,123 @@ function spRender() {
   const mk = s.volume === 0 ? 'mute' : 'vol';
   const mute = volBox.querySelector('[data-mute]');
   if (mute._k !== mk) { mute._k = mk; mute.innerHTML = SP_ICON[mk];  }
+  // where the song plays from (Spotify's context): the playlist's / album's name; a single song: an invitation to pick one
+  const c = s.context;
+  const kind = c ? SP_CTX[c.type] || '' : '';
+  // (a name Spotify won't give: its own playlists (ids "37i9dQZF1…": This Is, Daily Mix, radios) can't be read by apps
+  // since late 2024; then "by Spotify", else just the kind, 0.2.17)
+  const byS = c && c.type === 'playlist' && /:37i9dQZF1/.test(c.uri);
+  const ctxHtml = !c ? 'Choose a playlist' : c.type === 'collection' ? '<b>Liked Songs</b>'
+    : `<b>${histEsc(kind)}</b>${c.name ? histEsc(c.name) : byS ? '<span style="color:rgba(255,255,255,.55)">by Spotify</span>' : ''}`;
+  const ctxEl = body.querySelector('.tks-ctx .tx');
+  if (ctxEl && ctxEl._html !== ctxHtml) { ctxEl._html = ctxHtml; ctxEl.innerHTML = ctxHtml; }
   body.querySelector('.tks-err').textContent = sp.err || '';
   spProgress();
+}
+const SP_CTX = { playlist: 'Playlist', album: 'Album', artist: 'Artist', show: 'Podcast' };
+/*
+ * The panel's playlists page (0.2.17, his wish): your playlists (cover, name, songs, owner) with a search; arrows + Enter
+ * or a click plays one from its start (next / back / shuffle then stay in it), back to the player. The one playing is
+ * green. A login from before 0.2.17 lacks the permission: a button to log in again. Kept a minute.
+ */
+function spListsRender(body) {
+  if (body._key !== 'lists') {
+    body._key = 'lists';
+    body.innerHTML = '<div class="tks-pl-top"><button type="button" class="tks-pl-back">‹</button>'
+      + '<input class="tks-pl-q" data-tk-input spellcheck="false" placeholder="Search playlists"></div>'
+      + '<div class="tks-pl-list"><div class="tks-pl-none">Loading playlists…</div></div><div class="tks-err"></div>';
+    const back = () => { sp.view = null; body._key = ''; spRender(); };
+    body.querySelector('.tks-pl-back').addEventListener('click', back);
+    const q = body.querySelector('.tks-pl-q');
+    q.addEventListener('input', () => spListsFill(body));
+    q._onEscape = () => { if (q.value) { q.value = ''; spListsFill(body); } else back(); };
+    q._onEnter = () => { const r = body._rows && body._rows[body._hl]; if (r) spListsPlay(body, r.uri); };
+    q._onKey = (e) => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); spListsMove(body, e.key === 'ArrowDown' ? 1 : -1); } };
+    setTimeout(() => { try { q.focus(); } catch (e) { /* */ } }, 0);
+    spListsLoad(body);
+  }
+  const cur = sp.state && sp.state.context ? sp.state.context.uri : null;
+  body.querySelectorAll('.tks-pl').forEach((r) => r.classList.toggle('cur', r.dataset.uri === cur));
+}
+async function spListsLoad(body) {
+  const box = body.querySelector('.tks-pl-list');
+  if (sp.lists && Date.now() - sp.listsAt < 60000) { spListsFill(body); return; }
+  const r = await spCall('playlists');
+  if (body._key !== 'lists' || !box.isConnected) return;
+  if (r && r.needLogin) {
+    box.innerHTML = '<div class="tks-msg">To show your playlists, log in to Spotify once more (it asks for one more permission).</div>'
+      + '<button type="button" class="tks-login">Log in again</button>';
+    box.querySelector('.tks-login').addEventListener('click', async (e) => {
+      const b = e.currentTarget;
+      b.disabled = true; b.textContent = 'Waiting for the login…';
+      const l = await spCall('login');
+      if (l && l.error) { b.disabled = false; b.textContent = 'Log in again'; const er = body.querySelector('.tks-err'); if (er) er.textContent = l.error; return; }
+      sp.lists = null;
+      box.innerHTML = '<div class="tks-pl-none">Loading playlists…</div>';
+      spListsLoad(body);
+    });
+    return;
+  }
+  if (!r || r.error || !r.list) { box.innerHTML = `<div class="tks-pl-none">${histEsc((r && r.error) || 'Couldn’t load your playlists.')}</div>`; return; }
+  sp.lists = r.list;
+  sp.listsAt = Date.now();
+  spListsFill(body);
+}
+function spListsFill(body) {
+  const box = body.querySelector('.tks-pl-list'), q = body.querySelector('.tks-pl-q');
+  if (!box || !sp.lists) return;
+  const words = String(q ? q.value : '').toLowerCase().split(/\s+/).filter(Boolean);
+  const rows = sp.lists.filter((p) => words.every((w) => `${p.name} ${p.owner}`.toLowerCase().includes(w)));
+  body._rows = rows;
+  const cur = sp.state && sp.state.context ? sp.state.context.uri : null;
+  box.textContent = '';
+  if (!rows.length) { box.innerHTML = `<div class="tks-pl-none">${sp.lists.length ? 'No playlist matches.' : 'You have no playlists yet.'}</div>`; body._hl = -1; return; }
+  rows.forEach((p, i) => {
+    const el = document.createElement('div');
+    el.className = `tks-pl${p.uri === cur ? ' cur' : ''}`;
+    el.dataset.uri = p.uri;
+    const meta = [p.count != null ? `${p.count} song${p.count === 1 ? '' : 's'}` : '', p.owner].filter(Boolean).join(' · ');
+    el.innerHTML = `<div class="pc">${SP_ICON.list}</div><div style="min-width:0;flex:1"><div class="n">${histEsc(p.name || 'Playlist')}</div><div class="m">${histEsc(meta)}</div></div>`;
+    el.addEventListener('click', () => spListsPlay(body, p.uri));
+    el.addEventListener('mousemove', () => { if (body._hl !== i) spListsHl(body, i, false); });
+    if (p.cover) spCoverInto(el.querySelector('.pc'), p.cover);
+    box.append(el);
+  });
+  // (the highlight: on the one playing when not searching, else the first match)
+  const at = words.length ? 0 : Math.max(0, rows.findIndex((p) => p.uri === cur));
+  spListsHl(body, at, true);
+  if (words.length) box.scrollTop = 0;
+}
+function spListsHl(body, i, scroll) {
+  const els = body.querySelectorAll('.tks-pl');
+  els.forEach((e, k) => e.classList.toggle('hl', k === i));
+  body._hl = i;
+  if (scroll && els[i]) els[i].scrollIntoView({ block: 'nearest' });
+}
+function spListsMove(body, d) {
+  const n = (body._rows || []).length;
+  if (!n) return;
+  spListsHl(body, Math.min(n - 1, Math.max(0, (body._hl < 0 ? -1 : body._hl) + d)), true);
+}
+function spListsPlay(body, uri) {
+  sp.view = null;
+  body._key = '';
+  sp.err = '';
+  spRender();
+  spDo('playContext', uri);
+}
+/** A Spotify picture into a box: loaded by the page, else fetched by main.js (kept for the panel's life). */
+const spCovers = new Map();
+function spCoverInto(el, url) {
+  const set = (u) => { el.innerHTML = ''; el.style.backgroundImage = `url("${u}")`; };
+  if (spCovers.has(url)) { set(spCovers.get(url)); return; }
+  const img = new Image();
+  img.onload = () => { spCovers.set(url, url); if (el.isConnected) set(url); };
+  img.onerror = async () => {
+    const r = await spCall('cover', url);
+    if (r && r.data) { spCovers.set(url, r.data); if (el.isConnected) set(r.data); }
+  };
+  img.src = url;
 }
 ipcRenderer.on('tk:toggle-spotify', () => { try { toggleSpotify(); } catch (e) { hud.warn('spotify panel', e); } });
 /*
@@ -13924,3 +14159,101 @@ window.addEventListener('DOMContentLoaded', () => {
 
 // Exposed for testing in DevTools: __tkHudDebug.openMenu() etc.
 window.__tkHudDebug = { openMenu, openEditor, closeEditor, settings, hud, radarToScreen, screenToRadar, applyCss };
+
+/*
+ * Disconnected players in Tab (0.2.17, his wish; patch tabAway, setting tabAway). In the battle the server sends one
+ * "removed" for a disconnect (F5, window closed) and a real leave; only the battle list (BattlesSelect, asked in the
+ * battle as the pause menu's Invite friends does) still has a disconnected player in the battle, until the game kicks
+ * him ~90 s after (measured 2026-11-29: out of the list at +91 s; a real leave: out at once). So: a player going offline
+ * is checked against the list (asked once if it isn't there, again every 3 s while it's missing); still in this battle =
+ * away: his Tab row stays (window.__tkHud.tabAway), greyed out, with the time left; back online, out of the list (kick,
+ * leave) or 95 s gone by: gone from Tab. Not decided within 6 s (no list): not shown.
+ */
+const AWAY_KICK_S = 90;
+const tabAway = { map: new Map(), prev: null, bid: null, askAt: 0 }; // map: hex id -> { name, at, raw, state 'check' | 'away' }
+hud.tabAway = (id) => { const a = tabAway.map.get(longHex(id)); return !!a && a.state === 'away'; };
+function awayAsk(nav, store) {
+  if (Date.now() - tabAway.askAt < 3000) return;
+  try {
+    if (nav.loaded(store) || document.querySelector(RESULTS_SEL)) return;
+    if (!hud._bt || Date.now() - hud._bt.start < 3000) return; // (the server drops the list as a battle starts)
+    if (hud._chatTabOk === false) return; // (the in-battle ask needs patch chatTabBattle, as askListInvite)
+    tabAway.askAt = Date.now();
+    if (hud._chatTabOk == null) {
+      ipcRenderer.invoke('tk:patch-report').then((r) => {
+        hud._chatTabOk = Array.isArray(r) && r.some((p) => p.id === 'chatTabBattle' && p.ok);
+        if (hud._chatTabOk) { try { nav.request(store); } catch (e) { /* next time */ } }
+      }).catch(() => { hud._chatTabOk = false; });
+      return;
+    }
+    nav.request(store);
+  } catch (e) { hud.warn('tab away: battle list', e); }
+}
+function awayTick() {
+  const nav = window.__tkNav, store = lobbyStore();
+  let s = null;
+  if (settings.tabAway !== false) {
+    try { s = nav && store && nav.inBattle && nav.inBattle(store) && nav.matchSnap ? nav.matchSnap(store) : null; } catch (e) { s = null; }
+  }
+  if (!s || !s.players) { tabAway.prev = null; tabAway.map.clear(); return; }
+  const bid = longHex(s.battle);
+  if (bid !== tabAway.bid) { tabAway.bid = bid; tabAway.prev = null; tabAway.map.clear(); }
+  const on = new Map(s.players.filter((p) => p.online !== false).map((p) => [longHex(p.id), p]));
+  const now = Date.now();
+  if (tabAway.prev) for (const [id, p] of tabAway.prev) if (!on.has(id)) {
+    tabAway.map.set(id, { name: String(p.name || ''), at: now, raw: p.id, state: 'check' });
+  }
+  tabAway.prev = on;
+  if (!tabAway.map.size) return;
+  let listed = null; // (the loaded list's answer per player; null: no list)
+  const loaded = (() => { try { return nav.loaded(store); } catch (e) { return false; } })();
+  if (!loaded) awayAsk(nav, store);
+  // (an away player kicked / gone: 'gone' for 5 s, his row hidden at once (tabAwayRows); Tab drops it with the game's next
+  // update. Without it the row came back bright for a moment, 0.2.17, his find)
+  const gone = (id, a) => { if (a.state === 'away') { a.state = 'gone'; a.goneAt = now; } else tabAway.map.delete(id); };
+  for (const [id, a] of tabAway.map) {
+    if (on.has(id)) { tabAway.map.delete(id); continue; } // (back)
+    if (a.state === 'gone') { if (now - a.goneAt > 5000) tabAway.map.delete(id); continue; }
+    const age = (now - a.at) / 1000;
+    if (age > AWAY_KICK_S + 5) { gone(id, a); continue; }
+    if (!loaded) { if (a.state === 'check' && age > 6) tabAway.map.delete(id); continue; }
+    try { listed = nav.battleOf(store, a.raw); } catch (e) { listed = null; }
+    const here = !!listed && longHex(listed.battle) === bid;
+    if (here) a.state = 'away';
+    else gone(id, a); // (left, or kicked)
+  }
+}
+setInterval(() => { try { awayTick(); } catch (e) { hud.warn('tab away', e); } }, 500);
+/** Tab's rows of away players: greyed out, the time until the kick after the name (from the Tab watcher and the tick). */
+function tabAwayRows() {
+  const cells = document.querySelectorAll('td.BattleTabStatisticComponentStyle-nicknameCell');
+  if (!cells.length) return;
+  const away = [...tabAway.map.values()].filter((a) => a.state === 'away' || a.state === 'gone');
+  for (const td of cells) {
+    const tr = td.parentElement;
+    if (!tr) continue;
+    const t = (td.textContent || '').replace(/\s*\d+:\d\d\s*$/, '').trim();
+    const a = away.find((x) => x.name && (t === x.name || t.endsWith(` ${x.name}`) || t.endsWith(`]${x.name}`)));
+    let tm = td.querySelector('[data-tk-awayt]');
+    if (!a) { if (tr.hasAttribute('data-tk-away')) tr.removeAttribute('data-tk-away'); tr.removeAttribute('data-tk-awaygone'); if (tm) tm.remove(); continue; }
+    if (!tr.hasAttribute('data-tk-away')) tr.setAttribute('data-tk-away', '');
+    tr.toggleAttribute('data-tk-awaygone', a.state === 'gone');
+    const left = Math.max(0, Math.ceil(AWAY_KICK_S - (Date.now() - a.at) / 1000));
+    const txt = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+    if (!tm) {
+      tm = document.createElement('span');
+      tm.setAttribute('data-tk-awayt', '');
+      const host = [...td.querySelectorAll('*')].reverse().find((x) => x.children.length === 0 && (x.textContent || '').trim()) || td;
+      (host.parentElement || td).append(tm);
+    }
+    if (tm.textContent !== txt) tm.textContent = txt;
+  }
+  if (!document.getElementById('tk-away-css')) {
+    const st = document.createElement('style');
+    st.id = 'tk-away-css';
+    st.textContent = 'tr[data-tk-awaygone] { display: none !important; } tr[data-tk-away] > td { opacity: .45; } [data-tk-awayt] { margin-left: .5em; font-size: .85em; color: rgba(255,255,255,.85); font-variant-numeric: tabular-nums; }';
+    document.head.append(st);
+  }
+}
+setInterval(() => { try { tabAwayRows(); } catch (e) { hud.warn('tab away rows', e); } }, 250);
+

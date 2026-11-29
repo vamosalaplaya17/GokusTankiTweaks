@@ -7,6 +7,9 @@ out/
 Thumbs.db
 desktop.ini
 
+# secrets packed into the build but never committed (the feedback webhook)
+src/secrets.json
+
 # notes for Claude Code (kept locally, not published)
 CLAUDE.md
 

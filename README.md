@@ -14,11 +14,11 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD, Lobby HUD,
 - Hide, move and resize HUD elements: radar, team score, battle fund, overdrive, supplies, nuclear / alteration buttons, chat and more, with snapping to the screen's centre lines.
 - Start from the game's *Normal* or *Centered* layout, save your own presets and share them as a code.
 - Overdrive time left as `1:23` or `83s` instead of %.
-- Tab statistics: choose its columns, a K/D column; a battle timer (how long you've been in the battle) next to the battle's options.
+- Tab statistics: choose its columns, a K/D column; a battle timer (how long you've been in the battle) next to the battle's options. Friends are yellow in both teams. A player who lost the connection (F5, window closed) stays in the list, greyed out, with the time until the game removes him; players who really leave disappear as usual.
 - **V** hides the whole battle HUD (the dot in the middle of the screen, the kill feed and the battle messages too) for clean screenshots and videos; V again brings it back, and so does leaving the battle. V is taken off the game's Drop Flag keys for that.
 - CTF: flag taken / dropped / returned messages with the game's flag icons, a stronger flag blink, flag return timers.
 - Copy buttons in the battle chat log (e.g. to paste into a translator).
-- A **see-through end screen**: the battlefield stays visible behind the results and the battle chat stays usable, with a strip on top (map, mode, result in team colours, duration) and your own stats as the panel's footer: damage dealt, damage taken, health restored, distance driven, and the supplies you used (with the game's supply icons). Kills / deaths are called K, D and K/D. **Look around**: hold Alt, click the battlefield and move the mouse to turn the camera around your tank (wheel: closer / further); "Reset camera" brings the game's view back.
+- A **see-through end screen**: the battlefield stays visible behind the results and the battle chat stays usable, with a strip on top (map, mode, result with your team's score in blue, duration) and your own stats as the panel's footer: damage dealt, damage taken, health restored, multi-hits (shots that hit two or more enemies at once), distance driven, and the supplies you used (with the game's supply icons). The GS numbers line up on their last digit. Kills / deaths are called K, D and K/D. **Look around**: hold Alt, click the battlefield and move the mouse to turn the camera around your tank (wheel: closer / further); "Reset camera" brings the game's view back.
 - Your own name in Tab can be clicked like everyone else's (Copy name, Profile).
 
 **Lobby**
@@ -28,19 +28,21 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD, Lobby HUD,
 - A battle link field: paste a link, press Enter, and the battle opens (private ones too).
 - The battle list from the pause menu, to switch battles without going back to the lobby first. It opens on your battle; Esc takes you back.
 - Friends list: which map your friends play and the score (in Pro and custom battles: the server doesn't tell for matchmaking ones).
-- Battle creation: option switches right in the list, all on / all off, and **battle presets** that create a battle in one click (Alt+C, arrow keys and Enter in their list).
+- Battle creation: option switches right in the list, all on / all off, and **battle presets** that create a battle in one click (Alt+C, arrow keys and Enter in their list). A preset's editor changes everything by battle creation's own rules: name and battle name, type, mode, map and theme (with a search), rank range, players, time, score and the options.
 - Garage: an item search (turrets and hulls together; paints with their rarity and your favourites), a tab bar under the items, a Paints card.
 - Augments, skins and shot colours: a search with suggestions (picture, equipped / price / owned), and one "n more to unlock" card instead of rows of locked "?" cards.
 - **Match history**: your battles with result, scoreboard, ranks and win rate, your own stats per battle (players who left can be shown or hidden); delete single battles, one category or all (Shift + click on a bin deletes without asking).
-- **Account switcher**: switch between your accounts from the top bar, or open another account in a window of its own and play both side by side. Uses the game's own "remember me" login: no passwords are stored (see [Security and your data](#security-and-your-data)). The list shows when you last used each account. Windows in the background keep running at full speed (so a minimized window doesn't get the game's AFK pause). Every account keeps its own settings (HUD, controls, graphics ...); a new one starts with the default settings (your graphics taken over).
+- **Account switcher**: switch between your accounts from the top bar, or open another account in a window of its own and play both side by side. Uses the game's own "remember me" login: no passwords are stored (see [Security and your data](#security-and-your-data)). The list shows when you last used each account; Shift + click opens one in its own window. Windows in the background keep running at full speed (so a minimized window doesn't get the game's AFK pause). Every account keeps its own settings (HUD, controls, graphics ...); a new one starts with the default settings (your graphics taken over). Star one account as your main account: the others can import its settings with one click.
+- **Login screen**: logging in with another account loads its settings right away (one loading screen, not two); Log out and unticking "Remember me" ask first, saying what it means for the account switcher; the 2FA step has a Back link, and the fields are ready to type in.
 - **Profiles** (top of the game's Settings → GAME): several sets of all your settings per account (controls, mouse, graphics, sound, HUD and the client's), saved as you change them. Switch with a click, and share one as a code: pick what goes in (HUD layouts, the client's switches and keys, battle presets, the game's battle / controls / sound settings), then import it as a new profile or paste it into an existing one (also how you bring your setup to another account). Graphics are never in a code (they belong to each PC). A reset button puts the parts you pick back to the defaults. A small note confirms each change was saved.
 - Click your name in the top bar (or top left in a battle) to open your profile; profiles open in a window of the client, in front of the game.
 - The time and date in the top bar.
 - The tank in the hangar spins fast again when you flick it with the mouse.
 - Skips "Press any button to start".
+- Fast reloads: the game script is prepared once per game version, in the background (F5 takes seconds less, and the other windows never stall meanwhile).
 
 **Music**
-- A **Spotify panel** (F9): the song playing, play / pause, next, shuffle, repeat, volume, plus keys for previous / play-pause / next. A short note shows the song when one starts by itself (autoplay, the queue). Needs a one-time setup, see [Spotify panel](#spotify-panel).
+- A **Spotify panel** (F9): the song playing, play / pause, next, shuffle, repeat, volume, plus keys for previous / play-pause / next. A short note shows the song when one starts by itself (autoplay, the queue). It shows where the song plays from, and lets you pick one of your playlists (with a search). Nothing playing, or Spotify not even open: "Play on this PC" (and the keys) start it on this PC, where you left off. Needs a one-time setup, see [Spotify panel](#spotify-panel).
 
 ## Install (Windows)
 
@@ -51,7 +53,7 @@ Download the newest version from [**Releases**](https://github.com/vamosalaplaya
 
 **"Windows protected your PC"**: Windows shows this for programs that aren't signed with a paid certificate, which this one isn't. Click **More info → Run anyway**. If you'd rather not trust a download, run it from the source code instead (below): it's the same program.
 
-The first time, log in to the game as usual. The client keeps its own login, separate from the official client. Your settings and logins are kept in `%APPDATA%\Goku's Tanki Tweaks` (both versions use the same folder), so updating, or switching between installer and portable, keeps everything. To update: download and run the new version (the installer replaces the old one).
+The first time, log in to the game as usual. The client keeps its own login, separate from the official client. Your settings and logins are kept in `%APPDATA%\Goku's Tanki Tweaks` (both versions use the same folder), so updating, or switching between installer and portable, keeps everything. Updates: the installed version looks for a new release by itself and offers it (F8 shows the state; "updates paused" when the releases aren't public). The portable version: download and run the new one. Uninstalling asks with one tick whether your settings, profiles, saved logins and match history go too; they stay unless you tick it.
 
 ### Check your download (optional)
 
@@ -135,23 +137,25 @@ The client remembers your Client ID and the login; next time, F9 is all you need
 
 **Problems?**
 - *"INVALID_CLIENT: Invalid redirect URI"* in the browser: the redirect URI in your app's settings isn't exactly `http://127.0.0.1:43821/callback`.
-- *"Nothing is playing"*: open Spotify somewhere and play a song; the panel controls whichever device is playing.
+- *"Nothing is playing"*: click **Play on this PC** (it starts Spotify if needed), or play a song on any device; the panel controls whichever device is playing.
+- *"Log in again"* on the playlists page: the panel needs one more permission (reading your playlists); log in once more and it's there.
 - *Friends want to use your app:* add them under **User Management** in your app's settings (name and the email of their Spotify account), or they make their own.
 
 ## Security and your data
 
-**What is stored, and where.** Everything stays on your PC, in `%APPDATA%\Goku's Tanki Tweaks` (versions before 0.2.0 used `Tanki HUD Client`: that folder is moved over once, so nothing gets lost). Nothing is sent anywhere except to Tanki Online itself and, if you use the Spotify panel, to Spotify.
+**What is stored, and where.** Everything stays on your PC, in `%APPDATA%\Goku's Tanki Tweaks` (versions before 0.2.0 used `Tanki HUD Client`: that folder is moved over once, so nothing gets lost). Nothing is sent anywhere except to Tanki Online itself, to GitHub (only to look for a new version of the client), to Spotify if you use the Spotify panel, and what you write yourself in the F8 menu's feedback form (with an anonymous install number, no name or account).
 
 | What | File | How it's kept |
 |---|---|---|
 | Saved accounts (account switcher) | `accounts.json` | The game's own "remember me" login per account, **encrypted** with Windows' own protection for your Windows user. Names, clan and rank are plain. |
+| The game's "remember me" login of each window | `logins.json` | **Encrypted** the same way: kept out of the browser storage, where it would lie unencrypted |
 | Spotify login | `spotify-auth.json` | **Encrypted** the same way |
 | Profiles (your settings per account) | `profiles.json` | Plain: only settings, no logins |
 | Client settings, match history, log | `hud-settings.json`, `match-history.json`, `hud-log.txt` | Plain: no logins |
-| The game's own login and settings | the client's browser storage | Exactly as the game keeps them in any browser |
+| The game's own settings | the client's browser storage | Exactly as the game keeps them in any browser |
 
 - **No passwords are ever stored.** You type them only into the game's own login screen. The account switcher keeps the same "remember me" login the game itself saves when you tick that box, and the game's "trusted device" mark for two-factor login (2FA codes themselves are never stored).
-- The encrypted files can only be read by your Windows user on your PC: copied to another PC or another user, they're useless. A program already running as you on your PC could read them, as it could read the logins in any browser.
+- The encrypted files can only be read by your Windows user on your PC: copied to another PC or another user, they're useless, and so is a copied data folder: it logs no one in. A program already running as you on your PC could read them, as it could read the logins in any browser.
 - Only the game's own page (`https://*.tankionline.com`) can ask the client for saved logins, Spotify or the clipboard. On any other page the client doesn't run at all.
 - Links the game opens (forum, payment ...) go to your normal browser. Players' profiles open in a separate window of the client with no access to anything of it (Esc closes it).
 
@@ -177,9 +181,12 @@ Each game update ships a new game script. The client finds its places in it by c
 | `src/patcher.js` | The patches: each one finds its spot in the game script by a pattern that must match exactly once, and hooks it up to the client |
 | `src/preload.js` | Runs inside the game page: the F8 menu, the HUD editor, and all the lobby features |
 | `src/spotify.js` | Spotify login (OAuth with PKCE, in your browser) and player controls |
-| `src/accounts.js` | Saved accounts for the account switcher |
+| `src/accounts.js` | Saved accounts for the account switcher, and the encrypted logins of the game's windows |
+| `src/updater.js` | Looks for new versions and installs them |
+| `scripts/uninstall.nsh` | The uninstaller's page (keep or remove your data) |
 | `scripts/make-icon.js` | Build step: the .exe's icon, made from the game's icon on its site (never stored here) |
 
+- The patching runs in a background thread and is kept for the game version: further loads (F5, more windows) use it at once.
 - HTML parts of the HUD are moved with CSS, so changes show live.
 - Canvas parts (radar, supplies) are drawn by the game itself: the patches swap a few fixed numbers in the game script for calls into the client, which answers with your settings.
 - The game's service worker (a background cache) is removed at startup, as a cached script would skip the patches. The game runs fine without it.

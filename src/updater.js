@@ -5,9 +5,11 @@
  * you agree, downloads and installs it (electron-updater; it reads the release's latest.yml, which `npm run dist`
  * makes, and downloads the Setup .exe).
  *
- * The repository is private, so GitHub wants a login for it. None is stored here: the GitHub CLI's own login is
- * borrowed for each check (`gh auth token`, on this PC only, kept in memory, sent only to GitHub). No GitHub CLI or
- * not logged in: "can't check" (F8 says why).
+ * Who can update (0.2.17, his wish): everyone checks. A PC with the GitHub CLI logged in (`gh auth token`, borrowed for
+ * each check, kept in memory, sent only to GitHub; nothing stored) checks with that login: works with the repository
+ * private or public. Without it (or a login that can't see the repository) the check goes without a login: works
+ * once the repository is public; while it's private GitHub answers "not found" -> status 'unavailable' ("unable to
+ * update" in F8).
  *
  * Only the installed version (Setup .exe) can update itself. Run from the source (npm start): git pull is the
  * update; the portable .exe: download the new one.
@@ -15,7 +17,7 @@
  * The page (preload.js) shows the state: a notice when an update is there (Update / Later / Skip this version) and
  * a line in the F8 menu (Check for updates). IPC: tk:update-state -> state (sync), tk:update-check (a check you
  * asked for: also shows a skipped version), tk:update-download, tk:update-install, tk:update-skip(version).
- * Every change goes to all windows as tk:update. Checks: 15 s after the start, then every 10 minutes (EVERY).
+ * Every change goes to all windows as tk:update. Checks: when the lobby is loaded (tk:update-loaded; 60 s at the latest), then every 10 minutes (EVERY).
  */
 
 const { app, BrowserWindow } = require('electron');
@@ -34,8 +36,8 @@ let log = () => {};
 let updater = null; // (electron-updater's autoUpdater, loaded only in the installed version)
 /*
  * status: 'idle' | 'checking' | 'none' (up to date) | 'available' | 'downloading' | 'ready' (downloaded, installs on
- * restart) | 'error' | 'nologin' (no GitHub login on this PC: the menu shows just the version, 0.2.14) | 'source' (npm start) |
- * 'portable'. version = the new one; skipped = you skipped it.
+ * restart) | 'error' | 'unavailable' (the releases can't be reached without a login: the repository is private, 0.2.17) |
+ * 'source' (npm start) | 'portable'. version = the new one; skipped = you skipped it.
  */
 let state = { status: 'idle', current: app.getVersion(), version: null, percent: 0, done: 0, total: 0, speed: 0, error: null, skipped: false, manual: false, rechecking: false };
 /*
@@ -44,6 +46,7 @@ let state = { status: 'idle', current: app.getVersion(), version: null, percent:
  * way to look again). A newer version found then replaces the shown one; the downloaded one stays ready otherwise.
  */
 let downloaded = null; // (the version downloaded and waiting for a restart)
+let firstCheck = false; // (the first check after the start ran: from the loaded lobby or the 60 s fallback)
 
 const prefsFile = () => path.join(app.getPath('userData'), 'updater.json');
 function prefs() {
@@ -84,25 +87,41 @@ async function check(manual = false) {
     if (manual) set({ manual: true });
     return state;
   }
-  // (no GitHub login here, 0.2.14, his wish: no warning, just the version (the releases are private: only a PC logged
-  // in to the repo can update); asked first, so such a PC never shows "Checking for updates")
   if (asking) return state; // (a check asking for the login right now)
   asking = true;
   let token = null;
   try { token = await ghToken(); } finally { asking = false; }
-  if (!token) { if (!['available', 'ready', 'downloading'].includes(state.status)) set({ status: 'nologin', error: null, manual: false }); return state; }
   const re = ['available', 'ready'].includes(state.status);
   set(re ? { rechecking: true, error: null, manual: manual || state.manual } : { status: 'checking', error: null, manual });
   // (a failed check: shown as an error, unless an update was already shown / downloaded: that stays)
   const failed = (error) => {
-    if (re) { log('update: check again failed:', error); set({ rechecking: false, error }); } else set({ status: 'error', error });
+    if (re) set({ rechecking: false, error }); else set({ status: 'error', error });
   };
   checking = true;
   try {
-    updater.setFeedURL({ provider: 'github', owner: OWNER, repo: REPO, private: true, token });
-    await updater.checkForUpdates();
-  } catch (err) {
-    failed(shortError(err));
+    let err = null;
+    // with the GitHub login (this PC): the repository private or public
+    if (token) {
+      try {
+        updater.setFeedURL({ provider: 'github', owner: OWNER, repo: REPO, private: true, token });
+        await updater.checkForUpdates();
+      } catch (e) { err = e; }
+    }
+    // without (or the login can't see it / was refused): the public releases
+    if (!token || (err && notReachable(err))) {
+      err = null;
+      try {
+        updater.setFeedURL({ provider: 'github', owner: OWNER, repo: REPO });
+        await updater.checkForUpdates();
+      } catch (e) { err = e; }
+      if (err && notReachable(err)) {
+        // (private repository: "unable to update"; an update already found / downloaded stays)
+        if (re) set({ rechecking: false }); else set({ status: 'unavailable', error: null });
+        if (!unavailLogged) { unavailLogged = true; log('update: releases not reachable without a login (private repository)'); }
+        err = null;
+      }
+    }
+    if (err) { log('update: check failed:', shortError(err)); failed(shortError(err)); }
   } finally {
     checking = false;
   }
@@ -110,6 +129,12 @@ async function check(manual = false) {
   return state;
 }
 let asking = false; // (check(): the GitHub login being looked up)
+let unavailLogged = false; // ('unavailable' written to the log once per start, not every 10 minutes)
+/** GitHub's answer "not found" / "no access" (a private repository seen without a login that can see it). */
+function notReachable(err) {
+  const m = String(err && err.message || err || '');
+  return /\b(401|403|404)\b|Bad credentials|Not Found/i.test(m) && !/latest\.yml/i.test(m);
+}
 let checking = false; // (a check running: its errors are check()'s, not the updater's 'error' event's)
 
 function shortError(err) {
@@ -124,6 +149,8 @@ function register(ipcMain, logger, fromGame = () => false) {
   if (logger) log = logger;
   ipcMain.on('tk:update-state', (e) => { e.returnValue = fromGame(e) ? state : null; });
   ipcMain.handle('tk:update-check', (e) => (fromGame(e) ? check(true) : null));
+  // (a page's lobby is loaded: the first check now, if none ran yet; 0.2.17, was 15 s after the start)
+  ipcMain.on('tk:update-loaded', (e) => { if (fromGame(e) && !firstCheck && !FAKE) { firstCheck = true; check(false); } });
   ipcMain.handle('tk:update-download', (e) => {
     if (!fromGame(e) || !['available'].includes(state.status)) return state;
     if (FAKE) { fakeDownload(); return state; }
@@ -181,6 +208,8 @@ function fakeDownload() {
 /** After the app is ready: set up the updater (installed version only) and check now and every few hours. */
 function start() {
   if (FAKE) { log(`update: test mode, pretending ${FAKE} is out`); setTimeout(() => set({ status: 'available', version: FAKE, skipped: false }), 8000); return; }
+  // (test, source only: TK_FAKE_UPDATE=paused shows the "updates paused" line of a client that can't reach the releases)
+  if (!app.isPackaged && process.env.TK_FAKE_UPDATE === 'paused') { set({ status: 'unavailable' }); return; }
   if (!app.isPackaged) { set({ status: 'source' }); return; }
   if (process.env.PORTABLE_EXECUTABLE_DIR) { set({ status: 'portable' }); return; }
   try {
@@ -213,10 +242,14 @@ function start() {
     set({ status: 'ready', version: downloaded, percent: 100 });
   });
   updater.on('error', (err) => {
+    // (during a check, check() handles and logs it: an 'unavailable' repository wrote a line every 10 minutes otherwise)
+    if (checking) return;
     log('update: error:', shortError(err));
-    if (!checking) set({ status: 'error', error: shortError(err), rechecking: false });
+    set({ status: 'error', error: shortError(err), rechecking: false });
   });
-  setTimeout(() => check(false), 15000);
+  // (the first check when the lobby is loaded (tk:update-loaded); this one only if that never comes, e.g. a start straight
+  // into a battle or the login screen left open)
+  setTimeout(() => { if (!firstCheck) { firstCheck = true; check(false); } }, 60000);
   setInterval(() => check(false), EVERY);
 }
 

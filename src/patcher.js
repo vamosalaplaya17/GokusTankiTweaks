@@ -1906,6 +1906,52 @@ const FRIEND_MENU_PATCHES = [{
   },
 }, {
   /*
+   * Friends in the ENEMY team yellow in Tab too (0.2.17, his find: a friend on the other team stayed white). Tab's name
+   * cell has two variants: enemy (team mode, another team than yours) without the friend and clan flags, else with them.
+   * The enemy one gets the friend flag as well (clan mates stay as the game has them). Found as the enemy variant right
+   * before the other one, with the same uid / clan / local fields; the friend field taken from the other one.
+   */
+  id: 'friendEnemy',
+  label: 'Friends yellow in the enemy team (Tab)',
+  apply(code) {
+    if (code.includes('/*tkFe*/')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const ms = [...code.matchAll(new RegExp(`(?<head>return n\\.uid=t\\.props\\.itemKey\\.(?<u>${N}),n\\.clanTag=t\\.props\\.itemKey\\.(?<c>${N}),)(?<tail>n\\.isLocalUser=t\\.props\\.itemKey\\.(?<l>${N}),n\\.colorScheme=)`
+      + `[^]{0,900}?return n\\.uid=t\\.props\\.itemKey\\.\\k<u>,n\\.clanTag=t\\.props\\.itemKey\\.\\k<c>,n\\.isClanMateUser=t\\.props\\.itemKey\\.${N},n\\.userIsAFriend=t\\.props\\.itemKey\\.(?<fr>${N}),n\\.isLocalUser=t\\.props\\.itemKey\\.\\k<l>,`, 'g'))];
+    if (ms.length !== 1) return { matches: ms.length };
+    const m = ms[0];
+    const at = m.index + m.groups.head.length;
+    return { matches: 1, code: `${code.slice(0, at)}/*tkFe*/n.userIsAFriend=t.props.itemKey.${m.groups.fr},${code.slice(at)}` };
+  },
+}, {
+  /*
+   * Disconnected players stay in Tab (0.2.17, his wish). The battle's server sends one "removed" for a disconnect (F5,
+   * window closed) and a real leave: the player leaves BattleUsers.onlineUsers, his stats stay; Tab's rows are the stats
+   * of the online ones. Only the battle list knows who still belongs to the battle (a disconnected player is kicked
+   * after ~90 s): the client asks it then and says which ones are only away (window.__tkHud.tabAway(id)); their rows
+   * stay, greyed out by the client. Found by BattleUsers' toString (onlineUsers, stats) and Tab's filter of the stats.
+   */
+  id: 'tabAway',
+  label: 'Disconnected players stay in Tab',
+  apply(code) {
+    if (code.includes('window.__tkHud.tabAway(')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const esc = (s) => s.replace(/\$/g, '\\$');
+    const bu = [...code.matchAll(new RegExp(`return"BattleUsers\\(onlineUsers="\\+${N}\\(this\\.(?<on>${N})\\)\\+", uids=[^;]{0,400}?, stats="\\+${N}\\(this\\.(?<stats>${N})\\)`, 'g'))];
+    if (bu.length !== 1) return { matches: 0, missing: 'BattleUsers' };
+    const { on, stats } = bu[0].groups;
+    // Tab: for each stats entry, kept if its player is online: "<state>.<onlineUsers>.has(e.key()) && map.put(e.key(), e.value())"
+    const ms = [...code.matchAll(new RegExp(`(?<cond>t\\.bas_1\\.(?<U>${N})\\.${esc(on)}\\.(?<has>${N})\\((?<h>${N})\\.(?<k>${N})\\(\\)\\))&&(?<m>${N})\\.(?<put>${N})\\(\\k<h>\\.\\k<k>\\(\\),\\k<h>\\.(?<v>${N})\\(\\)\\)`, 'g'))];
+    if (ms.length !== 1) return { matches: ms.length };
+    const m = ms[0];
+    const head = code.slice(Math.max(0, m.index - 400), m.index);
+    if (!new RegExp(`t\\.bas_1\\.${esc(m.groups.U)}\\.${esc(stats)}`).test(head)) return { matches: 0, missing: 'stats loop' };
+    const { cond, h, k } = m.groups;
+    const text = `(${cond}||window.__tkHud&&window.__tkHud.tabAway&&window.__tkHud.tabAway(${h}.${k}()))`;
+    return { matches: 1, code: code.slice(0, m.index) + text + code.slice(m.index + cond.length) };
+  },
+}, {
+  /*
    * Leaving the paints tab with a paint previewed that isn't equipped: the game puts the equipped paint back, but the
    * paints view (still there for that moment) sees no selected paint (the tab change cleared it) and selects one: the
    * equipped paint if the open rarity tab has it, else that tab's FIRST paint, and previews it (his find, 0.2.13: Zeus via

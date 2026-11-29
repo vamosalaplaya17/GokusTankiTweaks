@@ -10,6 +10,7 @@ const path = require('path');
 const fs = require('fs');
 const zlib = require('zlib');
 const { applyPatches } = require('./patcher');
+const { Worker } = require('worker_threads');
 const spotify = require('./spotify');
 const accounts = require('./accounts');
 const updater = require('./updater');
@@ -89,7 +90,7 @@ const DEFAULT_SETTINGS = {
   flagSec: null,          // seconds each flag message stays ({ taken, dropped, returned }, 1-5)
   ctfBlink: true,         // CTF score: number and box blink along with the flag
   flagTimer: true,        // CTF: return countdown next to the score while a flag lies dropped
-  battleTimer: true,      // how long you've been in this battle (round), top right; movable in Edit layout
+  tabAway: true,          // Tab: players who only disconnected stay, greyed out with the time until the kick (0.2.17)  battleTimer: true,      // how long you've been in this battle (round), top right; movable in Edit layout
   endScreen: true,        // see-through end screen with your damage dealt / distance under the table
   endCamera: true,        // end screen: Alt + click turns the camera around your tank while Alt is held
   menuKeys: [{ code: 'F8' }, null, null], // keys that open the client menu (game's Controls settings)
@@ -497,6 +498,56 @@ const patchReports = new Map();
  * first launch). So we remove existing workers here, and preload.js stops the
  * page from registering a new one.
  */
+/*
+ * Patching the game script off the main thread, once per script (0.2.17, his find: an F5 in one window froze the mouse in
+ * the others for seconds). All patches over the ~10 MB script take ~3.8 s; done here, on the main process's thread that
+ * every window's input goes through, everything stood still meanwhile. So:
+ * - kept per script address (+ TK_SKIP_PATCHES): further loads (F5, another window) take nothing, not even the download;
+ *   a game update brings another address;
+ * - the patching itself in a worker thread: patcher.js's text is handed over and run there (no file loading in the
+ *   worker: works inside the packed app too); a failing worker: patched here as before.
+ * -> { report, body (the patched script, base64 for CDP), cached }
+ */
+const patchJobs = new Map(); // key -> Promise<{ report, body }>
+let patcherSrc = null;
+function patchInWorker(original, skip) {
+  if (patcherSrc == null) patcherSrc = fs.readFileSync(path.join(__dirname, 'patcher.js'), 'utf8');
+  return new Promise((resolve, reject) => {
+    const w = new Worker(
+      'const { parentPort, workerData } = require("worker_threads");'
+      + 'const m = { exports: {} };'
+      + 'new Function("module", "exports", "require", workerData.src)(m, m.exports, require);'
+      + 'parentPort.postMessage(m.exports.applyPatches(workerData.original, workerData.skip));',
+      { eval: true, workerData: { src: patcherSrc, original, skip } },
+    );
+    let done = false;
+    w.once('message', (r) => { done = true; resolve(r); w.terminate().catch(() => {}); });
+    w.once('error', (e) => { if (!done) { done = true; reject(e); } });
+    w.once('exit', (c) => { if (!done) { done = true; reject(new Error(`patch worker ended (${c})`)); } });
+  });
+}
+function patchedScript(url, skip, fetchOriginal) {
+  const key = `${url}|${skip.join(',')}`;
+  const had = patchJobs.get(key);
+  if (had) return had.then((r) => ({ ...r, cached: true }));
+  const job = (async () => {
+    const original = await fetchOriginal();
+    let r;
+    const t0 = Date.now();
+    try { r = await patchInWorker(original, skip); } catch (err) {
+      log('patch worker failed, patching on the main thread:', String(err && err.message || err));
+      r = applyPatches(original, skip);
+    }
+    log(`patching took ${Date.now() - t0} ms (worker)`);
+    return { report: r.report, body: Buffer.from(r.code, 'utf8').toString('base64') };
+  })();
+  patchJobs.set(key, job);
+  job.catch(() => patchJobs.delete(key)); // (failed: tried again next time)
+  // (only the newest few kept: ~13 MB each)
+  while (patchJobs.size > 2) patchJobs.delete(patchJobs.keys().next().value);
+  return job.then((r) => ({ ...r, cached: false }));
+}
+
 let logStarted = false;
 async function interceptGameScript(contents) {
   // (a fresh log for the session: only with the first window, a second one mustn't wipe it)
@@ -536,14 +587,16 @@ async function interceptGameScript(contents) {
       return;
     }
     try {
-      const res = await net.fetch(request.url, { headers: { 'User-Agent': contents.getUserAgent() } });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const original = await res.text();
       // (testing: TK_SKIP_PATCHES=id,id leaves those patches out, to find out which one causes something)
       const skip = String(process.env.TK_SKIP_PATCHES || '').split(',').map((x) => x.trim()).filter(Boolean);
-      const { code, report } = applyPatches(original, skip);
+      const job = patchedScript(request.url, skip, async () => {
+        const res = await net.fetch(request.url, { headers: { 'User-Agent': contents.getUserAgent() } });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.text();
+      });
+      const { report, body, cached } = await job;
       patchReports.set(contents.id, report.map((r) => ({ ...r, script: request.url.split('/').pop() })));
-      log('patched', request.url, report.map((r) => `${r.id}:${r.skipped ? 'SKIPPED' : r.ok ? 'ok' : 'FAILED(' + r.matches + ')'}`).join(' '));
+      log(cached ? 'patched (kept)' : 'patched', request.url, report.map((r) => `${r.id}:${r.skipped ? 'SKIPPED' : r.ok ? 'ok' : 'FAILED(' + r.matches + ')'}`).join(' '));
 
       await dbg.sendCommand('Fetch.fulfillRequest', {
         requestId,
@@ -552,7 +605,7 @@ async function interceptGameScript(contents) {
           { name: 'Content-Type', value: 'application/javascript; charset=utf-8' },
           { name: 'Access-Control-Allow-Origin', value: '*' },
         ],
-        body: Buffer.from(code, 'utf8').toString('base64'),
+        body,
       });
     } catch (err) {
       log('patching failed, loading the original script:', String(err));
@@ -710,7 +763,7 @@ function createWindow(acc = null) {
     height: 800,
     show: false,
     backgroundColor: '#001926',
-    title: acc ? `Tanki Online – ${acc.name}` : 'Tanki Online (Main)',
+    title: acc ? `Tanki Online – ${acc.name}` : MAIN_TITLE,
     ...(keptIcon() ? { icon: keptIcon() } : {}), // (the game's icon turned 180°, refreshIcon)
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -915,7 +968,7 @@ ipcMain.handle('tk:profile-bind', (event, key, name, game) => {
   if (!fromGame(event) || typeof key !== 'string' || !/^[0-9a-z]{1,32}$/i.test(key)) return null;
   const wc = event.sender;
   const cur = winKey.get(wc.id) || null;
-  try { mainTitle(wc, name || (acctOf(key) || {}).name); } catch { /* only the title */ }
+  try { mainTitle(wc); } catch { /* only the title */ }
   if (!accWin.has(wc.id) && loadProfiles().last !== key) { profiles.last = key; saveProfilesSoon(); }
   const a = acctOf(key);
   if (cur === key && a) {
@@ -985,15 +1038,16 @@ ipcMain.on('tk:profile-pre', (event, name) => {
   event.returnValue = { game: gameFor(p, key), pid: p.id, key, settings: { ...p.client, vsync: settings.vsync } };
 });
 /*
- * The main window's title (0.2.14, his wish, like the account windows'): "Tanki Online – <who is logged in> (Main)",
- * from the page's own report of who that is (tk:profile-bind, every 3 s).
+ * The main window's title: always just "Tanki Online", from the start (0.2.17). 0.2.14-0.2.16 had "Tanki Online – <name>
+ * (Main)" (set after the login): Medal knows the game by that exact title, so it no longer recognised the client and a
+ * custom game entry lost it at every start when the title changed. Kept in place (the game sets its own title: the page's
+ * title change is prevented); account windows keep "Tanki Online – <name>" (Medal records only the main window).
  */
-function mainTitle(wc, name) {
+const MAIN_TITLE = 'Tanki Online';
+function mainTitle(wc) {
   const w = BrowserWindow.fromWebContents(wc);
   if (!w || w.isDestroyed() || accWin.has(wc.id)) return;
-  const nm = String(name || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40);
-  const t = nm ? `Tanki Online – ${nm} (Main)` : 'Tanki Online (Main)';
-  if (w.getTitle() !== t) w.setTitle(t);
+  if (w.getTitle() !== MAIN_TITLE) w.setTitle(MAIN_TITLE);
 }
 /** An account window now runs another account (switched inside it): its account, name and title follow. */
 function moveAccWin(wc, key, name) {
@@ -1354,10 +1408,14 @@ ipcMain.handle('tk:patch-report', (e) => patchReports.get(e.sender.id) || []);
  * the install (spam from one place stands out), optionally the client's details (version, patches, Windows, screen,
  * which screen they were on; no account, no names) and a picture the player adds (pasted or dropped into the form; the
  * page makes it a JPEG). Discord pings (@everyone ...) are switched off for these messages. At most
- * one a minute and 20 a day per PC (feedback.json in userData). The webhook's address is in the client by nature: if it
- * is ever misused, delete it in Discord, make a new one and put it here.
+ * one a minute and 20 a day per PC (feedback.json in userData).
+ * The webhook's address (0.2.17) is NOT in the code: src/secrets.json { "feedbackWebhook": "<url>" }, ignored by git,
+ * packed into the build (files: src/**). Missing: "Feedback isn't set up in this version". It is in the built client by
+ * nature: if it is ever misused, delete it in Discord, make a new one and put it into secrets.json.
  */
-const FEEDBACK_WEBHOOK = 'https://discord.com/api/webhooks/1575631968563888240/MgPuFTrWPKHFfOwXFn06LcnHi1AcJ-icwxFaWIUtdp-QM-ESeGm0poljJ1hkCpjetP0E';
+const FEEDBACK_WEBHOOK = (() => {
+  try { return String(JSON.parse(fs.readFileSync(path.join(__dirname, 'secrets.json'), 'utf8')).feedbackWebhook || ''); } catch { return ''; }
+})();
 const WEBHOOK_RE = /^https:\/\/(?:canary\.|ptb\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/;
 const feedbackFile = () => path.join(app.getPath('userData'), 'feedback.json');
 function feedbackLimits() {

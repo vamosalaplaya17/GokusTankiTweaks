@@ -17,16 +17,19 @@ const http = require('http');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
+const { spawn, execFile } = require('child_process');
 
 const PORT = 43821;
 const REDIRECT = `http://127.0.0.1:${PORT}/callback`;
-const SCOPES = 'user-read-playback-state user-modify-playback-state user-read-currently-playing';
+// (0.2.17: also your playlists, for the panel's playlist list; a login from before lacks them: the panel asks to log in again)
+const SCOPES = 'user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative';
 const DEFAULT_CLIENT_ID = '1a6cd14ad5d945c8a34d8961ef82483d'; // Goku's Tanki Tweaks' Spotify app
 
 const authFile = () => path.join(app.getPath('userData'), 'spotify-auth.json');
 const b64url = (buf) => buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
-let auth = null; // { clientId, refresh, access, expires }
+let auth = null; // { clientId, refresh, access, expires, scope }
 let log = () => {};
 
 function loadAuth() {
@@ -35,6 +38,7 @@ function loadAuth() {
   try {
     const raw = JSON.parse(fs.readFileSync(authFile(), 'utf8'));
     auth.clientId = raw.clientId || null;
+    auth.scope = typeof raw.scope === 'string' ? raw.scope : null;
     if (raw.refresh) auth.refresh = raw.enc ? safeStorage.decryptString(Buffer.from(raw.refresh, 'base64')) : raw.refresh;
   } catch { /* not logged in */ }
   return auth;
@@ -44,7 +48,7 @@ function saveAuth() {
   // closes, and you log in again next time)
   let enc = false;
   try { enc = safeStorage.isEncryptionAvailable(); } catch { enc = false; }
-  const data = { clientId: auth.clientId || null, enc: true, refresh: null };
+  const data = { clientId: auth.clientId || null, enc: true, refresh: null, scope: auth.scope || null };
   if (auth.refresh && enc) data.refresh = safeStorage.encryptString(auth.refresh).toString('base64');
   else if (auth.refresh) log('spotify: Windows encryption unavailable, the login is not saved');
   try {
@@ -66,6 +70,7 @@ async function tokenRequest(params) {
   auth.access = json.access_token;
   auth.expires = Date.now() + (json.expires_in || 3600) * 1000;
   if (json.refresh_token) auth.refresh = json.refresh_token;
+  if (typeof json.scope === 'string') auth.scope = json.scope; // (what this login may do)
   saveAuth();
 }
 
@@ -98,6 +103,7 @@ function login(id) {
       }
       try {
         await tokenRequest({ grant_type: 'authorization_code', code, redirect_uri: REDIRECT, code_verifier: verifier });
+        ctxNames.clear(); // (names a login without the playlists permission couldn't read)
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(page('Logged in to Spotify', 'You can close this tab and go back to the game.'));
         finish({ ok: true });
@@ -123,7 +129,7 @@ function logout() {
 }
 
 /* -------------------------------------------------------------- player */
-async function api(method, p, retry = true) {
+async function api(method, p, retry = true, body = null) {
   loadAuth();
   if (!auth.refresh) return { loggedOut: true };
   if (!auth.access || Date.now() > (auth.expires || 0) - 60000) {
@@ -132,8 +138,10 @@ async function api(method, p, retry = true) {
       return { error: e.message };
     }
   }
-  const res = await fetch(`https://api.spotify.com/v1${p}`, { method, headers: { Authorization: `Bearer ${auth.access}` } });
-  if (res.status === 401 && retry) { auth.access = null; return api(method, p, false); }
+  const headers = { Authorization: `Bearer ${auth.access}` };
+  if (body) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`https://api.spotify.com/v1${p}`, { method, headers, ...(body ? { body: JSON.stringify(body) } : {}) });
+  if (res.status === 401 && retry) { auth.access = null; return api(method, p, false, body); }
   if (res.status === 204 || res.status === 202) return { ok: true, empty: true };
   if (res.status === 429) return { error: 'Spotify says slow down a bit.', retryAfter: +(res.headers.get('retry-after') || 2) };
   const json = await res.json().catch(() => null);
@@ -164,11 +172,142 @@ async function playerState() {
     cover: cover ? cover.url : null, shuffle: !!d.shuffle_state, repeat: d.repeat_state || 'off',
     volume: d.device ? d.device.volume_percent : null, canVolume: !!(d.device && d.device.supports_volume !== false),
     device: d.device ? d.device.name : null, id: it.id || it.uri || it.name,
+    context: await contextOf(d.context, it),
   };
+}
+/*
+ * Where the song plays from (0.2.17, the panel's playlist row): Spotify's "context" (a playlist, an album, an artist, your
+ * Liked Songs, a podcast) with its name; null = no context (a single song). Names asked once per context, kept.
+ */
+const ctxNames = new Map(); // context uri -> name (null: couldn't be read)
+async function contextOf(c, it) {
+  if (!c || !c.uri) return null;
+  const type = String(c.type || '').toLowerCase();
+  if (type === 'collection' || /:collection$/.test(c.uri)) return { type: 'collection', uri: c.uri, name: 'Liked Songs' };
+  if (!ctxNames.has(c.uri)) {
+    ctxNames.set(c.uri, null); // (asked once, also when it fails)
+    const id = c.uri.split(':').pop();
+    let name = null;
+    if (type === 'album' && it.album && it.album.uri === c.uri) name = it.album.name;
+    else if (type === 'show' && it.show && it.show.uri === c.uri) name = it.show.name;
+    else if (/^[A-Za-z0-9]{10,40}$/.test(id) && ['playlist', 'album', 'artist', 'show'].includes(type)) {
+      const r = await api('GET', `/${type}s/${id}${type === 'playlist' ? '?fields=name' : ''}`);
+      if (r.ok && r.data && r.data.name) name = r.data.name;
+    }
+    ctxNames.set(c.uri, name);
+  }
+  return { type, uri: c.uri, name: ctxNames.get(c.uri) };
+}
+/*
+ * Your playlists (yours and the ones you follow), up to 200: [{ uri, name, count, cover, owner }]; { needLogin } when the
+ * login lacks the permission (from before 0.2.17).
+ */
+async function playlists() {
+  loadAuth();
+  if (!auth.refresh) return { error: NOT_IN };
+  // (a login from before 0.2.17 doesn't know its permissions: a fresh token tells them; without this one Spotify gives
+  // only the public playlists, the private ones were missing)
+  if (!auth.scope) { try { await tokenRequest({ grant_type: 'refresh_token', refresh_token: auth.refresh }); } catch (e) { /* asked below */ } }
+  if (!auth.scope || !auth.scope.split(' ').includes('playlist-read-private')) return { needLogin: true };
+  const out = [];
+  for (let off = 0; off < 200; off += 50) {
+    const r = await api('GET', `/me/playlists?limit=50&offset=${off}`);
+    if (r.loggedOut) return { error: NOT_IN };
+    if (r.status === 403 || r.status === 401) return { needLogin: true };
+    if (r.error) return { error: r.error };
+    const items = (r.data && r.data.items) || [];
+    for (const p of items) {
+      if (!p || !p.uri) continue;
+      const imgs = (p.images || []).slice().sort((a, b) => (a.width || 0) - (b.width || 0));
+      const img = imgs.find((x) => (x.width || 300) >= 60) || imgs[0];
+      out.push({ uri: p.uri, name: p.name || '', count: p.tracks && p.tracks.total != null ? p.tracks.total : (p.items && p.items.total != null ? p.items.total : null),
+        cover: img ? img.url : null, owner: p.owner ? p.owner.display_name || p.owner.id || '' : '' });
+    }
+    if (items.length < 50) break;
+  }
+  return { ok: true, list: out };
+}
+/** A playlist (or album / artist) played from its start; no active device: this PC's Spotify first, as with the keys. */
+async function playContext(uri) {
+  if (typeof uri !== 'string' || !/^spotify:(playlist|album|artist):[A-Za-z0-9]{10,40}$/.test(uri)) return { error: 'bad playlist' };
+  keyAt = Date.now();
+  let r = await api('PUT', '/me/player/play', true, { context_uri: uri });
+  if (noDevice(r)) {
+    const w = await wakeDevice(false);
+    if (w.error) return { error: w.error };
+    r = await api('PUT', '/me/player/play', true, { context_uri: uri });
+  }
+  if (r.loggedOut) return { error: NOT_IN };
+  if (r.error) return { error: r.error };
+  return { ok: true };
+}
+
+/*
+ * Nothing active (0.2.17, his wish: Spotify open but nothing played since its start, or closed): playback moved to this
+ * PC's Spotify and started there (Spotify's "transfer playback": it goes on where it last stopped). This PC's device = a
+ * Computer named like this PC (else any Computer); none: the Spotify app started (minimized from its usual place, else
+ * by its spotify: link) and waited for, up to 25 s. A phone is never picked by itself. -> { ok, device } or { error }.
+ */
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function launchSpotify() {
+  const exe = path.join(process.env.APPDATA || '', 'Spotify', 'Spotify.exe');
+  try {
+    if (fs.existsSync(exe)) { spawn(exe, ['--minimized'], { detached: true, stdio: 'ignore' }).unref(); return 'exe'; }
+  } catch (e) { /* the link then */ }
+  shell.openExternal('spotify:').catch(() => {});
+  return 'link';
+}
+/** Is the Spotify app running on this PC? (Spotify's own list still shows a closed app for a while) */
+function spotifyRunning() {
+  return new Promise((res) => {
+    execFile('tasklist', ['/FI', 'IMAGENAME eq Spotify.exe', '/NH'], { windowsHide: true, timeout: 4000 }, (err, out) => res(!err && /spotify\.exe/i.test(String(out))));
+  });
+}
+async function wakeDevice(play = true) {
+  const host = os.hostname().toLowerCase();
+  const pick = (r) => {
+    const ds = ((r && r.data && r.data.devices) || []).filter((d) => d.id && !d.is_restricted);
+    return ds.find((d) => d.is_active) || ds.find((d) => d.type === 'Computer' && String(d.name).toLowerCase() === host)
+      || ds.find((d) => d.type === 'Computer') || null;
+  };
+  let r = await api('GET', '/me/player/devices');
+  if (r.loggedOut) return { error: NOT_IN };
+  if (r.error) return { error: r.error };
+  let dev = pick(r);
+  // (a computer in the list but Spotify not running here: the list is behind (closed a moment ago), started anyway; a
+  // phone that's really active stays the pick)
+  const here = !dev || dev.type === 'Computer';
+  if (here && !(await spotifyRunning())) dev = null;
+  if (!dev) {
+    const how = launchSpotify();
+    log('spotify: no device, starting the app by', how);
+    await sleep(2500); // (the old entry of a closed app would be picked at once: the new one first)
+    for (let i = 0; i < 25 && !dev; i++) {
+      await sleep(1000);
+      r = await api('GET', '/me/player/devices');
+      if (r.ok) dev = pick(r);
+    }
+    if (!dev) return { error: 'Spotify didn’t come up. Start it, then try again.' };
+  }
+  // (the moving tried again for up to 10 s while Spotify says there's no such device yet: just started)
+  let t = await api('PUT', '/me/player', true, { device_ids: [dev.id], play });
+  for (let i = 0; i < 10 && noDevice(t); i++) {
+    await sleep(1000);
+    r = await api('GET', '/me/player/devices');
+    const d2 = r.ok ? pick(r) : null;
+    if (d2) dev = d2;
+    t = await api('PUT', '/me/player', true, { device_ids: [dev.id], play });
+  }
+  if (t.error) return { error: t.error };
+  log('spotify: playing on', dev.type);
+  return { ok: true, device: dev.name };
 }
 
 const ACTIONS = {
   state: () => playerState(),
+  wake: () => wakeDevice(),
+  playlists: () => playlists(),
+  playContext: (uri) => playContext(uri),
   play: () => api('PUT', '/me/player/play'),
   pause: () => api('PUT', '/me/player/pause'),
   next: () => api('POST', '/me/player/next'),
@@ -181,7 +320,8 @@ const ACTIONS = {
   logout: () => { logout(); return { ok: true }; },
   // the cover as a data: URL (when the page can't load Spotify's picture itself)
   cover: async (url) => {
-    if (typeof url !== 'string' || !/^https:\/\/[a-z0-9.-]*scdn\.co\//i.test(url)) return { error: 'bad url' };
+    // (playlists' pictures also come from *.spotifycdn.com, 0.2.17)
+    if (typeof url !== 'string' || !/^https:\/\/([a-z0-9-]+\.)*(scdn\.co|spotifycdn\.com)\//i.test(url)) return { error: 'bad url' };
     const res = await fetch(url);
     if (!res.ok) return { error: `cover ${res.status}` };
     const buf = Buffer.from(await res.arrayBuffer());
@@ -194,6 +334,23 @@ const ACTIONS = {
  * playing, state (the song afterwards, for the note the page shows) } or { error }.
  */
 const NOT_IN = 'Log in to Spotify in the Spotify panel (F9) first';
+/*
+ * The song after a key (Spotify reports it a moment later, after moving playback longer): asked every 0.4 s until there
+ * is a song (and, after a skip, another one than before), at most `ms`. (0.2.17: a key that woke Spotify said "Playing"
+ * without the song: asked once after 0.6 s)
+ */
+async function songAfter(oldId = null, ms = 4000) {
+  const until = Date.now() + ms;
+  let st = null;
+  do {
+    await sleep(400);
+    st = await playerState();
+    if (st.title && (!oldId || st.id !== oldId)) return st;
+  } while (Date.now() < until);
+  return st;
+}
+// (Spotify's answer "no active device": also right after Spotify was closed, while its state still showed the old device)
+const noDevice = (r) => !!(r && r.error && (r.status === 404 || /No active Spotify device/.test(r.error)));
 async function hotkey(action) {
   keyAt = Date.now(); // (the song change this key makes isn't "autoplay": watch() stays quiet)
   try {
@@ -201,18 +358,61 @@ async function hotkey(action) {
       const st = await playerState();
       if (!st.loggedIn) return { error: NOT_IN };
       if (st.error) return { error: st.error };
+      // (nothing active: this PC's Spotify plays, started first if it isn't running)
+      if (!st.active) {
+        const w = await wakeDevice();
+        if (w.error) return { error: w.error };
+        keyAt = Date.now();
+        return { ok: true, playing: true, state: await songAfter() };
+      }
       const r = await (st.playing ? ACTIONS.pause() : ACTIONS.play());
       if (r.loggedOut) return { error: NOT_IN };
+      // (the state still showed a device that's gone (Spotify closed a moment ago): playing = this PC's Spotify as above;
+      // pausing = nothing plays anyway)
+      if (noDevice(r)) {
+        if (st.playing) return { ok: true, playing: false, state: { ...st, playing: false } };
+        const w = await wakeDevice();
+        if (w.error) return { error: w.error };
+        keyAt = Date.now();
+        return { ok: true, playing: true, state: await songAfter() };
+      }
       if (r.error) return { error: r.error };
       return { ok: true, playing: !st.playing, state: st };
     }
     if (action !== 'prev' && action !== 'next') return { error: 'unknown action' };
-    const r = await ACTIONS[action]();
+    const before = await playerState();
+    if (!before.loggedIn) return { error: NOT_IN };
+    // (nothing active: this PC's Spotify first, as with the play key, then the skip; 0.2.17, his wish)
+    let oldId = before.title ? before.id : null;
+    // (woken paused (0.2.17, his find: the old song played for a second before the skip); played after the skip)
+    let woke = false;
+    if (!before.error && !before.active) {
+      woke = true;
+      const w = await wakeDevice(false);
+      if (w.error) return { error: w.error };
+      const st = await songAfter();
+      oldId = st && st.title ? st.id : null;
+    }
+    let r = await ACTIONS[action]();
     if (r.loggedOut) return { error: NOT_IN };
+    // (no device after all (Spotify closed a moment ago, its state still showed it): this PC's Spotify, then the key again)
+    if (noDevice(r)) {
+      woke = true;
+      const w = await wakeDevice(false);
+      if (w.error) return { error: w.error };
+      const st = await songAfter();
+      oldId = st && st.title ? st.id : null;
+      r = await ACTIONS[action]();
+      if (r.loggedOut) return { error: NOT_IN };
+    }
     if (r.error) return { error: r.error };
-    // (Spotify needs a moment before it reports the new song)
-    await new Promise((res) => setTimeout(res, 500));
-    const st = await playerState();
+    keyAt = Date.now();
+    // (Spotify needs a moment before it reports the new song; "back" at a song's start can stay on it: then 1.5 s)
+    let st = await songAfter(oldId, oldId && action === 'prev' ? 1500 : 4000);
+    if (woke && st && !st.playing) {
+      const p = await ACTIONS.play();
+      if (!p.error) st = { ...st, playing: true };
+    }
     return { ok: true, playing: !!st.playing, state: st };
   } catch (e) {
     log('spotify key:', action, e && e.message);
