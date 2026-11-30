@@ -263,7 +263,8 @@ function spotifyRunning() {
     execFile('tasklist', ['/FI', 'IMAGENAME eq Spotify.exe', '/NH'], { windowsHide: true, timeout: 4000 }, (err, out) => res(!err && /spotify\.exe/i.test(String(out))));
   });
 }
-async function wakeDevice(play = true) {
+// (progress('starting'): Spotify isn't running and is being started now: the key's caller shows a note meanwhile, 0.2.18)
+async function wakeDevice(play = true, progress = () => {}) {
   const host = os.hostname().toLowerCase();
   const pick = (r) => {
     const ds = ((r && r.data && r.data.devices) || []).filter((d) => d.id && !d.is_restricted);
@@ -278,9 +279,11 @@ async function wakeDevice(play = true) {
   // phone that's really active stays the pick)
   const here = !dev || dev.type === 'Computer';
   if (here && !(await spotifyRunning())) dev = null;
+  const launched = !dev;
   if (!dev) {
     const how = launchSpotify();
     log('spotify: no device, starting the app by', how);
+    try { progress('starting'); } catch (e) { /* only a note */ }
     await sleep(2500); // (the old entry of a closed app would be picked at once: the new one first)
     for (let i = 0; i < 25 && !dev; i++) {
       await sleep(1000);
@@ -299,8 +302,40 @@ async function wakeDevice(play = true) {
     t = await api('PUT', '/me/player', true, { device_ids: [dev.id], play });
   }
   if (t.error) return { error: t.error };
+  // (just started: the device list can still hold the closed app's entry, and Spotify takes the move to it without anything
+  // happening (0.2.18, his find: "playing" in 3.6 s, no sound). So it's checked that the player really is on it (and
+  // playing, when asked), and moved again until it is, up to 15 s)
+  // (calm about it, 0.2.18, his find: moving it again while it was just starting restarted the song: its first second
+  // twice. On our device already: nothing sent; still not playing after 3 s: only "play" once; not on it: moved again,
+  // every 3 s)
+  // (looked at every 0.4 s, so the song's note comes as soon as it plays (0.2.18, his find: it came late))
+  if (launched) {
+    let ok = false, resumed = false, movedAt = Date.now();
+    const t0 = Date.now();
+    while (!ok && Date.now() - t0 < 15000) {
+      await sleep(400);
+      const p = await api('GET', '/me/player');
+      const d = p.ok && p.data && p.data.device;
+      const ours = !!d && d.id === dev.id;
+      ok = ours && (!play || !!p.data.is_playing);
+      if (ok) break;
+      if (ours) {
+        if (play && Date.now() - t0 > 3000 && !resumed) { resumed = true; await api('PUT', `/me/player/play?device_id=${encodeURIComponent(dev.id)}`); }
+      } else if (Date.now() - movedAt > 3000) {
+        movedAt = Date.now();
+        r = await api('GET', '/me/player/devices');
+        const d2 = r.ok ? pick(r) : null;
+        if (d2) dev = d2;
+        await api('PUT', '/me/player', true, { device_ids: [dev.id], play });
+      }
+    }
+    if (!ok) { log('spotify: started, but the player never took over'); return { error: 'Spotify didn’t take over. Try again in a moment.' }; }
+  }
   log('spotify: playing on', dev.type);
-  return { ok: true, device: dev.name };
+  // (what plays now, for the key's note right away; none yet: the key asks for it as before)
+  let state = null;
+  if (launched) { try { const st = await playerState(); if (st && st.title) state = st; } catch (e) { /* asked later */ } }
+  return { ok: true, device: dev.name, state };
 }
 
 const ACTIONS = {
@@ -351,7 +386,7 @@ async function songAfter(oldId = null, ms = 4000) {
 }
 // (Spotify's answer "no active device": also right after Spotify was closed, while its state still showed the old device)
 const noDevice = (r) => !!(r && r.error && (r.status === 404 || /No active Spotify device/.test(r.error)));
-async function hotkey(action) {
+async function hotkey(action, progress = () => {}) {
   keyAt = Date.now(); // (the song change this key makes isn't "autoplay": watch() stays quiet)
   try {
     if (action === 'toggle') {
@@ -360,10 +395,10 @@ async function hotkey(action) {
       if (st.error) return { error: st.error };
       // (nothing active: this PC's Spotify plays, started first if it isn't running)
       if (!st.active) {
-        const w = await wakeDevice();
+        const w = await wakeDevice(true, progress);
         if (w.error) return { error: w.error };
         keyAt = Date.now();
-        return { ok: true, playing: true, state: await songAfter() };
+        return { ok: true, playing: true, state: w.state || await songAfter() };
       }
       const r = await (st.playing ? ACTIONS.pause() : ACTIONS.play());
       if (r.loggedOut) return { error: NOT_IN };
@@ -371,10 +406,10 @@ async function hotkey(action) {
       // pausing = nothing plays anyway)
       if (noDevice(r)) {
         if (st.playing) return { ok: true, playing: false, state: { ...st, playing: false } };
-        const w = await wakeDevice();
+        const w = await wakeDevice(true, progress);
         if (w.error) return { error: w.error };
         keyAt = Date.now();
-        return { ok: true, playing: true, state: await songAfter() };
+        return { ok: true, playing: true, state: w.state || await songAfter() };
       }
       if (r.error) return { error: r.error };
       return { ok: true, playing: !st.playing, state: st };
@@ -388,9 +423,9 @@ async function hotkey(action) {
     let woke = false;
     if (!before.error && !before.active) {
       woke = true;
-      const w = await wakeDevice(false);
+      const w = await wakeDevice(false, progress);
       if (w.error) return { error: w.error };
-      const st = await songAfter();
+      const st = w.state || await songAfter();
       oldId = st && st.title ? st.id : null;
     }
     let r = await ACTIONS[action]();
@@ -398,9 +433,9 @@ async function hotkey(action) {
     // (no device after all (Spotify closed a moment ago, its state still showed it): this PC's Spotify, then the key again)
     if (noDevice(r)) {
       woke = true;
-      const w = await wakeDevice(false);
+      const w = await wakeDevice(false, progress);
       if (w.error) return { error: w.error };
-      const st = await songAfter();
+      const st = w.state || await songAfter();
       oldId = st && st.title ? st.id : null;
       r = await ACTIONS[action]();
       if (r.loggedOut) return { error: NOT_IN };

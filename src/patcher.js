@@ -954,7 +954,8 @@ function matchApi(code, { N, esc, all, one, iter, hasNext, next, enumName, entri
   // you (the account switcher): the game's User (id, uid = your name, clan tag, rank) in the same slot
   const Me = fields('User');
   const meApi = Me && Me.id === meId && Me.uid && Me.clanTag && Me.rank
-    ? `me:function(s){var u=s.bas_1.${slotMe};return u&&null!=u.${Me.id}&&u.${Me.uid}?{id:u.${Me.id},name:u.${Me.uid},clan:u.${Me.clanTag},rank:u.${Me.rank}}:null},`
+    // (score = the experience points: the account switcher sorts by them, 0.2.18)
+    ? `me:function(s){var u=s.bas_1.${slotMe};return u&&null!=u.${Me.id}&&u.${Me.uid}?{id:u.${Me.id},name:u.${Me.uid},clan:u.${Me.clanTag},rank:u.${Me.rank}${Me.score ? `,score:u.${Me.score}` : ''}}:null},`
     : '';
   return meApi + `matchSnap:function(s){var F=s.bas_1,S=F.${slotS},U=F.${slotU},W=F.${slotR};if(!S||!U||null==S.${S.battleId})return null;`
     + `var me=F.${slotMe}.${meId},done=!!(W&&W.${R.hasBattleResult}),rw={},pl=[],ts={};`

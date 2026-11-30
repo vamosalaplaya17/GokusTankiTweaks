@@ -36,12 +36,12 @@ function load() {
   list = [];
   try {
     const raw = JSON.parse(fs.readFileSync(file(), 'utf8'));
-    if (Array.isArray(raw)) list = raw.map((a) => ({ key: a.key, name: a.name, clan: a.clan || '', rank: a.rank || null, saved: a.saved || 0, used: a.used || 0, main: !!a.main, hash: dec(a.hash), twofa: dec(a.twofa) }));
+    if (Array.isArray(raw)) list = raw.map((a) => ({ key: a.key, name: a.name, clan: a.clan || '', rank: a.rank || null, score: typeof a.score === 'number' ? a.score : null, saved: a.saved || 0, used: a.used || 0, main: !!a.main, hash: dec(a.hash), twofa: dec(a.twofa) }));
   } catch { /* none yet */ }
   return list;
 }
 function store() {
-  const out = list.map((a) => ({ key: a.key, name: a.name, clan: a.clan, rank: a.rank, saved: a.saved, used: a.used || 0, ...(a.main ? { main: true } : {}), hash: enc(a.hash), twofa: enc(a.twofa) }));
+  const out = list.map((a) => ({ key: a.key, name: a.name, clan: a.clan, rank: a.rank, ...(typeof a.score === 'number' ? { score: a.score } : {}), saved: a.saved, used: a.used || 0, ...(a.main ? { main: true } : {}), hash: enc(a.hash), twofa: enc(a.twofa) }));
   try {
     const tmp = file() + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(out));
@@ -109,7 +109,7 @@ function register(ipcMain, logger, fromGame = () => false, openWindow = null, pa
     const name = typeof q.name === 'string' ? q.name.trim().toLowerCase() : '';
     e.returnValue = load().some((a) => a.hash && ((typeof q.key === 'string' && a.key === q.key) || (name && String(a.name).toLowerCase() === name)));
   });
-  ipcMain.handle('tk:acc-list', (e) => (fromGame(e) ? load().map((a) => ({ key: a.key, name: a.name, clan: a.clan, rank: a.rank, saved: !!a.hash,
+  ipcMain.handle('tk:acc-list', (e) => (fromGame(e) ? load().map((a) => ({ key: a.key, name: a.name, clan: a.clan, rank: a.rank, score: a.score, saved: !!a.hash,
     used: a.used || a.saved || 0, elsewhere: liveElsewhere(e.sender, a.key), main: !!a.main })) : []));
   // (the main account, 0.2.14, his wish: one starred account; other accounts' profiles can import its settings.
   // The same one again = none)
@@ -147,11 +147,13 @@ function register(ipcMain, logger, fromGame = () => false, openWindow = null, pa
     const cur = list.find((x) => x.key === a.key);
     // (the first account ever saved is the main account, 0.2.14, his wish; the star can be moved or taken off)
     const first = !cur && !list.length;
-    const next = { key: a.key, name: a.name.slice(0, 64), clan: typeof a.clan === 'string' ? a.clan.slice(0, 16) : '', rank: a.rank || null,
+    // (score: the experience points, for the switcher's order (0.2.18); none sent: the one known stays)
+    const score = typeof a.score === 'number' && Number.isFinite(a.score) && a.score >= 0 ? Math.round(a.score) : (cur ? cur.score : null);
+    const next = { key: a.key, name: a.name.slice(0, 64), clan: typeof a.clan === 'string' ? a.clan.slice(0, 16) : '', rank: a.rank || null, score,
       hash: a.hash, twofa: typeof a.twofa === 'string' && a.twofa ? a.twofa : (cur && cur.twofa) || null, saved: Date.now() };
     if (!cur) next.used = Date.now();
     if (first) next.main = true;
-    if (!fixed && !used && cur && cur.hash === next.hash && cur.twofa === next.twofa && cur.name === next.name && cur.clan === next.clan && cur.rank === next.rank) return true;
+    if (!fixed && !used && cur && cur.hash === next.hash && cur.twofa === next.twofa && cur.name === next.name && cur.clan === next.clan && cur.rank === next.rank && cur.score === next.score) return true;
     if (cur) Object.assign(cur, next); else list.push(next);
     store();
     return true;

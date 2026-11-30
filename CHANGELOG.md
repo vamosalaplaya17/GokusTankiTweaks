@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.18
+- End screen: the hide HUD key (V) also works while you hold Alt to turn the camera.
+- Account switcher: the main account is always on top, with a little room under it; the others follow by experience points, most first. An account's experience is learnt the next time it's logged in (until then it's listed after the others, by name).
+- Account switcher: as wide as its longest name and status line, so they show in full (they were cut at a fixed width).
+- Account switcher: an account open in another window stands out: its row is blue with an OPEN tag, like yours is green with ACTIVE.
+- Account switcher: "Open all" next to + Add account opens every other saved account in a window of its own, one after another (a moment apart, so the PC isn't starting them all at once). It asks first, since that many games can slow the PC down (with a "Don't ask again" tick).
+- Account switcher: the handle at its bottom edge sets how tall the account list gets (kept; the list scrolls beyond that).
+- Account switcher: F2 opens and closes it (Esc closes it too), with the search field ready to type in (arrow down leaves it for the accounts); the key shows on its button like F11 on the fullscreen one and can be changed in Settings › Controls › Tanki Tweaks.
+- Account switcher: a search field (name or clan) next to the title, Ctrl+F puts you in it; the arrow keys go through the accounts, Enter switches to the marked one, Shift + Enter opens it in a new window. Esc clears the search first, then closes.
+- Fixed: with the account switcher open, keys still reached the game and the client behind it (the battle list's Shift keys joined a battle). Now only Esc (closes it) and the F-keys work while it's open.
+- Fixed: Spotify keys with Spotify closed: Spotify started, but often nothing played (the client handed playback to the closed app's leftover entry). It now waits until the started app has really taken over, without restarting the song meanwhile. Meanwhile a note says "Starting Spotify…", and the song's note comes as soon as it plays.
+- Battle list over a battle (pause menu): its bottom bar (leave / Back to the battle / AFK time) sits lower and is a bit smaller, and it can be dragged elsewhere by its grip (or any part of it; it covered the last battle of a long list). It snaps to the screen's middle and stays where you put it; a double-click on the grip puts it back.
+- Fixed: end screen with many players: scrolling the results moved the rows over the column titles and the strip above them; the titles now stay in place and the rows scroll underneath.
+- Fixed: battle list: going through the battles with the arrow keys or the wheel, the green frame flickered one row off for a moment when the list scrolled along; it now moves straight to the next battle.
+- Battle list: Ctrl + wheel goes through the battles also with the mouse over something that scrolls by itself, e.g. the preview's player list (without Ctrl that one still scrolls).
+- Back from a screen opened over the battle list (a player's clan through their name, the garage, friends ...) goes back to the battle list. The game dropped the list's data meanwhile and went on to the main menu by itself (the official game does that too); only the clan button in the list's strip was handled so far.
+- Tab: the disconnected players' timer is left out in matchmaking battles (they aren't in the battle list, so there is nothing to check); before, the client still asked for the battle list there each time a player left.
+
 ## 0.2.17
 - Faster reloads: F5 (and every further window) no longer prepares the game script anew (about 4 s saved each time), and while it is prepared (at the start, after a game update) the other windows no longer freeze: an F5 in one window kept the mouse and keys of the others stuck for a few seconds.
 - Tab: friends in the enemy team are yellow too (the game only colours friends in your own team there).

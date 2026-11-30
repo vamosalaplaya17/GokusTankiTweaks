@@ -179,6 +179,7 @@ const END_HIDE = new Set(['radar', 'score', 'fund', 'overdrive', 'sideButtons', 
 // (the key that hides / shows the whole HUD in a battle, hudToggleAll; a var up here: TWEAK_KEYS and save() use it)
 var HUD_HIDE_KEY = { code: 'KeyV' };
 var FRIENDS_KEY = { code: 'KeyF' }; // (opens the friends list in the lobby, friendsKeyScreen)
+var ACCOUNTS_KEY = { code: 'F2' }; // (opens / closes the account switcher, 0.2.18)
 var COPY_LINK_KEY = { code: 'KeyC', ctrl: true }; // (the battle preview's Copy link, copyLinkTarget)
 // (the battle's pause menu: Invite friends and Battle list on keys, labelled like the game's P / I; pauseMenuKeys)
 var PAUSE_KEYS = { invite: { code: 'KeyF', label: 'F' }, list: { code: 'KeyB', label: 'B' } };
@@ -271,7 +272,7 @@ function saveNow() {
 }
 // (what was sent last, per setting as JSON; clientDirty: something else than SAVE_QUIET differs from it)
 var sentClient = null; // (var: save() may run before this line)
-var SAVE_QUIET = new Set(['menu', 'toolbar', 'menuUi', 'spotifyPos', 'playTiles', 'listTabs', 'modeNames', 'garageTabNames']);
+var SAVE_QUIET = new Set(['menu', 'toolbar', 'menuUi', 'spotifyPos', 'blBarPos', 'accListH', 'playTiles', 'listTabs', 'modeNames', 'garageTabNames']);
 function clientDirty() {
   const p = savePayload();
   if (!sentClient) { sentClient = Object.fromEntries(Object.entries(p).map(([k, v]) => [k, JSON.stringify(v)])); return true; }
@@ -320,12 +321,16 @@ function savePayload() {
       hudWheelKey: ownKey('hudWheelKey', HUD_WHEEL_KEY),
       hudHideKey: ownKey('hudHideKey', HUD_HIDE_KEY),
       friendsKey: ownKey('friendsKey', FRIENDS_KEY),
+      accountsKey: ownKey('accountsKey', ACCOUNTS_KEY),
       copyLinkKey: ownKey('copyLinkKey', COPY_LINK_KEY),
       hudWheel: Array.isArray(settings.hudWheel) ? settings.hudWheel.filter((x) => typeof x === 'string') : [],
       spotifyPrevKey: ownKey('spotifyPrevKey', { code: 'F10', ctrl: true }),
       spotifyToggleKey: ownKey('spotifyToggleKey', { code: 'F11', ctrl: true }),
       spotifyNextKey: ownKey('spotifyNextKey', { code: 'F12', ctrl: true }),
       spotifyPos: settings.spotifyPos || null,
+      blBarPos: settings.blBarPos || null,
+      accListH: settings.accListH || null,
+      accOpenAllAsk: settings.accOpenAllAsk !== false,
       playButtons: settings.playButtons !== false,
       playTiles: settings.playTiles || null,
       playFav: settings.playFav || null,
@@ -660,6 +665,26 @@ function makeRect(n) {
   if (n.setH) r[n.setH] = (v) => { r.h = v; };
   r[n.x] = () => r.x; r[n.y] = () => r.y; r[n.w] = () => r.w; r[n.h] = () => r.h;
   return r;
+}
+
+/*
+ * Key guard (0.2.18, his find: with the account switcher open, the battle list's Shift keys still joined the battle
+ * behind it): registered before every other key listener of the client and the game, so it can keep a key from all of
+ * them. While the switcher is open its own keys go to it (hud._accNav: Esc, Ctrl+F, arrows, Enter), every other key is
+ * kept away (typing into its search field still works: that's the browser's own doing); F-keys pass (the menu /
+ * Spotify keys are main.js's anyway).
+ */
+for (const type of ['keydown', 'keyup']) {
+  window.addEventListener(type, (e) => {
+    try {
+      // (F-keys and the switcher's own open / close key pass: its handler closes it)
+      if (!hud._accOpen || /^F\d+$/.test(e.key) || wheelKeyIs(e, ownKey('accountsKey', ACCOUNTS_KEY))) return;
+      if (type === 'keydown' && hud._accNav) hud._accNav(e);
+      // (Shift belongs to the switcher's own rows: Shift + click = open in a new window, the row's text shows it)
+      if (e.key === 'Shift' && accShiftRow) accShiftText(type === 'keydown');
+      e.stopImmediatePropagation();
+    } catch (err) { /* the key goes on as usual */ }
+  }, true);
 }
 
 const hud = {
@@ -2272,27 +2297,33 @@ const UI_CSS = `
   .copylayer { position: fixed; inset: 0; pointer-events: none; z-index: 1999999; }
   /* (0.2.14, his wish: three buttons side by side: Leave (icon, as wide as the time), Back to the battle (the join buttons'
      green), the AFK time) */
-  .tk-blbar { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 2000002; display: flex; align-items: stretch; gap: 10px;
+  /* (0.2.18, his wish: lower (12 px from the bottom), less tall (36 px), a grip showing it can be dragged) */
+  .tk-blbar { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 2000002; display: flex; align-items: stretch; gap: 8px;
     white-space: nowrap; pointer-events: none; }
   .tk-blbar > * { pointer-events: auto; box-shadow: 0 6px 20px rgba(0,0,0,.45); }
-  .tk-back { display: flex; align-items: center; gap: 9px; height: 44px; box-sizing: border-box; padding: 0 20px 0 16px; border-radius: 10px; cursor: pointer;
+  .tk-back { display: flex; align-items: center; gap: 8px; height: 36px; box-sizing: border-box; padding: 0 18px 0 14px; border-radius: 8px; cursor: pointer;
     border: 1px solid rgba(118,255,51,.45); background: rgba(24, 48, 20, .95); color: rgb(118,255,51);
-    font: 700 14px/1 'RubikRegular', 'Rubik', 'Segoe UI', sans-serif; letter-spacing: .03em;
+    font: 700 13px/1 'RubikRegular', 'Rubik', 'Segoe UI', sans-serif; letter-spacing: .03em;
     text-transform: uppercase; white-space: nowrap; transition: background .12s, color .12s, border-color .12s; }
   .tk-back:hover { background: rgba(36, 72, 28, .97); border-color: rgba(118,255,51,.75); }
-  .tk-back.tk-leave { justify-content: center; min-width: 44px; padding: 0; border-color: rgba(255,255,255,.16); background: rgba(12, 20, 30, .92);
+  .tk-back.tk-leave { justify-content: center; min-width: 36px; padding: 0; border-color: rgba(255,255,255,.16); background: rgba(12, 20, 30, .92);
     color: rgba(255,140,140,.95); }
   .tk-back.tk-leave:hover { background: rgba(60, 20, 22, .95); border-color: rgba(255,90,90,.55); color: rgb(255,170,170); }
-  .tk-afk { display: flex; align-items: center; height: 44px; box-sizing: border-box; padding: 0 14px; border-radius: 10px;
+  .tk-afk { display: flex; align-items: center; height: 36px; box-sizing: border-box; padding: 0 12px; border-radius: 8px;
     border: 1px solid rgba(255,255,255,.16); background: rgba(12, 20, 30, .92); color: rgba(255,255,255,.7);
-    font: 500 15px/1 'RubikRegular', 'Rubik', 'Segoe UI', sans-serif; }
+    font: 500 14px/1 'RubikRegular', 'Rubik', 'Segoe UI', sans-serif; }
+  .tk-blgrip { display: flex; align-items: center; justify-content: center; width: 22px; height: 36px; box-sizing: border-box; border-radius: 8px; cursor: grab;
+    border: 1px solid rgba(255,255,255,.12); background: rgba(12, 20, 30, .92); color: #5f8299; transition: color .15s, border-color .15s; }
+  .tk-blgrip:hover { color: #a9cbe0; border-color: rgba(255,255,255,.24); }
+  .tk-blgrip svg { width: 10px; height: 16px; fill: currentColor; }
+  .tk-blbar.dragging, .tk-blbar.dragging * { cursor: grabbing !important; }
   .tk-afk b { color: #fff; font-weight: 700; font-variant-numeric: tabular-nums; transition: color .2s; }
   .tk-afk.urgent b { color: #ff2a2a; }
   .tk-bltoast { position: fixed; left: 50%; top: 16%; transform: translate(-50%, -4px); z-index: 2000003; pointer-events: none; color: #fff;
     padding: 12px 22px; border-radius: 10px; background: rgba(12, 20, 30, .88); box-shadow: 0 6px 20px rgba(0,0,0,.45);
     font: 500 17px/1.2 'RubikRegular', 'Rubik', 'Segoe UI', sans-serif; opacity: 0; transition: opacity .15s, transform .15s; }
   .tk-bltoast.on { opacity: 1; transform: translate(-50%, 0); }
-  .tk-back svg { flex: none; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+  .tk-back svg { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
   .copylayer .copy {
     position: fixed; pointer-events: auto; flex: none; width: 20px; height: 20px; padding: 0; display: grid; place-items: center;
     border-radius: 5px; border: 1px solid transparent; background: transparent; color: #a9c3d4; box-shadow: none;
@@ -6829,9 +6860,16 @@ function backToBattleButton() {
     const afk = h('div', { class: 'tk-afk' });
     afk.append(h('b', {}, ''));
     floatTip(afk, () => 'Time until you are kicked from your current battle', bar);
-    bar.append(lv, b, afk);
+    // (the grip: shows the bar can be moved; any part of it drags, 0.2.18)
+    const grip = h('div', { class: 'tk-blgrip' });
+    grip.innerHTML = '<svg viewBox="0 0 10 16"><circle cx="2.5" cy="3" r="1.4"/><circle cx="7.5" cy="3" r="1.4"/><circle cx="2.5" cy="8" r="1.4"/><circle cx="7.5" cy="8" r="1.4"/><circle cx="2.5" cy="13" r="1.4"/><circle cx="7.5" cy="13" r="1.4"/></svg>';
+    // (double-click on it: back to the bottom middle)
+    grip.addEventListener('dblclick', (e) => { e.preventDefault(); e.stopPropagation(); settings.blBarPos = null; save(); blBarPlace(bar); });
+    bar.append(grip, lv, b, afk);
     root.append(bar);
+    blBarDrag(bar);
   }
+  blBarPlace(bar);
   const left = afkLeft();
   const afk = bar.querySelector('.tk-afk');
   if (left) {
@@ -6860,6 +6898,58 @@ function backToBattleButton() {
     try { if (front) window.__tkBattleFront(); else hud.backToBattle(); } catch (e) { blLeaveNow('AFK time ran out'); }
   }
   hud._blTimer = setTimeout(backToBattleButton, 250);
+}
+/*
+ * The bar can be moved (0.2.18, his wish: over a long list it covered the last battle): drag it by any of its three parts
+ * (a press that moves more than 5 px is a drag, not a click); it snaps to the screen's middle (left / right) and stays in
+ * the window. Kept as the bar's centre in parts of the window (settings.blBarPos { x, y }), so a window of another size
+ * puts it in the same spot. Never set: the bottom middle, as before.
+ */
+function blBarPlace(bar) {
+  const p = settings.blBarPos;
+  if (bar._tkDrag) return;
+  if (!p || typeof p.x !== 'number' || typeof p.y !== 'number') {
+    if (bar.style.left) { bar.style.left = ''; bar.style.top = ''; bar.style.bottom = ''; bar.style.transform = ''; }
+    return;
+  }
+  const w = bar.offsetWidth, hh = bar.offsetHeight;
+  const L = Math.round(Math.max(6, Math.min(innerWidth - w - 6, p.x * innerWidth - w / 2)));
+  const T = Math.round(Math.max(6, Math.min(innerHeight - hh - 6, p.y * innerHeight - hh / 2)));
+  const want = { left: `${L}px`, top: `${T}px`, bottom: 'auto', transform: 'none' };
+  for (const k in want) if (bar.style[k] !== want[k]) bar.style[k] = want[k];
+}
+function blBarDrag(bar) {
+  bar.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const r = bar.getBoundingClientRect();
+    const sx = e.clientX, sy = e.clientY, ox = sx - r.left, oy = sy - r.top;
+    let moved = false;
+    const move = (ev) => {
+      if (!moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 5) return;
+      if (!moved) { moved = true; bar._tkDrag = true; bar.classList.add('dragging'); }
+      const w = bar.offsetWidth, hh = bar.offsetHeight;
+      let L = Math.max(6, Math.min(innerWidth - w - 6, ev.clientX - ox));
+      const T = Math.max(6, Math.min(innerHeight - hh - 6, ev.clientY - oy));
+      if (Math.abs(L + w / 2 - innerWidth / 2) < 16) L = innerWidth / 2 - w / 2; // (snaps to the middle)
+      Object.assign(bar.style, { left: `${Math.round(L)}px`, top: `${Math.round(T)}px`, bottom: 'auto', transform: 'none' });
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move, true);
+      window.removeEventListener('pointerup', up, true);
+      if (!moved) return;
+      bar._tkDrag = false;
+      bar.classList.remove('dragging');
+      const rr = bar.getBoundingClientRect();
+      settings.blBarPos = { x: (rr.left + rr.width / 2) / innerWidth, y: (rr.top + rr.height / 2) / innerHeight };
+      save();
+      // (the button under the pointer mustn't take the drag's end as a click)
+      const eat = (ce) => { ce.preventDefault(); ce.stopImmediatePropagation(); };
+      window.addEventListener('click', eat, true);
+      setTimeout(() => window.removeEventListener('click', eat, true), 0);
+    };
+    window.addEventListener('pointermove', move, true);
+    window.addEventListener('pointerup', up, true);
+  });
 }
 /** Out of the battle the way the pause menu's leave does it (the battle's own store). */
 function blLeaveNow(why) {
@@ -6939,8 +7029,18 @@ function blArrowKey(e) {
   else next = items[items.indexOf(cur) + (e.key === 'ArrowDown' ? 1 : -1)];
   // list view at its end: a held key stops there, a fresh press goes round to the other end
   if (!next && cur && !tiles && !e.repeat) next = e.key === 'ArrowDown' ? items[0] : items[items.length - 1];
-  if (next && !tiles && blScrollTo(next, items)) next.click();
-  else if (next) {
+  // (list view: selected first, scrolled once the game has drawn its green frame on it (0.2.18, his find: scrolled first,
+  // the old frame showed one row off for a frame before the new one came: it seemed to jump). At most 6 frames)
+  if (next && !tiles && blScrollBox(next)) {
+    next.click();
+    let n = 0;
+    const scroll = () => {
+      if (!next.isConnected) return;
+      if (!blIsSelected(next) && ++n < 6) { requestAnimationFrame(scroll); return; }
+      blScrollTo(next, items);
+    };
+    if (blIsSelected(next)) blScrollTo(next, items); else requestAnimationFrame(scroll);
+  } else if (next) {
     next.click();
     // (list view: only up / down. The rows are a little wider than the list once its scroll bar takes
     // room, so "into view" also slid the list sideways: shifted right, the green frame cut off on the left)
@@ -6988,8 +7088,9 @@ window.addEventListener('wheel', (e) => {
   const left = Math.max(br.left, sr.left, 0), right = Math.min(br.right, sr.right, innerWidth);
   if (bottom - top < 10 || right - left < 10) return;
   if (!freeAt(box, { left, top, width: right - left, height: bottom - top })) return;
-  // (whatever under the mouse scrolls itself keeps the wheel)
-  for (let el = e.target; el && el.nodeType === 1 && el !== document.body; el = el.parentElement) {
+  // (whatever under the mouse scrolls itself keeps the wheel; with Ctrl the list takes it all the same, e.g. over the
+  // preview's long player list, 0.2.18, his wish)
+  if (!e.ctrlKey) for (let el = e.target; el && el.nodeType === 1 && el !== document.body; el = el.parentElement) {
     if (el === scroller) break;
     const oy = getComputedStyle(el).overflowY;
     if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1) return;
@@ -7041,13 +7142,17 @@ window.addEventListener('wheel', (e) => {
  * "into view" left out: first row's top / last row's bottom line cut off). First / last row = the list's very
  * top / end; others keep the gap between rows (at least 4 px) free around them. False = no scrolling box found.
  */
-function blScrollTo(row, items) {
-  let box = row.parentElement;
-  for (; box && box !== document.body; box = box.parentElement) {
+/** The box a list row scrolls in (one with something to scroll), or null. */
+function blScrollBox(row) {
+  for (let box = row.parentElement; box && box !== document.body; box = box.parentElement) {
     const oy = getComputedStyle(box).overflowY;
-    if ((oy === 'auto' || oy === 'scroll') && box.scrollHeight > box.clientHeight + 1) break;
+    if ((oy === 'auto' || oy === 'scroll') && box.scrollHeight > box.clientHeight + 1) return box;
   }
-  if (!box || box === document.body) return false;
+  return null;
+}
+function blScrollTo(row, items) {
+  const box = blScrollBox(row);
+  if (!box) return false;
   const i = items.indexOf(row);
   if (i === 0) { box.scrollTop = 0; return true; }
   if (i === items.length - 1) { box.scrollTop = box.scrollHeight; return true; }
@@ -7910,7 +8015,30 @@ function endBar(show) {
  * next to the panel, outside it, only when there's something to scroll. Its handle can be dragged, a click on
  * the track jumps there.
  */
+/*
+ * The column titles stay in place while the rows scroll (0.2.18, his find: the whole panel scrolled, so the rows slid
+ * up over the titles and the strip): the titles moved down by the scrolled amount, and each row cut off where it goes
+ * above the titles' bottom edge (hidden when it's all above). Cut, not covered: the panel is see-through, a cover would
+ * show as a darker band.
+ */
+function endHeadPin(box) {
+  const thead = box && box.querySelector('thead');
+  if (!thead) return;
+  const y = Math.round(box.scrollTop);
+  const tf = y ? `translateY(${y}px)` : '';
+  if (thead.style.transform !== tf) { thead.style.transform = tf; thead.style.position = y ? 'relative' : ''; thead.style.zIndex = y ? '2' : ''; }
+  const hb = thead.getBoundingClientRect().bottom;
+  for (const tr of box.querySelectorAll('tbody > tr')) {
+    const r = tr.getBoundingClientRect();
+    const cut = y && r.top < hb ? Math.min(r.height, Math.ceil(hb - r.top)) : 0;
+    const vis = cut >= r.height ? 'hidden' : '';
+    if (tr.style.visibility !== vis) tr.style.visibility = vis;
+    const cp = cut && cut < r.height ? `inset(${cut}px 0 0 0)` : '';
+    for (const td of tr.children) if (td.style.clipPath !== cp) td.style.clipPath = cp;
+  }
+}
 function endScroll(box) {
+  try { endHeadPin(box); } catch (e) { hud.warn('end screen titles', e); }
   let bar = document.querySelector('[data-tk-endscroll]');
   const need = box && box.scrollHeight > box.clientHeight + 2;
   if (!need) { if (bar) bar.remove(); return; }
@@ -8086,6 +8214,8 @@ const TWEAK_KEYS = [
     off: () => false },
   { id: 'copyLinkKey', setting: 'copyLinkKey', label: 'Copy battle link', tip: 'Battle list: the selected battle’s Copy link', def: COPY_LINK_KEY,
     off: () => false },
+  { id: 'accountsKey', setting: 'accountsKey', label: 'Account switcher', tip: 'Opens / closes the account switcher (its button in the top bar)', def: ACCOUNTS_KEY,
+    off: () => settings.accounts === false },
   { id: 'spotifyKey', setting: 'spotifyKey', label: 'Spotify panel', tip: 'Opens the Spotify panel', def: { code: 'F9' },
     off: () => settings.spotify === false },
   { id: 'spotifyPrevKey', setting: 'spotifyPrevKey', label: 'Previous song', tip: 'Spotify: back to the previous song (Premium)', def: { code: 'F10', ctrl: true },
@@ -10037,6 +10167,42 @@ function clanWatch() {
   };
   requestAnimationFrame(step);
 }
+/*
+ * Any clan page opened from the battle list (0.2.18, his find: a player's name in the list > their clan > back landed
+ * on the main menu): the same watch as the strip's clan button, started by the screen watch below when the list goes
+ * straight to a clan screen (unless one runs already).
+ */
+/*
+ * And from ANY screen (0.2.18, his wish: back always to the previous screen): the game's back from a screen opened over
+ * the battle list lands on the list, finds its data dropped and steps back once more by itself, to Lobby.Home (the
+ * official game does it too). Watched every frame: Lobby.Battles.List reached from another screen (not Home) and left
+ * for Lobby.Home within 1.5 s with no click / key of yours in between = that second step: the list opens again. Going to
+ * the main menu yourself (a click or key, or the list shown longer) is left alone.
+ */
+const screenWatch = { prev: '', listAt: 0, from: '', input: 0 };
+for (const t of ['pointerdown', 'keydown']) window.addEventListener(t, () => { screenWatch.input = performance.now(); }, true);
+(function screenStep() {
+  try {
+    const nav = window.__tkNav, store = nav ? lobbyStore() : null;
+    const name = store ? gameScreen(store) : '';
+    if (name && name !== screenWatch.prev) {
+      const now = performance.now();
+      if (name === 'Lobby.Battles.List' && screenWatch.prev && screenWatch.prev !== 'Lobby.Home') { screenWatch.listAt = now; screenWatch.from = screenWatch.prev; }
+      else if (name === 'Lobby.Home' && screenWatch.prev === 'Lobby.Battles.List' && screenWatch.listAt && now - screenWatch.listAt < 1500
+        && screenWatch.input < screenWatch.listAt && !(hud._footRet && hud._footRet.kind === 'clan') && !accInBattle()) {
+        screenWatch.listAt = 0;
+        try { store.cas(nav.list()); } catch (e) { hud.warn('back to the battle list', e); }
+      } else if (name !== 'Lobby.Battles.List') screenWatch.listAt = 0;
+      // (a clan page straight from the list: the strip's clan watch, which also catches a back that skips the list's frame)
+      if (screenWatch.prev === 'Lobby.Battles.List' && /^Lobby\.(Self)?Clans\./.test(name) && !(hud._footRet && hud._footRet.kind === 'clan') && !accInBattle()) {
+        hud._footRet = { kind: 'clan', at: Date.now(), phase: 'away' };
+        clanWatch();
+      }
+      screenWatch.prev = name;
+    }
+  } catch (e) { /* next frame */ }
+  requestAnimationFrame(screenStep);
+}());
 function footReturnTick() {
   const ret = hud._footRet;
   if (!ret) return;
@@ -10972,7 +11138,10 @@ function hudToggleAll(on) {
 }
 window.addEventListener('keydown', (e) => {
   const k = ownKey('hudHideKey', HUD_HIDE_KEY);
-  if (keyWait || panel || editLayer || !wheelKeyIs(e, k)) return;
+  // (while Alt turns the end screen's camera, the key works with Alt held too: Alt belongs to the camera then, 0.2.18, his wish)
+  const hit = wheelKeyIs(e, k) || (!!k && !k.alt && e.altKey && orbitTurning()
+    && wheelKeyIs({ code: e.code, ctrlKey: e.ctrlKey, altKey: false, shiftKey: e.shiftKey, metaKey: e.metaKey }, k));
+  if (keyWait || panel || editLayer || !hit) return;
   const a = document.activeElement;
   if (a && (a.isContentEditable || /^(INPUT|TEXTAREA)$/.test(a.tagName))) return;
   if (!hud._allHidden && !accInBattle()) return;
@@ -11886,12 +12055,17 @@ function accCapture() {
   const key = longHex(me.id) || String(me.id);
   const hash = accStore(ACC_KEYS.hash) || accStore(ACC_KEYS.old);
   const twofa = accStore(ACC_KEYS.twofa);
-  hud._accMe = { key, name: String(me.name), clan: me.clan ? String(me.clan) : '', rank: kNum(me.rank), hasHash: !!hash };
+  const score = me.score != null ? kNum(me.score) : null;
+  hud._accMe = { key, name: String(me.name), clan: me.clan ? String(me.clan) : '', rank: kNum(me.rank), score, hasHash: !!hash };
   if (!hash) return;
   const sig = `${key}|${hash}|${twofa}|${hud._accMe.name}|${hud._accMe.clan}|${hud._accMe.rank}`;
-  if (hud._accSig === sig) return;
+  // (the experience points (the switcher's order, 0.2.18) change with every kill: saved along with the rest, else at most
+  // every 5 minutes)
+  const scoreDue = score != null && score !== hud._accScore && Date.now() - (hud._accScoreAt || 0) > 300000;
+  if (hud._accSig === sig && !scoreDue) return;
   hud._accSig = sig;
-  ipcRenderer.invoke('tk:acc-save', { key, name: hud._accMe.name, clan: hud._accMe.clan, rank: hud._accMe.rank, hash, twofa: twofa || null })
+  if (score != null) { hud._accScore = score; hud._accScoreAt = Date.now(); }
+  ipcRenderer.invoke('tk:acc-save', { key, name: hud._accMe.name, clan: hud._accMe.clan, rank: hud._accMe.rank, score, hash, twofa: twofa || null })
     .then(() => { if (hud._accOpen) renderAccounts(); }).catch(() => {});
 }
 /*
@@ -13100,24 +13274,35 @@ function accButton() {
   let btn = document.querySelector('[data-tk-accbtn]');
   const cell = settings.accounts === false ? null : accFullscreenCell();
   if (!cell) { if (btn) btn.remove(); if (hud._accOpen) closeAccounts(); return; }
-  if (btn && btn.isConnected && btn.previousElementSibling === cell) { accLockLook(btn); return; }
+  // (the copied "F11" label shows the switcher's own key instead (0.2.18, his wish; F2 by default, none: no label))
+  const keyLabel = (b) => {
+    const k = keyText(ownKey('accountsKey', ACCOUNTS_KEY));
+    const el = b._tkKeyEl;
+    if (!el) return;
+    if (!k) { if (el.style.display !== 'none') el.style.display = 'none'; return; }
+    if (el.style.display) el.style.display = '';
+    if (el._tkText.nodeValue !== k) el._tkText.nodeValue = k;
+  };
+  if (btn && btn.isConnected && btn.previousElementSibling === cell) { accLockLook(btn); keyLabel(btn); return; }
   if (btn) btn.remove();
   btn = cell.cloneNode(true);
   btn.setAttribute('data-tk-accbtn', '');
-  
+
   btn.style.cursor = 'pointer';
   // (the copy's left line is double with the fullscreen cell's right one: without it then)
   const cs = getComputedStyle(cell);
   if (parseFloat(cs.borderRightWidth) > 0 && parseFloat(cs.borderLeftWidth) > 0) btn.style.borderLeft = 'none';
-  // no "F11" label on the copy
+  // the copy's "F11" label: kept (its look), its text = the switcher's key; more than one: the others go
   const walk = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT);
   const f11 = [];
   while (walk.nextNode()) if (walk.currentNode.nodeValue.trim() === 'F11') f11.push(walk.currentNode);
-  for (const t of f11) {
+  f11.forEach((t, i) => {
     let el = t.parentElement;
     while (el && el !== btn && el.parentElement !== btn && el.parentElement && el.parentElement.textContent.trim() === 'F11') el = el.parentElement;
+    if (i === 0 && el && el !== btn) { btn._tkKeyEl = el; el._tkText = t; return; }
     if (el && el !== btn) el.remove(); else t.nodeValue = '';
-  }
+  });
+  keyLabel(btn);
   for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup']) btn.addEventListener(t, (e) => e.stopPropagation());
   btn.addEventListener('click', (e) => {
     e.preventDefault(); e.stopPropagation();
@@ -13142,16 +13327,42 @@ function accButton() {
     pic.replaceWith(box);
   }
 }
+/*
+ * The switcher's key (0.2.18, his wish; setting accountsKey, default F2; Controls › Tanki Tweaks): opens / closes it
+ * wherever its button is (the lobby's top bar); Esc closes it as before. Not while typing in a field of the game's.
+ */
+window.addEventListener('keydown', (e) => {
+  if (keyWait || settings.accounts === false || !wheelKeyIs(e, ownKey('accountsKey', ACCOUNTS_KEY))) return;
+  const a = document.activeElement;
+  if (!hud._accOpen && a && (a.isContentEditable || /^(INPUT|TEXTAREA)$/.test(a.tagName))) return;
+  if (!hud._accOpen && !document.querySelector('[data-tk-accbtn]')) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  if (e.repeat) return;
+  if (hud._accOpen) closeAccounts(); else openAccounts(true);
+}, true);
 const ACC_CSS = `
-[data-tk-acc] { position: fixed; z-index: 2147480800; width: 300px; border-radius: 10px; overflow: hidden; font-family: RubikRegular, sans-serif; font-size: 13px;
+/* (as wide as its longest row, 300 px at least, 560 at most (0.2.18: long names were cut at a fixed 300; fixed 600 and
+   400 were tried, his pick: growing); the notes at the bottom wrap inside that width and don't widen it) */
+[data-tk-acc] { position: fixed; z-index: 2147480800; width: max-content; min-width: 300px; max-width: min(560px, calc(100vw - 16px)); border-radius: 10px; overflow: hidden; font-family: RubikRegular, sans-serif; font-size: 13px;
   color: #fff; background: linear-gradient(180deg, #0f2533 0%, #08151d 100%); border: 1px solid rgba(255,255,255,.12); box-shadow: 0 14px 40px rgba(0,0,0,.6);
   opacity: 0; translate: 0 -8px; transition: opacity .16s ease, translate .16s ease; }
 [data-tk-acc].tka-in { opacity: 1; translate: 0 0; }
 [data-tk-acc] * { box-sizing: border-box; }
-.tka-head { padding: 11px 14px; font-weight: 700; font-size: 12px; letter-spacing: .08em; color: rgba(255,255,255,.7); background: rgba(255,255,255,.04); }
+.tka-head { display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 14px; font-weight: 700; font-size: 12px; letter-spacing: .08em; color: rgba(255,255,255,.7); background: rgba(255,255,255,.04); }
+/* (the search, 0.2.18, his wish: right of the title; Ctrl+F puts you in it) */
+.tka-search { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border-radius: 6px; cursor: text;
+  background: rgba(0,0,0,.28); border: 1px solid rgba(255,255,255,.1); color: rgba(255,255,255,.45); transition: border-color .12s; }
+.tka-search:focus-within { border-color: rgba(46,168,255,.6); color: rgba(255,255,255,.7); }
+.tka-search svg { flex: none; width: 13px; height: 13px; }
+.tka-search input { flex: 1; min-width: 0; border: 0; outline: 0; padding: 0; background: transparent; color: #fff; font: 12.5px RubikRegular, sans-serif; letter-spacing: 0; }
+.tka-search input::placeholder { color: rgba(255,255,255,.35); }
 .tka-list { max-height: 50vh; overflow-y: auto; padding: 6px; scrollbar-width: thin; }
 .tka-row { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 7px; cursor: pointer; transition: background .12s; }
+/* (the main account on top with a little room under it, 0.2.18, his wish) */
+.tka-row.tka-mainrow { margin-bottom: 10px; }
 .tka-row:hover { background: rgba(255,255,255,.07); }
+/* (the row the arrow keys are on: Enter switches to it, Shift + Enter opens it in a window) */
+.tka-row.tka-sel { background: rgba(255,255,255,.07); box-shadow: inset 0 0 0 1px rgba(191,213,255,.45); }
 .tka-row.tka-cur { cursor: default; background: rgba(118,255,51,.07); }
 .tka-av { flex: none; width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px; color: #08151d; }
 .tka-av.tka-rank { border-radius: 6px; background: transparent; }
@@ -13162,6 +13373,11 @@ const ACC_CSS = `
 .tka-nm .tka-n i { font-style: normal; color: rgba(255,255,255,.5); font-weight: 400; }
 .tka-nm .tka-s { font-size: 11px; color: rgba(255,255,255,.45); margin-top: 1px; }
 .tka-tag { flex: none; padding: 2px 8px; border-radius: 99px; font-size: 10px; font-weight: 700; letter-spacing: .06em; color: rgb(118,255,51); background: rgba(118,255,51,.12); }
+/* (an account open in another window: blue, like yours is green; 0.2.18, his wish: it hardly showed) */
+.tka-row.tka-else { background: rgba(46,168,255,.07); }
+.tka-row.tka-else:hover { background: rgba(46,168,255,.13); }
+.tka-row.tka-else .tka-s { color: rgb(130,195,255); }
+.tka-tag.tka-open { color: rgb(130,195,255); background: rgba(46,168,255,.16); }
 .tka-x { flex: none; border: 0; background: transparent; color: rgba(255,255,255,.35); font: inherit; font-size: 13px; cursor: pointer; padding: 3px 6px; border-radius: 4px; }
 .tka-x:hover { color: #fff; background: rgba(255,255,255,.08); }
 .tka-x.tka-sure { color: rgb(255,120,120); font-size: 11px; font-weight: 700; }
@@ -13190,9 +13406,20 @@ const ACC_CSS = `
 .tka-ask button.tka-yes { border-color: rgb(255,204,0); color: rgb(255,204,0); background: rgba(255,204,0,.1); }
 .tka-ask button.tka-yes:hover { background: rgba(255,204,0,.2); }
 .tka-add:disabled { opacity: .4; cursor: default; border-color: rgba(255,255,255,.25); }
-.tka-foot { padding: 8px; border-top: 1px solid rgba(255,255,255,.08); }
+/* (the handle at the bottom edge: the list's height, dragged (0.2.18, his wish); kept in settings.accListH) */
+.tka-size { height: 9px; cursor: ns-resize; display: flex; align-items: center; justify-content: center; }
+.tka-size::before { content: ""; width: 36px; height: 3px; border-radius: 2px; background: rgba(255,255,255,.18); transition: background .12s; }
+.tka-size:hover::before, [data-tk-acc].tka-sizing .tka-size::before { background: rgba(255,255,255,.45); }
+[data-tk-acc].tka-sizing, [data-tk-acc].tka-sizing * { cursor: ns-resize !important; user-select: none; }
+.tka-foot { width: 0; min-width: 100%;  padding: 8px; border-top: 1px solid rgba(255,255,255,.08); }
 .tka-add { width: 100%; border: 1px dashed rgba(255,255,255,.25); background: transparent; color: rgba(255,255,255,.85); border-radius: 7px; padding: 9px; font: inherit; font-weight: 700; cursor: pointer; }
 .tka-add:hover { border-color: rgb(118,255,51); color: #fff; }
+/* (+ Add account and Open all side by side, 0.2.18) */
+.tka-btns { display: flex; gap: 8px; }
+.tka-btns .tka-add { flex: 1; width: auto; }
+/* (Open all only as wide as its text; + Add account takes the rest, his wish) */
+.tka-btns .tka-all { flex: none; padding: 9px 14px; }
+.tka-all:hover { border-color: rgb(46,168,255); }
 .tka-note { padding: 4px 8px 8px; font-size: 11px; line-height: 1.4; color: rgba(255,255,255,.5); }
 .tka-note.tka-warn { color: rgb(255,200,90); }
 `;
@@ -13254,7 +13481,8 @@ function floatTip(el, text, box = null) {
   el.addEventListener('pointerdown', hide);
   return { show, hide };
 }
-function openAccounts() {
+// (focusSearch: opened by its key: the search field ready to type in, 0.2.18, his wish)
+function openAccounts(focusSearch = false) {
   if (hud._accOpen) return;
   const btn = document.querySelector('[data-tk-accbtn]');
   if (!btn) return;
@@ -13264,12 +13492,19 @@ function openAccounts() {
   hud._accAsk = null; // (the star's "sure?" box)
   const el = document.createElement('div');
   el.setAttribute('data-tk-acc', '');
-  el.innerHTML = '<div class="tka-head">ACCOUNTS</div><div class="tka-list"></div><div class="tka-foot"></div>';
+  hud._accQuery = '';
+  hud._accSel = -1; // (the row the arrow keys are on; none until they're used or something is searched)
+  el.innerHTML = '<div class="tka-head"><span>ACCOUNTS</span><label class="tka-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>'
+    + '<input data-tk-input spellcheck="false" placeholder="Search"></label></div><div class="tka-list"></div><div class="tka-foot"></div><div class="tka-size"></div>';
+  accSizer(el);
+  const search = el.querySelector('.tka-search input');
+  search.addEventListener('input', () => { hud._accQuery = search.value; hud._accSel = search.value ? 0 : -1; renderAccounts(); });
+  if (focusSearch) requestAnimationFrame(() => { if (search.isConnected) search.focus(); });
   for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'wheel', 'contextmenu']) el.addEventListener(t, (e) => e.stopPropagation());
   // under the button, right edges lined up (inside the window)
   const r = btn.getBoundingClientRect();
   el.style.top = `${Math.round(r.bottom + 6)}px`;
-  el.style.left = `${Math.max(8, Math.round(Math.min(innerWidth - 308, r.right - 300)))}px`;
+  accPlace(el);
   document.body.append(el);
   requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('tka-in')));
   // closes on a click elsewhere or Esc
@@ -13277,7 +13512,35 @@ function openAccounts() {
   hud._accKeys = (e) => {
     if (e.key !== 'Escape') return;
     e.stopPropagation(); e.preventDefault();
-    if (hud._accAsk) { hud._accAsk = null; renderAccounts(); } else closeAccounts(); // (the star's question first)
+    // (the star's question first, then the search, then the switcher itself)
+    if (hud._accAsk) { hud._accAsk = null; renderAccounts(); } else if (search.value) { search.value = ''; hud._accQuery = ''; hud._accSel = -1; renderAccounts(); } else closeAccounts();
+  };
+  // (the switcher's keys, from the key guard (it keeps every key from the game and the client while it's open), 0.2.18,
+  // his wish: Ctrl+F the search, up / down through the rows, Enter switches, Shift + Enter opens in a new window)
+  hud._accNav = (e) => {
+    if (e.key === 'Escape') { hud._accKeys(e); return; }
+    if (wheelKeyIs(e, ownKey('searchKey', { code: 'KeyF', ctrl: true }))) { e.preventDefault(); search.focus(); search.select(); return; }
+    const rows = [...el.querySelectorAll('.tka-list .tka-row')];
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      // (out of the search field: the arrows go through the rows from here)
+      if (document.activeElement === search) search.blur();
+      if (!rows.length) return;
+      const d = e.key === 'ArrowDown' ? 1 : -1;
+      // (your own, active account is skipped: nothing to switch to, 0.2.18, his wish)
+      let i = hud._accSel < 0 ? (d > 0 ? -1 : rows.length) : hud._accSel;
+      for (let n = 0; n < rows.length; n++) {
+        i = (i + d + rows.length) % rows.length;
+        if (!rows[i].classList.contains('tka-cur')) { accSel(el, i); return; }
+      }
+      return;
+    }
+    if (e.key === 'Enter' && !e.ctrlKey && !e.altKey && !e.repeat) {
+      const row = rows[hud._accSel];
+      if (!row || !row._tkAcc) return;
+      e.preventDefault();
+      row._tkAcc(e.shiftKey);
+    }
   };
   window.addEventListener('mousedown', hud._accOutside, true);
   window.addEventListener('keydown', hud._accKeys, true);
@@ -13285,9 +13548,57 @@ function openAccounts() {
 }
 function closeAccounts() {
   hud._accOpen = false;
+  hud._accNav = null;
   window.removeEventListener('mousedown', hud._accOutside, true);
   window.removeEventListener('keydown', hud._accKeys, true);
   document.querySelectorAll('[data-tk-acc]').forEach((el) => { el.classList.remove('tka-in'); el.style.pointerEvents = 'none'; setTimeout(() => el.remove(), 180); });
+}
+/** The list's height: as dragged (the handle at the bottom edge), else half the window as before; never past the window's bottom. */
+function accListHeight(el) {
+  const list = el && el.querySelector('.tka-list');
+  if (!list) return;
+  const h = settings.accListH;
+  const want = typeof h === 'number' && h > 0 ? `${Math.round(h)}px` : '';
+  if (list.style.maxHeight !== want) list.style.maxHeight = want;
+}
+function accSizer(el) {
+  const grip = el.querySelector('.tka-size');
+  accListHeight(el);
+  grip.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const list = el.querySelector('.tka-list');
+    const y0 = e.clientY, h0 = list.getBoundingClientRect().height;
+    // (the most: down to the window's bottom edge; the least: about two rows)
+    const rest = el.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom;
+    const max = Math.max(110, innerHeight - list.getBoundingClientRect().top - rest - 8);
+    el.classList.add('tka-sizing');
+    const move = (ev) => { list.style.maxHeight = `${Math.round(Math.max(100, Math.min(max, h0 + ev.clientY - y0)))}px`; };
+    const up = () => {
+      window.removeEventListener('pointermove', move, true);
+      window.removeEventListener('pointerup', up, true);
+      el.classList.remove('tka-sizing');
+      settings.accListH = parseFloat(list.style.maxHeight) || null;
+      save();
+    };
+    window.addEventListener('pointermove', move, true);
+    window.addEventListener('pointerup', up, true);
+  });
+}
+/** Under the account button, right edges lined up, inside the window (again after each render: its width follows the rows). */
+function accPlace(el) {
+  const btn = document.querySelector('[data-tk-accbtn]');
+  if (!btn || !el) return;
+  const r = btn.getBoundingClientRect(), w = el.offsetWidth || 300;
+  const left = `${Math.max(8, Math.round(Math.min(innerWidth - w - 8, r.right - w)))}px`;
+  if (el.style.left !== left) el.style.left = left;
+}
+/** The arrow keys' row: marked, kept in view. */
+function accSel(el, i) {
+  const rows = [...el.querySelectorAll('.tka-list .tka-row')];
+  hud._accSel = i;
+  rows.forEach((r, n) => r.classList.toggle('tka-sel', n === i));
+  if (rows[i]) rows[i].scrollIntoView({ block: 'nearest' });
 }
 async function renderAccounts() {
   const el = document.querySelector('[data-tk-acc]:not([style*="pointer-events: none"])');
@@ -13296,9 +13607,15 @@ async function renderAccounts() {
   const me = hud._accMe;
   const box = el.querySelector('.tka-list');
   box.innerHTML = '';
-  // you first, then the others by name
-  const accs = (list || []).slice().sort((a, b) => (me && b.key === me.key) - (me && a.key === me.key) || String(a.name).localeCompare(String(b.name)));
-  if (me && !accs.some((a) => a.key === me.key)) accs.unshift({ key: me.key, name: me.name, clan: me.clan, saved: false });
+  // the main account first, always; then by experience points, most first (0.2.18, his wish; was: you first, then by
+  // name); not known yet (never seen since 0.2.18): after those, by name. Yours: the game's number right now
+  const accs = (list || []).slice();
+  if (me && !accs.some((a) => a.key === me.key)) accs.push({ key: me.key, name: me.name, clan: me.clan, saved: false });
+  const xp = (a) => (me && a.key === me.key && me.score != null ? me.score : typeof a.score === 'number' ? a.score : -1);
+  accs.sort((a, b) => (!!b.main - !!a.main) || (xp(b) - xp(a)) || String(a.name).localeCompare(String(b.name)));
+  // (the search: name or clan, any case)
+  const q = String(hud._accQuery || '').trim().toLowerCase();
+  if (q) for (let i = accs.length - 1; i >= 0; i--) if (!(`${accs[i].clan || ''} ${accs[i].name || ''}`).toLowerCase().includes(q)) accs.splice(i, 1);
   // three things per account: switch to it (a click on it; not in a battle), open it in a window of its own,
   // remove it from the list. Not for your own (active) one; an account open in another window: its window
   // comes to the front instead (it can't run twice)
@@ -13318,7 +13635,7 @@ async function renderAccounts() {
         : !a.saved ? 'Needs a new login: + Add account'
           : inBattle ? `${used}leave the battle to switch` : `${used}click to switch`;
     const row = document.createElement('div');
-    row.className = `tka-row${cur ? ' tka-cur' : ''}${!cur && !canSwitch ? ' tka-nosw' : ''}`;
+    row.className = `tka-row${cur ? ' tka-cur' : ''}${!cur && !canSwitch ? ' tka-nosw' : ''}${a.main && accs.length > 1 ? ' tka-mainrow' : ''}${!cur && a.elsewhere ? ' tka-else' : ''}`;
     const rk = cur && me && me.rank != null ? me.rank : a.rank;
     const pic = rankPicUrl(rk);
     const rkName = +rk > 30 ? `Legend ${+rk - 30}` : rk ? `Rank ${rk}` : '';
@@ -13329,12 +13646,14 @@ async function renderAccounts() {
       + `<div class="tka-nm"><div class="tka-n">${a.clan ? `<i>[${histEsc(a.clan)}]</i> ` : ''}${histEsc(a.name)}</div>`
       + `<div class="tka-s">${status.charAt(0).toUpperCase()}${status.slice(1)}</div></div>`
       + (cur ? '<span class="tka-tag">ACTIVE</span>'
-        : `<button type="button" class="tka-w" data-tip="${a.elsewhere ? 'Show its window' : 'Open in a new window'}"${a.saved || a.elsewhere ? '' : ' disabled'}>${WIN_ICON}</button>`
+        : (a.elsewhere ? '<span class="tka-tag tka-open">OPEN</span>' : '') + `<button type="button" class="tka-w" data-tip="${a.elsewhere ? 'Show its window' : 'Open in a new window'}"${a.saved || a.elsewhere ? '' : ' disabled'}>${WIN_ICON}</button>`
           + `<button type="button" class="tka-x${hud._accSure === a.key ? ' tka-sure' : ''}" data-tip="Remove from the list">${hud._accSure === a.key ? 'Remove?' : '✕'}</button>`);
     row.querySelectorAll('[data-tip]').forEach((b) => floatTip(b, () => (b.disabled || b.classList.contains('tka-sure') ? '' : b.dataset.tip)));
     // (the star: this one is the main account; the starred one again: none, 0.2.14; asked first, his wish)
     const star = row.querySelector('.tka-star');
     if (star) star.addEventListener('click', (e) => { e.stopPropagation(); hud._accAsk = a.key; renderAccounts(); });
+    // (Enter / Shift + Enter on it: as a click / Shift + click)
+    if (!cur) row._tkAcc = (shift) => { if (shift || a.elsewhere) { if (a.saved || a.elsewhere) accOpenWindow(a, row); } else if (canSwitch) accSwitch(a.key, row); };
     if (!cur) {
       row.addEventListener('click', (e) => {
         if (e.target.closest('.tka-x')) {
@@ -13356,8 +13675,18 @@ async function renderAccounts() {
     }
     box.append(row);
   }
-  if (!accs.length) box.innerHTML = '<div class="tka-note">No accounts yet.</div>';
+  if (!accs.length) box.innerHTML = `<div class="tka-note">${q ? 'No account found.' : 'No accounts yet.'}</div>`;
+  else if (hud._accSel >= 0) {
+    // (the marked row never your own active one: the next one after it)
+    const rows = [...box.querySelectorAll('.tka-row')];
+    let i = Math.min(hud._accSel, rows.length - 1);
+    while (i < rows.length && rows[i].classList.contains('tka-cur')) i++;
+    if (i < rows.length) accSel(el, i); else { hud._accSel = -1; rows.forEach((r) => r.classList.remove('tka-sel')); }
+  }
+  accPlace(el);
   const foot = el.querySelector('.tka-foot');
+  // (Open all: every saved account that isn't yours and isn't open in a window already; the search doesn't count)
+  const openAll = (list || []).filter((a) => a.saved && !a.elsewhere && !(me && a.key === me.key));
   // (a star clicked: what it changes, Make main / Remove or Cancel, 0.2.14)
   const ask = hud._accAsk && accs.find((a) => a.key === hud._accAsk);
   const askHtml = !ask ? '' : ask.main
@@ -13368,9 +13697,22 @@ async function renderAccounts() {
       + '<div><button type="button" class="tka-yes">Make main</button><button type="button" class="tka-no">Cancel</button></div></div>';
   foot.innerHTML = askHtml
     + (me && !me.hasHash ? '<div class="tka-note tka-warn">This account isn’t remembered by the game, so it can’t be saved: log out and in again with "Remember me" on.</div>' : '')
-    + `<button type="button" class="tka-add"${inBattle ? ' disabled' : ''}>+ Add account</button>`
+    + `<div class="tka-btns"><button type="button" class="tka-add"${inBattle ? ' disabled' : ''}>+ Add account</button>`
+    + (openAll.length ? `<button type="button" class="tka-add tka-all">Open all (${openAll.length})</button>` : '') + '</div>'
     + `<div class="tka-note">${inBattle ? 'In a battle: open accounts in a window of their own; switching and adding after the battle.' : 'Opens the game’s login screen: log in there with "Remember me" (2FA as always). Your saved accounts stay saved.'}</div>`;
   foot.querySelector('.tka-add').addEventListener('click', accAdd);
+  const allBtn = foot.querySelector('.tka-all');
+  // (asked first: it can slow the PC down; Don't ask again = settings.accOpenAllAsk false, 0.2.18, his wish)
+  if (allBtn) allBtn.addEventListener('click', () => {
+    if (settings.accOpenAllAsk === false) { accOpenAll(openAll); return; }
+    closeAccounts();
+    tkAsk({
+      title: `Open ${openAll.length} accounts?`,
+      text: 'Each one is a whole game in a window of its own: while they load and run, your PC has more to do and the game can run slower.',
+      go: 'Yes', no: 'No', tick: 'Don’t ask again',
+      onGo: (ticked) => { if (ticked) { settings.accOpenAllAsk = false; save(); } accOpenAll(openAll); },
+    });
+  });
   if (ask) {
     foot.querySelector('.tka-yes').addEventListener('click', () => { hud._accAsk = null; ipcRenderer.invoke('tk:acc-main', ask.key).then(() => renderAccounts()).catch(() => renderAccounts()); });
     foot.querySelector('.tka-no').addEventListener('click', () => { hud._accAsk = null; renderAccounts(); });
@@ -13510,6 +13852,19 @@ async function accOpenWindow(a, row) {
   const r = await ipcRenderer.invoke('tk:acc-open', a.key, gamePrefs()).catch(() => 'failed');
   if (row && r !== 'opened' && r !== 'focused') row.querySelector('.tka-s').textContent = r === 'not saved' ? 'Not saved any more: use Add account' : 'Could not open it';
   if (r === 'opened' || r === 'focused') closeAccounts();
+}
+/*
+ * Open all (0.2.18, his wish): the other saved accounts each in a window of their own, one after another 0.8 s apart (2 s was slow; each
+ * window is a whole game: all at once made the PC choke while they loaded). The switcher closes; a note counts along.
+ */
+async function accOpenAll(accs) {
+  closeAccounts();
+  let n = 0;
+  for (const a of accs) {
+    accNote(`Opening accounts… ${++n} / ${accs.length}`);
+    await ipcRenderer.invoke('tk:acc-open', a.key, gamePrefs()).catch(() => 'failed');
+    if (n < accs.length) await new Promise((r) => setTimeout(r, 800));
+  }
 }
 /** Another account: its login hash (and 2FA trust) into the game's storage, then the game starts again. */
 async function accSwitch(key, row) {
@@ -14011,6 +14366,9 @@ const SPN_CSS = `
 .tk-spnote .tx { min-width: 0; }
 .tk-spnote .t { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tk-spnote .a { margin-top: 2px; font-size: 11.5px; color: rgba(255,255,255,.55); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tk-spnote .cv.spin::after { content: ""; position: absolute; inset: 10px; border-radius: 50%; border: 2.5px solid rgba(30,215,96,.25);
+  border-top-color: #1ed760; animation: tkSpSpin .8s linear infinite; }
+@keyframes tkSpSpin { to { transform: rotate(360deg); } }
 .tk-spnote.err { padding: 9px 14px; border-color: rgba(255,176,32,.4); }
 .tk-spnote.err .t { font-weight: 600; color: #ffcf7a; white-space: normal; }`;
 ipcRenderer.on('tk:spotify-hotkey', (_e, action, r) => {
@@ -14033,6 +14391,10 @@ ipcRenderer.on('tk:spotify-hotkey', (_e, action, r) => {
     n.textContent = '';
     if (err) {
       n.append(h('div', { class: 'tx' }, h('div', { class: 't' }, `Spotify: ${(r && r.error) || 'didn’t work'}`)));
+    } else if (r.starting) {
+      // (Spotify wasn't running: being started; the song's note replaces this one, 0.2.18, his wish)
+      const cv = h('div', { class: 'cv spin' });
+      n.append(cv, h('div', { class: 'tx' }, h('div', { class: 't' }, 'Starting Spotify…')));
     } else {
       const kind = action === 'auto' ? 'note' : action === 'prev' ? 'prev' : action === 'next' ? 'next' : r.playing ? 'play' : 'pause';
       const cv = h('div', { class: 'cv' });
@@ -14060,7 +14422,8 @@ ipcRenderer.on('tk:spotify-hotkey', (_e, action, r) => {
     }
     n.classList.add('in');
     clearTimeout(hud._spNoteTimer);
-    hud._spNoteTimer = setTimeout(() => n.classList.remove('in'), 2500);
+    // ("Starting Spotify…" stays until the result replaces it, at most 20 s)
+    hud._spNoteTimer = setTimeout(() => n.classList.remove('in'), r && r.starting ? 20000 : 2500);
   } catch (e) { hud.warn('spotify key note', e); }
 });
 // Another window (a second account) saved settings: taken over here, so this window's next save doesn't put its
@@ -14195,7 +14558,8 @@ function awayTick() {
   if (settings.tabAway !== false) {
     try { s = nav && store && nav.inBattle && nav.inBattle(store) && nav.matchSnap ? nav.matchSnap(store) : null; } catch (e) { s = null; }
   }
-  if (!s || !s.players) { tabAway.prev = null; tabAway.map.clear(); return; }
+  // (matchmaking: its battles are never in the battle list, so nothing to check and nothing asked; 0.2.18, his find)
+  if (!s || !s.players || s.mm) { tabAway.prev = null; tabAway.map.clear(); return; }
   const bid = longHex(s.battle);
   if (bid !== tabAway.bid) { tabAway.bid = bid; tabAway.prev = null; tabAway.map.clear(); }
   const on = new Map(s.players.filter((p) => p.online !== false).map((p) => [longHex(p.id), p]));
@@ -14256,4 +14620,5 @@ function tabAwayRows() {
   }
 }
 setInterval(() => { try { tabAwayRows(); } catch (e) { hud.warn('tab away rows', e); } }, 250);
+
 

@@ -81,9 +81,13 @@ const DEFAULT_SETTINGS = {
   hudWheelKey: { code: 'KeyH', alt: true },         // HUD wheel: tapped = next HUD of the wheel, held = the wheel
   hudHideKey: { code: 'KeyV' },                     // in a battle: hides / shows the whole HUD
   friendsKey: { code: 'KeyF' },                     // lobby (main menu, battle list): opens the friends list
+  accountsKey: { code: 'F2' },                      // opens / closes the account switcher (0.2.18)
   copyLinkKey: { code: 'KeyC', ctrl: true },         // battle list: the selected battle's Copy link
   hudWheel: [],           // HUD presets (ids) in the HUD wheel, in its order
   spotifyPos: null,      // where the Spotify panel was dragged to ({ x, y })
+  accOpenAllAsk: true,   // the account switcher's Open all asks first (it can slow the PC down); off: Don't ask again (0.2.18)
+  accListH: null,        // the account switcher's list height, dragged at its bottom edge (px; 0.2.18)
+  blBarPos: null,        // where the in-battle battle list's bottom bar was dragged to ({ x, y } of the window, its centre; 0.2.18)
   skipStart: true,       // skip the "press any button to start" screen (next start)
   tabHide: {},            // Tab statistics columns turned off: { gs, device, defence, score, kd, kdr (the client's K/D) }
   flagMessages: true,     // battle messages when a flag is taken, dropped or returned
@@ -141,7 +145,7 @@ function saveSettingsSoon() {
 const profilesFile = () => path.join(app.getPath('userData'), 'profiles.json');
 const DEVICE_KEYS = ['vsync', 'version'];
 // (learnt from this PC's game, not settings: not in share codes, an import keeps yours)
-const LEARNT_KEYS = ['playTiles', 'listTabs', 'modeNames', 'garageTabNames', 'menuUi', 'spotifyPos'];
+const LEARNT_KEYS = ['playTiles', 'listTabs', 'modeNames', 'garageTabNames', 'menuUi', 'spotifyPos', 'blBarPos', 'accListH'];
 let profiles = null;
 let profilesTimer = null;
 const freshClient = (c) => {
@@ -293,7 +297,7 @@ function freshProfile(key, name, from, game) {
 const SHARE_PARTS = [
   { id: 'hud', label: 'HUD layouts', keys: ['custom', 'preset', 'presets', 'odFormat', 'toolbar', 'hudWheel'] },
   { id: 'features', label: 'Tanki Tweaks switches', game: /^display_battles_as_cards$/ },
-  { id: 'keys', label: 'Tanki Tweaks keys', keys: ['menuKeys', 'spotifyKey', 'spotifyPrevKey', 'spotifyToggleKey', 'spotifyNextKey', 'searchKey', 'presetsKey', 'hudWheelKey', 'hudHideKey', 'friendsKey', 'copyLinkKey'] },
+  { id: 'keys', label: 'Tanki Tweaks keys', keys: ['menuKeys', 'spotifyKey', 'spotifyPrevKey', 'spotifyToggleKey', 'spotifyNextKey', 'searchKey', 'presetsKey', 'hudWheelKey', 'hudHideKey', 'friendsKey', 'copyLinkKey', 'accountsKey'] },
   { id: 'battlePresets', label: 'Battle presets', keys: ['battlePresets'] },
   { id: 'gBattle', label: 'Game: battle', game: /^settings\.battle\./ },
   { id: 'gControl', label: 'Game: controls', game: /^(settings\.control\.|keys\.)/ },
@@ -867,7 +871,9 @@ function createWindow(acc = null) {
     const sk = spotifyHotkey(input, ws);
     if (sk) {
       event.preventDefault();
-      if (!input.isAutoRepeat) spotify.hotkey(sk).then((r) => { if (!contents.isDestroyed()) contents.send('tk:spotify-hotkey', sk, r); }).catch(() => {});
+      // (Spotify being started meanwhile: the page shows "Starting Spotify…" until the key's result comes, 0.2.18)
+      const starting = () => { if (!contents.isDestroyed()) contents.send('tk:spotify-hotkey', 'starting', { ok: true, starting: true }); };
+      if (!input.isAutoRepeat) spotify.hotkey(sk, starting).then((r) => { if (!contents.isDestroyed()) contents.send('tk:spotify-hotkey', sk, r); }).catch(() => {});
       return;
     }
     if (isMenuKey(input, ws)) {
@@ -1629,6 +1635,7 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 app.on('window-all-closed', () => app.quit());
+
 // (the graphics process and the other helpers ending: into the log as well; a graphics crash can take the page along)
 app.on('child-process-gone', (_e, d) => {
   if (d.reason !== 'clean-exit') log(`${d.type} process gone: ${d.reason} (exit code ${d.exitCode})${d.name ? ` [${d.name}]` : ''}`);
