@@ -1,5 +1,99 @@
 'use strict';
 
+/*
+ * The game's core internal names, kept stable across game updates (2026-12-03, his wish: "more robust against game
+ * updates"; the update of 2026-11-27 renamed the store's state field faq_1 -> bas_1 and broke 26 patches at once).
+ *
+ * The patches (patcher.js), the code they inject and the page script (preload.js) were written against these names. A
+ * game update renames them now and then (Kotlin/JS gives every member one short name across the whole script). Before
+ * patching, each one is found again in the new script by something that doesn't change (a class's toString text, how it
+ * is used); if the update renamed it, the new name is renamed back to the known one everywhere in the script. That is the
+ * same program (one member, one name, consistently), only in the names the patches know.
+ *
+ * Only done when it's safe: the known name must not occur in the new script at all (else it means something else there),
+ * and the new name must be found unambiguously. Anything found missing or unsure is reported, never guessed.
+ */
+// the name the patches use -> what it is
+const CORE = {
+  bas_1: 'store state',
+  cas: 'store dispatch',
+  was: 'store getter',
+  lau_1: 'component state',
+  k3_1: 'enum ordinal',
+  far: 'component render',
+  v12s: 'HUD anchor (element, x, y)',
+};
+
+const DN = '[\\w$]+';
+const desc = (s) => s.replace(/\$/g, '\\$');
+/** Counts of a regex's first group over the whole code, most first. */
+function tally(code, re) {
+  const m = new Map();
+  for (const x of code.matchAll(re)) m.set(x[1], (m.get(x[1]) || 0) + 1);
+  return [...m].sort((a, b) => b[1] - a[1]);
+}
+/** The clear winner of a tally: at least `min` uses and twice the runner-up's; else null. */
+function winner(list, min = 20) {
+  if (!list.length || list[0][1] < min) return null;
+  if (list[1] && list[1][1] * 2 > list[0][1]) return null;
+  return list[0][0];
+}
+/** A class's own name by its toString text ("GoTo(screen=" ...). */
+function classOf(code, text) {
+  const m = [...code.matchAll(new RegExp(`\\((${DN})\\)\\.toString=function\\(\\)\\{return"${text.replace(/[()[\]]/g, '\\$&')}`, 'g'))];
+  return m.length === 1 ? m[0][1] : null;
+}
+
+/** Each core name as it is in this script (null: not found for sure). */
+function findCore(code) {
+  const out = {};
+  // dispatch: the method the GoTo action is handed to ("x.cas(new GoTo(...))")
+  const goTo = classOf(code, 'GoTo(screen=');
+  out.cas = goTo ? winner(tally(code, new RegExp(`\\.(${DN})\\(new ${desc(goTo)}\\(`, 'g')), 5) : null;
+  // state: the field the screen state hangs on ("x.bas_1.<screen>.<current>"), current = Screen's "current" field
+  const cur = /"Screen\(current="\+[\w$]+\(this\.([\w$]+)\)/.exec(code);
+  out.bas_1 = cur ? winner(tally(code, new RegExp(`\\.(${DN})\\.${DN}\\.${desc(cur[1])}(?![\\w$])`, 'g')), 10) : null;
+  // store getter: the method that gives the store ("x.was().bas_1.")
+  out.was = out.bas_1 ? winner(tally(code, new RegExp(`\\.(${DN})\\(\\)\\.${desc(out.bas_1)}\\.`, 'g'))) : null;
+  // render: the one-argument method components define that reads their props
+  out.far = winner(tally(code, /\)\.([a-z][a-z0-9]{1,3})=function\(t\)\{[^}]{0,40}this\.props\./g), 20);
+  // component state: set in the store-connected component's constructor, right after its "onChange" listener is handed
+  // to the store ("...callableName="onChange",i),this.was()),this.was().das(this.kau_1),this.lau_1={}}")
+  const cs = out.was ? tally(code, new RegExp(`callableName="onChange",${DN}\\),this\\.${desc(out.was)}\\(\\)\\),this\\.${desc(out.was)}\\(\\)\\.${DN}\\(this\\.${DN}\\),this\\.(${DN})=\\{\\}\\}`, 'g')) : [];
+  out.lau_1 = cs.length === 1 ? cs[0][0] : null;
+  // enum ordinal: Kotlin's enum base sets name and number ("function ki(t,n){this.j3_1=t,this.k3_1=n}"); of the fields
+  // the game switches on most ("switch(x.k3_1){case 0:"), the first one set like that (coroutines' step counters switch
+  // a lot too)
+  const sw = tally(code, /switch\([\w$.]*?\.([\w$]+)\)\{case 0:/g).filter(([n, k]) => /_\d+$/.test(n) && k >= 50);
+  const en = sw.find(([n]) => new RegExp(`function ${DN}\\(t,n\\)\\{this\\.${DN}=t,this\\.${desc(n)}=n\\}`).test(code));
+  out.k3_1 = en ? en[0] : null;
+  // HUD anchor: where a HUD element is pinned ("x.v12s=function(t,n,i){var r=this.e11o(t);return new DB(r,n,i)}"; the
+  // layout patches write it: radar, score, fund, overdrive, effects)
+  const an = [...code.matchAll(new RegExp(`\\.(${DN})=function\\(t,n,i\\)\\{var r=this\\.${DN}\\(t\\);return new ${DN}\\(r,n,i\\)\\}`, 'g'))];
+  out.v12s = an.length === 1 ? an[0][1] : null;
+  return out;
+}
+
+/**
+ * The script in the known names. Returns { code, renamed: [[known, now]], unsure: [known] }: renamed = renamed back,
+ * unsure = not found for sure (left as it is; the patches that need it will tell by not matching).
+ */
+function toDialect(code) {
+  const found = findCore(code);
+  const renamed = [], unsure = [];
+  for (const known of Object.keys(CORE)) {
+    const now = found[known];
+    if (!now) { unsure.push(known); continue; }
+    if (now === known) continue;
+    // (the known name must be free in this script, or renaming would merge two members)
+    if (new RegExp(`\\.${desc(known)}(?![\\w$])`).test(code)) { unsure.push(known); continue; }
+    code = code.replace(new RegExp(`(?<=\\.)${desc(now)}(?![\\w$])`, 'g'), known);
+    renamed.push([known, now]);
+  }
+  return { code, renamed, unsure };
+}
+
+
 /**
  * Patches for the game's own script (main.<hash>.js).
  *
@@ -741,7 +835,9 @@ const SCORE_PATCHES = [
       }
       const insAt = items.index + items[0].length - `${optVar},`.length;
       edits.push({ at: insAt, len: 0,
-        text: `${pre}...(window.__tkHud&&window.__tkHud.battleListEnabled&&!window.__tkHud.battleListEnabled()?[]:[window.__tkPauseList=new ${Item}(window.__tkHud&&window.__tkHud.battleListLabel?window.__tkHud.battleListLabel():"Battle list",${keyArg('list')},${none},function(t){return function(){return window.__tkHud&&window.__tkHud.openBattleList?window.__tkHud.openBattleList(t.was()):window.__tkNav&&t.was().cas(window.__tkNav.list()),${On}}}(t))]),` });
+        text: `${pre}...(window.__tkHud&&window.__tkHud.battleListEnabled&&!window.__tkHud.battleListEnabled()?[]:[window.__tkPauseList=new ${Item}(window.__tkHud&&window.__tkHud.battleListLabel?window.__tkHud.battleListLabel():"Battle list",${keyArg('list')},${none},function(t){return function(){return window.__tkHud&&window.__tkHud.openBattleList?window.__tkHud.openBattleList(t.was()):window.__tkNav&&t.was().cas(window.__tkNav.list()),${On}}}(t))]),`
+          // (0.2.19, his wish: ACCOUNTS between Battle list and Options: the account switcher in the middle of the screen; key A)
+          + `...(window.__tkHud&&window.__tkHud.accountsInPause&&window.__tkHud.accountsInPause()?[window.__tkPauseAcc=new ${Item}("Accounts",${keyArg('accounts')},${none},function(){return window.__tkHud.openAccountsMid(),${On}})]:[]),` });
       for (const e of edits.sort((x, y) => y.at - x.at)) code = code.slice(0, e.at) + e.text + code.slice(e.at + e.len);
       return { matches: 1, code };
     },
@@ -2160,6 +2256,183 @@ const FRIEND_MENU_PATCHES = [{
     return { matches: 1, code: code.slice(0, at) + `,window.__tkBattleFront=function(){${u}.${st}.${cas}(${fg})}` + code.slice(at) };
   },
 }, {
+  /*
+   * The battle goes on behind the settings (0.2.19, his find: opened from the pause menu, the battle froze behind the
+   * blur). The same watcher as battleFront: "hidden or not in front" -> enter background (the battle stops). While the
+   * client's settings panel is open over the battle (__tkHud.keepBattle), it stays in front, as under the pause menu.
+   */
+  /*
+   * The invitation box's bar and closing agree (0.2.19, his find: "the bar resets and starts over, but the box closes on
+   * the old time"). The notification box (an invitation: 10 s) runs a frame loop: time left = timeInMs - (now - its
+   * start), written into its <progress>, at 0 it removes the notification. Unmounting it only dropped its Y / N keys,
+   * not the loop: when the game rebuilt the box (a fresh one, bar full again), the old loop ran on and closed it early.
+   * Now unmounting also stops the loop.
+   * And the time goes on through rebuilds (his wish, "switching menus resets the bar"): the box noted its start when it
+   * was built; now the start belongs to the notification (its Yes / Close functions: the same object while the
+   * notification lives in the store), so a rebuilt box takes the first start over (WeakMap window.__tkNoteT).
+   * Notifications without buttons keep the game's start.
+   */
+  id: 'inviteTimer',
+  label: 'Invitation box: bar and closing agree',
+  apply(code) {
+    if (code.includes('/*tk-invt*/')) return { matches: 0 };
+    const N = '[\\w$]+';
+    // the loop: t.<raf>=window.requestAnimationFrame(... n.props.timeInMs ...)
+    const loop = [...code.matchAll(new RegExp(`function (?<fn>${N})\\(t\\)\\{var n,i=window;t\\.(?<raf>${N})=i\\.requestAnimationFrame\\(\\(n=t,function\\(t\\)\\{var i=n\\.props\\.timeInMs`, 'g'))];
+    if (loop.length !== 1) return { matches: 0, missing: 'loop' };
+    // the mount: this.<start>=<now>(),null==this.props.timeInMs||<loop>(this)
+    const mount = [...code.matchAll(new RegExp(`this\\.(?<st>${N})=(?<now>${N})\\(\\),null==this\\.props\\.timeInMs\\|\\|${loop[0].groups.fn.replace(/\$/g, '\\$')}\\(this\\)`, 'g'))];
+    if (mount.length !== 1) return { matches: 0, missing: 'mount' };
+    const mt = mount[0];
+    const keep = `this.${mt.groups.st}=(function(p,n){var k=p.buttonYesListener||p.buttonCloseListener;if(!k)return n;`
+      + `var M=window.__tkNoteT||(window.__tkNoteT=new WeakMap);M.has(k)||M.set(k,n);return M.get(k)})(this.props,${mt.groups.now}())`;
+    code = code.slice(0, mt.index) + keep + code.slice(mt.index + `this.${mt.groups.st}=${mt.groups.now}()`.length);
+    const raf = loop[0].groups.raf.replace(/\$/g, '\\$');
+    // its component: the constructor sets "this.<raf>=0"; its unmount = fav (the keys only)
+    const un = [...code.matchAll(new RegExp(`\\$q\\((?<c>${N})\\)\\.fav=function\\(\\)\\{(?<body>this\\.${N}\\.${N}\\(\\))\\},\\$q\\(\\k<c>\\)\\.componentWillUnmount=function\\(\\)\\{return this\\.fav\\(\\)\\}`, 'g'))]
+      .filter((x) => new RegExp(`function ${x.groups.c.replace(/\$/g, '\\$')}\\(\\)\\{[^}]{0,400}this\\.${raf}=0,`).test(code));
+    if (un.length !== 1) return { matches: un.length };
+    const at = un[0].index + un[0][0].indexOf(un[0].groups.body) + un[0].groups.body.length;
+    return { matches: 1, code: code.slice(0, at) + `,/*tk-invt*/window.cancelAnimationFrame(this.${loop[0].groups.raf})` + code.slice(at) };
+  },
+}, {
+  /*
+   * Who invites you (0.2.19, his wish: the name clickable, a way to the battle in the battle list): the notification
+   * box's state function takes the shown notification and, for a user's one, that user's data by the user's id; the id
+   * goes to window.__tkInvite ({ id, at }). The box itself only shows the name.
+   */
+  id: 'inviteInfo',
+  label: 'Invitation box: who invites you',
+  apply(code) {
+    if (code.includes('window.__tkInvite=')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const m = [...code.matchAll(new RegExp(`(?<u>${N})=(?<e>${N})\\.${N}\\.${N}\\?${N}\\(\\k<e>\\.${N}\\.${N}\\):null;if\\(\\k<u> instanceof ${N}\\)\\{var ${N}=\\k<e>\\.${N}\\.${N},(?<o>${N})=\\k<u>\\.${N};(?<r>${N})=\\(`, 'g'))]
+      // (the notification box's own: its result is the state the box (with "timeInMs") is built from, close after)
+      .filter((x) => /\.z2\(/.test(code.slice(x.index, x.index + 300)));
+    if (m.length !== 1) return { matches: m.length };
+    const at = m[0].index + m[0][0].length - `${m[0].groups.r}=(`.length;
+    // (and null for any other notification: preload styles only users' ones (the invitation, the answers to yours))
+    const iff = m[0].index + m[0][0].indexOf(';if(') + 1;
+    return { matches: 1, code: code.slice(0, iff) + 'window.__tkInvite=null;' + code.slice(iff, at) + `window.__tkInvite={id:${m[0].groups.o},at:Date.now()};` + code.slice(at) };
+  },
+}, {
+  /*
+   * The invited battle's id (0.2.19, his wish: "Show in battle list" for private battles too, which the list never has):
+   * the server's invitation (BattleInviteMessage: availableSlot, battleData) goes to the game's invitation handler
+   * (constructor (store, sender id, message)); its YES dispatches GoToBattleInfo(message.battleData().<battle id>).
+   * The constructor hands sender + battle id to window.__tkInviteBattle; preload opens it with GoToBattleInfoByBattleId
+   * (window.__tkLink), as the battle link field does.
+   */
+  /*
+   * Out of a battle while a lobby screen was over it (0.2.19, his find: AFK kick while in the friends list: nothing to
+   * see, then the friends list's back went to the gone battle = a white screen). The screen state's back stack still had
+   * "Battle" in it. The game's own fix for this, used before its invitation's YES: the action that empties the back
+   * stack at the next GoTo (Screen.isResetBackStackOnNextGoTo; a singleton object). window.__tkResetBack(store)
+   * dispatches it; preload then goes to the battle list.
+   */
+  id: 'resetBack',
+  label: 'Out of a battle: no way back to it',
+  apply(code) {
+    if (code.includes('window.__tkResetBack=')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const esc = (s) => s.replace(/\$/g, '\\$');
+    // (the Screen reducer: <reset> sets the 6th field (isResetBackStackOnNextGoTo), the next one the 7th (isDelayedGoto))
+    const red = [...code.matchAll(new RegExp(`t instanceof (?<R>${N})\\)i=n\\.(?<f>${N})\\((?<u>${N}),\\k<u>,\\k<u>,\\k<u>,\\k<u>,!0\\);else if\\(t instanceof ${N}\\)i=n\\.\\k<f>\\(\\k<u>,\\k<u>,\\k<u>,\\k<u>,\\k<u>,\\k<u>,!0\\)`, 'g'))]
+      // (that reducer's GoTo follows: "GoTo(screen=" class)
+      .filter((m) => /i=function\(t,n,i\)\{var r=n\.[\w$]+,e=i\.[\w$]+\?/.test(code.slice(m.index, m.index + 400)));
+    if (red.length !== 1) return { matches: red.length, missing: 'reducer' };
+    const R = esc(red[0].groups.R);
+    const decl = [...code.matchAll(new RegExp(`function ${R}\\(\\)\\{\\}`, 'g'))];
+    const inst = [...code.matchAll(new RegExp(`[,;\\s](?<v>${N})=new ${R}(?![\\w$(])`, 'g'))];
+    if (decl.length !== 1 || inst.length !== 1) return { matches: 0, missing: 'reset object' };
+    const at = decl[0].index + decl[0][0].length;
+    return { matches: 1, code: code.slice(0, at) + `window.__tkResetBack=function(s){s.cas(${inst[0].groups.v})};` + code.slice(at) };
+  },
+}, {
+  id: 'inviteBattle',
+  label: 'Invitation box: the invited battle',
+  apply(code) {
+    if (code.includes('window.__tkInviteBattle=')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const esc = (s) => s.replace(/\$/g, '\\$');
+    const go = [...code.matchAll(new RegExp(`(${N})\\)\\.toString=function\\(\\)\\{return"GoToBattleInfo\\(battleId=`, 'g'))];
+    if (go.length !== 1) return { matches: 0 };
+    const uses = [...code.matchAll(new RegExp(`new ${esc(go[0][1])}\\((?<v>${N})\\.(?<msg>${N})\\.(?<bd>${N})\\(\\)\\.(?<id>${N})\\)`, 'g'))];
+    // (the handler's constructor: three fields from (t,n,i), the message last; the YES is within its first 3000 chars)
+    const hits = [];
+    for (const u of uses) {
+      const ctor = new RegExp(`function ${N}\\(t,n,i\\)\\{this\\.${N}=t,this\\.${N}=n,this\\.${esc(u.groups.msg)}=i;`, 'g');
+      const before = code.slice(Math.max(0, u.index - 3000), u.index);
+      const c = [...before.matchAll(ctor)].pop();
+      if (c) hits.push({ start: u.index - before.length + c.index, at: u.index - before.length + c.index + c[0].length, u });
+    }
+    if (hits.length !== 1) return { matches: hits.length };
+    const { start, at, u } = hits[0];
+    // (window.__tkInviteBattle = null when the module loads, before any invitation: preload sees the patch is in. Put
+    // before the constructor's declaration, a statement: only after the end of the one before)
+    if (!/[};]/.test(code[start - 1])) return { matches: 0, missing: 'statement place' };
+    // (BattleInfoData's fields by its toString: the map name (the server's, with the type in brackets: "Island (Railgun
+    // Master)"), the mode (enum), private, pro)
+    const bi = [...code.matchAll(new RegExp(`"BattleInfoData \\[";.*?"battleId = "\\+this\\.(?<id>${N})\\.toString\\(\\).*?"mapName = "\\+this\\.(?<map>${N}).*?"mode = "\\+${N}\\(this\\.(?<mode>${N})\\).*?"privateBattle = "\\+this\\.(?<priv>${N}).*?"proBattle = "\\+this\\.(?<pro>${N})`, 'g'))];
+    if (bi.length !== 1 || bi[0].groups.id !== u.groups.id) return { matches: 0, missing: 'BattleInfoData' };
+    const g = bi[0].groups;
+    // (NOT ActivateBattle on its own for a quiet score: tried 2026-12-02, the server then took the invited account to the
+    // battle at once (its own navigation), without any click)
+    return { matches: 1, code: code.slice(0, start) + 'window.__tkInviteBattle=null;' + code.slice(start, at)
+      + `try{var tkB=i.${u.groups.bd}();window.__tkInviteBattle={from:n,battle:tkB.${g.id},map:tkB.${g.map},`
+      + `mode:null==tkB.${g.mode}?null:String(tkB.${g.mode}),priv:!!tkB.${g.priv},pro:!!tkB.${g.pro},at:Date.now()}}catch(e){}` + code.slice(at) };
+  },
+}, {
+  id: 'battleShown',
+  label: 'The battle is drawn behind the settings',
+  /*
+   * (0.2.19, measured in his battle: with Options open the frame loop ran on (870 rAF/s) but nothing was drawn (0 draw
+   * calls/s): BattleViewState.isHidden = true.) The "hide battle view" action (the one whose reducer sets isHidden) is
+   * also handled in the battle module itself: it pauses the engine's drawing for a reason, the "show" action lifts it.
+   * While the client's settings panel is open over the battle (__tkHud.keepBattle) the hide no longer pauses;
+   * window.__tkBattleShow() lifts the pause (the client calls it when its panel appears: the hide may come before the
+   * screen says Settings).
+   */
+  apply(code) {
+    if (code.includes('window.__tkBattleShow=')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const esc = (x) => x.replace(/\$/g, '\\$');
+    // the reducer: hide sets isHidden (2nd field) true, show sets it false
+    const red = [...code.matchAll(new RegExp(`t instanceof (?<h>${N})\\?n\\.(?<cp>${N})\\(${N},!0\\):t instanceof (?<sh>${N})\\?n\\.\\k<cp>\\(${N},!1\\)`, 'g'))];
+    if (red.length !== 1) return { matches: 0, missing: 'reducer' };
+    // (a class can be exported under several keys)
+    const keysOf = (cls) => [...code.matchAll(new RegExp(`\\.\\$_\\$\\.(${N})=${esc(cls)}[,;}]`, 'g'))].map((k) => esc(k[1]));
+    const hKeys = keysOf(red[0].groups.h), sKeys = keysOf(red[0].groups.sh);
+    if (!hKeys.length || !sKeys.length) return { matches: 0, missing: 'exports' };
+    const hKey = `(?:${hKeys.join('|')})`, sKey = `(?:${sKeys.join('|')})`;
+    const m = [...code.matchAll(new RegExp(`var (?<s>${N})=function\\(t\\)\\{return function\\(n\\)\\{return (?<body>t\\.(?<g>${N})\\((?<ot>${N})\\((?<et>${N})\\)\\)\\.(?<add>${N})\\((?<rs>${N})\\(\\)\\)),(?<unit>${N})\\}\\}\\((?<i>${N})\\);t\\.(?<tas>${N})\\(\\k<ot>\\((?<hide>${N})\\),\\k<s>\\);var (?<o>${N})=function\\(t\\)\\{return function\\(n\\)\\{return t\\.\\k<g>\\(\\k<ot>\\(\\k<et>\\)\\)\\.(?<rm>${N})\\(\\k<rs>\\(\\)\\),\\k<unit>\\}\\}\\(\\k<i>\\);t\\.\\k<tas>\\(\\k<ot>\\((?<show>${N})\\),\\k<o>\\);`, 'g'))];
+    // (the two aliases must be this module's imports of the hide / show actions)
+    const ok = m.filter((x) => {
+      const mod = code.slice(Math.max(0, x.index - 200000), x.index);
+      return new RegExp(`[,;{ ]${esc(x.groups.hide)}=${N}\\.\\$_\\$\\.${hKey}[,;)]`).test(mod) && new RegExp(`[,;{ ]${esc(x.groups.show)}=${N}\\.\\$_\\$\\.${sKey}[,;)]`).test(mod);
+    });
+    if (ok.length !== 1) return { matches: ok.length };
+    const g = ok[0].groups;
+    const bodyAt = ok[0].index + ok[0][0].indexOf(g.body);
+    const end = ok[0].index + ok[0][0].length;
+    const show = `window.__tkBattleShow=function(){${g.i}.${g.g}(${g.ot}(${g.et})).${g.rm}(${g.rs}())};`;
+    code = code.slice(0, end) + show + code.slice(end);
+    return { matches: 1, code: code.slice(0, bodyAt) + `(window.__tkHud&&window.__tkHud.keepBattle&&window.__tkHud.keepBattle())?${g.unit}:` + code.slice(bodyAt) };
+  },
+}, {
+  id: 'battleBehind',
+  label: 'The battle goes on behind the settings',
+  apply(code) {
+    // (its own mark: battleShown has a keepBattle call too)
+    if (code.includes('(t&&!(window.__tkHud&&window.__tkHud.keepBattle')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const m = [...code.matchAll(new RegExp(`\\(${N}=this,function\\(t\\)\\{return (?<t>t)\\?(?<u>${N})\\.(?<st>${N})\\.(?<cas>${N})\\(${N}\\):\\k<u>\\.\\k<st>\\.\\k<cas>\\(${N}\\),${N}\\}\\)`, 'g'))]
+      .filter((x) => /callableName="onChange"/.test(code.slice(Math.max(0, x.index - 600), x.index)));
+    if (m.length !== 1) return { matches: m.length };
+    const at = m[0].index + m[0][0].indexOf('return t?') + 'return '.length;
+    return { matches: 1, code: code.slice(0, at) + '(t&&!(window.__tkHud&&window.__tkHud.keepBattle&&window.__tkHud.keepBattle()))' + code.slice(at + 1) };
+  },
+}, {
   // The game's store as soon as it exists (the chatSetting patch only sees it from the battle
   // HUD, so not in the lobby before the first battle): its constructor ends with the state.
   id: 'gameStore',
@@ -2171,6 +2444,101 @@ const FRIEND_MENU_PATCHES = [{
     const at = m[0].index + m[0][0].length - '}function '.length;
     return { matches: 1, code: code.slice(0, at) + ',window.__tkHud&&window.__tkHud.gameStore&&window.__tkHud.gameStore(this)' + code.slice(at) };
   },
+}, {
+  /*
+   * Friends' online / battle always right (0.2.19, his report: friends shown online / in a battle who weren't). Every
+   * user row (friends list, labels) holds a subscription to that user's online / battle notices (counted per user);
+   * 60 s after the last row is gone the server is told "unsubscribe", the stored status stays as it was. A re-subscribe
+   * was answered only ~30 s later (DIAG 2026-12-02: 32 s, the old ONLINE meanwhile), and a battle left meanwhile was
+   * never sent (the server only sends "entered"). The release skips friends (__tkHud.subKeep: ids seen in a friends
+   * list): they stay subscribed, so the server keeps telling every change at once (offline came in 0.2 s).
+   */
+  id: 'friendsLive',
+  label: 'Friends\' online / battle status kept up to date',
+  apply(code) {
+    if (code.includes('__tkHud.subKeep')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const cls = [...code.matchAll(new RegExp(`${N}\\((?<c>${N})\\)\\.toString=function\\(\\)\\{return"SubscribeUpdateUserData\\(userId="`, 'g'))];
+    if (cls.length !== 1) return { matches: cls.length };
+    const c = cls[0].groups.c.replace(/\$/g, '\\$');
+    // (the subscription manager: the hold sends Subscribe(<id>) for a new user, then counts up; right after it the
+    // release: var n=this.<users>.get(t); null==n||n.<count down>())
+    const m = [...code.matchAll(new RegExp(`\\.${N}\\(new ${c}\\(${N}\\)\\)[^]{0,900}?\\}\\)\\(this,t\\)\\.${N}\\(\\)\\},${N}\\(${N}\\)\\.${N}=function\\((?<t>${N})\\)\\{(?<body>var (?<n>${N})=this\\.${N}\\.${N}\\(\\k<t>\\);null==\\k<n>\\|\\|\\k<n>\\.${N}\\(\\)\\})`, 'g'))];
+    if (m.length !== 1) return { matches: m.length };
+    // (the hold's name: "<proto>.<hold>=function(t){(function(t,n){" just before)
+    const hold = [...code.slice(m[0].index - 400, m[0].index).matchAll(new RegExp(`\\.(?<h>${N})=function\\(t\\)\\{\\(function\\(t,n\\)\\{`, 'g'))].pop();
+    if (!hold) return { matches: 0 };
+    // Right after the release: the drop-all, run when a battle starts (layout BATTLE): Unsubscribe(every user), pending
+    // timers cancelled, all cleared. Friends are subscribed again right after (the server was told to drop them, so
+    // just keeping them could leave them without notices); in battle the list then has them as in the lobby.
+    const un = [...code.matchAll(new RegExp(`${N}\\((?<c>${N})\\)\\.toString=function\\(\\)\\{return"UnsubscribeUpdateUserData\\(usersId="`, 'g'))];
+    if (un.length !== 1) return { matches: 0 };
+    const u = un[0].groups.c.replace(/\$/g, '\\$');
+    const end = m[0].index + m[0][0].length;
+    const q = code.slice(end, end + 600).match(new RegExp(`^,${N}\\(${N}\\)\\.${N}=function\\(\\)\\{(?<head>${N}\\(this\\)\\.${N}\\(new ${u}\\(${N}\\(this\\.(?<subs>${N})\\.(?<keys>${N})\\(\\)\\)\\)\\);for\\(var t=this\\.${N}\\.${N}\\(\\)\\.(?<it>${N})\\(\\);t\\.(?<has>${N})\\(\\);\\)\\{var n=t\\.(?<next>${N})\\(\\);[^{}]*\\}[^{}]*)\\}`));
+    if (!q) return { matches: 0 };
+    const g = q.groups;
+    const qAt = end + q[0].length - g.head.length - 1;
+    const qEnd = qAt + g.head.length;
+    const keep = `var tkK=[];if(window.__tkHud&&window.__tkHud.subKeep)for(var tkI=this.${g.subs}.${g.keys}().${g.it}();tkI.${g.has}();){var tkX=tkI.${g.next}();window.__tkHud.subKeep(tkX)&&tkK.push(tkX)}`;
+    const again = `;for(var tkJ=0;tkJ<tkK.length;tkJ++)this.${hold.groups.h}(tkK[tkJ])`;
+    code = code.slice(0, qEnd) + again + code.slice(qEnd);
+    code = code.slice(0, qAt) + keep + code.slice(qAt);
+    const at = end - m[0].groups.body.length;
+    const t = m[0].groups.t;
+    return { matches: 1, code: code.slice(0, at) + `if(window.__tkHud&&window.__tkHud.subKeep&&window.__tkHud.subKeep(${t}))return;` + code.slice(at) };
+  },
+}, {
+  /*
+   * Darker background (0.2.19, his wish: "i don't really like that blue"): the game's blue gradient behind the lobby's
+   * screens (battle list, settings, garage ...) is one fixed text, used by about a dozen of its styles. Its two colours
+   * become CSS variables with the game's colours as fallback: the client sets --tk-bg1 / --tk-bg2 (setting darkBg) and
+   * clears them for the game's own look, live. (The loading screen before the script has the same gradient in the page:
+   * preload's darkBg() covers that one.) The only patch that changes every match: the text is exact, ~11 of them.
+   */
+  /*
+   * The hangar keeps running under the settings (0.2.19, his wish: "the screen it was launched from still active in the
+   * background, blurred"). The lobby's 3D canvas component maps the store to its props with `visible = <screen state>
+   * instanceof A || ... instanceof B` (main menu kinds); a change of that flag starts / stops its ticker (and the canvas's
+   * -visible / -hidden class). On the settings screen it was false: hidden, not drawn. Here: also true when
+   * __tkHud.keepHangar(store) says so (settings open, setting settingsOverlay); the client blurs it behind the panel.
+   */
+  id: 'keepHangar',
+  label: 'Hangar behind the settings',
+  apply(code) {
+    if (code.includes('__tkHud.keepHangar')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const re = new RegExp(`function ${N}\\((?<t>${N}),${N},${N}\\)\\{var (?<r>${N})=\\k<t>\\.bas_1\\.${N}\\.${N},(?<e>${N})=\\k<t>\\.bas_1\\.${N},${N}=\\k<e>\\.${N},${N}=null==${N}\\?null:${N}\\.${N}\\(\\),${N}=(?<test>\\k<r> instanceof ${N}\\|\\|\\k<r> instanceof ${N}),`, 'g');
+    const m = [...code.matchAll(re)];
+    if (m.length !== 1) return { matches: m.length };
+    const { t, test } = m[0].groups;
+    const at = m[0].index + m[0][0].length - 1 - test.length;
+    // (the canvas component's props really carry "visible" first: its render uses it for the class, its update for the ticker)
+    const near = code.slice(m[0].index, m[0].index + 600);
+    if (!/return new \w+\(\w+,/.test(near)) return { matches: 0 };
+    return { matches: 1, code: code.slice(0, at) + `(${test}||!!(window.__tkHud&&window.__tkHud.keepHangar&&window.__tkHud.keepHangar(${t})))` + code.slice(at + test.length) };
+  },
+}, {
+  id: 'darkBg',
+  label: 'Darker background',
+  // (the second one, #203040 -> #03080D, is the lobby's full-screen layer over the first: the one you actually see behind
+  // the battle list and the settings; 2 + 1 places)
+  apply(code) {
+    if (code.includes('var(--tk-bg1')) return { matches: 0 };
+    const SWAP = [
+      ['"radial-gradient(50% 100% at 50% 100%, #395673 0%, #001926 100%)"', '"radial-gradient(50% 100% at 50% 100%, var(--tk-bg1, #395673) 0%, var(--tk-bg2, #001926) 100%)"', 4],
+      ['"radial-gradient(#203040 0%, #03080D 100%)"', '"radial-gradient(var(--tk-bg3, #203040) 0%, var(--tk-bg4, #03080D) 100%)"', 1],
+      ['"radial-gradient(50% 100% at 50% 100%, #203040 0%, #03080D 100%)"', '"radial-gradient(50% 100% at 50% 100%, var(--tk-bg3, #203040) 0%, var(--tk-bg4, #03080D) 100%)"', 0],
+    ];
+    let n = 0;
+    for (const [from, to, least] of SWAP) {
+      const k = code.split(from).length - 1;
+      if (k < least) return { matches: 0 };
+      n += k;
+      code = code.split(from).join(to);
+    }
+    return { matches: n, code };
+  },
 }];
 
 /**
@@ -2181,6 +2549,11 @@ const FRIEND_MENU_PATCHES = [{
 function applyPatches(code, skip = []) {
   const report = [];
   const off = new Set(skip);
+  // (testing: "all" leaves every patch out, the game as it comes; 0.2.19, the stutter hunt)
+  if (off.has('all')) { const every = { has: () => true }; return applyPatchesOff(code, every); }
+  // (the game's core names as the patches know them, renamed back if an update renamed them: toDialect)
+  const dialect = toDialect(code);
+  code = dialect.code;
   const vis = visibilityMethod(code); // read before anything changes
   const names = layoutNames(code);
   for (const p of PATCHES) {
@@ -2212,7 +2585,14 @@ function applyPatches(code, skip = []) {
     if (ok) code = r.code;
     report.push({ id: p.id, label: p.label, ok, matches: r ? r.matches : 0 });
   }
+  return { code, report, dialect: { renamed: dialect.renamed, unsure: dialect.unsure } };
+}
+
+/** Every patch left out (TK_SKIP_PATCHES=all): the original code, each reported as skipped. */
+function applyPatchesOff(code) {
+  const report = [];
+  for (const list of [PATCHES, VISIBILITY_PATCHES, FRIEND_MENU_PATCHES, SCORE_PATCHES]) for (const p of list) report.push({ id: p.id, label: p.label, ok: false, matches: 0, skipped: true });
   return { code, report };
 }
 
-module.exports = { applyPatches, PATCHES };
+module.exports = { applyPatches, PATCHES, findCore, toDialect, CORE, ALL_PATCHES: () => [...PATCHES, ...VISIBILITY_PATCHES, ...FRIEND_MENU_PATCHES, ...SCORE_PATCHES] };

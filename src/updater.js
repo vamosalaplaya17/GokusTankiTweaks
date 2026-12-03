@@ -39,7 +39,8 @@ let updater = null; // (electron-updater's autoUpdater, loaded only in the insta
  * restart) | 'error' | 'unavailable' (the releases can't be reached without a login: the repository is private, 0.2.17) |
  * 'source' (npm start) | 'portable'. version = the new one; skipped = you skipped it.
  */
-let state = { status: 'idle', current: app.getVersion(), version: null, percent: 0, done: 0, total: 0, speed: 0, error: null, skipped: false, manual: false, rechecking: false };
+// (paused: a check found the releases not public; stays through later checks until one gets through, 0.2.19)
+let state = { paused: false, status: 'idle', current: app.getVersion(), version: null, percent: 0, done: 0, total: 0, speed: 0, error: null, skipped: false, manual: false, rechecking: false };
 /*
  * A check while an update is already shown (available) or downloaded (ready): `rechecking` instead of 'checking', so the
  * notice and the F8 line stay and only the refresh arrow spins (0.2.10, his wish: 0.2.8 found, 0.2.9 out meanwhile, no
@@ -116,7 +117,7 @@ async function check(manual = false) {
       } catch (e) { err = e; }
       if (err && notReachable(err)) {
         // (private repository: "unable to update"; an update already found / downloaded stays)
-        if (re) set({ rechecking: false }); else set({ status: 'unavailable', error: null });
+        if (re) set({ rechecking: false, paused: true }); else set({ status: 'unavailable', error: null, paused: true });
         if (!unavailLogged) { unavailLogged = true; log('update: releases not reachable without a login (private repository)'); }
         err = null;
       }
@@ -209,7 +210,7 @@ function fakeDownload() {
 function start() {
   if (FAKE) { log(`update: test mode, pretending ${FAKE} is out`); setTimeout(() => set({ status: 'available', version: FAKE, skipped: false }), 8000); return; }
   // (test, source only: TK_FAKE_UPDATE=paused shows the "updates paused" line of a client that can't reach the releases)
-  if (!app.isPackaged && process.env.TK_FAKE_UPDATE === 'paused') { set({ status: 'unavailable' }); return; }
+  if (!app.isPackaged && process.env.TK_FAKE_UPDATE === 'paused') { set({ status: 'unavailable', paused: true }); return; }
   if (!app.isPackaged) { set({ status: 'source' }); return; }
   if (process.env.PORTABLE_EXECUTABLE_DIR) { set({ status: 'portable' }); return; }
   try {
@@ -227,11 +228,11 @@ function start() {
     if (v && v === downloaded) { set({ status: 'ready', version: v, rechecking: false }); return; }
     const skipped = !!v && prefs().skip === v;
     if (v !== state.version || !state.rechecking) log(`update: ${v} available${skipped ? ' (skipped)' : ''}`);
-    set({ status: 'available', version: v, skipped, rechecking: false });
+    set({ status: 'available', version: v, skipped, rechecking: false, paused: false });
   });
   updater.on('update-not-available', () => {
     if (downloaded) { set({ status: 'ready', version: downloaded, rechecking: false }); return; }
-    set({ status: 'none', version: null, rechecking: false });
+    set({ status: 'none', version: null, rechecking: false, paused: false });
   });
   // (bytes so far / of the file (the part that changed, when only that is downloaded) / per second)
   updater.on('download-progress', (p) => set({ status: 'downloading', percent: Math.round((p && p.percent) || 0),

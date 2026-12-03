@@ -1,0 +1,115 @@
+// The friends list as a panel like the settings (0.2.19, setting settingsOverlay): the card drawn behind its contents, the
+// screen it came from behind it (main menu / battle list), the REQUEST tab, a click beside. Looks only: nothing sent,
+// no request accepted or declined.
+const { expect, check, home, screen } = require('../client.js');
+
+const CARD = '[data-tk-panel="friends"]';
+
+/** The drawn card's rectangle (from its measured vars) and the window's size. */
+const card = (page) => page.evaluate((sel) => {
+  const b = document.querySelector(sel);
+  if (!b || !b.style.getPropertyValue('--tk-pw')) return null;
+  const r = b.getBoundingClientRect(), v = (k) => parseFloat(b.style.getPropertyValue(k));
+  return { left: r.left + v('--tk-pl'), top: r.top + v('--tk-pt'), width: v('--tk-pw'), height: v('--tk-ph'), W: innerWidth, H: innerHeight };
+}, CARD);
+
+/** The copy of a screen behind the panel: which one it is (shadow root #tk-menucopy). */
+const copy = (page) => page.evaluate(`(${(tabsTop) => {
+  const h = document.getElementById('tk-menucopy');
+  if (!h || getComputedStyle(h).display === 'none') return null;
+  const r = h.shadowRoot;
+  const t = r.querySelector('[class*="ProBattlesComponentStyle-battlesContainer"]');
+  return { menu: !!r.querySelector('[class*="MainScreenComponentStyle-playButtonContainer"]'), list: !!t, tabsTop: tabsTop(r),
+    presets: !!r.querySelector('[data-tk-presetbtn]') };
+}})(${tabsTop})`);
+/** The battle list's format tab row (its "PRO BATTLES" text), its top; in the page or in the copy's shadow root. */
+function tabsTop(root) {
+  // (by its own text: with the number of battles next to it the label has children)
+  const own = (e) => [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim();
+  const el = [...root.querySelectorAll('*')].find((e) => /^pro battles$/i.test(own(e)) && e.getClientRects().length);
+  return el ? Math.round(el.getBoundingClientRect().top) : null;
+}
+
+async function openFriends(client) {
+  await client.press('F');
+  await expect.poll(() => screen(client.page)).toMatch(/^Lobby\.Friends\./);
+  await expect.poll(() => card(client.page), { timeout: 10000 }).toBeTruthy();
+}
+
+/** A click on the screen's bare background, left of the card, half way down. */
+async function clickBeside(page) {
+  const c = await card(page);
+  await page.mouse.click(Math.max(5, c.left / 2), c.top + c.height / 2);
+}
+
+module.exports = async function panels(client) {
+  const { page } = client;
+  if ((await page.evaluate(() => window.__tkTest.settings().settingsOverlay)) === false) return;
+
+  await check('friends list from the main menu: a card like the settings, the main menu behind, steady height', async () => {
+    await home(client);
+    await page.mouse.move(960, 600);
+    await openFriends(client);
+    const c = await card(page);
+    expect(c.left, 'inside the window').toBeGreaterThan(0);
+    expect(c.left + c.width).toBeLessThan(c.W);
+    expect(c.top + c.height, 'above the window\'s bottom').toBeLessThan(c.H);
+    // (the blur on the screen's own layer, the main menu's copy under it)
+    expect(await page.evaluate(() => getComputedStyle(document.querySelector('[data-tk-panelov="root"]')).backdropFilter)).toMatch(/blur/);
+    expect(await copy(page), 'the main menu behind the card').toMatchObject({ menu: true, list: false });
+    // (the list comes in two steps (online friends first): the card keeps its height, his find 2026-12-02)
+    await page.waitForTimeout(2000);
+    expect((await card(page)).height, 'the card didn\'t grow').toBe(c.height);
+  });
+
+  await check('friends list, REQUEST tab: as wide as the friends tab, a title with the number, the table lined up', async () => {
+    if (!/^Lobby\.Friends\./.test(await screen(page))) await openFriends(client);
+    const friendsCard = await card(page);
+    await page.keyboard.press('e');
+    await expect.poll(() => screen(page)).toBe('Lobby.Friends.Request');
+    await expect.poll(() => page.locator('[data-tk-reqtitle]').count()).toBe(1);
+    const c = await card(page);
+    expect(Math.round(c.left), 'same left as the friends tab').toBe(Math.round(friendsCard.left));
+    expect(Math.round(c.width), 'same width as the friends tab').toBe(Math.round(friendsCard.width));
+    const v = await page.evaluate((sel) => {
+      const b = document.querySelector(sel);
+      const head = b.querySelector(':scope > [class*="FriendRequestComponentStyle-blockInformationCommunity"]').getBoundingClientRect();
+      const table = b.querySelector(':scope > .TableComponentStyle-table');
+      const thead = b.querySelector('.TableComponentStyle-thead');
+      return { title: document.querySelector('[data-tk-reqtitle] b').textContent, rows: b.querySelectorAll('.TableComponentStyle-tBody > tr').length,
+        headLeft: head.left, tableLeft: table ? table.getBoundingClientRect().left : head.left, theadShown: !!thead && getComputedStyle(thead).display !== 'none' };
+    }, CARD);
+    expect(v.title, 'the title counts the requests').toBe(String(v.rows));
+    expect(Math.abs(v.tableLeft - v.headLeft), 'the table lined up with the header row').toBeLessThanOrEqual(1);
+    expect(v.theadShown, 'no NAME / ACTION row').toBe(false);
+    await page.keyboard.press('q');
+    await expect.poll(() => screen(page)).toBe('Lobby.Friends.List');
+  });
+
+  await check('friends list: a click beside the card goes back', async () => {
+    if (!/^Lobby\.Friends\./.test(await screen(page))) { await home(client); await openFriends(client); }
+    await clickBeside(page);
+    await expect.poll(() => screen(page)).toBe('Lobby.Home');
+  });
+
+  await check('friends list from the battle list (F): the battle list behind, in its own place, presets button too', async () => {
+    await home(client);
+    await page.evaluate(() => { const s = window.__tkTest.store(); s.cas(window.__tkNav.list()); window.__tkNav.request(s); });
+    await expect.poll(() => screen(page)).toBe('Lobby.Battles.List');
+    await expect(page.locator('.ProBattlesComponentStyle-battlesContainer').first()).toBeVisible({ timeout: 15000 });
+    await page.waitForTimeout(1000);
+    // (the format tabs come with the server's answer, after the rows can already be there)
+    await expect.poll(() => page.evaluate(`(${tabsTop})(document)`), { timeout: 15000, message: 'the battle list\'s tab row (PRO BATTLES)' }).not.toBeNull();
+    const realTop = await page.evaluate(`(${tabsTop})(document)`);
+    const presets = await page.evaluate(() => { const p = document.querySelector('body > [data-tk-presetbtn]'); return !!p && p.getClientRects().length > 0; });
+    await openFriends(client);
+    const cp = await copy(page);
+    expect(cp, 'the battle list behind the card').toMatchObject({ list: true, menu: false });
+    // (the top bar is hidden in the copy, not taken out: taken out, everything moved up by its height, his find)
+    expect(Math.abs(cp.tabsTop - realTop), 'the copy\'s tab row where the real one was').toBeLessThanOrEqual(3);
+    if (presets) expect(cp.presets, 'the PRESETS button in the copy').toBe(true);
+    await clickBeside(page);
+    await expect.poll(() => screen(page)).toBe('Lobby.Battles.List');
+    await home(client);
+  });
+};

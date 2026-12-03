@@ -15,3 +15,9 @@ CLAUDE.md
 
 # made by npm run icon (the game's icon: never committed)
 build/
+
+# tests: the downloaded game script, the personal words list, Playwright's output
+.cache/
+tests/private-words.txt
+test-results/
+playwright-report/

@@ -59,11 +59,29 @@ function saveAuth() {
 }
 const clientId = () => loadAuth().clientId || DEFAULT_CLIENT_ID;
 
+/*
+ * Every request to Spotify has a time limit (0.2.19, his find: Spotify stopped working until both were restarted). Without
+ * one, a request on a connection that died (unstable internet, a VPN switched on / off) could hang for minutes, and the
+ * panel, the keys and the song notes all waited on it.
+ */
+const API_WAIT = 10000;
+const TOKEN_WAIT = 15000;
+// (what went wrong, into hud-log.txt: each text at most once a minute)
+const errSeen = new Map();
+function logErr(what, msg) {
+  const k = `${what} ${msg}`;
+  if (Date.now() - (errSeen.get(k) || 0) < 60000) return;
+  errSeen.set(k, Date.now());
+  log(`spotify: ${what}: ${msg}`);
+}
+const timedOut = (e) => !!e && (e.name === 'TimeoutError' || e.name === 'AbortError');
+
 async function tokenRequest(params) {
   const res = await fetch('https://accounts.spotify.com/api/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ client_id: clientId(), ...params }).toString(),
+    signal: AbortSignal.timeout(TOKEN_WAIT),
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(json.error_description || json.error || `token ${res.status}`), { code: json.error });
@@ -88,7 +106,10 @@ function login(id) {
   stopServer();
   return new Promise((resolve) => {
     let done = false;
-    const finish = (r) => { if (done) return; done = true; clearTimeout(timer); setTimeout(stopServer, 500); resolve(r); };
+    // (closes its own server only: a new login within the 0.5 s had its server closed by the old one's timer, found by the
+    // tests 0.2.19)
+    let mine = null;
+    const finish = (r) => { if (done) return; done = true; clearTimeout(timer); setTimeout(() => { if (server === mine) stopServer(); }, 500); resolve(r); };
     const timer = setTimeout(() => finish({ error: 'The login took too long. Try again.' }), 5 * 60 * 1000);
     server = http.createServer(async (req, res) => {
       const url = new URL(req.url, REDIRECT);
@@ -114,6 +135,7 @@ function login(id) {
         finish({ error: `Spotify refused the login: ${e.message}` });
       }
     });
+    mine = server;
     server.on('error', (e) => finish({ error: `Port ${PORT} is busy (${e.code}). Close what uses it and try again.` }));
     server.listen(PORT, '127.0.0.1', () => {
       const q = new URLSearchParams({ client_id: clientId(), response_type: 'code', redirect_uri: REDIRECT, scope: SCOPES,
@@ -128,22 +150,45 @@ function logout() {
   saveAuth();
 }
 
+/*
+ * A new access token (every hour): one request for everyone asking at that moment (the panel, the song watch, a key). Each
+ * answer brings a new refresh token; several refreshes at once with the same old one could get the login refused.
+ */
+let refreshing = null;
+function refreshToken() {
+  if (!refreshing) {
+    const r = auth.refresh;
+    refreshing = tokenRequest({ grant_type: 'refresh_token', refresh_token: r }).finally(() => { refreshing = null; });
+  }
+  return refreshing;
+}
+
 /* -------------------------------------------------------------- player */
 async function api(method, p, retry = true, body = null) {
   loadAuth();
   if (!auth.refresh) return { loggedOut: true };
   if (!auth.access || Date.now() > (auth.expires || 0) - 60000) {
-    try { await tokenRequest({ grant_type: 'refresh_token', refresh_token: auth.refresh }); } catch (e) {
-      if (e.code === 'invalid_grant') { logout(); return { loggedOut: true }; }
-      return { error: e.message };
+    try { await refreshToken(); } catch (e) {
+      if (e.code === 'invalid_grant') { log('spotify: the login was refused (invalid_grant): logged out'); logout(); return { loggedOut: true }; }
+      const msg = timedOut(e) ? 'Spotify didn’t answer. Check your connection.' : e.message;
+      logErr('token', timedOut(e) ? 'no answer in 15 s' : e.message);
+      return { error: msg };
     }
   }
   const headers = { Authorization: `Bearer ${auth.access}` };
   if (body) headers['Content-Type'] = 'application/json';
-  const res = await fetch(`https://api.spotify.com/v1${p}`, { method, headers, ...(body ? { body: JSON.stringify(body) } : {}) });
+  let res;
+  try {
+    res = await fetch(`https://api.spotify.com/v1${p}`, { method, headers, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(API_WAIT) });
+  } catch (e) {
+    const where = `${method} ${p.split('?')[0]}`;
+    if (timedOut(e)) { logErr(where, 'no answer in 10 s'); return { error: 'Spotify didn’t answer. Check your connection.' }; }
+    logErr(where, (e && e.cause && e.cause.code) || (e && e.message) || 'failed');
+    return { error: 'No connection to Spotify.' };
+  }
   if (res.status === 401 && retry) { auth.access = null; return api(method, p, false, body); }
   if (res.status === 204 || res.status === 202) return { ok: true, empty: true };
-  if (res.status === 429) return { error: 'Spotify says slow down a bit.', retryAfter: +(res.headers.get('retry-after') || 2) };
+  if (res.status === 429) { logErr('rate limit', `retry after ${res.headers.get('retry-after') || '?'} s`); return { error: 'Spotify says slow down a bit.', retryAfter: +(res.headers.get('retry-after') || 2) }; }
   const json = await res.json().catch(() => null);
   if (!res.ok) {
     const e = json && json.error;
@@ -151,6 +196,7 @@ async function api(method, p, retry = true, body = null) {
     const msg = reason === 'PREMIUM_REQUIRED' ? 'This needs Spotify Premium.'
       : reason === 'NO_ACTIVE_DEVICE' || res.status === 404 ? 'No active Spotify device: start playing in the Spotify app first.'
         : (e && e.message) || `Spotify error ${res.status}`;
+    if (res.status !== 404 && reason !== 'NO_ACTIVE_DEVICE') logErr(`${method} ${p.split('?')[0]}`, `${res.status} ${msg}`);
     return { error: msg, status: res.status };
   }
   return { ok: true, data: json };
@@ -207,7 +253,7 @@ async function playlists() {
   if (!auth.refresh) return { error: NOT_IN };
   // (a login from before 0.2.17 doesn't know its permissions: a fresh token tells them; without this one Spotify gives
   // only the public playlists, the private ones were missing)
-  if (!auth.scope) { try { await tokenRequest({ grant_type: 'refresh_token', refresh_token: auth.refresh }); } catch (e) { /* asked below */ } }
+  if (!auth.scope) { try { await refreshToken(); } catch (e) { /* asked below */ } }
   if (!auth.scope || !auth.scope.split(' ').includes('playlist-read-private')) return { needLogin: true };
   const out = [];
   for (let off = 0; off < 200; off += 50) {
@@ -357,7 +403,7 @@ const ACTIONS = {
   cover: async (url) => {
     // (playlists' pictures also come from *.spotifycdn.com, 0.2.17)
     if (typeof url !== 'string' || !/^https:\/\/([a-z0-9-]+\.)*(scdn\.co|spotifycdn\.com)\//i.test(url)) return { error: 'bad url' };
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: AbortSignal.timeout(API_WAIT) });
     if (!res.ok) return { error: `cover ${res.status}` };
     const buf = Buffer.from(await res.arrayBuffer());
     return { ok: true, data: `data:${res.headers.get('content-type') || 'image/jpeg'};base64,${buf.toString('base64')}` };

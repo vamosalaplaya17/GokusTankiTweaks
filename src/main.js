@@ -53,11 +53,15 @@ const DEFAULT_SETTINGS = {
   listColumns: true,     // battle list: map column, fund in its own column, even widths
   listFriends: true,     // battle list: friends per team beside "4 VS 4"
   friendBattles: true,   // friends list: map & score of a friend's battle, "Go to battle" in the menu
+  inviteBox: true,       // battle invitations: new look, name clickable, "Show in battle list", bar and closing agree (0.2.19)
   matchHistory: true,    // main menu: Match history button; battles are recorded (match-history.json)
   histShowLeft: true,    // match history: battles you left are listed too
   accounts: true,        // account switcher button in the top bar (accounts.json)
   tweakedBanner: true,   // the TWEAKED board on the game's logo (main menu), dropping in after a start / F5
   topClock: true,        // time and date in the top bar, left of the fullscreen cell
+  darkBg: true,          // the game's blue background (loading screen, battle list, settings ...) in dark grey (0.2.19)
+  settingsOverlay: true, // the game's settings as a panel over the (blurred) main menu (0.2.19)
+  settingsIndex: null,   // learnt: each settings tab's labels, for the settings search (0.2.19)
   clockFormat: '24',     // its time: '24' (21:06) or '12' (9:06 PM)
   clockZones: true,      // a click on it shows the world clock (big cities)
   numberKeys: true,      // 1-5 in the main menu, 1-n on the Pro battles screen and the Modes page (with labels)
@@ -94,7 +98,8 @@ const DEFAULT_SETTINGS = {
   flagSec: null,          // seconds each flag message stays ({ taken, dropped, returned }, 1-5)
   ctfBlink: true,         // CTF score: number and box blink along with the flag
   flagTimer: true,        // CTF: return countdown next to the score while a flag lies dropped
-  tabAway: true,          // Tab: players who only disconnected stay, greyed out with the time until the kick (0.2.17)  battleTimer: true,      // how long you've been in this battle (round), top right; movable in Edit layout
+  tabAway: true,          // Tab: players who only disconnected stay, greyed out with the time until the kick (0.2.17)
+  battleTimer: true,      // how long you've been in this battle (round), top right; movable in Edit layout
   endScreen: true,        // see-through end screen with your damage dealt / distance under the table
   endCamera: true,        // end screen: Alt + click turns the camera around your tank while Alt is held
   menuKeys: [{ code: 'F8' }, null, null], // keys that open the client menu (game's Controls settings)
@@ -145,7 +150,7 @@ function saveSettingsSoon() {
 const profilesFile = () => path.join(app.getPath('userData'), 'profiles.json');
 const DEVICE_KEYS = ['vsync', 'version'];
 // (learnt from this PC's game, not settings: not in share codes, an import keeps yours)
-const LEARNT_KEYS = ['playTiles', 'listTabs', 'modeNames', 'garageTabNames', 'menuUi', 'spotifyPos', 'blBarPos', 'accListH'];
+const LEARNT_KEYS = ['playTiles', 'listTabs', 'modeNames', 'garageTabNames', 'menuUi', 'spotifyPos', 'blBarPos', 'accListH', 'settingsIndex'];
 let profiles = null;
 let profilesTimer = null;
 const freshClient = (c) => {
@@ -479,8 +484,9 @@ if (!settings.vsync) app.commandLine.appendSwitch('disable-frame-rate-limit');
 // --------------------------------------------------------------------- log
 
 // hud-log.txt next to the settings: what happened with the game script on each
-// load. Started fresh every launch, so it stays small.
-const logFile = () => path.join(app.getPath('userData'), 'hud-log.txt');
+// load. Started fresh every launch, so it stays small; the session before is kept as hud-log-previous.txt (0.2.19: a
+// restart to get something working again wiped what had happened). The live tests (TK_TEST) write hud-log-test.txt.
+const logFile = () => path.join(app.getPath('userData'), process.env.TK_TEST === '1' && !app.isPackaged ? 'hud-log-test.txt' : 'hud-log.txt');
 function log(...parts) {
   const line = `${new Date().toISOString()}  ${parts.map((p) => (typeof p === 'string' ? p : JSON.stringify(p))).join(' ')}\n`;
   console.log('[hud]', line.trim());
@@ -543,6 +549,10 @@ function patchedScript(url, skip, fetchOriginal) {
       r = applyPatches(original, skip);
     }
     log(`patching took ${Date.now() - t0} ms (worker)`);
+    // (a game update renamed core names: renamed back before patching (patcher toDialect); the ones not found for sure)
+    const d = r.dialect;
+    if (d && d.renamed && d.renamed.length) log('game update: core names renamed back:', d.renamed.map(([k, n]) => `${n} -> ${k}`).join(', '));
+    if (d && d.unsure && d.unsure.length) log('game update: core names not found for sure:', d.unsure.join(', '));
     return { report: r.report, body: Buffer.from(r.code, 'utf8').toString('base64') };
   })();
   patchJobs.set(key, job);
@@ -555,7 +565,11 @@ function patchedScript(url, skip, fetchOriginal) {
 let logStarted = false;
 async function interceptGameScript(contents) {
   // (a fresh log for the session: only with the first window, a second one mustn't wipe it)
-  if (!logStarted) { logStarted = true; try { fs.writeFileSync(logFile(), ''); } catch {} }
+  if (!logStarted) {
+    logStarted = true;
+    try { if (fs.statSync(logFile()).size > 0) fs.renameSync(logFile(), logFile().replace(/\.txt$/, '-previous.txt')); } catch {}
+    try { fs.writeFileSync(logFile(), ''); } catch {}
+  }
   try {
     // (at most 5 s: the start must never hang on it)
     await Promise.race([
@@ -1505,10 +1519,27 @@ ipcMain.handle('tk:feedback-send', async (e, d) => {
 });
 ipcMain.on('tk:version', (event) => { event.returnValue = require('../package.json').version; });
 // (lines from an account's own window carry its name: all windows write into the same log)
+/*
+ * Test mode (source only, env TK_TEST=1; never in an installed build): the live tests (tests/live, Playwright) drive the
+ * client. The page gets window.__tkTest (preload asks here), the tests' main-process side reads global.__tkTest.
+ */
+const TEST_MODE = process.env.TK_TEST === '1' && !app.isPackaged;
+ipcMain.on('tk:test-mode', (event) => { event.returnValue = TEST_MODE && fromGame(event); });
+if (TEST_MODE) global.__tkTest = { patchReports, logFile, dataDir: () => app.getPath('userData') };
 ipcMain.on('tk:log', (event, ...parts) => {
   const w = BrowserWindow.fromWebContents(event.sender);
   const acc = w && !w.isDestroyed() && w.__tkAcc;
   log(acc ? `page (${acc}):` : 'page:', ...parts);
+});
+// (settings over the screen behind, 0.2.19: a picture of the page as it is now, at half size: the page shows it blurred)
+ipcMain.handle('tk:snap', async (e) => {
+  if (!fromGame(e)) return null;
+  try {
+    const img = await e.sender.capturePage();
+    const { width } = img.getSize();
+    if (!width) return null;
+    return img.resize({ width: Math.max(1, Math.round(width / 2)), quality: 'good' }).toJPEG(80);
+  } catch { return null; }
 });
 ipcMain.on('tk:copy', (event, text) => { if (fromGame(event) && typeof text === 'string') clipboard.writeText(text.slice(0, 20000)); });
 // (readText isn't a plain string in this Electron: wait for it if it's a promise, then text either way)
@@ -1635,6 +1666,7 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 app.on('window-all-closed', () => app.quit());
+
 
 // (the graphics process and the other helpers ending: into the log as well; a graphics crash can take the page along)
 app.on('child-process-gone', (_e, d) => {

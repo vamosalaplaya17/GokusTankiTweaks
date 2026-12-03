@@ -36,12 +36,12 @@ function load() {
   list = [];
   try {
     const raw = JSON.parse(fs.readFileSync(file(), 'utf8'));
-    if (Array.isArray(raw)) list = raw.map((a) => ({ key: a.key, name: a.name, clan: a.clan || '', rank: a.rank || null, score: typeof a.score === 'number' ? a.score : null, saved: a.saved || 0, used: a.used || 0, main: !!a.main, hash: dec(a.hash), twofa: dec(a.twofa) }));
+    if (Array.isArray(raw)) list = raw.map((a) => ({ key: a.key, name: a.name, clan: a.clan || '', rank: a.rank || null, score: typeof a.score === 'number' ? a.score : null, saved: a.saved || 0, used: a.used || 0, main: !!a.main, ...(Number.isInteger(a.order) ? { order: a.order } : {}), hash: dec(a.hash), twofa: dec(a.twofa) }));
   } catch { /* none yet */ }
   return list;
 }
 function store() {
-  const out = list.map((a) => ({ key: a.key, name: a.name, clan: a.clan, rank: a.rank, ...(typeof a.score === 'number' ? { score: a.score } : {}), saved: a.saved, used: a.used || 0, ...(a.main ? { main: true } : {}), hash: enc(a.hash), twofa: enc(a.twofa) }));
+  const out = list.map((a) => ({ key: a.key, name: a.name, clan: a.clan, rank: a.rank, ...(typeof a.score === 'number' ? { score: a.score } : {}), saved: a.saved, used: a.used || 0, ...(a.main ? { main: true } : {}), ...(Number.isInteger(a.order) ? { order: a.order } : {}), hash: enc(a.hash), twofa: enc(a.twofa) }));
   try {
     const tmp = file() + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(out));
@@ -110,7 +110,7 @@ function register(ipcMain, logger, fromGame = () => false, openWindow = null, pa
     e.returnValue = load().some((a) => a.hash && ((typeof q.key === 'string' && a.key === q.key) || (name && String(a.name).toLowerCase() === name)));
   });
   ipcMain.handle('tk:acc-list', (e) => (fromGame(e) ? load().map((a) => ({ key: a.key, name: a.name, clan: a.clan, rank: a.rank, score: a.score, saved: !!a.hash,
-    used: a.used || a.saved || 0, elsewhere: liveElsewhere(e.sender, a.key), main: !!a.main })) : []));
+    used: a.used || a.saved || 0, elsewhere: liveElsewhere(e.sender, a.key), main: !!a.main, order: Number.isInteger(a.order) ? a.order : null })) : []));
   // (the main account, 0.2.14, his wish: one starred account; other accounts' profiles can import its settings.
   // The same one again = none)
   ipcMain.handle('tk:acc-main', (e, key) => {
@@ -156,6 +156,17 @@ function register(ipcMain, logger, fromGame = () => false, openWindow = null, pa
     if (!fixed && !used && cur && cur.hash === next.hash && cur.twofa === next.twofa && cur.name === next.name && cur.clan === next.clan && cur.rank === next.rank && cur.score === next.score) return true;
     if (cur) Object.assign(cur, next); else list.push(next);
     store();
+    return true;
+  });
+  // (the switcher's own order, his wish (0.2.19): the accounts dragged by their grip, in the order shown; an account
+  // without a place (added later) goes after them, by experience points)
+  ipcMain.handle('tk:acc-order', (e, keys) => {
+    // (null: back to the order by experience points, every place forgotten)
+    if (fromGame(e) && keys === null) { load(); for (const a of list) delete a.order; if (canEncrypt()) store(); return true; }
+    if (!fromGame(e) || !Array.isArray(keys)) return false;
+    load();
+    keys.filter((k) => typeof k === 'string').forEach((k, i) => { const a = list.find((x) => x.key === k); if (a) a.order = i; });
+    if (canEncrypt()) store();
     return true;
   });
   ipcMain.handle('tk:acc-get', (e, key) => {

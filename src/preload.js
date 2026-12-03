@@ -252,7 +252,1064 @@ function baseOf() {
 }
 
 let saveTimer = null;
+/*
+ * Darker background (0.2.19, his wish; setting darkBg): the game's blue gradient (#395673 in the middle bottom, #001926 at
+ * the edges) in dark grey. Patch darkBg turns the gradient's colours into the variables set here; the loading screen
+ * before the game's script (the page's own .preloader) gets the same by a rule. Set at once at the page's start (the
+ * loading screen) and again whenever the settings are saved (the F8 switch: live).
+ */
+// (the page's gradient (#395673 -> #001926) and the lobby's layer over it (#203040 -> #03080D): both dark grey)
+const DARK_BG = ['#08090a', '#010101', '#060708', '#000000'];
+function darkBg() {
+  if (!document.documentElement) return;
+  let st = document.getElementById('tk-darkbg');
+  if (settings.darkBg === false) { if (st) st.remove(); return; }
+  if (st) return;
+  st = document.createElement('style');
+  st.id = 'tk-darkbg';
+  st.textContent = `:root { --tk-bg1: ${DARK_BG[0]}; --tk-bg2: ${DARK_BG[1]}; --tk-bg3: ${DARK_BG[2]}; --tk-bg4: ${DARK_BG[3]}; }`
+    // (the loading screen's logo upside down, as the client's own icon (the game's turned 180°), his wish 0.2.19: the page's
+    // first loading screen and the game's own one use the same picture. The page's is centred by translate(-50%, -50%):
+    // the turn goes into that transform ("rotate" alone turned it around its unshifted place: off to the side); the
+    // game's own is placed without a transform: "rotate" turns it in place)
+    + ' .preloader img.logo { transform: translate(-50%, -50%) rotate(180deg) !important; }'
+    + ' img[src*="/static/images/logo."]:not(.logo) { rotate: 180deg; }'
+    + ` .preloader { background: radial-gradient(50% 100% at 50% 100%, ${DARK_BG[0]} 0%, ${DARK_BG[1]} 100%) !important; }`;
+  (document.head || document.documentElement).append(st);
+}
+/*
+ * Settings over the screen behind (0.2.19, his wish: "some hover menu so you can still see the screen behind"; setting
+ * settingsOverlay). The game shows one screen at a time and stops drawing the hangar on its settings screen (checked: the
+ * hangar's canvas stays empty there), so the main menu is pictured just before: while the pointer is on the main menu's
+ * items (main.js capturePage, half size, at most every 1.5 s), drawn blurred and darkened into a canvas behind the
+ * settings (#tk-setbg, in #root before the game's #app-root). The look itself is CSS (html[data-tk-setov] + :has on the
+ * settings' own block), so it's there the moment the settings open. A click beside the panel = the game's back. No picture
+ * (opened another way, or too old): the dark background only.
+ */
+const SET_BLOCK = '.SettingsComponentStyle-blockContentOptions';
+// (more screens as a panel like the settings, 0.2.19 his wish: Invitations (the pause menu's Invite friends; its panel = the
+// game's centre block) and the friends list (its list block). screen: the game's screen names; card: the element made
+// the card)
+const INVW_BLOCK = '.InvitationWindowsComponentStyle-centerBlock';
+const PANELS = [
+  { id: 'invite', card: INVW_BLOCK, screen: (g) => g === 'Lobby.Battles.List.InviteToBattle' },
+  { id: 'friends', card: '.FriendListComponentStyle-containerFriends', screen: (g) => /^Lobby\.Friends\./.test(g) },
+];
+const panelScreen = (g) => !!g && PANELS.some((p) => p.screen(g));
+const SETOV_CSS = `
+html[data-tk-setov] #app-root > div:has(${SET_BLOCK}) { background: transparent !important; }
+html[data-tk-setov] body:has(${SET_BLOCK}) #tk-setbg { display: block; }
+html[data-tk-setov] ${SET_BLOCK} { background: rgba(14, 17, 20, .93); border: 1px solid rgba(255, 255, 255, .08); border-radius: .9em;
+  box-shadow: 0 1.5em 4.5em rgba(0, 0, 0, .55); margin-top: 1.4em; padding: 1.6em 1.6em 1.6em 0 !important; }
+/* (the game's content box has its padding on top of a height of 100%: it stuck out 30 px below, which shows with a frame.
+   Its height less that padding, not box-sizing: that made it narrower, and the wider rows inside (Controls, Security) were
+   cut off at both sides) */
+html[data-tk-setov] ${SET_BLOCK} .SettingsComponentStyle-scrollingMenu { padding-top: 1.8em !important; height: calc(100% - 1.8em) !important;
+  border-radius: .6em; }
+/* (the Support tab's few lines in the middle of the box, 0.2.19, his wish) */
+html[data-tk-setov] ${SET_BLOCK} .SettingsComponentStyle-scrollingMenu[data-tk-setmid] { flex-direction: column; justify-content: center; }
+html[data-tk-setov] ${SET_BLOCK} .SettingsComponentStyle-scrollingMenu[data-tk-setmid] > * { flex: none; height: auto !important; min-height: 0 !important; }
+#tk-setbg { display: none; position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+/* (patch keepHangar: the real hangar keeps running under the settings: blurred live, the picture isn't needed) */
+html[data-tk-setov] #app-root:has(> canvas.-visible:not(#tankPreviewCanvas)) > div:has(${SET_BLOCK}) {
+  backdrop-filter: blur(.75em) brightness(.55) saturate(.9); }
+html[data-tk-setov] body:has(#app-root > canvas.-visible:not(#tankPreviewCanvas)) #tk-setbg { display: none !important; }
+/* (shown, the game lifts the hangar's canvas above the screens: under the settings it goes below them, with the copy of
+   the main menu (#tk-menucopy, after #app-root) above it; #root isolated so both stay above its own background) */
+html[data-tk-setov] body:has(${SET_BLOCK}) #root { isolation: isolate; }
+html[data-tk-setov] #app-root:has(> div ${SET_BLOCK}) > canvas:not(#tankPreviewCanvas) { z-index: -1 !important; }
+#tk-menucopy { display: none; position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+html[data-tk-setov] body:has(${SET_BLOCK}) #tk-menucopy[data-tk-for="menu"] { display: block; }
+/* (over a battle: the settings sit in the battle's own layer, whose full-screen dark background goes; the live battle behind
+   blurred and darker. No picture / copy of the main menu there) */
+html[data-tk-setov] .BattleComponentStyle-canvasContainer > div:has(${SET_BLOCK}) { background: transparent !important;
+  backdrop-filter: blur(.75em) brightness(.55) saturate(.9); }
+html[data-tk-setov] body:has(.BattleComponentStyle-canvasContainer ${SET_BLOCK}) :is(#tk-setbg, #tk-menucopy) { display: none !important; }
+/* (Invitations and the friends list the same way (PANELS, panelOverlay): the layers from the card up to its screen
+   marked, their backgrounds see-through, the outermost one blurs what's behind: the battle, or in the lobby the hangar
+   with the copy of the main menu) */
+html[data-tk-setov] body:has([data-tk-panel]) [data-tk-panelov] { background: transparent !important; background-image: none !important; }
+html[data-tk-setov] body:has([data-tk-panel]) [data-tk-panelov="root"] { backdrop-filter: blur(.75em) brightness(.55) saturate(.9); }
+html[data-tk-setov] body:has([data-tk-panel]) #root { isolation: isolate; }
+html[data-tk-setov] #app-root:has([data-tk-panel]) > canvas:not(#tankPreviewCanvas) { z-index: -1 !important; }
+html[data-tk-setov] body:has([data-tk-panel]):not(:has(.BattleComponentStyle-canvasContainer [data-tk-panel])) #tk-menucopy[data-tk-for="menu"] { display: block; }
+/* (the card: a layer behind the block's contents, measured from them (panelMeasure: --tk-pl / -pt / -pw / -ph); the game's
+   block keeps its own sizes: padding on it squeezed Invitations (rows cut off, INVITE outside), and the friends list's
+   column is centred by its size) */
+html[data-tk-setov] [data-tk-panel] { isolation: isolate; }
+/* (REQUEST tab, his wish "make it look better": a title like the friends tab's, a flat header, rows like the friends list's
+   (taller, rounded, a larger rank picture and name), ACCEPT filled green, DECLINE / DECLINE ALL a red outline; the table
+   lined up with the header row (panelMeasure)) */
+html[data-tk-setov] [data-tk-panel="friends"] [data-tk-reqtitle] { margin-right: auto; align-self: center; font-weight: 700; font-size: 1.3em;
+  color: #fff; text-transform: uppercase; white-space: nowrap; }
+html[data-tk-setov] [data-tk-panel="friends"] [data-tk-reqtitle] b { margin-left: .35em; color: rgb(255, 188, 9); }
+html[data-tk-setov] [data-tk-panel="friends"] [class*="FriendRequestComponentStyle-buttonDeclineAll"] { height: 2.5em !important; padding: 0 1.4em !important;
+  width: auto !important; background: transparent !important; border: 1px solid rgba(255, 124, 124, .45) !important; border-radius: .45em; transition: background .15s; }
+html[data-tk-setov] [data-tk-panel="friends"] [class*="FriendRequestComponentStyle-buttonDeclineAll"]:hover { background: rgba(255, 124, 124, .12) !important; }
+/* (the NAME / ACTION header left out, his call: only a sort by name) */
+html[data-tk-setov] [data-tk-panel="friends"] .TableComponentStyle-thead { display: none !important; }
+html[data-tk-setov] [data-tk-panel="friends"] .TableComponentStyle-row { min-height: 3.3em !important; height: 3.3em !important; align-items: center;
+  background: rgba(255, 255, 255, .06) !important; border-radius: .45em; transition: background .15s; }
+html[data-tk-setov] [data-tk-panel="friends"] .TableComponentStyle-row:hover { background: rgba(255, 255, 255, .1) !important; }
+html[data-tk-setov] [data-tk-panel="friends"] .TableComponentStyle-row td { align-self: center; }
+html[data-tk-setov] [data-tk-panel="friends"] .TableComponentStyle-row [class*="InviteUsersComponentStyle-rangContainer"],
+html[data-tk-setov] [data-tk-panel="friends"] .TableComponentStyle-row [class*="InviteUsersComponentStyle-rangNormal"] { width: 2em !important; height: 2em !important; }
+html[data-tk-setov] [data-tk-panel="friends"] .TableComponentStyle-row [class*="InviteUsersComponentStyle-rangContainer"] { margin-right: .5em; }
+html[data-tk-setov] [data-tk-panel="friends"] .TableComponentStyle-row [class*="InviteUsersComponentStyle-sizeNickName"] span { font-size: 1.15rem !important; font-weight: 500; }
+html[data-tk-setov] [data-tk-panel="friends"] .TableComponentStyle-row :is([class*="FriendRequestComponentStyle-buttonDecline"], [class*="FriendRequestComponentStyle-buttonAccept"]) {
+  height: 2.1em !important; min-width: 7em; padding: 0 .9em !important; box-sizing: border-box; display: flex; align-items: center; justify-content: center;
+  border-radius: .4em; cursor: pointer; transition: background .15s, filter .15s; }
+html[data-tk-setov] [data-tk-panel="friends"] .TableComponentStyle-row :is([class*="FriendRequestComponentStyle-buttonDecline"], [class*="FriendRequestComponentStyle-buttonAccept"]) span {
+  font-size: .9em !important; font-weight: 700 !important; letter-spacing: .04em; text-transform: uppercase; }
+html[data-tk-setov] [data-tk-panel="friends"] .TableComponentStyle-row [class*="FriendRequestComponentStyle-buttonDecline"] { background: transparent !important;
+  border: 1px solid rgba(255, 124, 124, .45) !important; }
+html[data-tk-setov] [data-tk-panel="friends"] .TableComponentStyle-row [class*="FriendRequestComponentStyle-buttonDecline"]:hover { background: rgba(255, 124, 124, .12) !important; }
+html[data-tk-setov] [data-tk-panel="friends"] .TableComponentStyle-row [class*="FriendRequestComponentStyle-buttonAccept"] { background: rgb(118, 255, 51) !important;
+  border: 1px solid rgb(118, 255, 51) !important; margin-left: .5em; }
+html[data-tk-setov] [data-tk-panel="friends"] .TableComponentStyle-row [class*="FriendRequestComponentStyle-buttonAccept"] span { color: rgb(12, 28, 4) !important; }
+html[data-tk-setov] [data-tk-panel="friends"] .TableComponentStyle-row [class*="FriendRequestComponentStyle-buttonAccept"]:hover { filter: brightness(1.12); }
+
+html[data-tk-setov] [data-tk-panel="friends"][style*="--tk-tbmax"] .TableComponentStyle-table { height: auto !important; min-height: 0 !important; flex: none !important; }
+/* (the game's body: min-height 39em, height inherit) */
+html[data-tk-setov] [data-tk-panel="friends"][style*="--tk-tbmax"] .TableComponentStyle-tBody { height: auto !important; min-height: 0 !important; flex: none !important; max-height: var(--tk-tbmax); }
+html[data-tk-setov] [data-tk-panel][style*="--tk-pw"]::before { content: ''; position: absolute; z-index: -1; pointer-events: none;
+  left: var(--tk-pl); top: var(--tk-pt); width: var(--tk-pw); height: var(--tk-ph); background: rgba(14, 17, 20, .93);
+  border: 1px solid rgba(255, 255, 255, .08); border-radius: .9em; box-shadow: 0 1.5em 4.5em rgba(0, 0, 0, .55); box-sizing: border-box; }`;
+const setOv = { bmp: null, at: 0, asking: false, drawn: 0 };
+function settingsSnap() {
+  if (settings.settingsOverlay === false || setOv.asking || Date.now() - setOv.at < 1500) return;
+  setOv.asking = true;
+  ipcRenderer.invoke('tk:snap').then(async (buf) => {
+    if (!buf || !buf.length) return;
+    const bmp = await createImageBitmap(new Blob([buf], { type: 'image/jpeg' }));
+    if (setOv.bmp && setOv.bmp.close) setOv.bmp.close();
+    setOv.bmp = bmp;
+    setOv.at = Date.now();
+  }).catch(() => {}).finally(() => { setOv.asking = false; });
+}
+/** The picture into the canvas: blurred, darker (only when the settings open with a new one). */
+function settingsBackdrop() {
+  const root = document.getElementById('root');
+  if (!root) return;
+  let c = document.getElementById('tk-setbg');
+  if (!c) { c = document.createElement('canvas'); c.id = 'tk-setbg'; root.insertBefore(c, root.firstChild); }
+  if (setOv.drawn === setOv.at) return;
+  setOv.drawn = setOv.at;
+  const w = Math.max(1, Math.round(innerWidth / 2)), h = Math.max(1, Math.round(innerHeight / 2));
+  c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  g.fillStyle = '#06080a';
+  g.fillRect(0, 0, w, h);
+  // (a picture of the main menu from the last 5 minutes; a bit larger than the window, so the blur has no light edge)
+  if (setOv.bmp && Date.now() - setOv.at < 300000) {
+    g.filter = 'blur(9px) brightness(.5) saturate(.85)';
+    g.drawImage(setOv.bmp, -w * 0.03, -h * 0.03, w * 1.06, h * 1.06);
+    g.filter = 'none';
+  }
+}
+function settingsOverlay() {
+  if (!document.documentElement) return;
+  // (in a battle too, 0.2.19 his wish: there the live battle is behind it, blurred; the main menu's picture / copy only in
+  // the lobby)
+  const on = settings.settingsOverlay !== false;
+  if (on !== document.documentElement.hasAttribute('data-tk-setov')) document.documentElement.toggleAttribute('data-tk-setov', on);
+  if (!on) return;
+  if (!document.getElementById('tk-setov-css')) { const st = document.createElement('style'); st.id = 'tk-setov-css'; st.textContent = SETOV_CSS + SETTABS_CSS; (document.head || document.documentElement).append(st); }
+  const block = document.querySelector(SET_BLOCK);
+  if (!block) return;
+  if (!block.closest('.BattleComponentStyle-canvasContainer')) { settingsBackdrop(); menuCopyShow(); }
+  // (over a battle: in front once more when the panel appears, in case the game put it in the background before its screen
+  // said Settings (patch battleBehind keeps it there from then on))
+  else if (hud._setFront !== block) { hud._setFront = block; try { if (window.__tkBattleFront) window.__tkBattleFront(); if (window.__tkBattleShow) window.__tkBattleShow(); } catch (e) { /* stays */ } }
+  // (the Support tab = the last of the tabs, marked active by the game (SettingsMenuComponentStyle-activeItemOptions): its
+  // content centred in the box)
+  const items = block.querySelectorAll('[class*="SettingsMenuComponentStyle-menuItemOptions"]');
+  const last = items[items.length - 1];
+  const mid = !!last && [...last.classList].some((c) => /activeItemOptions$/.test(c));
+  const box = block.querySelector('.SettingsComponentStyle-scrollingMenu');
+  if (box && box.hasAttribute('data-tk-setmid') !== mid) box.toggleAttribute('data-tk-setmid', mid);
+  settingsTabs(block);
+}
+/*
+ * Invitations and the friends list as a panel like the settings (0.2.19, his wish; same switch): the screen's block a
+ * card ([data-tk-panel]), the layers from it up to its screen marked ([data-tk-panelov]: their backgrounds see-through,
+ * the outermost one blurs what's behind). Behind it the battle keeps running (keepBattle; brought to the front once when it
+ * appears), in the lobby the hangar (keepHangar) with the copy of the main menu. A click beside it = back.
+ */
+/*
+ * The client's battle extras (CTF blink box, flag countdowns, battle timer) hang on the page itself, above everything (his
+ * find: they stayed sharp over a panel's blur). While a panel or the settings are open over a battle they move into the
+ * battle's own layer, right before the panel's layer, without their high stacking order: they're then part of what's
+ * behind the panel, blurred by it and covered by its card as the battle itself. Closed: back on the page as before.
+ */
+const BATTLE_EXTRAS = '.tk-ctf-blink, .tk-flagtimer, #tk-battletimer';
+function battleExtrasPlace() {
+  const els = document.querySelectorAll(BATTLE_EXTRAS);
+  if (!els.length) return;
+  let layer = null;
+  if (settings.settingsOverlay !== false) {
+    const cont = document.querySelector('.BattleComponentStyle-canvasContainer');
+    const panel = cont && (cont.querySelector('[data-tk-panel]') || cont.querySelector(SET_BLOCK));
+    layer = panel ? panel.closest('[data-tk-panelov="root"]') || panel.closest('.BattleComponentStyle-canvasContainer > div') : null;
+  }
+  // (and the pause menu, his wish: its dark layer hid the blink entirely (they hid themselves under anything of the
+  // game's). It isn't in the battle's layer but in the game's box layer (#modal-root, z-index 60, probed in his battle):
+  // the extras stay on the page, only without their high stacking order: under it, darkened like the score box)
+  const pause = !layer && [...document.querySelectorAll('#modal-root [class*="BattlePauseMenuComponentStyle-"]')].some((x) => x.getClientRects().length);
+  for (const el of els) {
+    if (pause) {
+      if (!el.hasAttribute('data-tk-behind')) el.setAttribute('data-tk-behind', '');
+      if (el.style.zIndex !== 'auto') el.style.zIndex = 'auto';
+    } else if (layer) {
+      // (moved only when not already in that layer before the panel: a move is a page change, the observer calls this
+      // again; with several extras each one is "before the panel", not each one right before it)
+      const placed = el.parentElement === layer.parentElement && !!(el.compareDocumentPosition(layer) & Node.DOCUMENT_POSITION_FOLLOWING);
+      if (!placed) layer.parentElement.insertBefore(el, layer);
+      if (!el.hasAttribute('data-tk-behind')) el.setAttribute('data-tk-behind', '');
+      if (el.style.zIndex !== 'auto') el.style.zIndex = 'auto';
+    } else if (el.hasAttribute('data-tk-behind')) {
+      el.removeAttribute('data-tk-behind');
+      el.style.zIndex = '';
+      document.body.append(el);
+    }
+  }
+}
+setInterval(() => { try { battleExtrasPlace(); } catch (e) { /* next tick */ } }, 150);
+/** The panels' cards: around their contents (+ room), at most to just above the window's bottom. */
+function panelMeasure() {
+  for (const block of document.querySelectorAll('[data-tk-panel]')) panelMeasureOne(block);
+}
+function panelMeasureOne(block) {
+  const friends = block.getAttribute('data-tk-panel') === 'friends';
+  const pos = getComputedStyle(block).position;
+  if (pos === 'static') block.style.position = 'relative';
+  // (the friends list shifted down a little, clear of the tab line: relative, the game's layout stays as it is)
+  if (friends && (pos === 'static' || pos === 'relative') && block.style.top !== '1.1em') block.style.top = '1.1em';
+  const b = block.getBoundingClientRect();
+  let l = Infinity, t = Infinity, r = -Infinity, bo = -Infinity;
+  for (const c of block.children) {
+    const x = c.getBoundingClientRect();
+    if (!x.width || !x.height) continue;
+    l = Math.min(l, x.left); t = Math.min(t, x.top); r = Math.max(r, x.right); bo = Math.max(bo, x.bottom);
+  }
+  if (l === Infinity) return;
+  // (left / right: the friends list's header row (search / Decline all), the same on both tabs: REQUEST's table reaches a
+  // bit further out and its card came out wider, his find)
+  // (Invitations the same by its header (search) row: its list reaches further right for the scrollbar, the gap on the
+  // right came out bigger, his find)
+  const head = block.querySelector(':scope > [class*="FriendRequestComponentStyle-blockInformationCommunity"], :scope > [class*="InvitationWindowsComponentStyle-header"]');
+  const hr = head && head.getBoundingClientRect();
+  if (hr && hr.width) { l = hr.left; r = hr.right; }
+  // (REQUEST: its title with the number of requests, left of DECLINE ALL; the table lined up with that row (it sat 9 px
+  // to the right))
+  if (friends && head && /NoSearch/.test(head.className)) {
+    let title = head.querySelector(':scope > [data-tk-reqtitle]');
+    if (!title) { title = document.createElement('div'); title.setAttribute('data-tk-reqtitle', ''); title.innerHTML = 'Friend requests<b></b>'; head.prepend(title); }
+    const n = String(block.querySelectorAll('.TableComponentStyle-tBody > tr').length);
+    if (title.lastChild.textContent !== n) title.lastChild.textContent = n;
+    const table = block.querySelector(':scope > .TableComponentStyle-table');
+    if (table && hr.width) {
+      const cur = parseFloat(table.dataset.tkShift || '0');
+      const d = Math.round(hr.left - (table.getBoundingClientRect().left - cur));
+      if (d !== cur) { table.style.transform = d ? `translateX(${d}px)` : ''; table.dataset.tkShift = String(d); }
+    }
+  }
+  const em = parseFloat(getComputedStyle(block).fontSize) || 16;
+  const px = 1.6 * em, py = 1.4 * em;
+  // (the lowest the card goes. The friends tab: always down to there (his find: it grew a second after opening: the list
+  // shows the online friends first, then all of them). REQUEST: the table as tall as its requests, up to the same bottom,
+  // then it scrolls (his wish; the game's table body was always that tall))
+  const maxBottom = innerHeight - (friends ? 2.2 : 0.8) * em;
+  const tb = friends && block.querySelector('.TableComponentStyle-tBody');
+  if (tb) {
+    const table = tb.closest('.TableComponentStyle-table');
+    const below = table ? Math.max(0, table.getBoundingClientRect().bottom - tb.getBoundingClientRect().bottom) : 0;
+    const mh = `${Math.max(80, Math.round(maxBottom - py - tb.getBoundingClientRect().top - below))}px`;
+    if (block.style.getPropertyValue('--tk-tbmax') !== mh) {
+      block.style.setProperty('--tk-tbmax', mh);
+      // (measured again with the table at its new height)
+      bo = -Infinity;
+      for (const c of block.children) { const x = c.getBoundingClientRect(); if (x.width && x.height) bo = Math.max(bo, x.bottom); }
+    }
+  }
+  bo = friends && block.querySelector('.FriendListComponentStyle-scrollCommunity') ? maxBottom : Math.min(bo + py, maxBottom);
+  // (the top: clear of the top bar)
+  const cell = accFullscreenCell();
+  const bar = cell && topBarOf(cell);
+  const minTop = bar ? bar.getBoundingClientRect().bottom + 0.8 * em : 0;
+  const top = Math.max(t - py, minTop);
+  const v = { '--tk-pl': l - px - b.left, '--tk-pt': top - b.top, '--tk-pw': r - l + 2 * px, '--tk-ph': bo - top };
+  for (const [k, n] of Object.entries(v)) { const val = `${Math.round(n)}px`; if (block.style.getPropertyValue(k) !== val) block.style.setProperty(k, val); }
+}
+function panelOverlay() {
+  if (settings.settingsOverlay === false) return;
+  try { panelMeasure(); } catch (err) { /* next change */ }
+  for (const p of PANELS) {
+    const block = document.querySelector(p.card);
+    if (!block || block.getAttribute('data-tk-panel') === p.id) continue;
+    block.setAttribute('data-tk-panel', p.id);
+    const chain = [];
+    let root = null;
+    for (let x = block.parentElement; x && x !== document.body && x.id !== 'app-root' && x.id !== 'root'; x = x.parentElement) {
+      chain.push(x);
+      const up = x.parentElement;
+      if (up && (up.id === 'app-root' || up.classList.contains('BattleComponentStyle-canvasContainer'))) { root = x; break; }
+    }
+    for (const x of chain) x.setAttribute('data-tk-panelov', x === root ? 'root' : '');
+    if (!root && chain.length) chain[chain.length - 1].setAttribute('data-tk-panelov', 'root');
+    const overBattle = accInBattle();
+    if (overBattle) { try { if (window.__tkBattleFront) window.__tkBattleFront(); if (window.__tkBattleShow) window.__tkBattleShow(); } catch (err) { /* stays */ } }
+    else menuCopyShow('menu');
+  }
+  try { panelMeasure(); } catch (err) { /* next change */ }
+}
+
+/*
+ * The settings' tab list (0.2.19, his wish: "make the list prettier", "a search bar at the top"): compact rounded rows with
+ * an icon each (by the tab's place: the game's order GAME BATTLE GRAPHICS SOUND CONTROLS ACCOUNT SECURITY SUPPORT, or by
+ * the English name), the game's sliding highlight replaced by the active row's own look. Above them a search over every
+ * setting: the game builds only the open tab, so each tab's labels are learnt when it shows (settings.settingsIndex,
+ * learnt, never shared); tabs not known yet are gone through once when the search field gets the focus (their content
+ * hidden meanwhile). A hit: its tab opens, the setting is scrolled into the middle and lights up for a moment.
+ */
+const SET_TAB_IDS = ['game', 'battle', 'graphics', 'sound', 'controls', 'account', 'security', 'support'];
+const SET_TAB_ICON = {
+  game: '<rect x="2" y="6" width="20" height="12" rx="4"/><path d="M6 12h4M8 10v4M15 11h.01M18 13h.01"/>',
+  battle: '<circle cx="12" cy="12" r="8"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/>',
+  graphics: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+  sound: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
+  controls: '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>',
+  account: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/>',
+  security: '<path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/>',
+  support: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01"/>',
+};
+const SET_LI = '[class*="SettingsMenuComponentStyle-menuItemOptions"]';
+// (the learnt index's version: raised when the client adds texts to the tabs (2: "Keybinds"), then it's learnt once more)
+const SET_INDEX_V = 2;
+const setIndex = () => { const x = settings.settingsIndex; return x && typeof x === 'object' && x._v === SET_INDEX_V ? x : { _v: SET_INDEX_V }; };
+const setTabMask = (id) => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${SET_TAB_ICON[id]}</svg>`)}")`;
+const SETTABS_CSS = `
+html[data-tk-setov] ${SET_BLOCK} > ul { padding: 4.6em .8em .8em !important; box-sizing: border-box; gap: .55em; overflow-x: hidden !important; }
+html[data-tk-setov] ${SET_BLOCK} [class*="SettingsMenuComponentStyle-slideMenuOptions"] { display: none !important; }
+html[data-tk-setov] ${SET_BLOCK} ${SET_LI} { height: 3em !important; min-height: 0 !important; flex: none !important; box-sizing: border-box;
+  width: auto !important; max-width: 100%; align-self: stretch !important; padding: 0 1em !important; gap: .85em; align-items: center; border-radius: .55em; cursor: pointer; position: relative;
+  transition: background-color .15s ease; }
+/* (the game's own room left of the name: the icon is there now) */
+html[data-tk-setov] ${SET_BLOCK} ${SET_LI} > span { margin: 0 !important; padding: 0 !important; color: rgba(255, 255, 255, .55); transition: color .15s ease; }
+html[data-tk-setov] ${SET_BLOCK} ${SET_LI}:hover { background-color: rgba(255, 255, 255, .05); }
+html[data-tk-setov] ${SET_BLOCK} ${SET_LI}:hover > span { color: rgba(255, 255, 255, .85); }
+html[data-tk-setov] ${SET_BLOCK} ${SET_LI}[class*="activeItemOptions"] { background: linear-gradient(90deg, rgba(255, 188, 9, .16), rgba(255, 255, 255, .04)); }
+html[data-tk-setov] ${SET_BLOCK} ${SET_LI}[class*="activeItemOptions"] > span { color: #fff; }
+html[data-tk-setov] ${SET_BLOCK} ${SET_LI}[class*="activeItemOptions"]::before { content: ''; position: absolute; left: 0; top: .7em; bottom: .7em; width: .2em;
+  border-radius: .2em; background: rgb(255, 188, 9); }
+html[data-tk-setov] ${SET_BLOCK} ${SET_LI}[data-tk-tab]::after { content: ''; order: -1; flex: none; width: 1.15em; height: 1.15em; background-color: rgba(255, 255, 255, .5);
+  -webkit-mask: var(--tk-tabicon) center / contain no-repeat; transition: background-color .15s ease; }
+html[data-tk-setov] ${SET_BLOCK} ${SET_LI}[data-tk-tab]:hover::after { background-color: rgba(255, 255, 255, .85); }
+html[data-tk-setov] ${SET_BLOCK} ${SET_LI}[data-tk-tab][class*="activeItemOptions"]::after { background-color: rgb(255, 188, 9); }
+${SET_TAB_IDS.map((id) => `html[data-tk-setov] ${SET_BLOCK} ${SET_LI}[data-tk-tab="${id}"] { --tk-tabicon: ${setTabMask(id)}; }`).join('\n')}
+html:not([data-tk-setov]) [data-tk-setsearch], html:not([data-tk-setov]) [data-tk-setres] { display: none !important; }
+[data-tk-setsearch] { position: absolute; top: 1.6em; z-index: 4; display: flex; align-items: center; gap: .5em; box-sizing: border-box; height: 2.5em;
+  padding: 0 .8em; border-radius: .55em; background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .1); transition: border-color .15s, background-color .15s; }
+[data-tk-setsearch]:focus-within { border-color: rgba(191, 213, 255, .55); background: rgba(255, 255, 255, .09); }
+[data-tk-setsearch] svg { flex: none; width: 1em; height: 1em; color: rgba(255, 255, 255, .5); }
+[data-tk-setsearch] input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: #fff; font: inherit; font-size: .9em; }
+[data-tk-setsearch] input::placeholder { color: rgba(255, 255, 255, .4); }
+[data-tk-setres] { position: absolute; z-index: 5; box-sizing: border-box; max-height: 24em; overflow-y: auto; padding: .35em; border-radius: .6em;
+  background: rgba(12, 14, 16, .98); border: 1px solid rgba(255, 255, 255, .1); box-shadow: 0 1em 2.5em rgba(0, 0, 0, .6); scrollbar-width: thin; }
+[data-tk-setres] .r { display: flex; flex-direction: column; gap: .15em; padding: .5em .7em; border-radius: .4em; cursor: pointer; }
+[data-tk-setres] .r.sel, [data-tk-setres] .r:hover { background: rgba(255, 255, 255, .08); }
+[data-tk-setres] .l { color: #fff; font-size: .85em; }
+[data-tk-setres] .l b { color: rgb(255, 188, 9); font-weight: inherit; }
+[data-tk-setres] .t { color: rgba(255, 255, 255, .45); font-size: .7em; text-transform: uppercase; letter-spacing: .04em; }
+[data-tk-setres] .n { padding: .6em .7em; color: rgba(255, 255, 255, .5); font-size: .8em; }
+[data-tk-crawl] .SettingsComponentStyle-scrollingMenu { visibility: hidden; }
+[data-tk-keyhead] { flex: none; margin: 1.4em 0 1em !important; }
+[data-tk-sethit] { animation: tkSetHit 1.8s ease-out; border-radius: .4em; }
+@keyframes tkSetHit { 0%, 35% { box-shadow: 0 0 0 .2em rgba(255, 188, 9, .8); background-color: rgba(255, 188, 9, .12); } 100% { box-shadow: 0 0 0 .2em rgba(255, 188, 9, 0); background-color: transparent; } }`;
+/** The tabs: [{ li, id, name, on }] (id by place when the game shows its 8, else by the English name). */
+function setTabs(block) {
+  const lis = [...block.querySelectorAll(SET_LI)];
+  return lis.map((li, i) => {
+    const name = li.textContent.trim();
+    const id = lis.length === SET_TAB_IDS.length ? SET_TAB_IDS[i] : (SET_TAB_IDS.find((x) => x === name.toLowerCase()) || null);
+    return { li, id, name, on: [...li.classList].some((c) => /activeItemOptions$/.test(c)) };
+  });
+}
+/** The open tab's setting labels (their own texts, values like "(75%)" left off; not the key boxes of Controls). */
+function setLabels(block) {
+  const box = block.querySelector('.SettingsComponentStyle-scrollingMenu');
+  if (!box) return [];
+  const out = new Set();
+  const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    const el = n.parentElement;
+    if (!el || el.closest('[data-tk-profiles], [class*="keyInput"], [class*="KeyInput"], button, [data-tk-lockinf]')) continue;
+    const own = [...el.childNodes].filter((x) => x.nodeType === 3).map((x) => x.nodeValue).join(' ').replace(/\s+/g, ' ').replace(/\s*\([^)]*\)\s*$/, '').trim();
+    if (own.length < 3 || own.length > 70 || /^[\d\s.,:%x+-]+$/.test(own)) continue;
+    out.add(own);
+  }
+  return [...out];
+}
+// (sure: the crawl opened the tab and waited for it: no labels = the tab has none (Support), stored so it isn't gone
+// through again on every focus (the flash, his find 0.2.19). Otherwise none = not built yet: nothing learnt)
+function setLearn(block, sure = false) {
+  const cur = setTabs(block).find((t) => t.on);
+  if (!cur) return;
+  const labels = setLabels(block);
+  if (!labels.length && !sure) return;
+  const idx = setIndex();
+  if (JSON.stringify(idx[cur.name]) === JSON.stringify(labels) && settings.settingsIndex === idx) return;
+  settings.settingsIndex = { ...idx, [cur.name]: labels };
+  save();
+}
+const setFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+/** Opens a tab and waits until the game shows it (at most 0.6 s). */
+async function setOpenTab(t) {
+  (t.li.querySelector('span') || t.li).click();
+  for (let i = 0; i < 20; i++) { await setFrame(); if ([...t.li.classList].some((c) => /activeItemOptions$/.test(c))) { await setFrame(); return true; } }
+  return false;
+}
+/** Tabs not learnt yet: gone through once, the content hidden meanwhile, then back to the tab you were on. */
+async function setCrawl(block) {
+  if (hud._setCrawling) return;
+  const idx = setIndex();
+  const tabs = setTabs(block);
+  const todo = tabs.filter((t) => !t.on && !idx[t.name]);
+  if (!todo.length) return;
+  hud._setCrawling = true;
+  const back = tabs.find((t) => t.on);
+  block.setAttribute('data-tk-crawl', '');
+  try {
+    for (const t of todo) { if (await setOpenTab(t)) setLearn(block, true); }
+    if (back) await setOpenTab(back);
+  } finally { block.removeAttribute('data-tk-crawl'); hud._setCrawling = false; }
+}
+function setSearchHits(q) {
+  const idx = setIndex();
+  const s = q.trim().toLowerCase();
+  if (!s) return [];
+  const hits = [];
+  for (const [tab, labels] of Object.entries(idx)) {
+    if (!Array.isArray(labels)) continue;
+    if (tab.toLowerCase().includes(s)) hits.push({ tab, label: null, r: tab.toLowerCase().startsWith(s) ? 0 : 1 });
+    for (const l of labels || []) { const k = l.toLowerCase().indexOf(s); if (k >= 0) hits.push({ tab, label: l, r: k === 0 ? 0 : / /.test(l[k - 1]) ? 1 : 2 }); }
+  }
+  return hits.sort((a, b) => a.r - b.r || (a.label ? 1 : 0) - (b.label ? 1 : 0)).slice(0, 12);
+}
+/** A hit: its tab, the setting in the middle of the box, lit up for a moment. */
+async function setGo(block, hit) {
+  const t = setTabs(block).find((x) => x.name === hit.tab);
+  if (!t) return;
+  if (!t.on) await setOpenTab(t);
+  if (!hit.label) return;
+  const box = block.querySelector('.SettingsComponentStyle-scrollingMenu');
+  if (!box) return;
+  const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+  let el = null;
+  for (let n = walk.nextNode(); n && !el; n = walk.nextNode()) {
+    const p = n.parentElement;
+    const own = p && [...p.childNodes].filter((x) => x.nodeType === 3).map((x) => x.nodeValue).join(' ').replace(/\s+/g, ' ').replace(/\s*\([^)]*\)\s*$/, '').trim();
+    if (own === hit.label) el = p;
+  }
+  if (!el) return;
+  // (the setting's row: up from the label to the first box that's as wide as the content, or 4 steps)
+  let row = el;
+  for (let i = 0; i < 4 && row.parentElement && row.parentElement !== box; i++) {
+    if (row.getBoundingClientRect().width > box.clientWidth * 0.6) break;
+    row = row.parentElement;
+  }
+  row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  // (the frame tight around what the row shows (its switch / slider and label), not the row's box: that's often much
+  // bigger, his find 0.2.19. Drawn in the content box at the row's place, so it scrolls along)
+  const r0 = row.getBoundingClientRect();
+  let u = null;
+  for (const x of [row, ...row.querySelectorAll('*')]) {
+    if (x.children.length && x !== el) continue;
+    // (the label by its text, not its box: a title's box is as wide as the content)
+    let r = x.getBoundingClientRect();
+    if (x === el) { const g = document.createRange(); g.selectNodeContents(el); r = g.getBoundingClientRect(); }
+    if (r.width < 2 || r.height < 2 || (r.width > r0.width * 0.95 && r.height < 4)) continue;
+    u = u ? { l: Math.min(u.l, r.left), t: Math.min(u.t, r.top), r: Math.max(u.r, r.right), b: Math.max(u.b, r.bottom) } : { l: r.left, t: r.top, r: r.right, b: r.bottom };
+  }
+  if (!u) return;
+  box.querySelectorAll(':scope > [data-tk-sethit]').forEach((x) => x.remove());
+  const b = box.getBoundingClientRect();
+  const pad = (parseFloat(getComputedStyle(el).fontSize) || 16) * 0.45;
+  const frame = document.createElement('div');
+  frame.setAttribute('data-tk-sethit', '');
+  frame.style.cssText = `position:absolute;z-index:2;pointer-events:none;left:${Math.round(u.l - b.left + box.scrollLeft - pad)}px;top:${Math.round(u.t - b.top + box.scrollTop - pad)}px;`
+    + `width:${Math.round(u.r - u.l + pad * 2)}px;height:${Math.round(u.b - u.t + pad * 2)}px`;
+  box.append(frame);
+  setTimeout(() => frame.remove(), 1900);
+}
+function setSearchUi(block) {
+  let bar = block.querySelector(':scope > [data-tk-setsearch]');
+  const ul = block.querySelector(':scope > ul');
+  if (!ul) return;
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.setAttribute('data-tk-setsearch', '');
+    bar.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>'
+      + '<input data-tk-input spellcheck="false" placeholder="Search settings">';
+    block.append(bar);
+    const input = bar.querySelector('input');
+    const res = document.createElement('div');
+    res.setAttribute('data-tk-setres', '');
+    res.hidden = true;
+    block.append(res);
+    let hits = [], sel = 0;
+    const draw = () => {
+      hits = setSearchHits(input.value);
+      sel = Math.min(sel, Math.max(0, hits.length - 1));
+      res.hidden = !input.value.trim();
+      const b = bar.getBoundingClientRect(), k = block.getBoundingClientRect();
+      res.style.left = `${Math.round(b.left - k.left)}px`;
+      res.style.top = `${Math.round(b.bottom - k.top + 6)}px`;
+      res.style.width = `${Math.round(Math.max(b.width, 300))}px`;
+      const q = input.value.trim();
+      const mark = (s) => { const i = s.toLowerCase().indexOf(q.toLowerCase()); return i < 0 ? histEsc(s) : `${histEsc(s.slice(0, i))}<b>${histEsc(s.slice(i, i + q.length))}</b>${histEsc(s.slice(i + q.length))}`; };
+      res.innerHTML = hits.length ? hits.map((h, i) => `<div class="r${i === sel ? ' sel' : ''}" data-i="${i}"><span class="l">${mark(h.label || h.tab)}</span>${h.label ? `<span class="t">${histEsc(h.tab)}</span>` : ''}</div>`).join('')
+        : `<div class="n">${hud._setCrawling ? 'Looking through the tabs…' : 'Nothing found'}</div>`;
+    };
+    const pick = (i) => { const h = hits[i]; if (!h) return; input.value = ''; draw(); input.blur(); setGo(block, h); };
+    input.addEventListener('input', () => { sel = 0; draw(); });
+    input.addEventListener('focus', () => { setCrawl(block).then(() => { if (input.value) draw(); }); if (input.value) draw(); });
+    input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) res.hidden = true; }, 150));
+    // (arrow keys: through the results, or the tabs; called by the client's key handling for its fields, which keeps the
+    // keys from the game and the hangar behind)
+    input._onKey = (e) => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const dir = e.key === 'ArrowDown' ? 1 : -1;
+        // (results shown: through them; an empty field (the settings just opened): through the tabs, his wish)
+        if (input.value.trim() && hits.length) { sel = (sel + dir + hits.length) % hits.length; draw(); } else if (!input.value.trim()) {
+          if (e.repeat && Date.now() - (hud._setArrowAt || 0) < 120) return;
+          hud._setArrowAt = Date.now();
+          setStepTab(block, dir);
+        }
+      }
+    };
+    input._onEnter = () => pick(sel);
+    // (Esc: empties the search; an empty one leaves it and the Esc goes on to the game, which closes its settings: with the
+    // field focused on opening, a first Esc that only left the field felt like a dead key)
+    input._onEscape = () => {
+      if (input.value) { input.value = ''; draw(); return; }
+      input.blur();
+      setTimeout(() => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true })), 0);
+    };
+    res.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); const r = e.target.closest('.r'); if (r) pick(+r.dataset.i); });
+  }
+  // (as wide as the tab list, over its top)
+  const u = ul.getBoundingClientRect(), k = block.getBoundingClientRect();
+  const fs = parseFloat(getComputedStyle(ul).fontSize) || 16;
+  const left = `${Math.round(u.left - k.left + fs * 0.8)}px`, width = `${Math.round(u.width - fs * 1.6)}px`;
+  if (bar.style.left !== left) bar.style.left = left;
+  if (bar.style.width !== width) bar.style.width = width;
+}
+/*
+ * Arrow keys up / down: the previous / next tab (0.2.19, his wish; wrapping at the ends). Not while typing, with a drop-down
+ * of the game's open or while the tabs are being learnt; the keys don't reach the game or the hangar behind.
+ */
+/** The previous / next tab (wrapping), from the arrow keys. */
+function setStepTab(block, dir) {
+  const tabs = setTabs(block);
+  const at = tabs.findIndex((t) => t.on);
+  if (at < 0 || hud._setCrawling) return false;
+  const next = tabs[(at + dir + tabs.length) % tabs.length];
+  (next.li.querySelector('span') || next.li).click();
+  return true;
+}
+window.addEventListener('keydown', (e) => {
+  if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+  if (settings.settingsOverlay === false || !document.documentElement.hasAttribute('data-tk-setov') || hud._setCrawling || keyWait || panel) return;
+  const block = document.querySelector(SET_BLOCK);
+  if (!block) return;
+  const a = document.activeElement;
+  if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
+  if (document.querySelector('[class*="DropDownStyle-dropdownMenu"], [class*="DropDownStyle-menu"], [class*="DropDownStyle-options"]')) return;
+  if (!setTabs(block).some((t) => t.on)) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  if (e.repeat && Date.now() - (hud._setArrowAt || 0) < 120) return;
+  hud._setArrowAt = Date.now();
+  setStepTab(block, e.key === 'ArrowDown' ? 1 : -1);
+}, true);
+/*
+ * "Keybinds" above the key list in Controls (0.2.19, his wish; searchable like any label): in the game's own title look
+ * (as its "Input device"), above the "Restore default buttons" block that belongs to the list.
+ */
+function keybindsHead() {
+  const box = document.querySelector(`${SET_BLOCK} .SettingsComponentStyle-scrollingMenu`);
+  const first = box && box.querySelector('.KeyboardSettingsComponentStyle-keyInput');
+  let h = document.querySelector('[data-tk-keyhead]');
+  if (!first || settings.settingsOverlay === false) { if (h) h.remove(); return; }
+  let blk = first;
+  while (blk.parentElement && blk.parentElement !== box) blk = blk.parentElement;
+  if (blk.parentElement !== box) return;
+  const prev = blk.previousElementSibling;
+  const at = prev && !prev.hasAttribute('data-tk-keyhead') && prev.querySelector('button, [class*="utton"]') && !prev.querySelector('input, [class*="witch"], [class*="lider"]') ? prev : blk;
+  if (h && h.nextElementSibling === at) return;
+  if (!h) {
+    h = document.createElement('h3');
+    h.setAttribute('data-tk-keyhead', '');
+    h.className = 'SettingsComponentStyle-dropDownTitle';
+    h.textContent = 'Keybinds';
+  }
+  box.insertBefore(h, at);
+}
+function settingsTabs(block) {
+  for (const t of setTabs(block)) if (t.id && t.li.getAttribute('data-tk-tab') !== t.id) t.li.setAttribute('data-tk-tab', t.id);
+  setSearchUi(block);
+  // (the search field ready to type in when the settings open, his wish 0.2.19; once per opening)
+  if (hud._setOpened !== block) {
+    hud._setOpened = block;
+    const input = block.querySelector(':scope > [data-tk-setsearch] input');
+    if (input) requestAnimationFrame(() => { if (input.isConnected && !document.activeElement.closest('[data-tk-setsearch]')) input.focus({ preventScroll: true }); });
+  }
+  if (!hud._setCrawling) setLearn(block);
+}
+/*
+ * The main menu behind the settings (0.2.19, his wish: "all the buttons you would see in the background disappear"): the
+ * game takes the main menu out of the page for its settings screen, so a copy of it (cloneNode of the main menu's screen,
+ * its top bar left out: the settings have their own) is taken the moment you press on one of its items, and shown under
+ * the settings, above the running hangar, blurred with it. The copy lives in a shadow root (#tk-menucopy): document-wide
+ * lookups (the client's and the game's) never find it, and nothing in it can be clicked; the page's style rules are copied
+ * into it so it looks the same.
+ */
+const menuCopy = { node: null, at: 0, shown: 0, kind: '' };
+// (kind 'menu': the main menu, for the settings; 'invite': the screen Invitations was opened from (the battle list), 0.2.19)
+function menuCopyTake(kind = 'menu', from = null) {
+  // (from: an element of the screen to copy (the battle list); else the main menu)
+  const play = from || document.querySelector(`.${MS}playButtonContainer`);
+  const scr = play && play.closest('#app-root > div');
+  if (!scr) return;
+  const copy = scr.cloneNode(true);
+  const cell = accFullscreenCell();
+  const bar = cell && topBarOf(cell);
+  if (bar && scr.contains(bar)) {
+    let c = copy;
+    const path = [];
+    for (let e = bar; e && e !== scr; e = e.parentElement) path.unshift([...e.parentElement.children].indexOf(e));
+    for (const i of path) c = c && c.children[i];
+    // (hidden, not taken out: on the battle list the top bar takes room, taken out everything below it moved up, his find)
+    if (c && c !== copy) c.style.setProperty('visibility', 'hidden', 'important');
+  }
+  copy.querySelectorAll('canvas, video, iframe').forEach((x) => x.remove());
+  for (const el of [copy, ...copy.querySelectorAll('[id]')]) el.removeAttribute('id');
+  // (the main menu: the hangar shows through it. The battle list keeps its dark background: its rows are faint and only
+  // show against it (without it, over the hangar, nothing of the list could be seen, his find))
+  if (!from) copy.style.setProperty('background', 'none', 'important');
+  // (the game's rules are written as "inside #root.wrapper / #app-root" (its white texts too): the copy gets stand-ins of
+  // those two around it, without their background; inside the shadow root those ids clash with nothing)
+  const wrap = document.createElement('div');
+  wrap.id = 'root';
+  wrap.className = 'wrapper';
+  wrap.style.cssText = 'position:absolute;inset:0;background:none!important;color:#fff';
+  const app = document.createElement('div');
+  app.id = 'app-root';
+  app.append(copy);
+  wrap.append(app);
+  // (the client's own main menu parts lie outside the game's screen, fixed on the page: the visible ones copied too)
+  // (not the TWEAKED board: it hangs on the logo, which is in the top bar, not copied)
+  // (and the battle list's PRESETS button, his find)
+  for (const el of document.querySelectorAll('body > [data-tk-playrow], body > [data-tk-quickrow], body > [data-tk-menulink], body > [data-tk-presetbtn]')) {
+    if (!el.getClientRects().length || getComputedStyle(el).visibility === 'hidden') continue;
+    const c = el.cloneNode(true);
+    for (const x of [c, ...c.querySelectorAll('[id]')]) x.removeAttribute('id');
+    wrap.append(c);
+  }
+  menuCopy.node = wrap;
+  menuCopy.at = Date.now();
+  menuCopy.kind = kind;
+}
+function menuCopyShow(kind = 'menu') {
+  if (!menuCopy.node || menuCopy.kind !== kind || menuCopy.shown === menuCopy.at || Date.now() - menuCopy.at > 10000) return;
+  const root = document.getElementById('root');
+  if (!root) return;
+  let host = document.getElementById('tk-menucopy');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'tk-menucopy';
+    host.attachShadow({ mode: 'open' });
+    root.insertBefore(host, document.getElementById('modal-root'));
+  }
+  // (the page's style rules: the game's own and the client's; sheets that can't be read are left out. Rules starting at
+  // html / body can't reach into the copy: the game's white texts ("body span, body p ... { color: white }") come from the
+  // copy root's white instead (rewritten to :host they outranked the game's class rules: other sizes))
+  const css = [];
+  for (const sh of document.styleSheets) { try { for (const r of sh.cssRules) if (!(r instanceof CSSFontFaceRule) && !(r instanceof CSSImportRule)) css.push(r.cssText); } catch (e) { /* not readable */ } }
+  const sheet = new CSSStyleSheet();
+  try { sheet.replaceSync(css.join('\n')); } catch (e) { /* the copy without them */ }
+  host.shadowRoot.adoptedStyleSheets = [sheet];
+  host.shadowRoot.replaceChildren(menuCopy.node);
+  host.setAttribute('data-tk-for', kind);
+  menuCopy.shown = menuCopy.at;
+}
+document.addEventListener('pointerdown', (e) => {
+  if (settings.settingsOverlay === false || e.button !== 0 || !e.target.closest) return;
+  // (the battle list: only its buttons (the strip's friends icon, the footer): not on every pick of a battle)
+  menuCopyOnHome(!!e.target.closest('[data-tk-lfstrip], [data-tk-lfoot], button, [class*="utton"]'));
+}, true);
+// (the friends list opens with F / the top bar's button too: the main menu copied on any press or key there, at most every
+// 0.3 s)
+// (also the battle list (0.2.19, his wish: the friends list opened there (F, or the strip's friends icon) shows the battle
+// list behind it))
+function menuCopyOnHome(blOk = true) {
+  if (Date.now() - menuCopy.at < 300 || accInBattle()) return;
+  let g = '';
+  try { g = gameScreen(lobbyStore()); } catch (err) { return; }
+  if (g === 'Lobby.Home') { try { menuCopyTake('menu'); } catch (err) { hud.warn('settings: main menu copy', err); } return; }
+  if (g !== 'Lobby.Battles.List' || !blOk) return;
+  const any = document.querySelector('.ProBattlesComponentStyle-battlesContainer, .ProBattlesComponentStyle-scrollBattlePick, [data-tk-lfstrip]');
+  if (any) { try { menuCopyTake('menu', any); } catch (err) { hud.warn('friends: battle list copy', err); } }
+}
+// (on window: the game takes its keys (F) before the document hears them. Keys on the battle list: only F (the friends
+// list; another key there (arrow keys through the battles) isn't worth a copy))
+window.addEventListener('keydown', (e) => { if (settings.settingsOverlay !== false) menuCopyOnHome(/^f$/i.test(e.key || '')); }, true);
+window.addEventListener('resize', () => { try { panelMeasure(); } catch (err) { /* next change */ } });
+// (pictured while the pointer is on the main menu's items; drawn as soon as the settings' block shows up)
+document.addEventListener('pointerover', (e) => {
+  if (settings.settingsOverlay === false || !e.target.closest || !e.target.closest(`.${MS}blockMainMenu`)) return;
+  settingsSnap();
+}, true);
+// (on the document itself: the client's page script starts before the page's HTML exists, document.documentElement is
+// still null then. The first changes add the darker background's style before the loading screen is drawn)
+new MutationObserver(() => {
+  if (!document.documentElement) return;
+  try { if (!document.getElementById('tk-darkbg')) darkBg(); } catch (err) { /* next change */ }
+  if (settings.settingsOverlay !== false && document.querySelector(SET_BLOCK)) { try { settingsOverlay(); } catch (err) { /* next tick */ } }
+  // (the battle extras under a panel / the settings / the pause menu the moment it shows, before it's drawn: from the 150 ms
+  // tick only they stayed bright on top for a moment, his find)
+  if (document.querySelector('[data-tk-behind]') || document.querySelector('.BattleComponentStyle-canvasContainer :is([data-tk-panel], ' + SET_BLOCK + '), #modal-root [class*="BattlePauseMenuComponentStyle-"]')) { try { battleExtrasPlace(); } catch (err) { /* the tick */ } }
+  if (settings.settingsOverlay !== false && PANELS.some((p) => document.querySelector(`${p.card}:not([data-tk-panel])`))) { try { settingsOverlay(); panelOverlay(); } catch (err) { /* next change */ } }
+  else if (document.querySelector('[data-tk-panel]')) { try { panelMeasure(); } catch (err) { /* next change */ } }
+  // (the profiles box the moment the GAME tab is built, before it's drawn: from the 1 s tick it came a moment late and
+  // everything below jumped down, his find 0.2.19)
+  if (document.querySelector('.GameSettingsStyle-gameSettingsBlock')) { try { profileManager(); } catch (err) { /* the tick */ } }
+  if (document.querySelector('.KeyboardSettingsComponentStyle-keyInput') || document.querySelector('[data-tk-keyhead]')) { try { keybindsHead(); } catch (err) { /* next change */ } }
+  if (document.querySelector(INV_BOX) || invCard.el) { try { inviteBox(); } catch (err) { /* next change */ } } else if (document.querySelector('[data-tk-invmenu]')) invMenuClose();
+  else if (document.querySelector(SET_BLOCK)) { try { profileManagerAhead(); } catch (err) { /* built when shown */ } }
+}).observe(document, { childList: true, subtree: true });
+// (a panel screen (Invitations, friends list): a click beside its card (on its own screen, not the top bar, not on anything
+// else of the screen's own, as its tabs) = back: Invitations its Back button, the friends list the game's back (in a
+// battle: Esc, as there)
+document.addEventListener('pointerdown', (e) => {
+  if (settings.settingsOverlay === false || e.button !== 0 || !e.target.closest) return;
+  const card = document.querySelector('[data-tk-panel]');
+  const root = card && e.target.closest('[data-tk-panelov]');
+  if (!root) return;
+  // (the friends list's block is as wide as the screen: "on the card" = inside the card drawn behind its contents)
+  {
+    if (e.target !== card) { if (card.contains(e.target)) return; }
+    else {
+      const b = card.getBoundingClientRect(), px = (k) => parseFloat(card.style.getPropertyValue(k)) || 0;
+      const l = b.left + px('--tk-pl'), t = b.top + px('--tk-pt');
+      if (e.clientX >= l && e.clientX <= l + px('--tk-pw') && e.clientY >= t && e.clientY <= t + px('--tk-ph')) return;
+    }
+  }
+  // (only on the screen's bare background: the marked layers themselves (or the friends block's empty sides), not a part
+  // inside them (tabs, buttons))
+  if (!e.target.hasAttribute('data-tk-panelov') && e.target !== card) return;
+  const cell = accFullscreenCell();
+  const bar = cell && topBarOf(cell);
+  if (bar && bar.contains(e.target)) return;
+  e.preventDefault(); e.stopPropagation();
+  if (card.getAttribute('data-tk-panel') === 'invite') {
+    const back = card.querySelector('[class*="InvitationWindowsComponentStyle-backButton"]');
+    if (back) back.click();
+    return;
+  }
+  if (accInBattle()) { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true })); return; }
+  const nav = window.__tkNav, store = lobbyStore();
+  try { if (nav && store) store.cas(nav.back()); } catch (err) { hud.warn('panel: back', err); }
+}, true);
+// (a click beside the panel (not on it, not on the top bar, not on a drop-down list of the game's): back to where you were)
+document.addEventListener('pointerdown', (e) => {
+  if (settings.settingsOverlay === false || e.button !== 0) return;
+  const block = document.querySelector(SET_BLOCK);
+  const scr = block && e.target.closest ? e.target.closest(`#app-root > div:has(${SET_BLOCK})`) : null;
+  if (!scr || block.contains(e.target)) return;
+  const cell = accFullscreenCell();
+  const bar = cell && topBarOf(cell);
+  if (bar && bar.contains(e.target)) return;
+  // (over a battle, 0.2.19 his wish: back to the game, as the game's own Esc there; the lobby's back doesn't apply)
+  if (block.closest('.BattleComponentStyle-canvasContainer')) {
+    e.preventDefault(); e.stopPropagation();
+    if (document.activeElement && document.activeElement.closest && document.activeElement.closest('[data-tk-setsearch]')) document.activeElement.blur();
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true }));
+    return;
+  }
+  const nav = window.__tkNav, store = lobbyStore();
+  if (!nav || !store) return;
+  e.preventDefault(); e.stopPropagation();
+  try { store.cas(nav.back()); } catch (err) { hud.warn('settings: back', err); }
+}, true);
+/*
+ * Battle invitations (0.2.19, his wish; setting inviteBox): the game's notification box for an invitation, a dark card with
+ * its 10 s bar as a strip along the bottom (it was the whole background); the inviter's name opens a small menu (Copy
+ * name, Profile); "Show in battle list" opens the list on the battle (the inviter's battle by his id: patch inviteInfo,
+ * window.__tkInvite). The game closes the box on any click on it: the client's parts keep their clicks.
+ * (The bar resetting while the box closed on the old time: patch inviteTimer.)
+ */
+const INV_BOX = '.NotificationViewStyle-positionBlock';
+const INV_CSS = `
+/* (the card is the outer box; the inner one carries the texts and the bar) */
+html[data-tk-inv] .NotificationViewStyle-commonBlockNotification:has(${INV_BOX}[data-tk-invcard]) { overflow: hidden; border-radius: .75em; background: rgba(14, 17, 20, .96) !important;
+  border: 1px solid rgba(255, 255, 255, .1); box-shadow: 0 1em 2.5em rgba(0, 0, 0, .55); }
+/* (fade in: a new one, not one the game only rebuilt (switching screens); fade out: the removed box put back, see invFadeOut) */
+@keyframes tkInvIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes tkInvOut { from { opacity: 1; } to { opacity: 0; } }
+html[data-tk-inv] .NotificationViewStyle-commonBlockNotification:has(${INV_BOX}[data-tk-invcard]:not([data-tk-invnofade])) { animation: tkInvIn .09s ease-out; }
+[data-tk-invghost] { position: fixed !important; margin: 0 !important; z-index: 2147482000 !important; pointer-events: none !important;
+  animation: tkInvOut .09s ease-in forwards !important; }
+html[data-tk-inv] ${INV_BOX}[data-tk-invcard] { position: relative; background: transparent !important; padding-bottom: .4em !important; }
+/* (the game's bar is a full-size background (min sizes 460 x 212, under the text): a strip at the bottom now) */
+html[data-tk-inv] ${INV_BOX}[data-tk-invcard] .NotificationViewStyle-progressBarNotification { position: absolute !important; inset: auto 0 0 0 !important;
+  width: auto !important; height: .3em !important; min-width: 0 !important; min-height: 0 !important; max-height: .3em !important; overflow: hidden; z-index: 0 !important; }
+html[data-tk-inv] ${INV_BOX}[data-tk-invcard] progress { position: static !important; display: block; width: 100% !important; height: 100% !important;
+  min-width: 0 !important; min-height: 0 !important; max-height: 100% !important; }
+html[data-tk-inv] ${INV_BOX}[data-tk-invcard] progress::-webkit-progress-bar { background: rgba(255, 255, 255, .08) !important; }
+html[data-tk-inv] ${INV_BOX}[data-tk-invcard] progress::-webkit-progress-value { background: var(--tk-invbar, rgb(62, 130, 30)) !important; }
+[data-tk-invname] { cursor: pointer; transition: color .12s; }
+[data-tk-invname]:hover { color: rgb(255, 214, 102) !important; text-decoration: underline; }
+[data-tk-invgo] { display: inline-flex; align-items: center; gap: .3em; margin-top: .45em; color: rgb(118, 200, 255); cursor: pointer; font-size: .9em; }
+[data-tk-invgo]:hover { color: #fff; text-decoration: underline; }
+[data-tk-invgo].off { color: rgba(255, 255, 255, .45); cursor: default; text-decoration: none; }
+/* (the game's "body span { color: white }" otherwise) */
+[data-tk-invgo] > span { color: inherit !important; }
+[data-tk-invgo] i { display: inline-flex; width: .95em; height: .95em; color: rgb(255, 204, 0); }
+[data-tk-invgo] i svg { width: 100%; height: 100%; }
+[data-tk-invgo] [data-tk-invscore] { font-weight: 700; color: rgba(255, 255, 255, .62); }
+[data-tk-invgo] [data-tk-invscore] > span { color: rgba(255, 255, 255, .5) !important; }
+[data-tk-invgo] [data-tk-invscore] > span.hi { color: #fff !important; }
+html[data-tk-inv] [data-tk-invmapline] { display: none !important; }
+[data-tk-invmenu] { position: fixed; z-index: 2147483000; min-width: 9em; padding: .3em; border-radius: .5em; background: rgba(12, 14, 16, .98);
+  border: 1px solid rgba(255, 255, 255, .12); box-shadow: 0 .8em 2em rgba(0, 0, 0, .6); font-family: RubikRegular, sans-serif; font-size: 14px; color: #fff; }
+[data-tk-invmenu] div { padding: .45em .8em; border-radius: .35em; cursor: pointer; white-space: nowrap; }
+[data-tk-invmenu] div:hover { background: rgba(255, 255, 255, .08); }`;
+const keepClick = (el) => { for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) el.addEventListener(t, (e) => e.stopPropagation()); };
+function invMenuClose() { document.querySelectorAll('[data-tk-invmenu]').forEach((x) => x.remove()); }
+function invMenu(nameEl) {
+  invMenuClose();
+  const name = nameEl.textContent.replace(/^\[[^\]]*\]\s*/, '').trim();
+  const m = document.createElement('div');
+  m.setAttribute('data-tk-invmenu', '');
+  keepClick(m);
+  const item = (text, fn) => { const d = document.createElement('div'); d.textContent = text; d.addEventListener('click', () => { invMenuClose(); fn(); }); m.append(d); };
+  item('Copy name', () => { ipcRenderer.send('tk:copy', name); toast(`Copied: ${name}`, 1800); });
+  const s = lobbyStore();
+  const url = s && window.__tkProfile && window.__tkProfile(s, name);
+  if (url) item('Profile', () => window.open(url, '_blank'));
+  const r = nameEl.getBoundingClientRect();
+  m.style.left = `${Math.round(r.left)}px`;
+  m.style.top = `${Math.round(r.bottom + 4)}px`;
+  document.body.append(m);
+  setTimeout(() => window.addEventListener('pointerdown', function off(e) { if (!e.target.closest('[data-tk-invmenu]')) { invMenuClose(); window.removeEventListener('pointerdown', off, true); } }, true), 0);
+}
+const invStore = () => (hud._blOn && hud._blStore ? hud._blStore : lobbyStore());
+/** The invitation now shown: the game's battle data from the invitation (patch inviteBattle; only when it's the same
+ * sender and fresh: a refusal of YOUR invitation shows the same box without it) and the battle in the loaded list. */
+function invNow() {
+  const inv = window.__tkInvite, ib = window.__tkInviteBattle, nav = window.__tkNav, store = invStore();
+  if (!inv || inv.id == null) return null;
+  const mine = ib && longHex(ib.from) === longHex(inv.id) && Date.now() - ib.at < 15000 ? ib : null;
+  let b = null;
+  try { b = nav && store && nav.loaded(store) ? nav.battleOf(store, inv.id) : null; } catch (e) { /* none */ }
+  return { inv, ib: mine, b, nav, store };
+}
+const INV_LOCK = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 10V7.5a5 5 0 0 1 10 0V10h1.5v11h-13V10zm2.5 0h5V7.5a2.5 2.5 0 0 0-5 0z"/></svg>';
+/** The link's text: lock (private), map, mode, (type) · score, the inviter's team's score white (as in the friends list). */
+function invRender(go) {
+  if (go._busy) return;
+  const x = invNow();
+  const ib = x && x.ib, b = x && x.b;
+  // (the server's map name carries the type in brackets: "Island (Railgun Master)")
+  const raw = ib && ib.map ? String(ib.map) : '';
+  const br = /^(.*?)\s*\(([^()]*)\)\s*$/.exec(raw);
+  const priv = b ? !!b.priv : !!(ib && ib.priv);
+  const map = (b && b.map) || (br ? br[1] : raw);
+  const mode = modeShort(b ? b.mode : ib && ib.mode ? ib.mode.toUpperCase() : null);
+  const type = b ? (b.formatId && b.formatId !== 'CLASSIC' && b.formatName ? b.formatName : 'PRO battle') : br ? br[2] : ib && ib.pro ? 'PRO battle' : '';
+  const score = b ? (b.teams ? [b.a, b.b, b.side === 'TEAM_A', b.side === 'TEAM_B'] : [b.mine, b.other, true, false]) : null;
+  const key = map ? `${priv}|${map}|${mode}|${type}|${score}` : '';
+  if (go._key === key && go.childNodes.length) return;
+  go._key = key;
+  go.textContent = '';
+  if (!map) { go.textContent = 'Show in battle list ›'; return; }
+  if (priv) { const l = document.createElement('i'); l.innerHTML = INV_LOCK; go.append(l); }
+  const t = document.createElement('span');
+  t.textContent = `${map}${mode ? ` ${mode}` : ''}${type ? ` (${type})` : ''}`;
+  go.append(t);
+  if (score) {
+    const s = document.createElement('b');
+    s.setAttribute('data-tk-invscore', '');
+    const v = (n, hi) => { const e = document.createElement('span'); e.textContent = String(n); if (hi) e.className = 'hi'; return e; };
+    s.append('· ', v(score[0], score[2]), ' : ', v(score[1], score[3]));
+    go.append(s);
+  }
+  go.append('›');
+}
+/* Fades of the cards (his wish): the card shown now (outer box, its place, font size) and whose notification it is.
+ * Rebuilt or closed: by the game's state, not the box's insides (his find: it still flashed while the friends list updated;
+ * a half-built box looked like another one). While the game still shows that player's notification (window.__tkInvite,
+ * patch inviteInfo; null once it's gone) a new box is the same one: no fade in, the old one no fade out. */
+const invCard = { el: null, rect: null, font: '', key: '', last: null, live: null };
+const invNowId = () => { const i = window.__tkInvite; return i && i.id != null ? longHex(i.id) : null; };
+function invKey(box) {
+  const desc = box.querySelector('.NotificationViewStyle-descriptionNotification');
+  const lines = desc ? [...desc.children].filter((e) => !e.hasAttribute('data-tk-invgo')).length : 0;
+  return `${desc && desc.firstElementChild ? desc.firstElementChild.textContent : ''}|${lines}|${box.querySelectorAll('button, [class*="button" i]').length}`;
+}
+function invTrack(box) {
+  const outer = box.closest('.NotificationViewStyle-commonBlockNotification') || box;
+  const r = outer.getBoundingClientRect();
+  if (!r.width) return;
+  invCard.el = outer;
+  invCard.rect = r;
+  invCard.font = getComputedStyle(outer).fontSize;
+  invCard.key = invKey(box);
+  invCard.last = { key: invCard.key, at: Date.now() };
+  invCard.live = invNowId();
+}
+/** The tracked card gone from the page (the game closed it at once): put back where it was, faded out, removed. */
+function invFadeOut(boxes) {
+  const el = invCard.el;
+  if (!el || el.isConnected) return;
+  invCard.el = null;
+  // (rebuilt: the game still shows that player's notification)
+  if (invCard.live && invNowId() === invCard.live) return;
+  for (const b of boxes) if (invKey(b) === invCard.key) return;
+  invCard.live = null;
+  const r = invCard.rect;
+  if (!r || settings.inviteBox === false) return;
+  el.setAttribute('data-tk-invghost', '');
+  Object.assign(el.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, fontSize: invCard.font, transform: 'none' });
+  // (the client's mark: no fade in on the way out)
+  el.querySelectorAll(INV_BOX).forEach((b) => b.setAttribute('data-tk-invnofade', ''));
+  document.body.append(el);
+  setTimeout(() => el.remove(), 120);
+}
+/** A notification's bar colour as the game draws it (its ::-webkit-progress-value rule; red for a refusal, green ...),
+ * solid and darker like the invitation's (the game's green 118,255,51 -> 62,130,30). Cached per class. */
+function invBarColor(prog) {
+  const key = `${prog.className}|${prog.parentElement ? prog.parentElement.className : ''}|${prog.closest(INV_BOX).className}`;
+  const cache = hud._invBarCol || (hud._invBarCol = new Map());
+  if (cache.has(key)) return cache.get(key);
+  let found = null;
+  for (const sh of document.styleSheets) {
+    if (sh.ownerNode && sh.ownerNode.id === 'tk-inv-css') continue;
+    let rules;
+    try { rules = sh.cssRules; } catch (e) { continue; }
+    for (const r of rules) {
+      const sel = r.selectorText;
+      if (!sel || !sel.includes('::-webkit-progress-value')) continue;
+      const c = r.style.backgroundColor || r.style.background;
+      if (!c) continue;
+      for (const part of sel.split(',')) {
+        const base = part.split('::-webkit-progress-value')[0].trim();
+        try { if (part.includes('::-webkit-progress-value') && base && prog.matches(base)) found = c; } catch (e) { /* not a selector here */ }
+      }
+    }
+  }
+  const m = found && /rgba?\(\s*(\d+)[ ,]+(\d+)[ ,]+(\d+)/.exec(found);
+  const h = !m && found && /#([0-9a-f]{6})\b/i.exec(found);
+  const rgb = m ? [+m[1], +m[2], +m[3]] : h ? [0, 2, 4].map((i) => parseInt(h[1].slice(i, i + 2), 16)) : null;
+  const out = rgb ? `rgb(${rgb.map((v) => Math.round(v * 0.52)).join(', ')})` : 'rgba(255, 255, 255, .35)';
+  cache.set(key, out);
+  return out;
+}
+/** The inviter's battle in the battle list (asked for when it isn't loaded), then the list on it. */
+async function invGo(link) {
+  const x = invNow();
+  if (!x || !x.nav || !x.store) return;
+  const { nav, store, inv, ib } = x;
+  const find = () => { try { return nav.loaded(store) ? nav.battleOf(store, inv.id) : null; } catch (e) { return null; } };
+  let b = x.b;
+  // (not in the loaded list (private battles never are) or no list yet: the invited battle by its id (patch inviteBattle),
+  // the game's GoToBattleInfoByBattleId as the battle link field: the server answers, private battles show too)
+  const hex = !b && ib ? longHex(ib.battle) : null;
+  if (hex && window.__tkLink) {
+    let ok = false;
+    try { ok = !!window.__tkLink(store, hex.padStart(16, '0')); } catch (e) { hud.warn('invitation: battle by id', e); }
+    if (ok) { hookJoin(store); return; }
+  }
+  const say = (text) => { link._busy = true; link.classList.add('off'); link.textContent = text; };
+  const done = () => { link._busy = false; link.classList.remove('off'); link._key = null; invRender(link); };
+  if (!b && nav.loaded(store)) { say('Not in the battle list'); setTimeout(done, 2500); return; }
+  if (!b) {
+    // (the list not there yet (right after a login): the battle list opens at once, the battle is selected once it's in)
+    say('Looking for the battle…');
+    try { if (!nav.loaded(store)) nav.request(store); if (gameScreen(store) !== 'Lobby.Battles.List') store.cas(nav.list()); } catch (e) { /* asked */ }
+    for (let i = 0; i < 40 && !b; i++) { await new Promise((r) => setTimeout(r, 200)); b = find(); }
+  }
+  if (!b) { say('Not in the battle list'); setTimeout(done, 2500); return; }
+  done();
+  // (the list just opened sets its own tab: once it's up, its tab and the battle are set directly, checked once more)
+  const pick = () => { try { store.cas(nav.selectFormat(b.format)); store.cas(nav.select(b.battle)); } catch (e) { hud.warn('invitation: battle', e); } };
+  if (gameScreen(store) === 'Lobby.Battles.List') pick(); else goToBattle(store, b);
+  for (let i = 0; i < 2; i++) {
+    await new Promise((r) => setTimeout(r, 500));
+    if (!nav.selected(store, b.battle)) pick();
+  }
+}
+function inviteBox() {
+  const on = settings.inviteBox !== false;
+  if (on !== document.documentElement.hasAttribute('data-tk-inv')) document.documentElement.toggleAttribute('data-tk-inv', on);
+  if (!on) return;
+  if (!document.getElementById('tk-inv-css')) { const st = document.createElement('style'); st.id = 'tk-inv-css'; st.textContent = INV_CSS; (document.head || document.documentElement).append(st); }
+  const boxes = [...document.querySelectorAll(INV_BOX)].filter((b) => !b.closest('[data-tk-invghost]'));
+  invFadeOut(boxes);
+  // (the score as it changes, while a box is up)
+  if (boxes.length && !hud._invTick) hud._invTick = setInterval(() => { try { inviteBox(); } catch (e) { /* next */ } }, 1000);
+  else if (!boxes.length && hud._invTick) { clearInterval(hud._invTick); hud._invTick = null; }
+  for (const box of boxes) {
+    const desc = box.querySelector('.NotificationViewStyle-descriptionNotification');
+    const old = desc && desc.querySelector('[data-tk-invgo]');
+    if (old) { invRender(old); continue; }
+    // (a user's notification (patch inviteInfo: window.__tkInvite, null for any other): the invitation and the answers
+    // to yours ("... refused / is joining ..."): all as a card, the name with Copy name / Profile)
+    const user = !!(desc && box.querySelector('.NotificationViewStyle-commonBlockButtonYesNo') && window.__tkInvite);
+    const was = box.hasAttribute('data-tk-invcard');
+    if (user && !was) {
+      // (the same notification rebuilt by the game (its card just went): no fade in again)
+      const key = invKey(box), last = invCard.last;
+      if ((invCard.live && invNowId() === invCard.live) || (last && last.key === key && Date.now() - last.at < 1500)) box.setAttribute('data-tk-invnofade', '');
+      box.setAttribute('data-tk-invcard', '');
+      // (its fade in once: after it the card never replays it (his find: it flashed while the friends list updated))
+      setTimeout(() => { if (box.isConnected) box.setAttribute('data-tk-invnofade', ''); }, 150);
+    } else if (!user && was && !window.__tkInvite) box.removeAttribute('data-tk-invcard');
+    // (a card stays a card while the game redraws its insides: its texts / buttons are gone for a moment then, and taking
+    // the card look away for it flashed the game's own look (his find, friends list open). Only another kind of
+    // notification (window.__tkInvite null) takes it away)
+    if (!box.hasAttribute('data-tk-invcard') || !desc) continue;
+    invTrack(box);
+    const nameEl = desc.firstElementChild;
+    if (nameEl && !nameEl.hasAttribute('data-tk-invname')) {
+      nameEl.setAttribute('data-tk-invname', '');
+      keepClick(nameEl);
+      nameEl.addEventListener('click', () => invMenu(nameEl));
+    }
+    // (an invitation TO you: the battle from the invitation (patch inviteBattle) by the same sender. Not the box saying
+    // someone refused YOUR invitation (his find): that one's strip keeps the game's colour (red / green), darker)
+    const x = invNow();
+    if (!(x && x.ib)) {
+      const prog = box.querySelector('progress');
+      const col = prog && invBarColor(prog);
+      if (col && box.style.getPropertyValue('--tk-invbar') !== col) box.style.setProperty('--tk-invbar', col);
+      continue;
+    }
+    if (box.style.getPropertyValue('--tk-invbar')) box.style.removeProperty('--tk-invbar');
+    // (the game's own "Island (Railgun Master) CTF" line: the link says it now)
+    if (x.ib.map) for (const el of desc.children) if (el !== desc.firstElementChild && el.textContent.trim().startsWith(String(x.ib.map))) el.setAttribute('data-tk-invmapline', '');
+    const go = document.createElement('span');
+    go.setAttribute('data-tk-invgo', '');
+    invRender(go);
+    keepClick(go);
+    go.addEventListener('click', () => { if (!go.classList.contains('off')) invGo(go); });
+    desc.append(go);
+  }
+}
 function save() {
+  try { darkBg(); settingsOverlay(); inviteBox(); } catch (e) { /* only the look */ }
   // (a profile switch / paste / reset is on its way: this page's settings are the OLD profile's, a save now could land
   // after the new ones and undo them; what was pending went out with the switch's own saveNow first. 0.1.236)
   try { if (hud._profSwitching) return; } catch (e) { /* hud not set up yet: start-up */ }
@@ -272,7 +1329,7 @@ function saveNow() {
 }
 // (what was sent last, per setting as JSON; clientDirty: something else than SAVE_QUIET differs from it)
 var sentClient = null; // (var: save() may run before this line)
-var SAVE_QUIET = new Set(['menu', 'toolbar', 'menuUi', 'spotifyPos', 'blBarPos', 'accListH', 'playTiles', 'listTabs', 'modeNames', 'garageTabNames']);
+var SAVE_QUIET = new Set(['menu', 'toolbar', 'menuUi', 'spotifyPos', 'blBarPos', 'accListH', 'playTiles', 'listTabs', 'modeNames', 'garageTabNames', 'settingsIndex']);
 function clientDirty() {
   const p = savePayload();
   if (!sentClient) { sentClient = Object.fromEntries(Object.entries(p).map(([k, v]) => [k, JSON.stringify(v)])); return true; }
@@ -292,6 +1349,7 @@ function savePayload() {
       battleListKeys: settings.battleListKeys !== false,
       skipStart: settings.skipStart !== false,
       friendBattles: settings.friendBattles !== false,
+      inviteBox: settings.inviteBox !== false,
       listFriends: settings.listFriends !== false,
       listColumns: settings.listColumns !== false,
       battleLink: settings.battleLink !== false,
@@ -299,6 +1357,9 @@ function savePayload() {
       histShowLeft: settings.histShowLeft !== false,
       accounts: settings.accounts !== false,
       topClock: settings.topClock !== false,
+      darkBg: settings.darkBg !== false,
+      settingsOverlay: settings.settingsOverlay !== false,
+      settingsIndex: settings.settingsIndex || null,
       tweakedBanner: settings.tweakedBanner !== false,
       clockFormat: settings.clockFormat === '12' ? '12' : '24',
       clockZones: settings.clockZones !== false,
@@ -344,6 +1405,7 @@ function savePayload() {
       ctfBlink: settings.ctfBlink !== false,
       flagTimer: settings.flagTimer !== false,
       battleTimer: settings.battleTimer !== false,
+      tabAway: settings.tabAway !== false,
       endScreen: settings.endScreen !== false,
       endCamera: settings.endCamera !== false,
       menuKeys: settings.menuKeys,
@@ -507,6 +1569,8 @@ const MENU_AREAS = [
       { feature: 'matchHistory', label: 'Match history', hint: 'records your battles; entry in the main menu', patches: ['battleList', 'gameStore'] },
       { feature: 'skipStart', label: 'Skip "press any button to start"', hint: 'from the next start of the client' },
       { feature: 'tweakedBanner', label: 'TWEAKED board', hint: 'on the game’s logo; drops in after the client starts or F5' },
+      { feature: 'darkBg', label: 'Darker background', hint: 'dark grey instead of the game’s blue behind the loading screen, battle list, settings ...', patches: ['darkBg'] },
+      { feature: 'settingsOverlay', label: 'Settings and invitations as a panel', hint: 'the settings and Invite friends float as a panel, the hangar or the battle keeps running behind, blurred; a click beside closes them' },
       { feature: 'topClock', label: 'Clock in the top bar', hint: 'the time and date, left of the fullscreen button' },
       { choice: 'clockFormat', label: 'Clock: time format', options: [['24', '24 h'], ['12', 'AM / PM']] },
       { feature: 'clockZones', label: 'World clock', hint: 'a click on the clock shows the time in big cities around the world' },
@@ -525,6 +1589,7 @@ const MENU_AREAS = [
   ] },
   { id: 'players', title: 'Players & accounts', icon: 'tanks', sections: [
     { title: 'Players', icon: 'tanks', items: [
+      { feature: 'inviteBox', label: 'Battle invitations', hint: 'new look; the name: Copy name / Profile; "Show in battle list" opens the list on the battle', patches: ['inviteInfo', 'inviteBattle'] },
       { feature: 'friendBattles', label: 'Friends’ battles', hint: 'map & score under PRO, "Go to battle" in the friend’s menu', patches: ['battleList', 'friendMenu', 'gameStore'] },
       { feature: 'selfMenu', label: 'Your own name clickable', hint: 'in Tab and the end screen: Copy name / Profile; your name top left opens your profile', patches: ['selfMenu', 'battleList', 'gameStore'] },
       { feature: 'profileWindow', label: 'Profiles in a client window', hint: 'a player’s Profile opens in a window of its own (Esc closes it), not in your browser', patches: ['selfMenu'] },
@@ -1000,7 +2065,8 @@ const hud = {
         for (const k of st.keys) st.col[k] = st.base[k] + (st.max - st.base[k]) * v;
         text[field] = st.col;
         // box: dark -> vivid team colour, slightly inset and rounded like the box
-        if (st.rect && coveredAt(st.rect.x + st.rect.w / 2, st.rect.y + st.rect.h / 2)) {
+        // (behind the pause menu / a panel (battleExtrasPlace): covered or darkened by it as the score box itself)
+        if (st.rect && !st.el.hasAttribute('data-tk-behind') && coveredAt(st.rect.x + st.rect.w / 2, st.rect.y + st.rect.h / 2)) {
           st.el.style.opacity = '0'; // a game screen (settings, garage, ...) is over the battle there
         } else if (st.rect) {
           const { x, y, w, h } = st.rect;
@@ -1147,6 +2213,14 @@ const hud = {
   /** Every store the game makes (patch gameStore); the lobby's is found by what's in it. */
   _stores: [],
   gameStore(store) { if (store && !hud._stores.includes(store)) hud._stores.push(store); },
+  // (patch friendsLive: a friend's subscription to their online / battle notices is never let go: ids seen in a
+  // friends list, friendSeen; the server's answer to a re-subscribe came ~30 s late, a battle left meanwhile never)
+  subKeep(id) { const k = longHex(id); return !!k && friendSeen.has(k); },
+  // (patch keepHangar: the hangar keeps drawing under the settings; asked by the game on every store change)
+  // (patch battleBehind: the battle stays in front (keeps running) while the settings are open over it)
+  // (and Invitations, 0.2.19: the same panel look over the battle / the hangar)
+  keepBattle() { try { const s = lobbyStore(), g = s && gameScreen(s); return settings.settingsOverlay !== false && (g === 'Lobby.Settings' || panelScreen(g)); } catch (e) { return false; } },
+  keepHangar(store) { try { const g = gameScreen(store); return settings.settingsOverlay !== false && (g === 'Lobby.Settings' || panelScreen(g)); } catch (e) { return false; } },
 
   /*
    * Battle list during a battle: the pause menu item opens the game's battle
@@ -1157,7 +2231,12 @@ const hud = {
   /** Pause menu item on? (Extras; takes effect the next time the battle's pause menu is built.) */
   battleListEnabled() { return settings.battleList !== false; },
   /** Pause menu key labels (patch battleList, 0.2.10): F Invite friends, B Battle list; none when the game shows none. */
-  pauseKey(kind, gameLabel) { return gameLabel == null ? null : PAUSE_KEYS[kind] ? PAUSE_KEYS[kind].label : null; },
+  // (the pause menu's ACCOUNTS item, 0.2.19: with the switcher on)
+  accountsInPause() { return settings.accounts !== false; },
+  openAccountsMid() { if (!hud._accOpen) openAccounts(true, true); },
+  // (ACCOUNTS shows the switcher's own key (F2 by default, his wish 0.2.19; it works there through the switcher's key))
+  pauseKey(kind, gameLabel) {
+    if (kind === 'accounts') return gameLabel == null ? null : (keyText(ownKey('accountsKey', ACCOUNTS_KEY)) || null); return gameLabel == null ? null : PAUSE_KEYS[kind] ? PAUSE_KEYS[kind].label : null; },
   /** Battle creation: the option switches toggle right in the list (no "Custom options" view)? */
   createInline() { return settings.createInline !== false; },
   selfMenu() { return settings.selfMenu !== false; },
@@ -1246,6 +2325,13 @@ const hud = {
       if (s && s.players && s.players.some((p) => longHex(p.id) === longHex(userId))) return null;
       const b = nav.battleOf(store, userId);
       if (!b) return null;
+      // (nor for a player of the battle the battle list has selected: clicked in its preview, that battle is right there;
+      // 0.2.19, his wish)
+      // (the lobby's store holds the battle list, also when it's open over a battle)
+      try {
+        const ls = lobbyStore() || store;
+        if (nav.selected && nav.selected(ls, b.battle) && (gameScreen(ls) === 'Lobby.Battles.List' || hud._blOn)) return null;
+      } catch (e) { /* offered */ }
       return { text: 'Go to battle', click: () => { goToBattle(store, b); } };
     } catch (e) { hud.warn('menu battle', e); return null; }
   },
@@ -1721,7 +2807,17 @@ function cssText() {
     if (!prof().hidden.fps) show.push('.BattleHudFpsComponentStyle-container');
     if (show.length) css += `${show.map((x) => `${B} ${x}, ${B} ${x} *`).join(', ')}{visibility:visible!important}\n`;
   }
-  css += '[data-tk-locked]{opacity:.4!important;filter:grayscale(1)!important;pointer-events:none!important}\n';
+  // (greyed, the game's control can't be used; the row itself takes the click: its i shows why, 0.2.19, his wish)
+  css += '[data-tk-locked]{cursor:default}'
+    + '[data-tk-locked]>:not([data-tk-lockinf]){opacity:.4!important;filter:grayscale(1)!important}'
+    + '[data-tk-locked] :not([data-tk-lockinf]){pointer-events:none!important}\n'
+    + '[data-tk-lockinf]{position:absolute;z-index:3;display:grid;place-items:center;width:1.05em;height:1.05em;border-radius:50%;box-sizing:border-box;'
+    + 'border:1px solid rgba(191,213,255,.45);color:rgba(191,213,255,.85);font:italic 700 .72em/1 Georgia,serif;cursor:default;translate:0 -50%}'
+    + '[data-tk-lockinf]:hover,[data-tk-lockinf].show{color:#fff;border-color:#fff;background:rgba(255,255,255,.08)}'
+    + '[data-tk-lockinf]::after{content:attr(data-tip);position:absolute;left:50%;bottom:calc(100% + .6em);translate:-50% 3px;width:max-content;max-width:22em;'
+    + 'white-space:normal;padding:.5em .75em;border-radius:.35em;font:normal 1.15em/1.35 RubikRegular,sans-serif;color:#fff;text-align:left;background:#0d1114;'
+    + 'border:1px solid rgba(191,213,255,.3);box-shadow:0 .3em 1em rgba(0,0,0,.5);opacity:0;pointer-events:none;transition:opacity .12s ease,translate .12s ease}'
+    + '[data-tk-lockinf]:hover::after,[data-tk-lockinf].show::after{opacity:1;translate:-50% 0}\n';
   // room for the copy buttons inside the chat log, left of each message
   if (settings.copyButtons !== false) css += '.ChatComponentStyle-messageRow{margin-left:26px!important}\n';
   // Tab statistics without the turret/hull alteration columns: the row cells
@@ -3169,7 +4265,7 @@ function applyAll() {
 const GAME_TOGGLE_LABELS = ['Battle interface in the center of the screen', 'Battle interface size'];
 function lockGameToggle() {
   for (const el of document.querySelectorAll('[data-tk-locked]')) {
-    if (!settings.custom) { el.removeAttribute('data-tk-locked'); el.removeAttribute('title'); }
+    if (!settings.custom) { el.removeAttribute('data-tk-locked'); el.removeAttribute('title'); el.querySelectorAll(':scope > [data-tk-lockinf]').forEach((x) => x.remove()); }
   }
   if (!settings.custom || !document.body) return;
   // labels as the game's settings screen shows them (in your language), plus English
@@ -3187,10 +4283,41 @@ function lockGameToggle() {
       }
       if (!row.hasAttribute('data-tk-locked')) {
         row.setAttribute('data-tk-locked', '');
-        
+        if (getComputedStyle(row).position === 'static') row.style.position = 'relative';
+        // (a click anywhere on the greyed row: its i shows why for a few seconds, as F8's "updates paused")
+        row.addEventListener('click', (e) => {
+          const i = row.querySelector(':scope > [data-tk-lockinf]');
+          if (!i || !row.hasAttribute('data-tk-locked')) return;
+          e.preventDefault(); e.stopPropagation();
+          i.classList.add('show');
+          clearTimeout(i._t);
+          i._t = setTimeout(() => i.classList.remove('show'), 4000);
+        }, true);
       }
+      lockInfo(row, found.snapshotItem(i));
     }
   }
+}
+/** The i right after a locked row's label (placed by the label's own text, so it sits there in any language). */
+const LOCK_WHY = 'Set by your custom battle interface (F8 › Battle HUD): it decides where the HUD sits and how big it is. Turn that off to use these.';
+function lockInfo(row, label) {
+  let i = row.querySelector(':scope > [data-tk-lockinf]');
+  if (!i) {
+    i = document.createElement('span');
+    i.setAttribute('data-tk-lockinf', '');
+    i.setAttribute('data-tip', LOCK_WHY);
+    i.textContent = 'i';
+    row.append(i);
+  }
+  // (right after the label's own text, not its box: the size label's box is as wide as the row)
+  const range = document.createRange();
+  range.selectNodeContents(label);
+  const t = range.getBoundingClientRect(), r = row.getBoundingClientRect();
+  if (!t.width || !r.width) return;
+  const fs = parseFloat(getComputedStyle(label).fontSize) || 16;
+  const left = `${Math.round(t.right - r.left + fs * 0.5)}px`, top = `${Math.round(t.top - r.top + t.height / 2)}px`;
+  if (i.style.left !== left) i.style.left = left;
+  if (i.style.top !== top) i.style.top = top;
 }
 
 // ------------------------------------------------------------ menu key
@@ -3441,6 +4568,19 @@ function blLeaveWatch() {
   let inB = false;
   try { inB = !!nav.inBattle(store); } catch (e) { return; }
   if (inB) {
+    hookModals(store);
+    // (another lobby screen over the battle: friends list, clan, garage, settings ... (0.2.19, his find: an AFK kick in
+    // the friends list went unseen, its back then went to the gone battle: a white screen). The battle is kept as with the
+    // battle list; out of it, the same way out: the battle list on it, the screen history emptied, the kick box shown)
+    let scr = '';
+    try { scr = gameScreen(lobbyStore()); } catch (e) { scr = ''; }
+    if (!hud._blOn && scr && !/^Battle/.test(scr)) {
+      try {
+        const s = nav.matchSnap && nav.matchSnap(store);
+        if (s && s.battle != null) hud._blLeft = { hex: longHex(s.battle), at: 0, asked: false, off: 0, covered: scr };
+      } catch (e) { /* next tick */ }
+      return;
+    }
     // (the list closed while still in the battle: back to it, the battle forgotten after 1.5 s. Not at once: kicked for
     // being AFK, the game closes the list a moment before the battle is over, and that kick went unnoticed)
     if (!hud._blOn) {
@@ -3477,7 +4617,11 @@ function blLeaveWatch() {
     if (Date.now() - L.at > 15000) hud._blLeft = null; // (no list came: left where the game put you)
     return;
   }
-  if (Date.now() - L.at < 800) return; // (settled in the lobby first: the game's own way back there comes after the exit)
+  // (settled in the lobby first: the game's own way back there comes after the exit. Out from under another screen: as
+  // soon as the game has left that screen (its own way back done), at most the same 0.8 s)
+  let moved = false;
+  if (L.covered) { try { moved = gameScreen(store) !== L.covered; } catch (e) { moved = false; } }
+  if (!moved && Date.now() - L.at < 800) return;
   hud._blLeft = null;
   let b = null;
   try { b = L.hex && nav.allBattles ? (nav.allBattles(store) || []).find((x) => longHex(x.battle) === L.hex) || null : null; } catch (e) { b = null; }
@@ -3487,12 +4631,71 @@ function blLeaveWatch() {
   try { onList = gameScreen(store) === 'Lobby.Battles.List'; } catch (e) { onList = false; }
   try {
     if (b) { store.cas(nav.selectFormat(b.format)); store.cas(nav.select(b.battle)); }
-    if (!onList) store.cas(nav.list());
+    // (out from under another screen: always anew, so the history is emptied even when the game showed its list itself)
+    if (!onList || L.covered) {
+      // (the history emptied first (patch resetBack): its back no longer goes to the gone battle (a white screen))
+      const box = hud._modal && hud._modal.at > L.at - 6000 ? hud._modal : null;
+      if (window.__tkResetBack) window.__tkResetBack(store);
+      store.cas(nav.list());
+      // (a GoTo closes the game's boxes: the kick box that came with the exit shown again, unless it's still there)
+      if (box) setTimeout(() => modalBack(store, box), 150);
+    }
     if (b) blRevealSelected();
     ipcRenderer.send('tk:log', `battle list after leaving the battle${b ? ': on it' : ' (the battle is gone)'}${onList ? ' (the game showed it already)' : ''}`);
   } catch (e) { hud.warn('battle list after leaving', e); }
 }
 setInterval(() => { try { blLeaveWatch(); } catch (e) { /* next tick */ } }, 200);
+/** The game's boxes (alerts) on the lobby store, the last one kept (AddModal(screenId=StandardAlert(...)): its action). */
+function hookModals(store) {
+  if (!store || store.__tkModalHook || typeof store.cas !== 'function') return;
+  const orig = store.cas;
+  store.cas = function (a) {
+    try {
+      if (a && typeof a === 'object' && !hud._modalBusy) {
+        const str = String(a);
+        if (str.startsWith('AddModal(') && /Alert\(/.test(str)) { hud._modal = { a, at: Date.now(), str }; setTimeout(kickFront, 0); }
+      }
+    } catch (e) { /* only the note */ }
+    return orig.apply(this, arguments);
+  };
+  store.__tkModalHook = true;
+}
+/*
+ * A game box while a lobby screen covers your battle (his test: the AFK kick's "removed from battle" showed over Invite
+ * friends, but the game still had you in the battle a minute later: a battle behind a lobby screen is in the background
+ * and its server messages wait, the exit too; going back to it then = a white screen). The battle brought to the front
+ * once (the game's own "leave background", patch battleFront): what waits goes through, the exit takes you out, and
+ * blLeaveWatch opens the battle list. No kick behind the box: the battle just runs on behind the screen until the next
+ * change of screen.
+ */
+function kickFront() {
+  if (!accInBattle() || hud._blOn || !window.__tkBattleFront) return;
+  let scr = '';
+  try { scr = gameScreen(lobbyStore()); } catch (e) { return; }
+  if (!scr || /^Battle/.test(scr)) return;
+  try { window.__tkBattleFront(); } catch (e) { hud.warn('kick: battle to the front', e); return; }
+  // (his test: brought to the front, the game still had you in the battle a minute later: the server's kick only removes
+  // you there. When the game's own AFK time has run out (the box is the kick, no other one), the game's leave (the pause
+  // menu's) runs; blLeaveWatch then opens the battle list)
+  const afk = afkLeft(hud._store);
+  if (afk !== 0) return;
+  // (at once (his wish: the screen closed late); then the way out checked every 50 ms instead of the 200 ms tick)
+  blLeaveNow('AFK kick while another screen was over the battle');
+  let n = 0;
+  const fast = () => { try { blLeaveWatch(); } catch (e) { /* the tick */ } if (hud._blLeft && ++n < 60) setTimeout(fast, 50); };
+  setTimeout(fast, 50);
+}
+/** A kept box shown again when the screen state no longer has it (the client's own GoTo closed it). */
+function modalBack(store, box) {
+  try {
+    const f = store.bas_1;
+    const ms = f && Object.values(f).find((v) => v && typeof v === 'object' && String(v).startsWith('ModalScreen('));
+    const inner = box.str.slice('AddModal(screenId='.length, -1);
+    if (ms && String(ms).includes(inner)) return;
+    hud._modalBusy = true;
+    try { store.cas(box.a); } finally { hud._modalBusy = false; }
+  } catch (e) { hud.warn('kick box', e); }
+}
 /** The selected battle scrolled into view, as soon as the list has drawn it (up to 3 s). */
 // (0.2.14: kept in view for 2 s after it showed: the list goes on changing after it came (the client's map sort moves
 // the rows a moment later, rows come in): scrolled to once, it ended up out of view. Stops at the first wheel, key or
@@ -3609,6 +4812,8 @@ function friendsTick() {
 }
 /** The battle list's own parts (columns, friend counts): every second and right after the list changes. */
 function listTick() {
+  try { darkBg(); } catch (e) { hud.warn('darker background', e); }
+  try { settingsOverlay(); } catch (e) { hud.warn('settings over the main menu', e); }
   try { linkBox(); } catch (e) { hud.warn('battle link box', e); }
   try { learnTabs(); } catch (e) { hud.warn('battle list tabs', e); }
   try { learnModes(); } catch (e) { hud.warn('modes page', e); }
@@ -3623,7 +4828,7 @@ function listTick() {
   try { topClock(); } catch (e) { hud.warn('top bar clock', e); }
   try { tweakedPlank(); } catch (e) { hud.warn('tweaked plank', e); }
   try { profileName(); } catch (e) { hud.warn('profile name', e); }
-  try { profileManager(); } catch (e) { hud.warn('profile manager', e); }
+  try { profileManager(); profileManagerAhead(); } catch (e) { hud.warn('profile manager', e); }
   try { optionsAllLinks(); } catch (e) { hud.warn('battle creation all on/off', e); }
   try { newsCorners(); } catch (e) { hud.warn('news corners', e); }
   try { listHoverFix(); } catch (e) { hud.warn('battle list hover', e); }
@@ -6634,8 +7839,55 @@ function lobbyStore() {
   }
   return null;
 }
+/*
+ * Test mode (source only: main answers true only with env TK_TEST=1 and not installed): helpers for the live tests
+ * (tests/live, Playwright). The page itself has __tkHud / __tkNav; this adds what only the preload / main can do.
+ */
+(() => {
+  let on = false;
+  try { on = ipcRenderer.sendSync('tk:test-mode') === true; } catch (e) { on = false; }
+  if (!on) return;
+  window.__tkTest = {
+    patchReport: () => ipcRenderer.invoke('tk:patch-report'),
+    accounts: () => ipcRenderer.invoke('tk:acc-list'),
+    openAccount: (key) => ipcRenderer.invoke('tk:acc-open', key, gamePrefs()),
+    settings: () => JSON.parse(JSON.stringify(settings)),
+    store: () => lobbyStore(),
+    screen: () => { const s = lobbyStore(); return s ? gameScreen(s) : null; },
+    me: () => accNow(),
+    inBattle: () => accInBattle(),
+    friendSeen: () => [...friendSeen],
+    hex: (v) => longHex(v),
+    profList: () => ipcRenderer.invoke('tk:prof-list'),
+    history: () => ipcRenderer.invoke('tk:history-get'),
+    tweakKeys: () => TWEAK_KEYS.map((k) => k.id),
+    f11Cell: () => accFullscreenCell(),
+    // (the main menu is up and nothing of the game lies over it: an ad / news box at the start, Esc closes those)
+    menuFree: () => {
+      const play = document.querySelector(`.${MS}playButtonContainer`);
+      if (!play || !play.getClientRects().length) return 'no main menu';
+      const c = coverAt(play, play.getBoundingClientRect());
+      return c === 'free' ? 'ok' : c;
+    },
+    // (why the friends key would do nothing now: 'ok' or the first reason)
+    friendsKeyWhy: () => {
+      if (keyWait || panel || editLayer) return 'a client window / key wait is open';
+      const a = document.activeElement;
+      if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return `typing in ${a.tagName}.${a.className}`;
+      if (hud._histOpen || hud._accOpen || document.querySelector('[data-tk-presets]')) return 'history / switcher / presets open';
+      const play = document.querySelector(`.${MS}playButtonContainer`);
+      if (!play || !play.getClientRects().length) return 'no main menu';
+      const c = coverAt(play, play.getBoundingClientRect());
+      return c === 'free' ? 'ok' : `main menu ${c}`;
+    },
+    log: (s) => ipcRenderer.send('tk:log', `TEST ${s}`),
+  };
+})();
+/** Friends' ids (hex) seen in a friends list (or Invite friends) this page load: patch friendsLive keeps them subscribed. */
+const friendSeen = new Set();
 function friendLines() {
   const boxes = document.querySelectorAll(FR_BOX);
+  for (const x of boxes) { const row = x.closest('[id]'); if (row) friendSeen.add(row.id.toLowerCase()); }
   const mine = document.querySelectorAll('[data-tk-fb]');
   const nav = window.__tkNav, store = lobbyStore();
   if (!boxes.length || settings.friendBattles === false || !nav || !nav.friendBattles || !store) {
@@ -7203,7 +8455,8 @@ function flagTimers() {
     let st = null;
     for (const s of hud._blink.values()) if (s.blue === (side === 'blue') && now - s.at < 1000) st = s;
     const left = st && st.dropAt != null ? Math.max(0, FLAG_RETURN_S - (now - st.dropAt) / 1000) : null;
-    const show = on && !hud._endHide && st && st.rect && (left != null || editing) && (editing || !coveredAt(st.rect.x + st.rect.w / 2, st.rect.y + st.rect.h / 2));
+    const behind = !!(flagTimerEls[side] && flagTimerEls[side].hasAttribute('data-tk-behind'));
+    const show = on && !hud._endHide && st && st.rect && (left != null || editing) && (editing || behind || !coveredAt(st.rect.x + st.rect.w / 2, st.rect.y + st.rect.h / 2));
     const el = show || flagTimerEls[side] ? flagTimerEl(side) : null;
     if (!el) continue;
     el.classList.toggle('on', !!show);
@@ -8474,6 +9727,7 @@ const RELEASES = 'https://github.com/vamosalaplaya17/GokusTankiTweaks/releases';
 let upd = (() => { try { return ipcRenderer.sendSync('tk:update-state'); } catch (e) { return null; } })() || { status: 'idle' };
 let updLineEl = null;
 const updLater = new Set(); // (versions you said "Later" to: not shown again until the next start)
+const UPD_PAUSED = 'Updates aren’t public right now. The client keeps checking and offers the next version once they are.';
 function updateLine() {
   const s = upd, v = `Version ${VERSION}`;
   const btn = (label, fn, disabled = false) => {
@@ -8495,11 +9749,12 @@ function updateLine() {
   switch (s.status) {
     case 'source': text = v; break; // (run from the source code: no updates here; his choice, no explanation)
     // (the releases not public right now (private repository, no login that sees them): sounds intended, the i says more; 0.2.17, his wording)
-    case 'unavailable': text = `${v} · updates paused`; info = 'Updates aren’t public right now. The client keeps checking and offers the next version once they are.';
-      // (greyed: it checks by itself every 10 minutes; a click shows the i's text instead, his wish)
-      button = btn('Check for updates', () => infShow()); button.classList.add('off'); break;
+    case 'unavailable': text = `${v} · updates paused`; info = UPD_PAUSED;
+      // (a real check again (0.2.19, his wish: greyed, nobody could look); it checks by itself every 10 minutes too)
+      button = btn('Check for updates', check); break;
     case 'portable': text = v; button = btn('Open releases', () => window.open(RELEASES)); break;
-    case 'checking': text = 'Checking for updates…'; button = btn('Check for updates', check, true); break;
+    case 'checking': text = 'Checking for updates…'; button = btn('Check for updates', check, true);
+      if (s.paused) info = UPD_PAUSED; break; // (the i stays while it checks again)
     case 'available': text = `Version ${s.version} available${s.skipped ? ' (skipped)' : ''} · you have ${VERSION}`; cls = 'new';
       button = btn('Update', () => { updFollow = true; ipcRenderer.invoke('tk:update-download').catch(() => {}); }); break;
     case 'downloading': text = `Downloading ${s.version}… ${Math.floor(s.percent || 0)}%${updNums(s).filter(Boolean).map((x) => ` · ${x.replace(/<\/?b>/g, '')}`).join('')}`; cls = 'new';
@@ -8911,8 +10166,23 @@ setInterval(() => { try { updateNotice(); } catch (e) { /* next time */ } }, 200
 // (the first update check as soon as the lobby is loaded, 0.2.17, his wish (was 15 s after the start): told once per page;
 // updater.js checks then if it hasn't yet)
 const updLoadedTimer = setInterval(() => {
-  try { if (!accInBattle() && accFullscreenCell()) { clearInterval(updLoadedTimer); ipcRenderer.send('tk:update-loaded'); } } catch (e) { /* next time */ }
+  try { if (!accInBattle() && accFullscreenCell()) { clearInterval(updLoadedTimer); ipcRenderer.send('tk:update-loaded'); patchNotice(); } } catch (e) { /* next time */ }
 }, 500);
+/*
+ * After a game update (2026-12-03, his wish: robust against game updates): patches that don't match the new script are
+ * said once per game script in the lobby (which ones: F8's footer), not found out from a feature that does nothing.
+ */
+async function patchNotice() {
+  const rep = await ipcRenderer.invoke('tk:patch-report').catch(() => []);
+  const failed = (rep || []).filter((p) => !p.ok && !p.skipped);
+  const script = rep && rep[0] && rep[0].script;
+  if (!failed.length || !script) return;
+  let seen = '';
+  try { seen = localStorage.getItem('tk-patchwarn') || ''; } catch (e) { /* none */ }
+  if (seen === script) return;
+  try { localStorage.setItem('tk-patchwarn', script); } catch (e) { /* shown again next time */ }
+  toast(`Game update: ${failed.length} ${failed.length === 1 ? 'feature isn’t' : 'features aren’t'} working right now (F8 shows which)`, 8000);
+}
 
 /*
  * "Downloading assets" bottom right (0.2.14, his wish after a friend's first start on a slow line: menus without their
@@ -10933,7 +12203,7 @@ window.addEventListener('keydown', (e) => {
  */
 // (0.2.15: also the game's own friends list search: its shared search component inside the friends screen,
 // FriendListComponentStyle-containerFriends > ... > SearchInputComponentStyle-searchInput > input; seen in his DOM)
-const SEARCH_FIELDS = ['.tkp-search input', '[data-tk-asearch] input', '[data-tk-gsearch] input', '[data-tk-linkbox] input', '[data-tk-menulink] input',
+const SEARCH_FIELDS = ['[data-tk-setsearch] input', '.tkp-search input', '[data-tk-asearch] input', '[data-tk-gsearch] input', '[data-tk-linkbox] input', '[data-tk-menulink] input',
   '.FriendListComponentStyle-containerFriends .SearchInputComponentStyle-searchInput input',
   '[class*="FriendRequestComponentStyle-"] .SearchInputComponentStyle-searchInput input',
   // (the pause menu's Invite friends screen in a battle: the same search, in its header)
@@ -11998,6 +13268,29 @@ function presetCreate(p) {
   ipcRenderer.send('tk:log', `battle preset "${p.label}": created`);
   closePresets();
   lobbyToast(`Created battle with preset: ${p.label}`, 'ok');
+  blRevealNew();
+}
+/*
+ * A battle just created (preset): the game selects it once it's in the list, but doesn't scroll there (0.2.19, his find:
+ * selected far down a long list, out of view). Waited for (another row than before turns selected, up to 8 s), then
+ * scrolled to and kept in view as the list settles (blRevealSelected). A key, wheel or click of yours stops it.
+ */
+function blRevealNew() {
+  const f0 = blItems();
+  const before = f0 && f0.items.find(blIsSelected);
+  const t0 = performance.now();
+  let stop = false;
+  const mine = () => { stop = true; };
+  for (const t of ['wheel', 'keydown', 'pointerdown']) window.addEventListener(t, mine, { capture: true, once: true });
+  const done = () => { for (const t of ['wheel', 'keydown', 'pointerdown']) window.removeEventListener(t, mine, { capture: true }); };
+  const step = () => {
+    if (stop) { done(); return; }
+    const f = blItems();
+    const sel = f && f.items.find(blIsSelected);
+    if (sel && sel !== before) { done(); blRevealSelected(); return; }
+    if (performance.now() - t0 < 8000) requestAnimationFrame(step); else done();
+  };
+  requestAnimationFrame(step);
 }
 
 /* ------------------------------------------------------------------ account switcher
@@ -12372,7 +13665,7 @@ function profileManager() {
   const scroll = document.querySelector('.SettingsComponentStyle-scrollingMenu');
   const show = !!(scroll && scroll.querySelector('.GameSettingsStyle-gameSettingsBlock') && hud._profKey);
   let box = document.querySelector('[data-tk-profiles]');
-  if (!show) { if (box) box.remove(); return; }
+  if (!show) { if (box) { box.remove(); hud._pmBox = box; } return; }
   if (box && box.parentElement === scroll && scroll.firstElementChild === box) return;
   if (box) box.remove();
   if (!document.getElementById('tk-profiles-css')) {
@@ -12381,15 +13674,32 @@ function profileManager() {
     st.textContent = PM_CSS;
     document.head.appendChild(st);
   }
-  box = document.createElement('div');
-  box.setAttribute('data-tk-profiles', '');
-  for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'dblclick', 'wheel']) box.addEventListener(t, (e) => e.stopPropagation());
+  // (the box from the last time the tab was up, already filled: it comes in at its full height and is refreshed in place;
+  // an empty new one filled a moment later made the tab jump, 0.2.19)
+  box = box || hud._pmBox;
+  if (!box) {
+    box = document.createElement('div');
+    box.setAttribute('data-tk-profiles', '');
+    for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'dblclick', 'wheel']) box.addEventListener(t, (e) => e.stopPropagation());
+  }
+  hud._pmBox = box;
   scroll.insertBefore(box, scroll.firstChild);
   pmRender(box);
 }
-async function pmRender(box, note = '') {
+/** The profiles box built ahead (off the page) once the settings are open, so the GAME tab gets it filled at once. */
+function profileManagerAhead() {
+  if (hud._pmBox || !hud._profKey) return;
+  const box = document.createElement('div');
+  box.setAttribute('data-tk-profiles', '');
+  for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'dblclick', 'wheel']) box.addEventListener(t, (e) => e.stopPropagation());
+  if (!document.getElementById('tk-profiles-css')) { const st = document.createElement('style'); st.id = 'tk-profiles-css'; st.textContent = PM_CSS; document.head.appendChild(st); }
+  hud._pmBox = box;
+  pmRender(box, '', true);
+}
+async function pmRender(box, note = '', ahead = false) {
   const v = await ipcRenderer.invoke('tk:prof-list').catch(() => null);
-  if (!box.isConnected) return;
+  // (ahead: built off the page, ready for the GAME tab; profileManagerAhead)
+  if (!box.isConnected && !(ahead && box === hud._pmBox)) return;
   box.textContent = '';
   // (the title in the game's own style, as its "Language")
   const h = document.createElement('h3');
@@ -13273,7 +14583,8 @@ function worldClockRender() {
 function accButton() {
   let btn = document.querySelector('[data-tk-accbtn]');
   const cell = settings.accounts === false ? null : accFullscreenCell();
-  if (!cell) { if (btn) btn.remove(); if (hud._accOpen) closeAccounts(); return; }
+  // (no top bar: the switcher under the button goes with it; the one in the middle (the battle's pause menu) stays)
+  if (!cell) { if (btn) btn.remove(); if (hud._accOpen && !document.querySelector('[data-tk-acc].tka-mid')) closeAccounts(); return; }
   // (the copied "F11" label shows the switcher's own key instead (0.2.18, his wish; F2 by default, none: no label))
   const keyLabel = (b) => {
     const k = keyText(ownKey('accountsKey', ACCOUNTS_KEY));
@@ -13334,11 +14645,16 @@ function accButton() {
 window.addEventListener('keydown', (e) => {
   if (keyWait || settings.accounts === false || !wheelKeyIs(e, ownKey('accountsKey', ACCOUNTS_KEY))) return;
   const a = document.activeElement;
-  if (!hud._accOpen && a && (a.isContentEditable || /^(INPUT|TEXTAREA)$/.test(a.tagName))) return;
-  if (!hud._accOpen && !document.querySelector('[data-tk-accbtn]')) return;
+  // (not while typing in the game's fields; the client's own (the settings search, focused when they open) don't count)
+  if (!hud._accOpen && a && (a.isContentEditable || /^(INPUT|TEXTAREA)$/.test(a.tagName)) && !a.hasAttribute('data-tk-input')) return;
+  // (in a battle: under the top bar's button when that bar is there (settings, battle list ... over the battle), else, with
+  // the pause menu up, in the middle of the screen as its ACCOUNTS item, 0.2.19 his wish)
+  const btnUp = [...document.querySelectorAll('[data-tk-accbtn]')].some((b) => b.getClientRects().length);
+  const mid = !hud._accOpen && !btnUp && accInBattle() && pauseMenuUp();
+  if (!hud._accOpen && !mid && !document.querySelector('[data-tk-accbtn]')) return;
   e.preventDefault(); e.stopImmediatePropagation();
   if (e.repeat) return;
-  if (hud._accOpen) closeAccounts(); else openAccounts(true);
+  if (hud._accOpen) closeAccounts(); else openAccounts(true, mid);
 }, true);
 const ACC_CSS = `
 /* (as wide as its longest row, 300 px at least, 560 at most (0.2.18: long names were cut at a fixed 300; fixed 600 and
@@ -13347,6 +14663,8 @@ const ACC_CSS = `
   color: #fff; background: linear-gradient(180deg, #0f2533 0%, #08151d 100%); border: 1px solid rgba(255,255,255,.12); box-shadow: 0 14px 40px rgba(0,0,0,.6);
   opacity: 0; translate: 0 -8px; transition: opacity .16s ease, translate .16s ease; }
 [data-tk-acc].tka-in { opacity: 1; translate: 0 0; }
+/* (from the battle's pause menu: in the middle of the screen) */
+[data-tk-acc].tka-mid { left: 50%; top: 50%; transform: translate(-50%, -50%); }
 [data-tk-acc] * { box-sizing: border-box; }
 .tka-head { display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 14px; font-weight: 700; font-size: 12px; letter-spacing: .08em; color: rgba(255,255,255,.7); background: rgba(255,255,255,.04); }
 /* (the search, 0.2.18, his wish: right of the title; Ctrl+F puts you in it) */
@@ -13395,6 +14713,19 @@ const ACC_CSS = `
 .tka-star.on { color: rgb(255,204,0); }
 .tka-star.on svg { fill: currentColor; }
 .tka-row .tka-star { margin: 0 -4px 0 -2px; }
+/* (drag to reorder, 0.2.19, his wish) */
+.tka-grip { flex: none; align-self: stretch; display: flex; align-items: center; width: 10px; margin: 0 -6px 0 -2px; font-size: 14px; color: rgba(255,255,255,.22);
+  cursor: grab; touch-action: none; user-select: none; }
+.tka-grip:hover, .tka-row.drag .tka-grip { color: #fff; }
+/* (back to the order by XP: in the main account's grip slot while an own order is set) */
+/* (its room in the row = the grip's (10 px less 8 px of margins): with more, the star and name moved 1 px, his find) */
+.tka-xpsort { flex: none; display: flex; align-items: center; justify-content: center; width: 16px; height: 22px; margin: 0 -8px 0 -6px; padding: 0;
+  border: 0; border-radius: 4px; background: transparent; color: rgba(255,255,255,.4); cursor: pointer; }
+.tka-xpsort svg { width: 13px; height: 13px; }
+.tka-xpsort:hover { color: #fff; background: rgba(255,255,255,.08); }
+.tka-grip.tka-nogrip { cursor: default; pointer-events: none; }
+.tka-row.drag { position: relative; z-index: 3; cursor: grabbing; background: rgb(24,32,40); box-shadow: 0 6px 16px rgba(0,0,0,.55); transition: none; }
+.tka-row.drag * { cursor: grabbing; }
 .tka-nostar { cursor: default; pointer-events: none; }
 .tka-ask { margin: 0 0 8px; padding: 10px 12px; border-radius: 7px; background: rgba(255,204,0,.07); border: 1px solid rgba(255,204,0,.3); }
 .tka-ask b { display: block; font-size: 13px; margin-bottom: 4px; }
@@ -13482,10 +14813,11 @@ function floatTip(el, text, box = null) {
   return { show, hide };
 }
 // (focusSearch: opened by its key: the search field ready to type in, 0.2.18, his wish)
-function openAccounts(focusSearch = false) {
+// (mid: in the middle of the screen, from the battle's pause menu (ACCOUNTS / A / F2), 0.2.19)
+function openAccounts(focusSearch = false, mid = false) {
   if (hud._accOpen) return;
   const btn = document.querySelector('[data-tk-accbtn]');
-  if (!btn) return;
+  if (!btn && !mid) return;
   if (!document.getElementById('tk-acc-css')) { const st = document.createElement('style'); st.id = 'tk-acc-css'; st.textContent = ACC_CSS; document.head.append(st); }
   hud._accOpen = true;
   hud._accSure = null;
@@ -13501,10 +14833,13 @@ function openAccounts(focusSearch = false) {
   search.addEventListener('input', () => { hud._accQuery = search.value; hud._accSel = search.value ? 0 : -1; renderAccounts(); });
   if (focusSearch) requestAnimationFrame(() => { if (search.isConnected) search.focus(); });
   for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'wheel', 'contextmenu']) el.addEventListener(t, (e) => e.stopPropagation());
-  // under the button, right edges lined up (inside the window)
-  const r = btn.getBoundingClientRect();
-  el.style.top = `${Math.round(r.bottom + 6)}px`;
-  accPlace(el);
+  // under the button, right edges lined up (inside the window); from the pause menu: in the middle
+  if (mid) el.classList.add('tka-mid');
+  else {
+    const r = btn.getBoundingClientRect();
+    el.style.top = `${Math.round(r.bottom + 6)}px`;
+    accPlace(el);
+  }
   document.body.append(el);
   requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('tka-in')));
   // closes on a click elsewhere or Esc
@@ -13588,7 +14923,7 @@ function accSizer(el) {
 /** Under the account button, right edges lined up, inside the window (again after each render: its width follows the rows). */
 function accPlace(el) {
   const btn = document.querySelector('[data-tk-accbtn]');
-  if (!btn || !el) return;
+  if (!btn || !el || el.classList.contains('tka-mid')) return;
   const r = btn.getBoundingClientRect(), w = el.offsetWidth || 300;
   const left = `${Math.max(8, Math.round(Math.min(innerWidth - w - 8, r.right - w)))}px`;
   if (el.style.left !== left) el.style.left = left;
@@ -13600,10 +14935,13 @@ function accSel(el, i) {
   rows.forEach((r, n) => r.classList.toggle('tka-sel', n === i));
   if (rows[i]) rows[i].scrollIntoView({ block: 'nearest' });
 }
+// (a refresh arrow, his pick: "Reset order")
+const XP_SORT_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>';
 async function renderAccounts() {
   const el = document.querySelector('[data-tk-acc]:not([style*="pointer-events: none"])');
-  if (!el) return;
+  if (!el || el.querySelector('.tka-row.drag')) return; // (not under a row being dragged; its drop renders again)
   const list = await ipcRenderer.invoke('tk:acc-list').catch(() => []);
+  if (el.querySelector('.tka-row.drag')) return;
   const me = hud._accMe;
   const box = el.querySelector('.tka-list');
   box.innerHTML = '';
@@ -13612,7 +14950,9 @@ async function renderAccounts() {
   const accs = (list || []).slice();
   if (me && !accs.some((a) => a.key === me.key)) accs.push({ key: me.key, name: me.name, clan: me.clan, saved: false });
   const xp = (a) => (me && a.key === me.key && me.score != null ? me.score : typeof a.score === 'number' ? a.score : -1);
-  accs.sort((a, b) => (!!b.main - !!a.main) || (xp(b) - xp(a)) || String(a.name).localeCompare(String(b.name)));
+  // (your own order once you dragged (0.2.19, his wish): those with a place first, in it; the rest after, by XP)
+  const ord = (a) => (Number.isInteger(a.order) ? a.order : Infinity);
+  accs.sort((a, b) => (!!b.main - !!a.main) || (ord(a) - ord(b) || 0) || (xp(b) - xp(a)) || String(a.name).localeCompare(String(b.name)));
   // (the search: name or clan, any case)
   const q = String(hud._accQuery || '').trim().toLowerCase();
   if (q) for (let i = accs.length - 1; i >= 0; i--) if (!(`${accs[i].clan || ''} ${accs[i].name || ''}`).toLowerCase().includes(q)) accs.splice(i, 1);
@@ -13640,7 +14980,13 @@ async function renderAccounts() {
     const pic = rankPicUrl(rk);
     const rkName = +rk > 30 ? `Legend ${+rk - 30}` : rk ? `Rank ${rk}` : '';
     // (the star left of the rank, his pick; a gap of its size for an account that can't be starred: rows stay in line)
-    row.innerHTML = (listed.has(a.key) ? `<button type="button" class="tka-star${a.main ? ' on' : ''}">${STAR}</button>` : '<span class="tka-star tka-nostar"></span>')
+    // (the grip: drag to reorder; not the main account (always on top) nor while searching; a gap of its size otherwise)
+    const dragOk = listed.has(a.key) && !a.main && !q;
+    // (the main account's slot: back to the order by experience points, while an own order is set (his wish))
+    const xpBtn = a.main && !q && (list || []).some((x) => Number.isInteger(x.order));
+    row.innerHTML = (xpBtn ? `<button type="button" class="tka-xpsort" data-tip="Reset order">${XP_SORT_ICON}</button>`
+      : `<span class="tka-grip${dragOk ? '' : ' tka-nogrip'}">${dragOk ? '⠿' : ''}</span>`)
+      + (listed.has(a.key) ? `<button type="button" class="tka-star${a.main ? ' on' : ''}">${STAR}</button>` : '<span class="tka-star tka-nostar"></span>')
       + (pic ? `<div class="tka-av tka-rank"><img src="${pic}" alt=""></div>`
       : `<div class="tka-av" style="background:${accColor(a.name)}">${histEsc(String(a.name || '?').charAt(0).toUpperCase())}</div>`)
       + `<div class="tka-nm"><div class="tka-n">${a.clan ? `<i>[${histEsc(a.clan)}]</i> ` : ''}${histEsc(a.name)}</div>`
@@ -13652,6 +14998,19 @@ async function renderAccounts() {
     // (the star: this one is the main account; the starred one again: none, 0.2.14; asked first, his wish)
     const star = row.querySelector('.tka-star');
     if (star) star.addEventListener('click', (e) => { e.stopPropagation(); hud._accAsk = a.key; renderAccounts(); });
+    row._tkKey = a.key;
+    const xs = row.querySelector('.tka-xpsort');
+    if (xs) xs.addEventListener('click', async (e) => { e.stopPropagation(); await ipcRenderer.invoke('tk:acc-order', null).catch(() => null); renderAccounts(); });
+    const grip = row.querySelector('.tka-grip');
+    if (dragOk) {
+      grip.addEventListener('pointerdown', (e) => listDrag(e, box, row, grip, '.tka-row', async (rows) => {
+        // (the main account stays on top: only the others' order is saved)
+        await ipcRenderer.invoke('tk:acc-order', rows.map((r) => r._tkKey).filter((k) => k && k !== hud._accMain)).catch(() => null);
+        renderAccounts();
+      }));
+    }
+    // (a drag's click never switches the account)
+    if (grip) grip.addEventListener('click', (e) => e.stopPropagation());
     // (Enter / Shift + Enter on it: as a click / Shift + click)
     if (!cur) row._tkAcc = (shift) => { if (shift || a.elsewhere) { if (a.saved || a.elsewhere) accOpenWindow(a, row); } else if (canSwitch) accSwitch(a.key, row); };
     if (!cur) {
@@ -14531,10 +15890,46 @@ window.__tkHudDebug = { openMenu, openEditor, closeEditor, settings, hud, radarT
  * is checked against the list (asked once if it isn't there, again every 3 s while it's missing); still in this battle =
  * away: his Tab row stays (window.__tkHud.tabAway), greyed out, with the time left; back online, out of the list (kick,
  * leave) or 95 s gone by: gone from Tab. Not decided within 6 s (no list): not shown.
+ * (0.2.19, his find: a real leaver got the timer for a moment: the list update that drops him comes a little after the
+ * battle's "left". So the row is greyed at once without a timer; the timer after awayGrace (learnt) of still being listed;
+ * dropped from the list meanwhile: hidden at once, no timer. A first try kept the row normal meanwhile: it flashed.)
  */
 const AWAY_KICK_S = 90;
+/*
+ * How long a player is checked before his timer shows (0.2.19, his wish: "as fast as the server allows"). A disconnect
+ * sends nothing (he just stays in the list); only a real leave sends the list update that drops him. So the wait is as
+ * long as the server takes for that update: learnt from the real leaves seen (the longest of the last 10, a third more
+ * plus 0.15 s, 0.3 .. 2 s), kept for the next starts (localStorage tk-awaygrace); 1 s until one is seen.
+ */
+const awayGrace = (() => {
+  let seen = [];
+  try { const v = JSON.parse(localStorage.getItem('tk-awaygrace') || '[]'); if (Array.isArray(v)) seen = v.filter((x) => Number.isFinite(x)).slice(-10); } catch (e) { seen = []; }
+  return {
+    ms: () => (seen.length ? Math.max(300, Math.min(2000, Math.round(Math.max(...seen) * 1.33 + 150))) : 1000),
+    learn(ms) {
+      if (!(ms >= 0 && ms < 5000)) return;
+      seen = [...seen, ms].slice(-10);
+      try { localStorage.setItem('tk-awaygrace', JSON.stringify(seen)); } catch (e) { /* this start only */ }
+    },
+  };
+})();
 const tabAway = { map: new Map(), prev: null, bid: null, askAt: 0 }; // map: hex id -> { name, at, raw, state 'check' | 'away' }
-hud.tabAway = (id) => { const a = tabAway.map.get(longHex(id)); return !!a && a.state === 'away'; };
+// (the game asks this the moment a player drops out (it redraws Tab at once), before the 0.5 s tick has seen it: a player
+// still known as online here has just dropped out, so his check starts right now and the row is kept. Answered "no"
+// until the tick, the row disappeared and came back, his find 0.2.19)
+hud.tabAway = (id) => {
+  const k = longHex(id);
+  let a = tabAway.map.get(k);
+  if (!a && settings.tabAway !== false && tabAway.prev && tabAway.prev.has(k)) {
+    const p = tabAway.prev.get(k);
+    a = { name: String(p.name || ''), at: Date.now(), raw: p.id, state: 'check' };
+    tabAway.map.set(k, a);
+    tabAway.prev.delete(k);
+    // (greyed in the next frame, once the game has drawn Tab, not up to 0.1 s later)
+    requestAnimationFrame(() => { try { tabAwayRows(); } catch (e) { /* the tick */ } });
+  }
+  return !!a && (a.state === 'away' || a.state === 'check');
+};
 function awayAsk(nav, store) {
   if (Date.now() - tabAway.askAt < 3000) return;
   try {
@@ -14574,25 +15969,35 @@ function awayTick() {
   if (!loaded) awayAsk(nav, store);
   // (an away player kicked / gone: 'gone' for 5 s, his row hidden at once (tabAwayRows); Tab drops it with the game's next
   // update. Without it the row came back bright for a moment, 0.2.17, his find)
-  const gone = (id, a) => { if (a.state === 'away') { a.state = 'gone'; a.goneAt = now; } else tabAway.map.delete(id); };
+  // (also while still being checked: the row was kept meanwhile, so it's hidden at once too)
+  const gone = (id, a, left = false) => {
+    // (a real leave: how long the server took to drop him from the list, for the next waits; also when it came after the
+    // timer already showed (the wait was too short: it grows). A kick (~90 s) isn't learnt: only under 5 s)
+    if (left && (a.state === 'check' || a.state === 'away')) awayGrace.learn(now - a.at);
+    a.state = 'gone'; a.goneAt = now;
+  };
   for (const [id, a] of tabAway.map) {
     if (on.has(id)) { tabAway.map.delete(id); continue; } // (back)
     if (a.state === 'gone') { if (now - a.goneAt > 5000) tabAway.map.delete(id); continue; }
     const age = (now - a.at) / 1000;
     if (age > AWAY_KICK_S + 5) { gone(id, a); continue; }
-    if (!loaded) { if (a.state === 'check' && age > 6) tabAway.map.delete(id); continue; }
+    if (!loaded) { if (a.state === 'check' && age > 6) gone(id, a); continue; }
     try { listed = nav.battleOf(store, a.raw); } catch (e) { listed = null; }
     const here = !!listed && longHex(listed.battle) === bid;
-    if (here) a.state = 'away';
-    else gone(id, a); // (left, or kicked)
+    if (here) {
+      if (a.state === 'check' && now - a.at >= awayGrace.ms()) a.state = 'away';
+    } else gone(id, a, true); // (left, or kicked)
   }
 }
+// (every 0.5 s; every 0.1 s while a player is being checked, so the timer comes right when the grace is over)
 setInterval(() => { try { awayTick(); } catch (e) { hud.warn('tab away', e); } }, 500);
+setInterval(() => { try { if ([...tabAway.map.values()].some((a) => a.state === 'check')) { awayTick(); tabAwayRows(); } } catch (e) { /* the 0.5 s tick */ } }, 100);
 /** Tab's rows of away players: greyed out, the time until the kick after the name (from the Tab watcher and the tick). */
 function tabAwayRows() {
   const cells = document.querySelectorAll('td.BattleTabStatisticComponentStyle-nicknameCell');
   if (!cells.length) return;
-  const away = [...tabAway.map.values()].filter((a) => a.state === 'away' || a.state === 'gone');
+  // (a player being checked: greyed at once, no timer yet; then the timer (still in the battle) or gone, his wish 0.2.19)
+  const away = [...tabAway.map.values()];
   for (const td of cells) {
     const tr = td.parentElement;
     if (!tr) continue;
@@ -14602,11 +16007,14 @@ function tabAwayRows() {
     if (!a) { if (tr.hasAttribute('data-tk-away')) tr.removeAttribute('data-tk-away'); tr.removeAttribute('data-tk-awaygone'); if (tm) tm.remove(); continue; }
     if (!tr.hasAttribute('data-tk-away')) tr.setAttribute('data-tk-away', '');
     tr.toggleAttribute('data-tk-awaygone', a.state === 'gone');
+    if (a.state === 'check') { if (tm) tm.remove(); continue; }
     const left = Math.max(0, Math.ceil(AWAY_KICK_S - (Date.now() - a.at) / 1000));
     const txt = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
     if (!tm) {
       tm = document.createElement('span');
       tm.setAttribute('data-tk-awayt', '');
+      // (a click on the timer isn't a click on the name: the game's player menu only from the name, his find 0.2.19)
+      for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'contextmenu']) tm.addEventListener(t, (e) => e.stopPropagation());
       const host = [...td.querySelectorAll('*')].reverse().find((x) => x.children.length === 0 && (x.textContent || '').trim()) || td;
       (host.parentElement || td).append(tm);
     }
@@ -14615,10 +16023,53 @@ function tabAwayRows() {
   if (!document.getElementById('tk-away-css')) {
     const st = document.createElement('style');
     st.id = 'tk-away-css';
-    st.textContent = 'tr[data-tk-awaygone] { display: none !important; } tr[data-tk-away] > td { opacity: .45; } [data-tk-awayt] { margin-left: .5em; font-size: .85em; color: rgba(255,255,255,.85); font-variant-numeric: tabular-nums; }';
+    st.textContent = 'tr[data-tk-awaygone] { display: none !important; } tr[data-tk-away] > td { opacity: .45; } [data-tk-awayt] { cursor: default; margin-left: .5em; font-size: .85em; color: rgba(255,255,255,.85); font-variant-numeric: tabular-nums; }';
     document.head.append(st);
   }
 }
 setInterval(() => { try { tabAwayRows(); } catch (e) { hud.warn('tab away rows', e); } }, 250);
 
 
+
+/*
+ * The players' menu in the battle list (0.2.19, his wish): Copy name, Profile, Write publicly, Add to friends / Private
+ * message, then the rest; the name with its rank stays on top. Only while the battle list is on screen (lobby or over a
+ * battle) and not for a menu opened from the chat or the friends list over it; elsewhere the game's order. Sorted by CSS
+ * order (the menu made a flex column) the moment it appears (watched in the page's changes), by the entries' English
+ * texts. The menu: ContextMenuStyle-menu, the rank line -menuItemRank, the entries plain rows with a span.
+ */
+const MENU_ORDER = ['Copy name', 'Profile', 'Write publicly', 'Add to friends', 'Private message'];
+let menuDownAt = null;
+window.addEventListener('pointerdown', (e) => { menuDownAt = e.target; }, true);
+function menuOrderFix() {
+  const m = document.querySelector('.ContextMenuStyle-menu');
+  if (!m) return;
+  const items = [...m.children];
+  const sig = items.map((x) => x.textContent).join('|');
+  if (m._tkSig === sig) return;
+  m._tkSig = sig;
+  const list = document.querySelector(`.${PB}battlesContainer, .${PB}scrollBattlePick`);
+  const t = menuDownAt;
+  const fromList = !!list && list.getClientRects().length > 0
+    && !(t && t.closest && t.closest('[class*="ChatComponentStyle"], [class*="FriendList"], [class*="FriendRequest"], [class*="InvitationWindows"]'));
+  if (!fromList) {
+    if (m.style.display === 'flex') { m.style.display = ''; m.style.flexDirection = ''; items.forEach((x) => { x.style.order = ''; }); }
+    return;
+  }
+  m.style.display = 'flex';
+  m.style.flexDirection = 'column';
+  items.forEach((x, i) => {
+    const k = MENU_ORDER.indexOf(x.textContent.trim());
+    x.style.order = x.classList.contains('ContextMenuStyle-menuItemRank') ? '-1' : String(k >= 0 ? k : 10 + i);
+  });
+}
+// (started once the page has its document: at the preload's start there is none yet, and observing it threw, which
+// stopped everything after it in this file)
+const menuWatchStart = () => {
+  try { new MutationObserver(() => { try { menuOrderFix(); } catch (e) { /* the game's order then */ } }).observe(document.documentElement, { childList: true, subtree: true }); } catch (e) { hud.warn('menu order', e); }
+};
+if (document.documentElement) menuWatchStart(); else window.addEventListener('DOMContentLoaded', menuWatchStart, { once: true });
+
+// (the darker background from the very start: the loading screen shows before anything else of the client runs)
+try { darkBg(); } catch (e) { /* the 1 s tick sets it */ }
+try { settingsOverlay(); } catch (e) { /* the 1 s tick sets it */ }

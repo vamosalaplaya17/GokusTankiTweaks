@@ -1,0 +1,336 @@
+/*
+ * Spotify (spotify.js) against a fake Spotify: the keys, waking a device / starting the app, playlists, the login (PKCE),
+ * the next-song note, covers, logout and the "only the game" lock. Nothing reaches the real Spotify (your music and login
+ * stay untouched). Real timers, 100x faster (sandbox timeScale): Spotify's waits of seconds take milliseconds.
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { load } = require('./sandbox.js');
+
+const HOST = os.hostname();
+const song = (i) => ({ id: `song${i}`, name: ['Alpha', 'Bravo', 'Charlie', 'Delta'][i % 4], duration_ms: 180000, artists: [{ name: 'Band' }], album: { images: [{ url: 'https://i.scdn.co/image/abc', width: 64 }] } });
+
+/** A small Spotify: devices, the player, playlists, tokens. */
+class FakeSpotify {
+  constructor(o = {}) {
+    this.devices = o.devices || [];
+    this.activeId = o.activeId || null;
+    this.playing = !!o.playing;
+    this.idx = 0;
+    this.context = o.context || null;
+    this.playlists = o.playlists || [];
+    this.scope = o.scope || 'user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative';
+    this.running = o.running !== false; // (Spotify.exe running on this PC)
+    this.appearAfter = o.appearAfter ?? 2; // (a started app shows in the devices after this many polls)
+    this.never = !!o.never; // (a started app never shows up)
+    this.launches = [];
+    this.calls = [];
+    this.tokenBodies = [];
+  }
+  launch(how) {
+    this.launches.push(how);
+    this.running = true;
+    this.pending = this.appearAfter;
+  }
+  res(status, body = null, headers = {}) {
+    return { ok: status >= 200 && status < 300, status, headers: { get: (k) => headers[k.toLowerCase()] ?? null }, json: async () => body, arrayBuffer: async () => Buffer.from('PNGDATA') };
+  }
+  async fetch(url, init = {}) {
+    const u = new URL(url);
+    const method = (init.method || 'GET').toUpperCase();
+    const p = u.pathname.replace(/^\/v1/, '');
+    this.calls.push(`${method} ${p}${u.search}`);
+    if (u.hostname === 'accounts.spotify.com') {
+      const b = new URLSearchParams(init.body);
+      this.tokenBodies.push(b);
+      if (b.get('grant_type') === 'authorization_code' && b.get('code') !== 'GOODCODE') return this.res(400, { error: 'invalid_grant' });
+      return this.res(200, { access_token: `A${this.tokenBodies.length}`, expires_in: 3600, refresh_token: `R${this.tokenBodies.length}`, scope: this.scope });
+    }
+    if (/scdn\.co|spotifycdn\.com/.test(u.hostname)) return this.res(200, null, { 'content-type': 'image/jpeg' });
+    const body = init.body ? JSON.parse(init.body) : {};
+    const noDev = () => this.res(404, { error: { status: 404, message: 'Player command failed: No active device found', reason: 'NO_ACTIVE_DEVICE' } });
+    const dev = () => this.devices.find((d) => d.id === this.activeId);
+    if (method === 'GET' && p === '/me/player/devices') {
+      if (this.pending != null && !this.never) { this.pending -= 1; if (this.pending < 0) { this.pending = null; this.devices.push({ id: 'pc', name: HOST, type: 'Computer', is_active: false }); } }
+      return this.res(200, { devices: this.devices.map((d) => ({ ...d, is_active: d.id === this.activeId })) });
+    }
+    if (method === 'GET' && p === '/me/player') {
+      if (!dev()) return this.res(204);
+      return this.res(200, { device: { ...dev(), volume_percent: 50 }, is_playing: this.playing, progress_ms: 1000, item: song(this.idx), shuffle_state: false, repeat_state: 'off', context: this.context });
+    }
+    if (method === 'PUT' && p === '/me/player') {
+      const id = body.device_ids && body.device_ids[0];
+      if (!this.devices.some((d) => d.id === id)) return noDev();
+      this.activeId = id;
+      this.playing = !!body.play;
+      return this.res(204);
+    }
+    if (method === 'PUT' && p === '/me/player/play') {
+      if (u.searchParams.get('device_id')) this.activeId = u.searchParams.get('device_id');
+      if (!dev()) return noDev();
+      if (body.context_uri) { this.context = { type: body.context_uri.split(':')[1], uri: body.context_uri }; this.idx = 0; }
+      this.playing = true;
+      return this.res(204);
+    }
+    if (method === 'PUT' && p === '/me/player/pause') { if (!dev()) return noDev(); this.playing = false; return this.res(204); }
+    if (method === 'POST' && (p === '/me/player/next' || p === '/me/player/previous')) {
+      if (!dev()) return noDev();
+      this.idx = Math.max(0, this.idx + (p.endsWith('next') ? 1 : -1));
+      return this.res(204);
+    }
+    if (method === 'PUT' && /^\/me\/player\/(shuffle|repeat|volume|seek)$/.test(p)) return dev() ? this.res(204) : noDev();
+    if (method === 'GET' && p === '/me/playlists') {
+      if (!this.scope.includes('playlist-read-private')) return this.res(403, { error: { status: 403, message: 'Insufficient client scope' } });
+      const off = +u.searchParams.get('offset') || 0, lim = +u.searchParams.get('limit') || 20;
+      return this.res(200, { items: this.playlists.slice(off, off + lim) });
+    }
+    const pl = p.match(/^\/playlists\/(\w+)$/);
+    if (method === 'GET' && pl) return this.res(200, { name: `List ${pl[1]}` });
+    return this.res(404, { error: { status: 404, message: 'not here' } });
+  }
+}
+
+/** spotify.js with the fake: logged in (a saved refresh token) unless loggedIn false. */
+function spotify(sp, { loggedIn = true } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-unit-'));
+  fs.mkdirSync(path.join(dir, 'userData'), { recursive: true });
+  const appData = path.join(dir, 'appData'); // (no Spotify.exe there: started through its spotify: link)
+  fs.mkdirSync(appData, { recursive: true });
+  if (loggedIn) {
+    const enc = Buffer.from('ENC1' + Buffer.from('R0').toString('hex')).toString('base64');
+    fs.writeFileSync(path.join(dir, 'userData', 'spotify-auth.json'), JSON.stringify({ clientId: null, enc: true, refresh: enc, scope: sp.scope }));
+  }
+  const opened = [];
+  const shell = { openExternal: async (url) => { opened.push(url); if (url === 'spotify:') sp.launch('link'); } };
+  const childProcess = {
+    execFile: (cmd, args, o, cb) => setImmediate(() => cb(null, sp.running ? 'Spotify.exe   1234 Console  1  80,000 K' : 'INFO: No tasks are running')),
+    spawn: () => { sp.launch('exe'); return { unref() {} }; },
+  };
+  const s = load('src/spotify.js', { dir, timeScale: 100, env: { APPDATA: appData }, electron: { shell }, globals: { fetch: (u, i) => sp.fetch(u, i) }, stubs: { child_process: childProcess } });
+  const logs = [];
+  s.exports.register(s.fake.electron.ipcMain, (...a) => logs.push(a.join(' ')), (e) => !!(e && e.senderFrame && /^https:\/\/([\w-]+\.)*tankionline\.com\//.test(e.senderFrame.url)));
+  const call = (action, value, page = s.page(1)) => s.invoke('tk:spotify', page, { action, value });
+  return { s, sp, call, opened, logs, hotkey: (a, progress) => s.exports.hotkey(a, progress) };
+}
+const PC = { id: 'pc', name: HOST, type: 'Computer' };
+const PHONE = { id: 'phone', name: 'Phone', type: 'Smartphone' };
+
+test('play / pause key on an active device', async () => {
+  const t = spotify(new FakeSpotify({ devices: [PC], activeId: 'pc', playing: true }));
+  try {
+    let r = await t.hotkey('toggle');
+    assert.equal(r.ok, true);
+    assert.equal(r.playing, false);
+    assert.equal(t.sp.playing, false);
+    r = await t.hotkey('toggle');
+    assert.equal(r.playing, true);
+    assert.equal(r.state.title, 'Alpha');
+  } finally { t.s.cleanup(); }
+});
+
+test('next / previous key: the new song comes back for the note', async () => {
+  const t = spotify(new FakeSpotify({ devices: [PC], activeId: 'pc', playing: true }));
+  try {
+    let r = await t.hotkey('next');
+    assert.equal(r.ok, true);
+    assert.equal(r.state.title, 'Bravo');
+    r = await t.hotkey('prev');
+    assert.equal(r.state.title, 'Alpha');
+  } finally { t.s.cleanup(); }
+});
+
+test('nothing active, Spotify open on this PC: playback moves here and plays', async () => {
+  const t = spotify(new FakeSpotify({ devices: [PHONE, PC], activeId: null, running: true }));
+  try {
+    const r = await t.hotkey('toggle');
+    assert.equal(r.ok, true, r.error);
+    assert.equal(t.sp.activeId, 'pc', 'this PC, not the phone');
+    assert.equal(t.sp.playing, true);
+    assert.deepEqual(t.sp.launches, [], 'not started again');
+  } finally { t.s.cleanup(); }
+});
+
+test('Spotify closed: it is started, the key waits until it really plays there', async () => {
+  const t = spotify(new FakeSpotify({ devices: [], running: false, appearAfter: 3 }));
+  try {
+    const steps = [];
+    const r = await t.hotkey('toggle', (x) => steps.push(x));
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual(t.sp.launches, ['link'], 'started (by its spotify: link here)');
+    assert.deepEqual(steps, ['starting'], 'the "Starting Spotify…" note');
+    assert.equal(t.sp.activeId, 'pc');
+    assert.equal(t.sp.playing, true);
+    assert.equal(r.state && r.state.title, 'Alpha');
+  } finally { t.s.cleanup(); }
+});
+
+test('Spotify that never comes up: a clear error, no endless wait', async () => {
+  const t = spotify(new FakeSpotify({ devices: [], running: false, never: true }));
+  try {
+    const r = await t.hotkey('toggle');
+    assert.match(r.error, /didn.t come up/);
+  } finally { t.s.cleanup(); }
+});
+
+test('next with nothing active: woken paused, skipped, then played (no second of the old song)', async () => {
+  const t = spotify(new FakeSpotify({ devices: [PC], activeId: null, running: true }));
+  try {
+    const r = await t.hotkey('next');
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.state.title, 'Bravo');
+    assert.equal(t.sp.playing, true);
+    const moved = t.sp.calls.findIndex((c) => c === 'PUT /me/player'), next = t.sp.calls.findIndex((c) => c === 'POST /me/player/next'), play = t.sp.calls.lastIndexOf('PUT /me/player/play');
+    assert.ok(moved >= 0 && next > moved && play > next, `order: move, next, play (${t.sp.calls.join(', ')})`);
+  } finally { t.s.cleanup(); }
+});
+
+test('not logged in: the keys say so, the panel shows the login', async () => {
+  const t = spotify(new FakeSpotify({ devices: [PC], activeId: 'pc' }), { loggedIn: false });
+  try {
+    assert.match((await t.hotkey('toggle')).error, /Log in to Spotify/);
+    const st = await t.call('state');
+    assert.equal(st.loggedIn, false);
+    assert.equal(t.sp.calls.length, 0, 'nothing asked from Spotify');
+  } finally { t.s.cleanup(); }
+});
+
+test('panel state: song, device, playlist name of the context', async () => {
+  const t = spotify(new FakeSpotify({ devices: [PC], activeId: 'pc', playing: true, context: { type: 'playlist', uri: 'spotify:playlist:abcdefghij12' } }));
+  try {
+    const st = await t.call('state');
+    assert.equal(st.title, 'Alpha');
+    assert.equal(st.artists, 'Band');
+    assert.equal(st.device, HOST);
+    assert.equal(st.playing, true);
+    assert.deepEqual(st.context, { type: 'playlist', uri: 'spotify:playlist:abcdefghij12', name: 'List abcdefghij12' });
+    await t.call('state');
+    assert.equal(t.sp.calls.filter((c) => c.startsWith('GET /playlists/')).length, 1, 'the name asked once');
+  } finally { t.s.cleanup(); }
+});
+
+test('playlists: every page; an old login without the permission is asked to log in again', async () => {
+  const lists = Array.from({ length: 73 }, (_, i) => ({ uri: `spotify:playlist:list${String(i).padStart(8, '0')}`, name: `L${i}`, tracks: { total: i }, images: [], owner: { display_name: 'me' } }));
+  let t = spotify(new FakeSpotify({ devices: [PC], activeId: 'pc', playlists: lists }));
+  try {
+    const r = await t.call('playlists');
+    assert.equal(r.ok, true);
+    assert.equal(r.list.length, 73);
+    assert.equal(r.list[72].name, 'L72');
+  } finally { t.s.cleanup(); }
+  t = spotify(new FakeSpotify({ devices: [PC], activeId: 'pc', playlists: lists, scope: 'user-read-playback-state user-modify-playback-state' }));
+  try {
+    assert.deepEqual(await t.call('playlists'), { needLogin: true });
+  } finally { t.s.cleanup(); }
+});
+
+test('play a playlist; a bad address is refused; nothing active: this PC first', async () => {
+  const t = spotify(new FakeSpotify({ devices: [PC], activeId: null, running: true }));
+  try {
+    assert.deepEqual(await t.call('playContext', 'javascript:alert(1)'), { error: 'bad playlist' });
+    const r = await t.call('playContext', 'spotify:playlist:abcdefghij12');
+    assert.equal(r.ok, true, r.error);
+    assert.equal(t.sp.activeId, 'pc');
+    assert.equal(t.sp.context.uri, 'spotify:playlist:abcdefghij12');
+    assert.equal(t.sp.playing, true);
+  } finally { t.s.cleanup(); }
+});
+
+test('panel buttons: volume / seek kept in range, pause, play', async () => {
+  const t = spotify(new FakeSpotify({ devices: [PC], activeId: 'pc', playing: true }));
+  try {
+    await t.call('volume', 250);
+    await t.call('volume', -5);
+    await t.call('seek', -100);
+    assert.ok(t.sp.calls.includes('PUT /me/player/volume?volume_percent=100'));
+    assert.ok(t.sp.calls.includes('PUT /me/player/volume?volume_percent=0'));
+    assert.ok(t.sp.calls.includes('PUT /me/player/seek?position_ms=0'));
+    await t.call('pause');
+    assert.equal(t.sp.playing, false);
+    await t.call('play');
+    assert.equal(t.sp.playing, true);
+  } finally { t.s.cleanup(); }
+});
+
+test('covers only from Spotify\'s picture servers', async () => {
+  const t = spotify(new FakeSpotify());
+  try {
+    assert.deepEqual(await t.call('cover', 'https://evil.example/x.png'), { error: 'bad url' });
+    assert.deepEqual(await t.call('cover', 'http://i.scdn.co/image/abc'), { error: 'bad url' });
+    const r = await t.call('cover', 'https://i.scdn.co/image/abc');
+    assert.equal(r.ok, true);
+    assert.match(r.data, /^data:image\/jpeg;base64,/);
+  } finally { t.s.cleanup(); }
+});
+
+test('the next song by itself: its note; none right after a key', async () => {
+  const sp = new FakeSpotify({ devices: [PC], activeId: 'pc', playing: true });
+  const t = spotify(sp);
+  try {
+    const notes = [];
+    t.s.exports.watch((st) => notes.push(st.title));
+    await new Promise((r) => setTimeout(r, 120)); // (first look: the song is known)
+    sp.idx = 1; // (autoplay)
+    await new Promise((r) => setTimeout(r, 150));
+    assert.deepEqual(notes, ['Bravo']);
+    await t.hotkey('next'); // (a key's song change: the key's own note, not this one)
+    await new Promise((r) => setTimeout(r, 150));
+    assert.deepEqual(notes, ['Bravo']);
+  } finally { t.s.cleanup(); }
+});
+
+test('login (PKCE): the browser page, the answer, the login kept encrypted; a wrong or cancelled answer fails', async (tt) => {
+  const sp = new FakeSpotify();
+  const t = spotify(sp, { loggedIn: false });
+  try {
+    const p = t.call('login');
+    for (let i = 0; i < 50 && !t.opened.length; i++) await new Promise((r) => setTimeout(r, 20));
+    if (!t.opened.length) {
+      const r = await p;
+      if (/busy/.test(r.error || '')) { tt.skip('port 43821 is busy (a client running?)'); return; }
+      assert.fail(`no login page opened: ${JSON.stringify(r)}`);
+    }
+    const q = new URL(t.opened[0]).searchParams;
+    assert.equal(q.get('redirect_uri'), 'http://127.0.0.1:43821/callback');
+    assert.equal(q.get('code_challenge_method'), 'S256');
+    // (a request with another state: refused, the login goes on waiting? no: it ends with an error, as the code does)
+    const bad = await fetch(`http://127.0.0.1:43821/callback?code=GOODCODE&state=WRONG`);
+    assert.equal(bad.status, 200);
+    const r1 = await p;
+    assert.match(r1.error, /Login failed/);
+    // (again, the right way)
+    const p2 = t.call('login');
+    for (let i = 0; i < 50 && t.opened.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
+    const q2 = new URL(t.opened[1]).searchParams;
+    await fetch(`http://127.0.0.1:43821/callback?code=GOODCODE&state=${encodeURIComponent(q2.get('state'))}`);
+    const r2 = await p2;
+    assert.deepEqual(r2, { ok: true });
+    // (PKCE: the verifier sent with the code matches the challenge the page got)
+    const body = sp.tokenBodies.at(-1);
+    const challenge = crypto.createHash('sha256').update(body.get('code_verifier')).digest('base64url');
+    assert.equal(challenge, q2.get('code_challenge'));
+    const disk = fs.readFileSync(path.join(t.s.paths.userData, 'spotify-auth.json'), 'utf8');
+    assert.ok(!disk.includes(`"R${sp.tokenBodies.length}"`) && !disk.includes(`R${sp.tokenBodies.length}`), 'the refresh token never plain on disk');
+    assert.equal(JSON.parse(disk).enc, true);
+    // (logged in now; logout forgets it)
+    assert.equal((await t.call('state')).loggedIn, true);
+    await t.call('logout');
+    assert.equal((await t.call('state')).loggedIn, false);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(t.s.paths.userData, 'spotify-auth.json'), 'utf8')).refresh, null);
+  } finally {
+    // (the login server closes itself 0.5 s after the answer (5 ms here): let it, cleanup would drop that timer)
+    await new Promise((r) => setTimeout(r, 80));
+    t.s.cleanup();
+  }
+});
+
+test('only the game\'s own page gets answers', async () => {
+  const t = spotify(new FakeSpotify({ devices: [PC], activeId: 'pc' }));
+  try {
+    assert.deepEqual(await t.call('state', null, t.s.page(9, 'https://evil.example/')), { error: 'not allowed' });
+    assert.deepEqual(await t.call('nonsense'), { error: 'unknown action' });
+  } finally { t.s.cleanup(); }
+});

@@ -14,25 +14,29 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD, Lobby HUD,
 - Hide, move and resize HUD elements: radar, team score, battle fund, overdrive, supplies, nuclear / alteration buttons, chat and more, with snapping to the screen's centre lines.
 - Start from the game's *Normal* or *Centered* layout, save your own presets and share them as a code.
 - Overdrive time left as `1:23` or `83s` instead of %.
-- Tab statistics: choose its columns, a K/D column; a battle timer (how long you've been in the battle) next to the battle's options. Friends are yellow in both teams. A player who lost the connection (F5, window closed) stays in the list, greyed out, with the time until the game removes him; players who really leave disappear as usual.
+- Tab statistics: choose its columns, a K/D column; a battle timer (how long you've been in the battle) next to the battle's options. Friends are yellow in both teams. A player who lost the connection (F5, window closed) stays in the list, greyed out, with the time until the game removes him; players who really leave disappear as usual (greyed out at once, gone as soon as it's clear).
 - **V** hides the whole battle HUD (the dot in the middle of the screen, the kill feed and the battle messages too) for clean screenshots and videos; V again brings it back, and so does leaving the battle. V is taken off the game's Drop Flag keys for that.
-- CTF: flag taken / dropped / returned messages with the game's flag icons, a stronger flag blink, flag return timers.
+- CTF: flag taken / dropped / returned messages with the game's flag icons, a stronger flag blink, flag return timers. Both stay visible behind the pause menu and the settings, darkened or blurred along with the battle.
 - Copy buttons in the battle chat log (e.g. to paste into a translator).
 - A **see-through end screen**: the battlefield stays visible behind the results and the battle chat stays usable, with a strip on top (map, mode, result with your team's score in blue, duration) and your own stats as the panel's footer: damage dealt, damage taken, health restored, multi-hits (shots that hit two or more enemies at once), distance driven, and the supplies you used (with the game's supply icons). The GS numbers line up on their last digit. Kills / deaths are called K, D and K/D. **Look around**: hold Alt, click the battlefield and move the mouse to turn the camera around your tank (wheel: closer / further); "Reset camera" brings the game's view back.
 - Your own name in Tab can be clicked like everyone else's (Copy name, Profile).
 
 **Lobby**
+- A darker look: the game's blue backgrounds (loading screen, battle list, settings ...) in dark grey.
+- **Settings as a panel** over the main menu, which stays visible behind them, blurred, with the hangar running (in a battle: over the battle, which keeps going). Compact tabs with icons, the arrow keys go through them, and a **search over all settings** ("shadow" finds Graphics → Dynamic shadows). A click beside the panel closes it.
+- The **friends list** and the pause menu's **Invite friends** look the same: a panel with the screen you came from blurred behind it. The friends requests tab: a title with the number of requests, ACCEPT in green.
+- **Battle invitations** as a card: the time left as a thin strip, the inviter's name opens Copy name / Profile, and the battle's line (a lock for private ones, map, mode, type, score with the inviter's team in white) opens the battle list on that battle, private battles too. The answers to your own invitations look the same. All fade in and out.
 - Quick buttons in place of PLAY (Quick battle, Pro battles, Modes, event) and a favourite in one click.
 - Battle list: a map column, the fund at the end, sorting, arrow-key navigation, the mouse wheel anywhere on the screen (a long list scrolls; with Ctrl, or a short list, it goes battle by battle), friends shown per team. The main menu's news, chat, friends and clan buttons next to the create button, folded behind a small tab (click it to slide them out). The battle's "View list" is on L, and Ctrl+C copies its link. Back from a screen opened over the list (a player's clan, the garage, friends ...) takes you back to the list, not to the main menu.
 - **F** opens your friends list (main menu and battle list); **Esc** closes the news, the lobby chat, the friends list and the clan page.
 - A battle link field: paste a link, press Enter, and the battle opens (private ones too).
-- The battle list from the pause menu, to switch battles without going back to the lobby first. It opens on your battle; Esc takes you back. Its bottom bar (leave, back to the battle, the time until the AFK kick) can be dragged elsewhere by its grip (double-click the grip to put it back).
-- Friends list: which map your friends play and the score (in Pro and custom battles: the server doesn't tell for matchmaking ones).
+- The battle list from the pause menu, to switch battles without going back to the lobby first. It opens on your battle; Esc takes you back. Its bottom bar (leave, back to the battle, the time until the AFK kick) can be dragged elsewhere by its grip (double-click the grip to put it back). Taken out of a battle (AFK kick, the battle closing) while another screen was over it (friends list, settings, garage ...): the battle list opens on that battle, with the game's message.
+- Friends list: which map your friends play and the score (in Pro and custom battles: the server doesn't tell for matchmaking ones). Once opened, your friends' online status and battles stay live (the game stops listening a minute after the list closes and shows old states for a while).
 - Battle creation: option switches right in the list, all on / all off, and **battle presets** that create a battle in one click (Alt+C, arrow keys and Enter in their list). A preset's editor changes everything by battle creation's own rules: name and battle name, type, mode, map and theme (with a search), rank range, players, time, score and the options.
 - Garage: an item search (turrets and hulls together; paints with their rarity and your favourites), a tab bar under the items, a Paints card.
 - Augments, skins and shot colours: a search with suggestions (picture, equipped / price / owned), and one "n more to unlock" card instead of rows of locked "?" cards.
 - **Match history**: your battles with result, scoreboard, ranks and win rate, your own stats per battle (players who left can be shown or hidden); delete single battles, one category or all (Shift + click on a bin deletes without asking).
-- **Account switcher**: switch between your accounts from the top bar, or open another account in a window of its own and play both side by side. Uses the game's own "remember me" login: no passwords are stored (see [Security and your data](#security-and-your-data)). **F2** opens it with a search ready (name or clan); the arrow keys go through the accounts, Enter switches, Shift + Enter (or Shift + click) opens one in its own window. Your main account is on top, the others by experience; accounts open in another window are marked, and "Open all" opens all of them in windows of their own. The list shows when you last used each account. Windows in the background keep running at full speed (so a minimized window doesn't get the game's AFK pause). Every account keeps its own settings (HUD, controls, graphics ...); a new one starts with the default settings (your graphics taken over). Star one account as your main account: the others can import its settings with one click.
+- **Account switcher**: switch between your accounts from the top bar, or open another account in a window of its own and play both side by side. Uses the game's own "remember me" login: no passwords are stored (see [Security and your data](#security-and-your-data)). **F2** opens it with a search ready (name or clan); the arrow keys go through the accounts, Enter switches, Shift + Enter (or Shift + click) opens one in its own window. Your main account is on top, the others by experience, or in your own order: drag them by their grip ("Reset order" next to the main account's star goes back to experience). Accounts open in another window are marked, and "Open all" opens all of them in windows of their own. In a battle, the pause menu's ACCOUNTS (F2) opens it too. The list shows when you last used each account. Windows in the background keep running at full speed (so a minimized window doesn't get the game's AFK pause). Every account keeps its own settings (HUD, controls, graphics ...); a new one starts with the default settings (your graphics taken over). Star one account as your main account: the others can import its settings with one click.
 - **Login screen**: logging in with another account loads its settings right away (one loading screen, not two); Log out and unticking "Remember me" ask first, saying what it means for the account switcher; the 2FA step has a Back link, and the fields are ready to type in.
 - **Profiles** (top of the game's Settings → GAME): several sets of all your settings per account (controls, mouse, graphics, sound, HUD and the client's), saved as you change them. Switch with a click, and share one as a code: pick what goes in (HUD layouts, the client's switches and keys, battle presets, the game's battle / controls / sound settings), then import it as a new profile or paste it into an existing one (also how you bring your setup to another account). Graphics are never in a code (they belong to each PC). A reset button puts the parts you pick back to the defaults. A small note confirms each change was saved.
 - Click your name in the top bar (or top left in a battle) to open your profile; profiles open in a window of the client, in front of the game.
@@ -82,14 +86,14 @@ To build the .exe files yourself: `npm run dist` (they land in `dist\`). It down
 | **F8** | Open / close the menu |
 | **F9** | Spotify panel |
 | Ctrl+F10 / F11 / F12 | Spotify: previous / play-pause / next (needs Premium; your keyboard's media keys work too) |
-| Ctrl+F | Into the search / battle link field of the screen you're on |
+| Ctrl+F | Into the search / battle link field of the screen you're on (settings: the settings search) |
 | Alt+C | Battle presets (in the battle list) |
 | Alt+H | HUD wheel: tapped, the next HUD of your wheel; held, a wheel to pick one |
 | V | Hide / show the whole battle HUD |
 | F | Friends list (main menu and battle list) |
 | F2 | Account switcher (in it: type to search, arrow keys, Enter to switch, Shift+Enter for a window of its own) |
 | Ctrl+C | Battle list: copy the selected battle's link (when nothing is over the battle and no text field is in use) |
-| F / B | In a battle's pause menu: Invite friends / Battle list (opens on your battle) |
+| F / B / F2 | In a battle's pause menu: Invite friends / Battle list (opens on your battle) / Accounts |
 | Alt + click | End screen: turn the camera around your tank (while Alt is held) |
 | 1-5 | Main menu: Quick battle, Pro battles, Modes, event, favourite (and the cards on the Pro battles / Modes screens) |
 | L | Battle list: the selected battle's option list (the game's key, moved from F) |
@@ -169,10 +173,10 @@ The client remembers your Client ID and the login; next time, F9 is all you need
 
 ## If something shows "unavailable"
 
-Each game update ships a new game script. The client finds its places in it by code shape, but an update can still rename or reshape what it looks for. Then only the features it can't place stop working until the client is updated (the F8 menu says which), and the game itself runs normally.
+Each game update ships a new game script. The client finds its places in it by code shape, and the game's most used internal names are found again even when an update renames them. An update can still reshape what the client looks for: then only the features it can't place stop working until the client is updated, and the game itself runs normally. A short note in the lobby says so once per game update, and the F8 menu says which features.
 
 1. Press F5 once.
-2. If it stays, open an issue and attach `%APPDATA%\Goku's Tanki Tweaks\hud-log.txt`: it records whether the game script was caught and patched.
+2. If it stays, open an issue and attach `%APPDATA%\Goku's Tanki Tweaks\hud-log.txt` (and `hud-log-previous.txt` if you restarted since): it records whether the game script was caught and patched.
 
 ## How it works
 
@@ -191,6 +195,8 @@ Each game update ships a new game script. The client finds its places in it by c
 - HTML parts of the HUD are moved with CSS, so changes show live.
 - Canvas parts (radar, supplies) are drawn by the game itself: the patches swap a few fixed numbers in the game script for calls into the client, which answers with your settings.
 - The game's service worker (a background cache) is removed at startup, as a cached script would skip the patches. The game runs fine without it.
+
+**Tests** (from the source): `npm test` checks every patch against the game's current script (downloaded into `.cache`, never into the repository), including a simulated game update, plus the settings, logins, profiles, updater and Spotify code. `npm run test:live` starts the real client and goes through the lobby features (lobby only, nothing is sent; close other copies of the client first). After a game update, `npm run game-check` says which patches no longer fit and what the update renamed.
 
 No game files are included in this repository: the client patches the game's script in memory each time it loads. Its window icon (the game's own icon, turned upside down) is likewise taken from the game's site when it starts.
 
