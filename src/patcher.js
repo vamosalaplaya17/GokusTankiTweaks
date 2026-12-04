@@ -199,6 +199,16 @@ function hookHudElement(code, name, id) {
   return { matches: 1, code: code.slice(0, at) + text + code.slice(at + expr.length) };
 }
 
+/**
+ * The emote button's class (update #850): the supplies builder makes it as
+ * new <cls>(<pos>,<icon>(),<bg>(),t,22,<colour>,16,<key text>,<label bg>()). null when not found (older scripts).
+ */
+function emoteButtonClass(code) {
+  const N = '[\\w$]+';
+  const m = [...code.matchAll(new RegExp(`return new (${N})\\(${N},${N}\\(\\),${N}\\(\\),t,22,${N},16,${N},${N}\\(\\)\\)\\}`, 'g'))];
+  return m.length === 1 ? m[0][1] : null;
+}
+
 // Filled in by `prepare` steps below (names differ in every game build).
 let rebuildVia = null;   // the game's "recompute HUD type and rebuild" function
 let layoutField = null;  // BattleSettings field for "centered interface"
@@ -538,6 +548,9 @@ const SCORE_PATCHES = [
       const normal = [...code.matchAll(/(var ([\w$]+)=[\w$]+,([\w$]+)=([\w$]+)\.([\w$]+),[\w$]+=\3\.equals[^;]*?,([\w$]+)=[\w$]+\([\w$]+\(\)\)\.[\w$]+\(\2\.[\w$]+\);[\w$]+\.b3m\()([\w$]+)\(\6,\2\)\)/g)];
       const centered = [...code.matchAll(/([\w$]+)\.b3m\(([\w$]+)\(([\w$]+),([\w$]+)\)\),\1\.b4q\(t,n\)/g)];
       const hook = (e, id) => `(window.__tkHud?window.__tkHud.scalingHook(${e},${id},${N}):${e})`;
+      // (0.2.22) the emote button (update #850: built with the supplies, laid out with them) is an element of its own
+      const emo = emoteButtonClass(code);
+      const isEmo = (b) => (emo ? `${b} instanceof ${emo}?"emoteButton":` : '');
       let nEdit = null;
       if (normal.length === 1) {
         const [, nHead, z, , d, field, b, nFn] = normal[0];
@@ -552,7 +565,7 @@ const SCORE_PATCHES = [
         const place = call && [...code.matchAll(new RegExp(`function ${E(call[1])}\\(${W},${W},(${W}),${W},(${W})\\)\\{var ${W},${W},${W}=(${W}\\(${W}\\(\\)\\)\\.${W}\\(\\2\\.${W}\\));\\1\\.b3m\\(`, 'g'))];
         if (place && place.length === 1) {
           const pm = place[0];
-          nEdit = { at: pm.index + pm[0].indexOf(pm[3]), len: pm[3].length, text: hook(pm[3], `${pm[2]}===${sw[0][2]}?"supplies":"sideButtons"`) };
+          nEdit = { at: pm.index + pm[0].indexOf(pm[3]), len: pm[3].length, text: hook(pm[3], `${isEmo(pm[1])}${pm[2]}===${sw[0][2]}?"supplies":"sideButtons"`) };
         }
       }
       if (!nEdit || centered.length !== 1) return { matches: (nEdit ? 1 : 0) + centered.length };
@@ -561,12 +574,13 @@ const SCORE_PATCHES = [
       const edits = [
         nEdit,
         { at: centered[0].index, len: centered[0][0].length,
-          text: `${v}.b3m(${cFn}(${hook(o, dev ? `${v} instanceof ${dev[2]}?"sideButtons":"supplies"` : '"supplies"')},${s})),${v}.b4q(t,n)` },
+          text: `${v}.b3m(${cFn}(${hook(o, dev ? `${isEmo(v)}${v} instanceof ${dev[2]}?"sideButtons":"supplies"` : `${isEmo(v)}"supplies"`)},${s})),${v}.b4q(t,n)` },
       ];
       // Centered interface with the alteration buttons shown by the client (devicesCentered): the bar's width (its centring)
       // counted them too, so the supplies sat a slot further left than without them (his screenshots, 0.2.9). The bar's
       // width counts the others only (and remembers that count on the bar), and its order puts the others first and the
-      // alteration buttons after them (__tkHud.supSlot). Optional: without it the old behaviour.
+      // alteration buttons after them (__tkHud.supSlot). Optional: without it the old behaviour. (0.2.22) The emote button
+      // too, once moved or hidden (__tkHud.barOut kind 2): the bar centres without it, the button sits after it.
       if (dev) {
         const E = (x) => x.replace(/\$/g, '\\$');
         const W = '[\\w$]+';
@@ -583,15 +597,17 @@ const SCORE_PATCHES = [
             const tail = p.index + p[0].length;
             // (right after "var d=F$(w)": before the ";" that ends it)
             const slotAt = lp.index + lp[0].indexOf(';', lp[0].indexOf(`var ${slot}=`));
+            // (a button's kind for the bar: 0 supply, 1 alteration, 2 emote)
+            const kind = (b) => `(${b} instanceof ${dev[2]}?1:${emo ? `${b} instanceof ${emo}?2:` : ''}0)`;
             edits.length = 0;
             edits.push(
               nEdit,
               { at: centered[0].index, len: centered[0][0].length,
-                text: `${v}.b3m(${cFn}(${hook(o, `${v} instanceof ${dev[2]}?"sideButtons":"supplies"`)},${s})),${v}.b4q(t,n)` },
-              { at: slotAt, len: 0, text: `;${slot}=window.__tkHud&&window.__tkHud.supSlot?window.__tkHud.supSlot(t,${slot},${v} instanceof ${dev[2]}):${slot}` },
+                text: `${v}.b3m(${cFn}(${hook(o, `${isEmo(v)}${v} instanceof ${dev[2]}?"sideButtons":"supplies"`)},${s})),${v}.b4q(t,n)` },
+              { at: slotAt, len: 0, text: `;${slot}=window.__tkHud&&window.__tkHud.supSlot?window.__tkHud.supSlot(t,${slot},${kind(v)}):${slot}` },
               { at: tail, len: 0, text: `${bar}.__tkS=${cnt};` },
               { at: itemAt, len: `${item}.${vis}()&&`.length,
-                text: `(function(b){return b.${vis}()&&!(window.__tkHud&&window.__tkHud.devOut&&window.__tkHud.devOut(b instanceof ${dev[2]}))})(${item})&&` },
+                text: `(function(b){return b.${vis}()&&!(window.__tkHud&&window.__tkHud.barOut&&window.__tkHud.barOut(${kind('b')}))})(${item})&&` },
             );
           }
         }
@@ -993,6 +1009,32 @@ function battleOfApi(code, { N, esc, all, one, keyNear, slotBattles, loaded }) {
   const enumName = uniq(`switch\\(${N}\\.${esc(mode)}\\.(${N})\\)\\{case"RUGBY"`);
   const fmtKey = keyNear(fmt[1]);
   if (!key || !enumName || !fmtKey) return '';
+  // (match history, 0.2.22: the players' menu's "Add to friends" = AddFriend(uid = the name), the same action)
+  const addFr = one(`\\((${N})\\)\\.toString=function\\(\\)\\{return"AddFriend\\(uid=`);
+  const addFrKey = addFr && keyNear(addFr[1]);
+  if (!addFrKey) return '';
+  // (match history: a player's clan, as the game's players' menu has it (optional: '' when not found). Clan ids: the
+  // lobby's ClanUserInfo map (user id -> ClanNotifierData, clanId 0 = none; the server sends whom it knows); "Clan" =
+  // the menu's three actions: a thunk, a plain action, ShowForeignClan(clanId), all exports of one module)
+  const clanApi = (() => {
+    const cu = one(`return"ClanUserInfo\\(users="\\+${N}\\(this\\.(${N})\\)`);
+    const cd = one(`var t="ClanNotifierData \\[";return\\(t=\\(t=\\(t=t\\+"clanId = "\\+this\\.(${N})\\.toString`);
+    const sc = one(`\\((${N})\\)\\.toString=function\\(\\)\\{return"ShowForeignClan\\(clanId=`);
+    if (!cu || !cd || !sc) return '';
+    const slot = uniq(`\\.(${N})\\.${esc(cu[1])}\\.${esc(get)}\\(`);
+    const menu = all(`\\.was\\(\\)\\.cas\\((${N})\\(\\)\\),${N}\\.was\\(\\)\\.cas\\((${N})\\),${N}\\.was\\(\\)\\.cas\\(new (${N})\\(${N}\\.lau_1\\.${N}\\)\\)`);
+    if (!slot || menu.length !== 1) return '';
+    // the three aliases inside the menu's module: <alias>=<param>.$_$.<key>, one param for all
+    const at = menu[0].index, st = code.lastIndexOf(':(t,n,i)=>{', at);
+    const nx = code.slice(at).search(/,\d{2,6}:\(t,n,i\)=>\{/);
+    const mod = code.slice(st, nx < 0 ? code.length : at + nx);
+    const imp = (a) => { const m = [...mod.matchAll(new RegExp(`[,;\\s]${esc(a)}=(${N})\\.\\$_\\$\\.(${N})[,;]`, 'g'))]; return m.length === 1 ? m[0] : null; };
+    const [thunk, plain, show] = [menu[0][1], menu[0][2], menu[0][3]].map(imp);
+    const showKey = keyNear(sc[1]);
+    if (!thunk || !plain || !show || thunk[1] !== show[1] || plain[1] !== show[1] || show[2] !== showKey) return '';
+    return `clans:function(s){var m=s.bas_1.${slot}.${cu[1]},o=[];for(var it=m.${entries}().${iter}();it.${hasNext}();){var e=it.${next}(),v=e.${value}();if(v)o.push([e.${key}(),v.${cd[1]}])}return o},`
+      + `showClan:function(s,c){s.cas(X.${thunk[2]}());s.cas(X.${plain[2]});s.cas(new X.${showKey}(c))},`;
+  })();
   // info about battle <id> (params p) for player u: map, the score of u's team and of the other
   // team (without teams: u's points and the best of the others)
   const loop = (v, of, body) => `for(var ${v}it=${of}.${iter}();${v}it.${hasNext}();){var ${v}=${v}it.${next}();${body}}`;
@@ -1010,6 +1052,9 @@ function battleOfApi(code, { N, esc, all, one, keyNear, slotBattles, loaded }) {
     + `for(var it=B.${users}.${entries}().${iter}();it.${hasNext}();){var e=it.${next}(),id=e.${key}(),p=B.${battles}.${get}(id);if(!p)continue;`
     + `for(var j=e.${value}().${iter}();j.${hasNext}();){var u=j.${next}();if(fr.${contains}(u))out.push((${info})(F,B,id,p,u))}}return out},`
     + `selectFormat:function(f){return new X.${fmtKey}(f)},`
+    // (match history: your friends' ids (the Friends state's accepted set), a friend request by name)
+    + `friendIds:function(s){var o=[];for(var k=s.bas_1.${slotFriends}.${fr[1]}.${iter}();k.${hasNext}();)o.push(k.${next}());return o},`
+    + `addFriend:function(n){return new X.${addFrKey}(String(n))},` + clanApi
     // every battle of the list with its format (battle links): [{battle, format}]
     + `allBattles:function(s){var B=s.bas_1.${slotBattles};if(!B.${loaded})return null;var out=[];`
     + `for(var it=B.${battles}.${entries}().${iter}();it.${hasNext}();){var e=it.${next}(),p=e.${value}(),f=p?p.${format}:null;out.push({battle:e.${key}(),format:f,formatName:f?f.${bf[2]}:null})}return out},`
@@ -2650,6 +2695,366 @@ const FRIEND_MENU_PATCHES = [{
       code = code.split(from).join(to);
     }
     return { matches: n, code };
+  },
+}, {
+  /*
+   * The emote button's key label follows "Display hotkeys on buttons in battle" (0.2.22, his find; game bug since update
+   * #850). The supplies component's builder (module 87072; rebuilt with the setting by its BattleSettings event:
+   * builder(component, ..., showButtonLabels)) hands the flag to every supply button but builds the emote button
+   * (key text = the ShowEmojiSelector binding, label background "emojiKeyLabelBackgroundTexture") without it: its label
+   * always showed. Here: label text + background hidden right after it's built when the flag is off (the button's own
+   * states only change their opacity, never whether they show).
+   */
+  id: 'emoteLabel',
+  label: 'Emote button: key label follows the game\'s hotkeys setting',
+  apply(code) {
+    if (code.includes('/*tk-emolabel*/')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const re = new RegExp(`null==n\\?null:n\\.${N},(?<show>${N})\\);t\\.${N}=(?<o>${N});var ${N}=\\k<o>,(?<a>${N})=function\\(t\\)\\{[^{}]*?return new (?<cls>${N})\\(${N},${N}\\(\\),${N}\\(\\),t,22,${N},16,${N},${N}\\(\\)\\)\\}\\(${N}\\);t\\.${N}=\\k<a>;`, 'g');
+    const m = [...code.matchAll(re)];
+    if (m.length !== 1) return { matches: m.length };
+    const { show, a, cls } = m[0].groups;
+    // the button's class: its label text (a text built with the key text, .049999997) and then the label background (from
+    // its last parameter "_")
+    const ctor = [...code.matchAll(new RegExp(`function ${cls.replace(/\$/g, '\\$')}\\(t,n,i,r,e,u,s,o,_\\)\\{[^]{0,700}?\\.049999997\\);(?<oR>${N})\\((?<l>${N}),t\\),this\\.(?<txt>${N})=\\k<l>;var (?<v>${N})=new ${N}\\(_\\);\\k<oR>\\(\\k<v>,t\\),this\\.(?<bg>${N})=\\k<v>`, 'g'))];
+    if (ctor.length !== 1) return { matches: 0 };
+    const { txt, bg } = ctor[0].groups;
+    // "show" of a part: the button's cooldown state shows its countdown text with it (<proto>.<fn>=function(){<alpha>(this,.25),this.<text>.<show>(!0)})
+    const vis = [...code.matchAll(new RegExp(`\\(${cls.replace(/\$/g, '\\$')}\\)\\.${N}=function\\(\\)\\{${N}\\(this,\\.25\\),this\\.${N}\\.(?<vis>${N})\\(!0\\)\\}`, 'g'))];
+    if (vis.length !== 1) return { matches: 0 };
+    const V = vis[0].groups.vis;
+    const at = m[0].index + m[0][0].length;
+    return { matches: 1, code: code.slice(0, at) + `/*tk-emolabel*/${show}||(${a}.${txt}.${V}(!1),${a}.${bg}.${V}(!1));` + code.slice(at) };
+  },
+}, {
+  id: 'chatRows',
+  label: 'Chat history: more lines',
+  // (0.2.22, his wish) The battle chat history (module 87072, canvas) keeps at most N lines, N set by its layout method: on
+  // a computer 480 x 184 and N = 8 (8 lines of 23 px; the drawing and the line buffers read N, the layout rebuilds them
+  // right after; the mobile layout already takes N from the height). The height and N from the HUD preset instead
+  // (__tkHud.chatRows(), default 8): "case 0:case 1:this.<w>(480),this.<h>(184),...,this.<n>=8;break;"
+  apply(code) {
+    if (code.includes('/*tk-chatrows*/')) return { matches: 0 };
+    const re = /(case 0:case 1:this\.[\w$]+\(480\),this\.[\w$]+\()184(\),this\.[\w$]+\(18\/1920\*[\w$]+\.[\w$]+\(\)\),[\w$]+\(this,\.65\*[\w$]+\.[\w$]+\(\)\),this\.[\w$]+=)8(;break;)/g;
+    const found = [...code.matchAll(re)];
+    if (found.length !== 1) return { matches: found.length };
+    const m = found[0];
+    const R = '(window.__tkHud&&window.__tkHud.chatRows?window.__tkHud.chatRows():8)';
+    // (a line's height times the client's line spacing: patch chatLine)
+    const LH = '(window.__tkHud&&window.__tkHud.chatLineLayout?window.__tkHud.chatLineLayout():1)';
+    return { matches: 1, code: code.slice(0, m.index) + `${m[1]}/*tk-chatrows*/23*${LH}*${R}${m[2]}${R}${m[3]}` + code.slice(m.index + m[0].length) };
+  },
+}, {
+  id: 'chatLook',
+  label: 'Chat history: text colour and font',
+  // (0.2.22, his wish) The battle chat history (module 87072) draws its letters from the game's ready-made font pictures
+  // (atlases loaded with the battle); a letter not in them is drawn into a canvas of its own ("bold <size>px 'Open Sans'").
+  // Colour: a player message's text is the game's white (name and ": " in the team colour): the client's colour instead
+  // (__tkHud.chatColorInt(): 0xRRGGBB or null), made with the module's colour function (the one its team colours use).
+  // Font (__tkHud.chatFont(): a CSS family or ''): the letter lookup skips the ready-made pictures, so every letter goes
+  // the canvas way, in that font.
+  apply(code) {
+    if (code.includes('/*tk-chatlook*/')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const F = '(window.__tkHud&&window.__tkHud.chatFont&&window.__tkHud.chatFont())';
+    // the letter lookup: meshes in use, then the ready-made atlases
+    const look = [...code.matchAll(new RegExp(`var (?<o>${N})=${N}\\.${N}\\(${N}\\),(?<gm>${N})=\\k<o>\\.(?<mi>${N})\\.${N},${N}=${N}\\(n\\);if\\(\\k<gm>\\.(?<has>${N})\\.has\\((?<a>${N})\\)\\)\\{(?<i>${N})=\\k<o>;break t\\}\\}while\\(${N}<${N}\\);\\k<i>=null\\}if\\(null!=\\k<i>\\)return \\k<i>;var ${N},(?<c>${N})=t\\.(?<atl>${N});t:\\{for\\(var ${N}=0,${N}=\\k<c>\\.length;${N}<${N};\\)\\{var (?<v>${N})=\\k<c>\\[${N}\\];${N}=${N}\\+1\\|0;var ${N}=\\k<v>\\.(?<info>${N})\\[0\\]\\.`, 'g'))];
+    // the canvas letters' font
+    const font = [...code.matchAll(/("bold "\+this\.[\w$]+\+"px )'Open Sans', sans-serif"/g)];
+    // a player message: name and ": " in the team colour, the text white
+    const white = [...code.matchAll(new RegExp(`(\\(this,": ",n\\),${N}\\(this,t\\.${N},)(${N}\\(\\)\\.${N})(\\),${N}\\(this\\)\\})`, 'g'))];
+    // the chat's colour constants: this.<blue>=<C>(3390463),this.<red>=<C>(16737894),this.<yellow>=<C>(16759817)
+    const col = [...code.matchAll(new RegExp(`this\\.${N}=(${N})\\(3390463\\),this\\.${N}=\\1\\(16737894\\),this\\.${N}=\\1\\(16759817\\)`, 'g'))];
+    if (look.length !== 1 || font.length !== 1 || white.length !== 1 || col.length !== 1) return { matches: 0, missing: `look ${look.length} font ${font.length} white ${white.length} colour ${col.length}` };
+    const g = look[0].groups;
+    const edits = [
+      // (a mesh of a ready-made atlas doesn't count with a font set)
+      { at: look[0].index, from: `if(${g.gm}.${g.has}.has(${g.a}))`, to: `if(${g.gm}.${g.has}.has(${g.a})&&!(${F}&&t.${g.atl}.some(function(x){return x.${g.info}[0]===${g.o}.${g.mi}})))` },
+      { at: look[0].index, from: `,${g.c}=t.${g.atl};`, to: `,${g.c}=/*tk-chatlook*/${F}?[]:t.${g.atl};` },
+      { at: font[0].index, from: font[0][0], to: `${font[0][1]}"+(${F}||"'Open Sans', sans-serif")` },
+      { at: white[0].index, from: white[0][0], to: `${white[0][1]}(window.__tkHud&&window.__tkHud.chatColorInt&&window.__tkHud.chatColorInt()!=null?${col[0][1]}(window.__tkHud.chatColorInt()):${white[0][2]})${white[0][3]}` },
+    ].sort((x, y) => y.at - x.at);
+    for (const e of edits) {
+      const i = code.indexOf(e.from, e.at);
+      if (i < 0 || i > e.at + 2000) return { matches: 0, missing: 'edit place' };
+      code = code.slice(0, i) + e.to + code.slice(i + e.from.length);
+    }
+    return { matches: 1, code };
+  },
+}, {
+  id: 'chatLine',
+  label: 'Chat history: line spacing',
+  // (0.2.22, his wish) The battle chat history (module 87072) steps its lines by 23 units times its scale: the text's and the
+  // name icons' drawing get it each frame ("<set>(<prog>.<margin>,<rect>.x,<rect>.y),<set>(<prog>.<f>,23*u),
+  // <set>(<prog>.<f>,t.<el>.<maxLines>)", twice), an emote picture's place too ("f=_-23*u*<line>.<index>;"); the only "23*"
+  // in the script. Times __tkHud.chatLine() (1 = the game's); the layout's height follows in chatRows (at its rebuild).
+  // The shader hangs the lines from the margin's top (line k of the ring at top + k * step, newest at the bottom): until the
+  // rebuild the margin's y gets __tkHud.chatLineShift(u, maxLines), so the newest line stays put (the emotes count up from it).
+  apply(code) {
+    if (code.includes('/*tk-chatline*/')) return { matches: 0 };
+    const LH = '/*tk-chatline*/(window.__tkHud&&window.__tkHud.chatLine?window.__tkHud.chatLine():1)';
+    const uni = [...code.matchAll(/([\w$]+\.[\w$]+\([\w$]+\.[\w$]+,[\w$]+\(\)\.[\w$]+\.[\w$]+,)([\w$]+\(\)\.[\w$]+\.[\w$]+)(\),[\w$]+\.[\w$]+\([\w$]+\.[\w$]+,)23\*([\w$]+)(\),[\w$]+\.[\w$]+\([\w$]+\.[\w$]+,([\w$]+\.[\w$]+\.[\w$]+)\))/g)];
+    const emo = [...code.matchAll(/([\w$]+=[\w$]+-)23\*([\w$]+)(\*[\w$]+\.[\w$]+;[\w$]+\([\w$]+\.[\w$]+,)/g)];
+    if (uni.length !== 2 || emo.length !== 1) return { matches: 0, missing: `uniforms ${uni.length}, emotes ${emo.length}` };
+    if (Math.abs(uni[1].index - uni[0].index) > 3000 || Math.abs(emo[0].index - uni[1].index) > 3000) return { matches: 0, missing: 'apart' };
+    const SH = (u, max) => `(window.__tkHud&&window.__tkHud.chatLineShift?window.__tkHud.chatLineShift(${u},${max}):0)`;
+    const edits = [
+      ...uni.map((m) => ({ m, to: `${m[1]}(${m[2]}+${SH(m[4], m[6])})${m[3]}23*${LH}*${m[4]}${m[5]}` })),
+      ...emo.map((m) => ({ m, to: `${m[1]}23*${LH}*${m[2]}${m[3]}` })),
+    ].sort((x, y) => y.m.index - x.m.index);
+    for (const { m, to } of edits) code = code.slice(0, m.index) + to + code.slice(m.index + m[0].length);
+    return { matches: 1, code };
+  },
+}, {
+  id: 'legacyTeams',
+  label: 'Legacy team colours (team Alfa red, Bravo blue)',
+  // (0.2.22, his wish: the Flash game's colours) The game colours everything by "ally / enemy" (module 10032's enum: ally
+  // = blue, enemy = red), never by the team: you are always blue. The switch (__tkHud.legacyTeams()) on, in a team battle
+  // (matchmaking too since 2026-12-04, his wish: its teams are TEAM_A / TEAM_B as well), as a player on TEAM_A (= "JOIN TEAM ALFA", the left join button; the game's own spectator view
+  // already shows TEAM_B as ally = blue, TEAM_A red): ally / enemy swap for COLOURS only. The relation itself stays (it
+  // also decides order: your team first in the end screen, your score left, whom you heal ...).
+  // Module 10032's relation fn n6(team) (spectator: TEAM_B ally; else team === mine ? ally : enemy) reads the battle
+  // state: window.__tkTeamFlip() is defined right before it from the same reads, and
+  // window.__tkTeamColor(relation) swaps. Used at every place that turns a relation into a colour:
+  //  - user labels (h6: UserLabelData(..., teamRelation), only colours read it): battle chat (canvas + chat log),
+  //    kill feed names
+  //  - kill feed (module 87072 action log): point letters + arrow (onPointStateChanged), flag icons (ActionLogTypeKey)
+  //  - tank titles: nickname colour, HP bar colours (relation -> colour set)
+  //  - score box (his rule: like Flash, ALFA's half left and red, BRAVO's right and blue, in either team): the left
+  //    half's colour / icon red, the right's blue (CTF / rugby icons mirrored: they point a way); in BRAVO your team's
+  //    score / flag / CP letters are routed to the right half (the game: yours always left); layout untouched
+  //  - chat input (module 21300: the team mode's colour from n6(userTeam); its look: the "Enemies" style instead of "Allies")
+  //  - end screen (module 82347): the teams' score header, rows "blueCommand" / "enemyCommand"
+  //  - your own HP bar (a fixed blue), battle messages (POSITIVE blue / NEGATIVE red)
+  //  - CTF: flag textures, pedestal materials, base markers, flag carrier / dropped flag markers
+  //  - CP points (look by owner + while taken), rugby bases / ball marker, assault bases / flags / pedestals, mines,
+  //    tank paint (team lightmap), Titan's dome, grenade trail + explosion, Paladin's ray, radar markers
+  //  (left alone, meaning not colour: sounds (ally / enemy beeps, launch), aim helpers (heal / damage targets))
+  // All or nothing: a missing place = no patch (half a swap would be worse than none). Tab: CSS (preload legacyTeamsCss).
+  apply(code) {
+    if (code.includes('/*tk-legacyteams*/')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const e = (s) => s.replace(/\$/g, '\\$');
+    const TC = (x) => `(window.__tkTeamColor?window.__tkTeamColor(${x}):${x})`;
+    const FL = '(window.__tkTeamFlip&&window.__tkTeamFlip())';
+    const LG = '(window.__tkTeamLegacy&&window.__tkTeamLegacy())'; // legacy colours in play (ALFA or BRAVO)
+    const SW = '(window.__tkTeamSide&&1===window.__tkTeamSide())'; // in BRAVO: the score box's halves swap teams
+    const find = (re) => [...code.matchAll(re)];
+    const miss = [];
+    const once = (name, re) => { const m = find(re); if (m.length !== 1) miss.push(`${name} ${m.length}`); return m[0]; };
+    // module 10032: the relation of a team
+    const rel = once('relation', new RegExp(`function (?<n6>${N})\\(t\\)\\{(?<i6>${N})\\(\\);var n=(?<gw>${N})\\(\\)\\.(?<iat>${N})\\(\\)\\.(?<st>${N});`
+      + `if\\(!(?<te>${N})\\(n\\.(?<stats>${N})\\.(?<mode>${N})\\)\\)return (?<en>${N})\\(\\);if\\(n\\.(?<spec>${N})\\.(?<isSpec>${N})\\)\\{var i;`
+      + `switch\\(t\\.k3_1\\)\\{case 1:i=(?<al>${N})\\(\\);break;case 0:case 2:i=\\k<en>\\(\\);break;default:${N}\\(\\)\\}return i\\}`
+      + `var r=(?<ag>${N})\\(n\\.(?<users>${N})\\.(?<teams>${N}),n\\.(?<me>${N})\\.(?<meId>${N})\\);return t\\.equals\\(r\\)\\?\\k<al>\\(\\):\\k<en>\\(\\)\\}`, 'g'));
+    // (the slots are what they should be: BattleStatistics' mode / isMMBattle, BattleUsers' teams, Spectator's isSpectator)
+    const st = once('statistics', new RegExp(`return"BattleStatistics\\(battleId="[^;]{0,200}?, mode="\\+this\\.(${N})\\.toString\\(\\)\\+", isMMBattle="\\+this\\.(${N})\\+`, 'g'));
+    // (BattleStatistics' options: the battle's switched-on options (enum names Private ... Supplies ...): Supplies = mines possible)
+    const opts = once('options', new RegExp(`return"BattleStatistics\\(battleId="[^;]{0,1200}?, options="\\+${N}\\(this\\.(${N})\\)\\+`, 'g'));
+    const us = once('users', new RegExp(`return"BattleUsers\\([^;]{0,300}?, teams="\\+${N}\\(this\\.(${N})\\)`, 'g'));
+    const sp = once('spectator', new RegExp(`return"Spectator\\(isSpectator="\\+this\\.(${N})\\+`, 'g'));
+    if (rel && st && us && sp && (st[1] !== rel.groups.mode || us[1] !== rel.groups.teams || sp[1] !== rel.groups.isSpec)) miss.push('slots');
+    // (live switch) Names keep their TRUE relation (UserLabelData.teamRelation: chat, chat log, kill feed); the colour is
+    // picked where they are drawn, so already shown lines follow the switch: the chat history is replayed into the chat
+    // on a HUD rebuild, the kill feed lays its entries out again (both read the colour then), the chat log at its render.
+    const relF = (/"UserLabelData\(userId="[^;]{0,200}?, teamRelation="\+this\.([\w$]+)\.toString\(\)/.exec(code) || [])[1];
+    if (!relF) miss.push('label relation');
+    const REL = relF ? e(relF) : '\\b$';
+    // chat history (canvas): a name's colour fn, called with the label's relation (user, team and emoji lines)
+    const chatCol = find(new RegExp(`var n=(${N})\\(0,t\\.${N}\\.${REL}\\);`, 'g'));
+    if (chatCol.length !== 3 || chatCol.some((m) => m[1] !== chatCol[0][1])) miss.push(`chat colour ${chatCol.length}`);
+    const chatFn = chatCol.length && once('chat colour fn', new RegExp(`(function ${e(chatCol[0][1])}\\(t,n\\)\\{var i;switch\\()n(\\.k3_1\\)\\{case 0:i=)`, 'g'));
+    // chat log (module 21300, HTML): an enemy's text red, a team message blue (the same colours as the names)
+    const logCol = once('chat log colour', new RegExp(`(this\\.props\\.userLabelData\\.${REL}\\.equals\\(${N}\\(\\)\\)\\?(${N})\\(o,${N},${N},)(${N})(\\):this\\.props\\.isTeamMessage&&\\2\\(o,${N},${N},)(${N})(\\))`, 'g'));
+    // kill feed (module 87072): entries are kept (texts with a colour, icons) and laid out again when needed (HUD
+    // rebuild); at layout the swap gives a name the other colour, an icon its other team's twin (point letters, capture
+    // arrow, flag icons: pairs read from the game's own tables)
+    const feedT = once('kill feed tables', new RegExp(`function (?<G>${N})\\(\\)\\{(?<inst>${N})=this,this\\.(?<red>${N})=(?<DC>${N})\\(16737894\\),this\\.(?<blue>${N})=\\k<DC>\\(3390463\\),this\\.${N}=(?<nI>${N})\\(\\[(?<flags>[^\\]]*)\\]\\),this\\.${N}=\\k<nI>\\(\\[(?<ally>[^\\]]*)\\]\\),this\\.${N}=\\k<nI>\\(\\[(?<enemy>[^\\]]*)\\]\\),this\\.${N}=\\k<nI>\\(\\[[^\\]]*\\]\\)\\}`, 'g'));
+    const feedGet = feedT && once('kill feed tables getter', new RegExp(`function (${N})\\(\\)\\{return null==${e(feedT.groups.inst)}&&new ${e(feedT.groups.G)},${e(feedT.groups.inst)}\\}`, 'g'));
+    const pairs = [];
+    if (feedT) {
+      const groups = new Map();
+      for (const m of feedT.groups.flags.matchAll(new RegExp(`oT\\(new ${N}\\((${N})\\(\\),(${N})\\(\\),(${N})\\(\\)\\),(${N})\\(\\)\\)`, 'g'))) {
+        const k = `${m[1]}|${m[3]}`;
+        groups.set(k, [...(groups.get(k) || []), m]);
+      }
+      for (const g of groups.values()) if (g.length === 2 && g[0][2] !== g[1][2]) pairs.push([g[0][4], g[1][4]]); else miss.push('flag pairs');
+      const letters = (txt) => new Map([...txt.matchAll(new RegExp(`oT\\("(\\w)",(${N})\\(\\)\\)`, 'g'))].map((m) => [m[1], m[2]]));
+      const al = letters(feedT.groups.ally), en = letters(feedT.groups.enemy);
+      if (al.size !== 8 || en.size !== 8) miss.push('letter pairs');
+      for (const [k, v] of al) if (en.has(k)) pairs.push([v, en.get(k)]);
+    }
+    const point = once('point entry', new RegExp(`\\.equals\\(${N}\\(\\)\\)\\?(${N})\\(\\):(${N})\\(\\);if\\(null!=r&&null!=e\\)\\{var s=new ${N}\\(${N}\\(\\[new (?<vut>${N})\\((?<Net>${N})\\(t\\)\\.(?<h11o>${N})\\(r\\)\\)`, 'g'));
+    if (point) pairs.push([point[1], point[2]]);
+    const feedLay = once('kill feed layout', new RegExp(`(function ${N}\\(t,n,i,r\\)\\{for\\(var e=i,u=n\\.${N}\\.t\\(\\);u\\.u\\(\\);\\)\\{var s=u\\.v\\(\\);)(s instanceof (${N})\\?\\(${N}\\(t,e,r,n,s\\),e\\+=22\\):s instanceof (${N})\\?)`, 'g'));
+    const wutK = feedLay && once('kill feed text', new RegExp(`function ${e(feedLay[4])}\\(t,n,i\\)\\{${N}\\.call\\(this\\),this\\.(${N})=t,this\\.(${N})=n,this\\.(${N})=i\\}`, 'g'));
+    const vutK = feedLay && once('kill feed icon', new RegExp(`function ${e(feedLay[3])}\\(t\\)\\{${N}\\.call\\(this\\),this\\.(${N})=t\\}`, 'g'));
+    const futK = feedLay && once('kill feed element', new RegExp(`function ${N}\\(t,n,i,r,e,u,s,o,_,a\\)\\{[^{}]{0,200}?this\\.${N}=t,this\\.${N}=i,this\\.(${N})=r,[^{}]{0,300}?"ActionsLog"`, 'g'));
+    if (point && feedLay && point.groups.vut !== feedLay[3]) miss.push('kill feed icon class');
+    // tank titles: the nickname's colour, the HP bar's colour set (relation -> set)
+    const nick = once('nickname', new RegExp(`(${N})\\.equals\\((${N})\\(\\)\\)\\?3390463:16737894`, 'g'));
+    const hp = once('hp bar', new RegExp(`(\\?(${N})\\.(${N})\\(${N}\\(\\)\\):\\2\\.\\3\\()n(\\)\\}\\(t,n\\)\\)\\})`, 'g'));
+    // score box: a side's colour, its icons (the side's layout stays: "switch(this.<side>.k3_1){case 0:<anchor>...")
+    const scol = once('score colour', new RegExp(`(switch\\()t\\.(?<side>${N})\\.k3_1(\\)\\{case 0:n=(${N})\\(3390463,255\\);break;case 1:n=\\4\\(16737894,255\\))`, 'g'));
+    const side = scol ? e(scol.groups.side) : '\\b$';
+    // (legacy: the left half red, the right blue (LG); the side's icon by the other side (colour), its picture
+    // mirrored where icons point a way (modes with left / right white icons: CTF, rugby); assault's icons also say the
+    // role (by the team handed in): with ALFA's half left that team is the other one (FL). BRAVO (SW): your team's
+    // numbers / flag / CP letters go to the right half. The white blink icon keeps its side.)
+    const sico = once('score icon', new RegExp(`(function (${N})\\(t,n,i\\)\\{var r;switch\\()t\\.${side}\\.k3_1(\\)\\{case 0:r=function\\(t,n,i\\)\\{var r=${N}\\(\\)\\.${N}\\.${N}\\(n\\.${N}\\);if\\(null!=r\\)return r\\.${N};)`, 'g'));
+    const QG = sico ? e(sico[2]) : '\\b$';
+    const aslIcon = find(new RegExp(`(if\\(5!==n\\.k3_1\\)\\{var e="Unsupported mode "\\+n\\.toString\\(\\);throw ${N}\\(${N}\\(e\\)\\)\\}return )(1===i\\.k3_1)(\\?${N}\\(\\):${N}\\(\\)\\})`, 'g'));
+    if (aslIcon.length !== 2) miss.push(`assault icons ${aslIcon.length}`);
+    const iconNew = once('score icon built', new RegExp(`(var a=${QG}\\(this,this\\.${N},${N}\\(\\)\\),h=this\\.${N}\\.${N}\\.${N}\\(a\\),c=${N}\\(h,this\\.${N},${N}\\(\\)\\);${N}\\(c,e\\),this\\.(${N})=c)(;var f,l=(${N})\\(this\\);)`, 'g'));
+    const D = iconNew ? e(iconNew[2]) : '\\b$', WI = iconNew ? e(iconNew[4]) : '\\b$';
+    if (iconNew && !new RegExp(`function ${WI}\\(t\\)\\{var n=${N}\\(\\)\\.${N}\\.${N}\\(t\\.${N}\\.${N}\\);return null==n\\?null:t\\.${side}\\.equals\\(`).test(code)) miss.push('white icon');
+    const iconSet = once('score icon set', new RegExp(`(var n=${QG}\\(this,this\\.${N},t\\),i=this\\.${N}\\.${N}\\.${N}\\(n\\);this\\.${D}\\.(${N})\\([^;]{0,200}?\\))(;var r=this\\.${N};if\\(null==r\\);else\\{var e=${WI}\\(this\\);)`, 'g'));
+    const mir = iconSet && once('icon picture', new RegExp(`\\.${e(iconSet[2])}=function\\(t,n,i,r\\)\\{this\\.(${N})=t,this\\.${N}=n,this\\.(${N})=i,this\\.${N}=r\\}`, 'g'));
+    const route = find(new RegExp(`(switch\\()e\\.k3_1(\\)\\{case 0:r=(${N})\\(\\);break;case 1:r=(${N})\\(\\);break;default:${N}\\(\\)\\}var u=r;${N}\\(t\\)\\.${N}\\(u,i\\)\\})`, 'g'));
+    if (route.length !== 3 || route.some((m) => m[3] !== route[0][3] || m[4] !== route[0][4])) miss.push(`score sides ${route.length}`);
+    const flagSt = once('score flags', new RegExp(`(function ${N}\\(t,n,i\\)\\{null!=n&&\\()(${N}\\(n,${N}\\(\\)\\))(\\?${N}\\(t\\)\\.(${N})\\(i\\):${N}\\(t\\)\\.(${N})\\(i\\)\\)\\})`, 'g'));
+    const cpHold = once('cp letters', new RegExp(`(\\{var r;if\\(n\\.equals\\(${N}\\(\\)\\)\\)r=2;else\\{var e;switch\\()i\\.k3_1(\\)\\{case 0:e=0;break;case 1:e=1;break;default:${N}\\(\\)\\}r=e\\}var u=r;return t\\.${N}\\.g1\\(u\\)\\})`, 'g'));
+    const cpCol = once('cp letter colours', new RegExp(`(switch\\()this\\.(${N})\\.k3_1(\\)\\{case 0:_=${N}\\(this,a\\);break;case 1:_=${N}\\(this,a\\);break;case 2:_=${N}\\(this,a\\);break;default:${N}\\(\\)\\}var h=_)`, 'g'));
+    // module 21300: the chat input's team colour (n6 of your team), twice (the field and its label)
+    const input = find(new RegExp(`(${N})\\(t\\.state\\.userTeam\\)(?=[^]{0,60}?t\\.state\\.chatInputMode,)`, 'g'));
+    if (input.length !== 2) miss.push(`chat input ${input.length}`);
+    // module 82347, end screen: a team's score header colour, the rows' team classes
+    const head = once('end header', new RegExp(`(function ${N}\\(t,n,i,r\\)\\{var e;switch\\()i(\\.k3_1\\)\\{case 0:e=${N}\\(\\)\\.${N};break;case 1:e=${N}\\(\\)\\.${N};break;default:${N}\\(\\)\\}var u=${N}\\(i\\))`, 'g'));
+    const rows = once('end rows', new RegExp(`(switch\\()this\\.props\\.itemKey\\.(${N})(\\.k3_1\\)\\{case 0:${N}\\(${N}\\.${N}\\(\\),"blueCommand"\\))`, 'g'));
+    // module 21300, the chat input's look in team chat: a player gets the "Allies" style (blue outline, toggle, icon), a
+    // spectator's other mode the "Enemies" one (red, battleChatToggleTeamEnemies.svg): that one instead
+    const inLook = once('input look', new RegExp(`(case 1:i=t\\.state\\.isSpectator\\?new (?<Os>${N})\\(${N}\\(\\)\\.${N}\\(\\),${N}\\(\\)\\.${N}\\(\\),${N}\\):)`
+      + `(?<al>new \\k<Os>\\(${N}\\(\\)\\.${N}\\(\\),${N}\\(\\)\\.${N}\\(\\),${N}\\.${N}\\(${N}\\(\\)\\)\\))(?<mid>;break;case 3:i=new \\k<Os>\\([^;]*?\\);break;case 2:i=)`
+      + `(?<en>new \\k<Os>\\(${N}\\(\\)\\.${N}\\(\\),${N}\\(\\)\\.${N}\\(\\),${N}\\))(;break;)`, 'g'));
+    // module 87072, your own HP bar: a fixed blue (its constants: this.<hp>=<C>(3390463),this.<bg>=<C>(3158064),1,2), used once
+    const ownK = once('own hp colour', new RegExp(`this\\.(${N})=(${N})\\(3390463\\),this\\.(${N})=\\2\\(3158064\\),this\\.${N}=1,this\\.${N}=2\\}`, 'g'));
+    const ownU = ownK && once('own hp bar', new RegExp(`(new ${N}\\(\\(t=this\\)\\.${N}\\(\\)\\.${N}\\(\\),)(${N}\\(\\)\\.${e(ownK[1])})(,${N}\\(\\)\\.${e(ownK[3])},)`, 'g'));
+    // module 21300, battle messages: a message's colour by its kind: POSITIVE (1) / BLUE (5) blue, RED (4) / NEGATIVE (0) red
+    // (good / bad for you = your team's / the other's colour): POSITIVE and NEGATIVE swap. The client's flag icons on them
+    // read that colour (flagIcons): they follow.
+    const msg = once('messages', new RegExp(`(=function\\(t\\)\\{switch\\()t\\.k3_1(\\)\\{case 1:case 5:return (${N})\\(\\)\\.${N};case 4:case 0:return \\3\\(\\)\\.${N};case 2:return)`, 'g'));
+    // module 87072, CTF: your flag (texture) and pedestal (material) get the blue ones, the other team's the red ones; the
+    // swap gives them to the other flag / pedestal (who is whose stays: the markers above the bases move with that)
+    const ctf = once('ctf colours', new RegExp(`(?<pre>t\\.(?<rzd>${N})\\(\\)\\.(?<rzg>${N})\\(new (?<D>${N})\\()(?<e>${N})(?<m1>\\.(?<tx>${N}),(?<AC>${N})\\((?<opt>${N})\\(t\\)\\.${N}\\)\\)\\),t\\.\\k<rzd>\\(\\)\\.\\k<rzg>\\(new \\k<D>\\()`
+      + `(?<u>${N})(?<m2>\\.\\k<tx>,\\k<AC>\\(\\k<opt>\\(t\\)\\.${N}\\)\\)\\),t\\.\\k<rzd>\\(\\)\\.\\k<rzg>\\(new (?<U>${N})\\()(?<i>${N})`
+      + `(?<m3>,function\\(t\\)\\{var n=t\\.${N};if\\(null!=n\\)return n;(?<yx>${N})\\("bluePedestalMaterial"\\)\\}\\(t\\)\\)\\),t\\.\\k<rzd>\\(\\)\\.\\k<rzg>\\(new \\k<U>\\()(?<r>${N})`
+      + `(?<m4>,function\\(t\\)\\{var n=t\\.${N};if\\(null!=n\\)return n;\\k<yx>\\("redPedestalMaterial"\\)\\}\\(t\\)\\)\\))`, 'g'));
+    // CTF base markers: a base's marker picture by relation (blue / red base, with or without its flag)
+    const ctfMark = once('ctf markers', new RegExp(`(function ${N}\\(t,n,i\\)\\{var r=(${N})\\(i,)n(\\);\\2\\(t\\.${N},n\\)\\.${N}\\(r\\)\\})`, 'g'));
+    // CTF flag carrier / dropped flag marker: the flag's relation picks blue / red
+    const ctfFlag = once('ctf flag marker', new RegExp(`(var t=${N}\\(this\\.${N},this\\.${N}\\);if\\(null==t\\)return ${N};var n,i,r,e=)t(;switch\\(this\\.${N}\\.k3_1\\)\\{case 1:var u;switch\\(e\\.k3_1\\)\\{case 0:u=)`, 'g'));
+    // (round 3) module 87072, the rest of the battle world, each picks blue / red by the relation:
+    // mines (blueTexture / redTexture)
+    // (live switch: the game picks it again only while a mine blinks / activates, laid mines kept theirs: mixed colours.
+    // His wish: mines follow the switch as it was when you joined (window.__tkMineLegacy, set per battle with
+    // __tkTeamRefresh), until F5 (rejoins). window.__tkSupplies(): the battle has the Supplies option on (mines possible). Tracking laid mines ourselves was dropped: crash report while placing them)
+    const mine = once('mines', new RegExp(`(function (${N})\\(t\\)\\{var n=[^{}]{0,120}?var e,u=)r(,s=${N}\\(t\\);switch\\(u\\.k3_1\\)\\{case 0:e=function\\(t\\)\\{var n=t\\.${N};if\\(null!=n\\)return n;${N}\\("blueTexture"\\))`, 'g'));
+    // CP points: the point's look by its owner (ally / enemy / neutral) and while it is being taken (progress colour)
+    const cpOwn = once('cp owner', new RegExp(`(if\\(t\\.equals\\(${N}\\(\\)\\)\\)return this\\.${N}\\.${N}\\(\\),${N};var n=${N}\\(this\\.${N},t\\);if\\(null==n\\)return ${N};switch\\()n(\\.k3_1\\)\\{case 0:this\\.${N}\\.${N}\\(\\);break;case 1:this\\.${N}\\.${N}\\(\\);break;default:)`, 'g'));
+    const cpTake = once('cp progress', new RegExp(`(var i=this\\.${N}>0\\?${N}\\(\\):${N}\\(\\),r=${N}\\(this\\.${N},i\\);null!=r&&this\\.${N}\\.${N}\\()r(\\);)`, 'g'));
+    // rugby: a base's pedestal material + its marker (markers kept per relation: they swap places), the ball's marker
+    const rbBase = once('rugby bases', new RegExp(`(function ${N}\\(t,n,i\\)\\{)(var r;switch\\(n\\.k3_1\\)\\{case 0:r=function\\(t\\)\\{var n=t\\.${N};if\\(null!=n\\)return n;${N}\\("bluePedestalMaterial"\\)\\}\\(t\\);break;case 1:r=function\\(t\\)\\{var n=t\\.${N};if\\(null!=n\\)return n;${N}\\("redPedestalMaterial"\\))`, 'g'));
+    const rbBall = once('rugby ball marker', new RegExp(`(var u,s=e,o=${N}\\(this\\.${N},s\\);if\\(null==o\\)return ${N};switch\\()o(\\.k3_1\\)\\{case 0:u=${N}\\(\\);break;case 1:u=${N}\\(\\);break;default:${N}\\(\\)\\}t=u\\})`, 'g'));
+    // assault (TEAM_B defends): base marker set + flags by "am I TEAM_B", pedestals by "is this point my team's"; the
+    // markers shown at the end (switch(n.k3_1)) are meaning: untouched. The 4 conditions are the only n.equals( in it.
+    const asl = once('assault', new RegExp(`function ${N}\\(t,n\\)\\{n\\.equals\\(${N}\\(\\)\\)\\?\\(t\\.${N}=${N}\\(t\\.${N},${N}\\(\\)\\)[^]{0,2500}?"currentDefendersBaseTexture"[^]{0,1200}?"Battle team NONE is impossible"\\)\\}\\}\\}\\(t,n\\)\\}`, 'g'));
+    const aslEq = asl ? [...asl[0].matchAll(new RegExp(`n\\.equals\\((?:${N}\\(\\)|${N}\\.${N})\\)`, 'g'))] : [];
+    if (asl && aslEq.length !== 4) miss.push(`assault conditions ${aslEq.length}`);
+    // tank paint: the team lightmap / colouring (ally / enemy / none), twice (alive, other states)
+    const paint = find(new RegExp(`(var n=${N}\\(${N}\\(t\\.ezf\\(\\)\\),t\\.rzd\\(\\)\\);switch\\(null==n\\?-1:)n(\\.k3_1\\)\\{case 0:return t\\.${N};case 1:return t\\.${N};default:return t\\.${N}\\})`, 'g'));
+    if (paint.length !== 2) miss.push(`tank paint ${paint.length}`);
+    // Titan's dome (shield generator): ally / enemy beam + cell
+    const dome = once('shield dome', new RegExp(`(var _,a=e-r\\.${N};switch\\()n(\\.k3_1\\)\\{case 0:_=function\\(t\\)\\{var n=t\\.${N};if\\(null!=n\\)return n;${N}\\("allyGeneratorSfxParams"\\))`, 'g'));
+    // grenades: the flying grenade's trail (blue-trail / red-trail), its explosion (ally / "for enemies" effect, twice)
+    const grTrail = once('grenade trail', new RegExp(`(switch\\()(function\\(t\\)\\{var n=t\\.${N};if\\(null!=n\\)return n;${N}\\("getTeamRelation"\\)\\}\\(t\\)\\(\\))(\\.k3_1\\)\\{case 0:n=${N}\\(t\\)\\.${N};break;case 1:n=${N}\\(t\\)\\.${N};break;default:${N}\\(\\)\\}var i,r=n,e=t,u=)`, 'g'));
+    const grRel = once('grenade relation', new RegExp(`function (${N})\\(t\\)\\{var n=t\\.${N};if\\(null!=n\\)return n;${N}\\("getTeamRelation"\\)\\}`, 'g'));
+    const grBoom = grRel ? find(new RegExp(`${e(grRel[1])}\\(t\\)\\(\\)(?=\\.equals\\(${N}\\(\\)\\)\\?(?:function\\(t\\)\\{var n=t\\.${N};if\\(null!=n\\)return n;${N}\\("enemiesEffectsResource"\\)|${N}\\(${N}\\(t\\)\\.${N},${N}\\(\\)\\):))`, 'g')) : [];
+    if (grRel && grBoom.length !== 2) miss.push(`grenade explosion ${grBoom.length}`);
+    // Paladin's cover ray: blue to a teammate, red otherwise (T3 = same team)
+    const ray = once('paladin ray', new RegExp(`(var r=)(${N}\\(${N}\\(t\\.rzd\\(\\)\\),${N}\\(i\\)\\))(\\?function\\(t\\)\\{var n=t\\.${N};if\\(null!=n\\)return n;${N}\\("blueRay"\\))`, 'g'));
+    // radar: a tank's marker colour (DC(3390463) / DC(16737894) constants)
+    const radar = once('radar', new RegExp(`(=function\\(t\\)\\{var n,i=this\\.${N};switch\\()t(\\.k3_1\\)\\{case 0:n=(${N})\\(\\)\\.(${N});break;case 1:n=\\3\\(\\)\\.(${N});break;default:${N}\\(\\)\\}i\\.${N}=n\\})`, 'g'));
+    const radarK = radar && new RegExp(`function ${e(radar[3])}\\(\\)\\{return null==${N}&&new (${N}),${N}\\}`).exec(code);
+    if (radar && !(radarK && new RegExp(`function ${e(radarK[1])}\\(\\)\\{${N}=this,this\\.${e(radar[4])}=${N}\\(3390463\\),this\\.${e(radar[5])}=${N}\\(16737894\\)`).test(code))) miss.push('radar colours');
+    // (live switch) radar: a dot's colour is set when it's made (a tank comes into range), each frame only its place:
+    // the colour set again with it (one assignment; s126 itself carries the swap above)
+    const radarSet = radar && once('radar dot made', new RegExp(`var e=t\\.${N}\\.${N}\\(\\);e\\.(${N})\\(r\\);var u=t\\.`, 'g'));
+    const radarUpd = once('radar dot update', new RegExp(`(\\)${N}\\(t,d\\);else\\{var g=${N}\\(n\\);)(d\\.(${N})\\.${N}\\(s,o,g\\)\\}\\})`, 'g'));
+    if (radarSet && radarSet[1] !== (/\.([\w$]+)$/.exec(code.slice(radar.index - 40, radar.index)) || [])[1]) miss.push('radar setter');
+    // flag / point effect (the light column + ring): CTF capture, CTF bases at the start, CP points taken; blue when the
+    // team is yours (team A vs B, not a relation: XOR the flip)
+    const fx = once('flag point effect', new RegExp(`(\\(r=n\\)\\.${N}\\.equals\\(r\\.${N}\\))(\\?(${N})\\(\\)\\.${N}:\\3\\(\\)\\.${N},r\\.${N},r\\.${N},i\\.${N}\\(\\)\\),${N}\\};return n\\.callableName="showTeamFlagPointEffect")`, 'g'));
+    // (live switch) the battle's "your team" event: the game mode component sets your team and sends it to the battle, every
+    // tank and the HUD (CTF flags / pedestals / markers, rugby, assault, CP points, tank paint listen to it); on a battle
+    // restart the game sends it again for your tank: window.__tkTeamRefresh() does the same, so the switch shows at once
+    const teamSet = once('team event', new RegExp(`function (?<dft>${N})\\(t,n\\)\\{t\\.${N}=n;var i=new (?<ev>${N})\\(n\\);t\\.(?<bus>${N})\\(\\)\\.${N}\\(i\\);`, 'g'));
+    const restart = teamSet && once('battle restart', new RegExp(`var (?<s>${N})=t\\.(?<tank>${N});null==\\k<s>\\|\\|${e(teamSet.groups.dft)}\\(t,(?<srt>${N})\\(\\k<s>\\)\\)\\}\\(t\\),${N}\\};return n\\.callableName="onBattleRestart",n\\}\\(this\\);`, 'g'));
+    // tank titles (nickname / HP colours) are worked out on their own events: also on that one
+    const title = teamSet && once('title event', new RegExp(`return r=n,\\(i=t\\)\\.${N}=r\\.${N},(?<mht>${N})\\(i\\),(?<vj>${N})\\};return n\\.callableName="configureRemoteUserTitle",n\\}\\(this\\);${N}\\.(?<on>${N})\\((?<wj>${N})\\(${N}\\),0,!1,n\\);`, 'g'));
+    const shown = title && once('title shown', new RegExp(`\\}else ${N}\\(t,!1\\)\\}function (${N})\\(t\\)\\{return t\\.${N}>0&&!\\(null==t\\.${N}\\)\\}`, 'g'));
+    if (title && !new RegExp(`function ${e(title.groups.mht)}\\(t\\)\\{if\\(t\\.${N}=function\\(t\\)\\{`).test(code)) miss.push('title fn');
+    if (title && !code.includes(`${title.groups.vj}};return n.callableName="onBattleRestart"`)) miss.push('title unit');
+    if (miss.length) return { matches: 0, missing: miss.join(', ') };
+    const g = rel.groups;
+    // __tkTeamSide(): -1 = legacy colours not in play, else your team's ordinal (0 ALFA, 1 BRAVO); flip = ALFA (ally /
+    // enemy colours swap), legacy = either (score box: ALFA's half left and red, BRAVO's right and blue). on: the switch's
+    // state to use (mines: as it was when you joined the battle, until F5, his wish), else the switch now
+    const flip = `window.__tkTeamSide=function(on){try{var h=window.__tkHud;if(!(void 0!==on?on:h&&h.legacyTeams&&h.legacyTeams()))return-1;${g.i6}();`
+      + `var n=${g.gw}().${g.iat}().${g.st},s=n.${g.stats};if(!s||!${g.te}(s.${g.mode})||n.${g.spec}.${g.isSpec})return-1;`
+      + `var r=${g.ag}(n.${g.users}.${g.teams},n.${g.me}.${g.meId});return r&&r.k3_1<2?r.k3_1:-1}catch(e){return-1}};`
+      + `window.__tkSupplies=function(raw){try{${g.i6}();var s=${g.gw}().${g.iat}().${g.st}.${g.stats};if(raw)return s?String(s.${opts[1]}):'';return!s||/\\bSupplies\\b/.test(String(s.${opts[1]}))}catch(e){return!0}};`
+      + 'window.__tkTeamFlip=function(){return 0===window.__tkTeamSide()};window.__tkTeamLegacy=function(){return window.__tkTeamSide()>=0};'
+      + `window.__tkTeamMirror=function(s){var q=s.${mir[1]};s.${mir[1]}=s.${mir[2]};s.${mir[2]}=q};`
+      + `window.__tkTeamColor=function(r,on){return r&&0===window.__tkTeamSide(on)?r===${g.al}()?${g.en}():r===${g.en}()?${g.al}():r:r};`;
+    const edits = [
+      { m: rel, to: `/*tk-legacyteams*/${flip}${rel[0]}` },
+      { m: chatFn, to: `${chatFn[1]}${TC('n')}${chatFn[2]}` },
+      { m: logCol, to: `${logCol[1]}(${FL}?${logCol[5]}:${logCol[3]})${logCol[4]}(${FL}?${logCol[3]}:${logCol[5]})${logCol[6]}` },
+      { m: feedLay, to: `window.__tkFeedSwap=function(t,s){try{if(!${FL})return s;var g=${feedGet[1]}();`
+        + `if(s instanceof ${feedLay[4]}){var c=s.${wutK[2]};return c===g.${feedT.groups.blue}?new ${feedLay[4]}(s.${wutK[1]},g.${feedT.groups.red},s.${wutK[3]}):c===g.${feedT.groups.red}?new ${feedLay[4]}(s.${wutK[1]},g.${feedT.groups.blue},s.${wutK[3]}):s}`
+        + `if(s instanceof ${feedLay[3]}){var m=t.__tkIcons;if(!m){m=new Map;var A=t.${futK[1]};[${pairs.map(([x, y]) => `[${x}(),${y}()]`).join(',')}].forEach(function(p){try{var x=A.${point.groups.h11o}(p[0]),y=A.${point.groups.h11o}(p[1]);x&&y&&(m.set(x,y),m.set(y,x))}catch(q){}}),t.__tkIcons=m}`
+        + `var o=m.get(s.${vutK[1]});return o?new ${feedLay[3]}(o):s}}catch(x){}return s};`
+        + `${feedLay[1]}s=window.__tkFeedSwap(t,s);${feedLay[2]}` },
+      { m: nick, to: `${TC(nick[1])}.equals(${nick[2]}())?3390463:16737894` },
+      { m: hp, to: `${hp[1]}${TC('n')}${hp[4]}` },
+      { m: scol, to: `${scol[1]}${LG}?1-t.${scol.groups.side}.k3_1:t.${scol.groups.side}.k3_1${scol[3]}` },
+      { m: sico, to: `${sico[1]}${LG}?1-t.${scol.groups.side}.k3_1:t.${scol.groups.side}.k3_1${sico[3]}` },
+      ...aslIcon.map((m) => ({ m, to: `${m[1]}(${m[2]})!==!!${FL}${m[3]}` })),
+      { m: iconNew, to: `${iconNew[1]},${LG}&&${iconNew[4]}(this)&&window.__tkTeamMirror(this.${iconNew[2]})${iconNew[3]}` },
+      { m: iconSet, to: `${iconSet[1]},${LG}&&${iconNew[4]}(this)&&window.__tkTeamMirror(this.${iconNew[2]})${iconSet[3]}` },
+      ...route.map((m) => ({ m, to: `${m[1]}${SW}?1-e.k3_1:e.k3_1${m[2]}` })),
+      { m: flagSt, to: `${flagSt[1]}${flagSt[2]}!==!!${SW}${flagSt[3]}` },
+      { m: cpHold, to: `${cpHold[1]}${SW}?1-i.k3_1:i.k3_1${cpHold[2]}` },
+      { m: cpCol, to: `${cpCol[1]}${LG}&&this.${cpCol[2]}.k3_1<2?1-this.${cpCol[2]}.k3_1:this.${cpCol[2]}.k3_1${cpCol[3]}` },
+      ...input.map((m) => ({ m, to: `${TC(`${m[1]}(t.state.userTeam)`)}` })),
+      { m: head, to: `${head[1]}${TC('i')}${head[2]}` },
+      { m: rows, to: `${rows[1]}${TC(`this.props.itemKey.${rows[2]}`)}${rows[3]}` },
+      { m: inLook, to: `${inLook[1]}(${FL}?${inLook.groups.en}:${inLook.groups.al})${inLook.groups.mid}${inLook.groups.en}${inLook[inLook.length - 1]}` },
+      { m: ownU, to: `${ownU[1]}(${FL}?${ownK[2]}(16737894):${ownU[2]})${ownU[3]}` },
+      { m: msg, to: `${msg[1]}${FL}&&t.k3_1<2?1-t.k3_1:t.k3_1${msg[2]}` },
+      { m: ctf, to: (({ pre, e: a, m1, u: b, m2, i: c, m3, r: d, m4 }) => `${pre}(${FL}?${b}:${a})${m1}(${FL}?${a}:${b})${m2}(${FL}?${d}:${c})${m3}(${FL}?${c}:${d})${m4}`)(ctf.groups) },
+      { m: ctfMark, to: `${ctfMark[1]}${TC('n')}${ctfMark[3]}` },
+      { m: ctfFlag, to: `${ctfFlag[1]}${TC('t')}${ctfFlag[2]}` },
+      { m: mine, to: `${mine[1]}(window.__tkTeamColor?window.__tkTeamColor(r,window.__tkMineLegacy):r)${mine[3]}` },
+      { m: cpOwn, to: `${cpOwn[1]}${TC('n')}${cpOwn[2]}` },
+      { m: cpTake, to: `${cpTake[1]}${TC('r')}${cpTake[2]}` },
+      { m: rbBase, to: `${rbBase[1]}n=${TC('n')};${rbBase[2]}` },
+      { m: rbBall, to: `${rbBall[1]}${TC('o')}${rbBall[2]}` },
+      { m: asl, to: asl[0].replace(new RegExp(`n\\.equals\\((?:${N}\\(\\)|${N}\\.${N})\\)`, 'g'), (x) => `(${FL}?!${x}:${x})`) },
+      ...paint.map((m) => ({ m, to: `${m[1]}${TC('n')}${m[2]}` })),
+      { m: dome, to: `${dome[1]}${TC('n')}${dome[2]}` },
+      { m: grTrail, to: `${grTrail[1]}${TC(grTrail[2])}${grTrail[3]}` },
+      ...grBoom.map((m) => ({ m, to: TC(m[0]) })),
+      { m: ray, to: `${ray[1]}(${FL}?!${ray[2]}:${ray[2]})${ray[3]}` },
+      { m: radar, to: `${radar[1]}${TC('t')}${radar[2]}` },
+      { m: radarUpd, to: `${radarUpd[1]}d.${radarUpd[3]}.${radarSet[1]}(r),${radarUpd[2]}` },
+      { m: fx, to: `(${fx[1]}!==!!${FL})${fx[2]}` },
+      { m: restart, to: `${restart[0]}window.__tkMineLegacy=!!(window.__tkHud&&window.__tkHud.legacyTeams&&window.__tkHud.legacyTeams());window.__tkTeamRefresh=function(t){return function(){var s=t.${restart.groups.tank};null==s||${teamSet.groups.dft}(t,${restart.groups.srt}(s))}}(this);` },
+      { m: title, to: `${title[0]}this.${teamSet.groups.bus}().${title.groups.on}(${title.groups.wj}(${teamSet.groups.ev}),0,!1,function(t){return function(){return ${shown[1]}(t)&&${title.groups.mht}(t),${title.groups.vj}}}(this));` },
+    ].sort((x, y) => y.m.index - x.m.index);
+    for (let i = 1; i < edits.length; i++) if (edits[i].m.index + edits[i].m[0].length > edits[i - 1].m.index) return { matches: 0, missing: 'overlap' };
+    for (const { m, to } of edits) code = code.slice(0, m.index) + to + code.slice(m.index + m[0].length);
+    return { matches: 1, code };
   },
 }];
 

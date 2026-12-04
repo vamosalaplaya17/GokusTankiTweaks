@@ -143,9 +143,16 @@ module.exports = async function menu(client) {
       await ui.locator('.panel .x.back').click();
       await expect(ui.locator('.tile').first()).toBeVisible();
     }
-    // Darker background: off / on, saved and the page's colours follow (back as it was)
-    await ui.locator('.tile', { hasText: 'Lobby HUD' }).first().click();
-    const box = ui.locator('label.row', { hasText: 'Darker background' }).locator('input');
+    // the search (0.2.22): words of a hint find its row (tiles gone meanwhile), nonsense finds nothing; the found row is the
+    // real switch (used below); Esc empties the search first, a second Esc closes the menu
+    const q = ui.locator('.msearch input');
+    await expect(q, 'the search has the keyboard').toBeFocused();
+    await q.fill('zzqqxx');
+    await expect(ui.locator('.msnone')).toBeVisible();
+    await q.fill('dark grey');
+    await expect(ui.locator('.found label.row', { hasText: 'Darker background' })).toHaveCount(1);
+    await expect(ui.locator('.tiles')).toBeHidden();
+    const box = ui.locator('.found label.row', { hasText: 'Darker background' }).locator('input');
     const was = await page.evaluate(() => window.__tkTest.settings().darkBg !== false);
     try {
       for (const want of [!was, was]) {
@@ -156,6 +163,10 @@ module.exports = async function menu(client) {
     } finally {
       if (await page.evaluate(() => window.__tkTest.settings().darkBg !== false) !== was) await box.dispatchEvent('click');
     }
+    await expect(q, 'still searching after the clicks').toHaveValue('dark grey');
+    await client.press('Escape');
+    await expect(q).toHaveValue('');
+    await expect(ui.locator('.tiles')).toBeVisible();
     await client.press('Escape');
     await expect(ui.locator('.panel')).toBeHidden();
   });

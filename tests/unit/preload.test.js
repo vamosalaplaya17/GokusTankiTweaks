@@ -51,6 +51,20 @@ test('longHex: a Kotlin Long (two 32-bit halves) as the game writes it in hex', 
   assert.equal(longHex({ a: 1 }), null);
 });
 
+test('hexLong: back to a Long of the given one\'s class (match history clan ids), longHex round trip', () => {
+  const { longHex, hexLong } = preloadFns(['longHex', 'hexLong']);
+  function Long(lo, hi) { this.lo = lo; this.hi = hi; }
+  const like = new Long(0, 0);
+  for (const [lo, hi] of [[1, 1], [-1, 0], [0x90abcdef | 0, 0x12345678], [5, -1], [-7, -2], [0, 0]]) {
+    const l = hexLong(longHex(new Long(lo, hi)), like);
+    assert.ok(l instanceof Long);
+    assert.deepEqual([l.lo, l.hi], [lo, hi]);
+  }
+  assert.equal(hexLong('ff', null), null);
+  assert.equal(hexLong('', like), null);
+  assert.equal(hexLong('xyz', like), null);
+});
+
 test('key labels: Ctrl / Alt / Shift first, short names for arrows and friends', () => {
   const { keyText } = preloadFns(['KEY_NAMES', 'keyText']);
   assert.equal(keyText({ code: 'F8' }), 'F8');

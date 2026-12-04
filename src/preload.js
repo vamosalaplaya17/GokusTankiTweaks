@@ -153,7 +153,63 @@ const VANILLA = Object.freeze({ hidden: Object.freeze({}), layout: Object.freeze
  * the results are up: the battle's HUD stays under them for the chat, but not its radar, scoreboard,
  * supplies ... (hud._endHide, set by myStatsPanel).
  */
-const END_HIDE = new Set(['radar', 'score', 'fund', 'overdrive', 'sideButtons', 'effects', 'supplies', 'ownBars']);
+// (the battle chat history's font, patch chatLook (0.2.22, his wish): '' = the game's own letters)
+// Fonts on every PC (his wish): the ones Windows 10 / 11 bring (still checked: chatFontsHere) and free Google web fonts
+// (fetched once by main.js into the client's folder, tk:font; registered as 'tk <name>': the game uses 'Open Sans' itself).
+const SYS_FONTS = ['Arial', 'Bahnschrift', 'Calibri', 'Cambria', 'Candara', 'Comic Sans MS', 'Consolas', 'Constantia', 'Corbel',
+  'Courier New', 'Ebrima', 'Franklin Gothic Medium', 'Gabriola', 'Georgia', 'Impact', 'Ink Free', 'Lucida Console', 'MV Boli',
+  'Palatino Linotype', 'Segoe Print', 'Segoe Script', 'Segoe UI', 'Sylfaen', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana',
+  'Webdings', 'Wingdings'];
+const WEB_FONTS = ['Roboto', 'Open Sans', 'Montserrat', 'Poppins', 'Lato', 'Inter', 'Nunito', 'Ubuntu', 'Oswald', 'Raleway', 'PT Sans',
+  'Exo 2', 'Bebas Neue', 'Anton', 'Russo One', 'Orbitron', 'Audiowide', 'Black Ops One', 'Bungee', 'Bungee Shade', 'Bungee Spice',
+  'Rubik Mono One', 'Righteous', 'Fredoka', 'Comfortaa', 'Press Start 2P', 'VT323', 'Silkscreen', 'Pixelify Sans', 'Tiny5', 'Micro 5',
+  'Jacquard 12', 'Sixtyfour', 'Workbench', 'Source Code Pro', 'JetBrains Mono', 'Fira Code', 'Space Mono', 'Courier Prime',
+  'Special Elite', 'Major Mono Display', 'Playfair Display', 'Merriweather', 'Lora', 'Cinzel', 'Abril Fatface', 'Yeseva One', 'Pacifico',
+  'Lobster', 'Lobster Two', 'Caveat', 'Caveat Brush', 'Indie Flower', 'Shadows Into Light', 'Dancing Script', 'Great Vibes',
+  'Marck Script', 'Neucha', 'Amatic SC', 'Permanent Marker', 'Rock Salt', 'Gloria Hallelujah', 'Comic Neue', 'Kranky',
+  'Sedgwick Ave Display', 'Bangers', 'Luckiest Guy', 'Chewy', 'Titan One', 'Bowlby One', 'Bubblegum Sans', 'Sniglet', 'Shrikhand',
+  'Kablammo', 'Oi', 'Seymour One', 'Stalinist One', 'Ruslan Display', 'Underdog', 'Kelly Slab', 'Climate Crisis', 'Creepster', 'Nosifer',
+  'Eater', 'Butcherman', 'Frijole', 'Metal Mania', 'Pirata One', 'UnifrakturMaguntia', 'Rubik Glitch', 'Rubik Wet Paint',
+  'Rubik Puddles', 'Rubik Beastly', 'Rubik Microbe', 'Rubik Bubbles', 'Rubik Moonrocks', 'Rubik Burned', 'Rubik Vinyl', 'Rubik Maze',
+  'Rubik Iso', 'Rubik Doodle Shadow', 'Monoton', 'Faster One', 'Wallpoet', 'Codystar', 'Ewert', 'Londrina Sketch', 'Shojumaru',
+  'Rampart One', 'Train One', 'Nabla', 'Honk', 'Tilt Prism', 'Foldit'];
+const CHAT_FONTS = ['Rubik', ...SYS_FONTS, ...WEB_FONTS];
+const isWebFont = (name) => WEB_FONTS.includes(name);
+const chatFontCss = (name) => (name === 'Rubik' ? 'RubikRegular, sans-serif' : isWebFont(name) ? `'tk ${name}', sans-serif` : `'${name}', sans-serif`);
+/** Windows' fonts that are really there: a text measured in the font differs from the fallback's (once per page). */
+let chatFontsCache = null;
+function chatFontsHere() {
+  if (chatFontsCache) return chatFontsCache;
+  const c = document.createElement('canvas').getContext('2d');
+  const w = (f) => { c.font = `40px ${f}`; return c.measureText('mmmmmlliWW@#0').width; };
+  const base = ['monospace', 'serif', 'sans-serif'].map((b) => [b, w(b)]);
+  const sys = SYS_FONTS.filter((n) => base.some(([b, bw]) => w(`'${n}', ${b}`) !== bw));
+  chatFontsCache = ['Rubik', ...sys, ...WEB_FONTS].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
+  return chatFontsCache;
+}
+/** A web font into the page (document.fonts, from the bytes main.js has); -> true once usable. Once per page and font. */
+const webFontJobs = new Map();
+const webFontOk = new Set();
+function webFontLoad(name) {
+  if (!isWebFont(name)) return Promise.resolve(true);
+  if (!webFontJobs.has(name)) {
+    webFontJobs.set(name, (async () => {
+      const faces = await ipcRenderer.invoke('tk:font', name);
+      if (!Array.isArray(faces) || !faces.length) { webFontJobs.delete(name); return false; } // (tried again later)
+      for (const f of faces) {
+        const face = new FontFace(`tk ${name}`, f.data, f.range ? { unicodeRange: f.range } : {});
+        await face.load();
+        document.fonts.add(face);
+      }
+      webFontOk.add(name);
+      return true;
+    })().catch(() => { webFontJobs.delete(name); return false; }));
+  }
+  return webFontJobs.get(name);
+}
+const CHAT_ROWS_MAX = 200;
+const CHAT_TOP_GAP = 5; // (px kept free above the chat history: its top edge stops there in the editor) // (the chat history's lines: 8 in the game; the editor stops at the window's top, his wish)
+const END_HIDE = new Set(['radar', 'score', 'fund', 'overdrive', 'sideButtons', 'effects', 'supplies', 'emoteButton', 'ownBars']);
 // (the key that hides / shows the whole HUD in a battle, hudToggleAll; a var up here: TWEAK_KEYS and save() use it)
 var HUD_HIDE_KEY = { code: 'KeyV' };
 var FRIENDS_KEY = { code: 'KeyF' }; // (opens the friends list in the lobby, friendsKeyScreen)
@@ -230,6 +286,79 @@ function baseOf() {
 }
 
 let saveTimer = null;
+/*
+ * Battle chat log as a card (0.2.22, his wish; setting chatLogCard): the game's chat log in a battle (the lobby chat's
+ * window, ChatComponentStyle-chatWindow, without channels / input) as the settings / friends panels look: a floating dark
+ * card, no blur. Game's window (module with ChatComponentStyle): absolute, top / bottom 0, right slid in by an animation
+ * (-50% -> 0), width 37.5rem, inset light line on the left; messages container absolute, top 3.5rem / bottom 4rem (room for
+ * the lobby chat's channels and input, empty here). Margins keep the slide-in (an !important right would stop it); no
+ * overflow hidden: the resize handle sits just outside its left edge. The lobby chat (has an input) is left alone.
+ */
+const CHAT_CARD = 'body:has(.BattleComponentStyle-canvasContainer) .ChatComponentStyle-chatWindow:not(:has(input, textarea, .ChatComponentStyle-upMenu, .ChatComponentStyle-sendButton))';
+function chatLogCard() {
+  if (!document.documentElement) return;
+  const on = settings.chatLogCard !== false;
+  if (on !== document.documentElement.hasAttribute('data-tk-chatcard')) document.documentElement.toggleAttribute('data-tk-chatcard', on);
+  if (!on || document.getElementById('tk-chatcard')) return;
+  const st = document.createElement('style');
+  st.id = 'tk-chatcard';
+  const w = `html[data-tk-chatcard] ${CHAT_CARD}`;
+  st.textContent = `${w} { margin: .6em !important; background: rgba(14, 17, 20, .97) !important; border: 1px solid rgba(255, 255, 255, .08) !important;
+  border-radius: .9em !important; box-shadow: 0 1.5em 4.5em rgba(0, 0, 0, .55) !important; box-sizing: border-box;
+  top: auto !important; bottom: 0 !important; height: auto !important; min-height: 3em; max-height: calc(100% - 1.2em) !important;
+  display: flex !important; flex-direction: column; }
+/* (as high as its messages, up to the window's height, then they scroll: the game's wrapper and messages box are absolute) */
+${w} > div:not(.ChatComponentStyle-chatResize) { position: relative !important; inset: auto !important; height: auto !important; flex: 1 1 auto;
+  min-height: 0; display: flex; flex-direction: column; }
+${w} .ChatComponentStyle-messagesContainer { position: relative !important; inset: auto !important; height: auto !important; flex: 1 1 auto;
+  min-height: 0; overflow-y: auto; padding: .55em .7em !important; box-sizing: border-box; }
+/* (the game's resize handle: a light full-height bar at the left edge, past the round corners: only on hover, inside them) */
+${w} .ChatComponentStyle-chatResize { background: transparent !important; top: .9em !important; bottom: .9em !important; height: auto !important;
+  border-radius: .2em; transition: background .15s; z-index: 1; }
+${w} .ChatComponentStyle-chatResize:hover { background: rgba(255, 255, 255, .25) !important; }
+/* (a row per message across the card: name and text in one line, the text wrapping on like a sentence) */
+${w} .ChatComponentStyle-messageRow { display: block !important; align-self: stretch !important; width: auto !important; max-width: none !important;
+  box-sizing: border-box; padding: .4em .7em !important; margin-top: .3em !important; margin-bottom: 0 !important;
+  background: rgba(255, 255, 255, .05) !important; border-radius: .45em !important; line-height: 1.35 !important; transition: background .15s;
+  overflow-wrap: anywhere; user-select: text !important; }
+${w} .ChatComponentStyle-messageRow * { user-select: text !important; }
+${w} .ChatComponentStyle-messageRow:hover { background: rgba(255, 255, 255, .09) !important; }
+${w} .ChatComponentStyle-messageRow .ChatComponentStyle-chatUserLabelsContainer { display: inline !important; margin: 0 .35em 0 0 !important; }
+${w} .ChatComponentStyle-messageRow .ChatComponentStyle-chatUserLabel { display: inline-flex !important; align-items: center; vertical-align: top; gap: .25em; }
+${w} .ChatComponentStyle-messageRow .ChatComponentStyle-chatUserLabel img { width: 1.1em; height: 1.1em; }
+${w} .ChatComponentStyle-messageRow .ChatComponentStyle-message { display: inline !important; margin: 0 !important; padding: 0 !important; }`;
+  (document.head || document.documentElement).append(st);
+}
+/** The chat log's text like the chat history's ("Apply to chat log too", 0.2.22): message colour, font and size of its rows.
+ * The battle chat's input row always (his wish): the typed text gets colour + font, text and label the size (zoom: the game's
+ * sizes are its own units; the row grows with it, its 4em height becomes a minimum). */
+const CHAT_IN = '[class*="BattleChatComponentStyle-inputContainer"]';
+function chatLookCss() {
+  if (!document.documentElement) return;
+  let st = document.getElementById('tk-chatlook');
+  const c = hud.chatColorInt() != null ? settings.chatColor : '', f = hud.chatFont(), z = hud.chatSize();
+  const css = [
+    c && `${CHAT_IN} input { color: ${c} !important; caret-color: ${c} !important; }`,
+    f && `${CHAT_IN} input, ${CHAT_IN} input::placeholder { font-family: ${f} !important; }`,
+    // (the input takes the room left, not its text's width: the row kept changing width between team / all with another font
+    // or size; the row keeps its height (the team button is 100 % of it), the zoomed input loses its padding above / below)
+    // (always: the row (inputContainerAllies / ...All, no base class) can't get narrower than its icon + label + the input's
+    // own width; where that decides (his window / scale) the row was wider with "Send to team:" than "Send to all:" (his
+    // find, not in the browser): the input takes only the room left)
+    `${CHAT_IN} { min-width: 0 !important; } ${CHAT_IN} > input { flex: 1 1 0 !important; min-width: 0 !important; width: 0 !important; }`,
+    // (size: a font size in the game's own unit (its rule: 20 / 16 em for the input and the label), not zoom: zoom scaled their
+    // boxes too)
+    z !== 1 && `${CHAT_IN} > input, ${CHAT_IN} > span { font-size: ${+(1.25 * z).toFixed(4)}em !important; } ${CHAT_IN} > input { padding-top: 0 !important; padding-bottom: 0 !important; }`,
+    ...(settings.chatLookLog !== true ? [] : [
+      c && `${CHAT_CARD} .ChatComponentStyle-message { color: ${c} !important; }`,
+      f && `${CHAT_CARD} .ChatComponentStyle-messageRow, ${CHAT_CARD} .ChatComponentStyle-messageRow * { font-family: ${f} !important; }`,
+      z !== 1 && `${CHAT_CARD} .ChatComponentStyle-messageRow { font-size: ${Math.round(z * 100)}% !important; }`,
+    ]),
+  ].filter(Boolean).join('\n');
+  if (!css) { if (st) st.remove(); return; }
+  if (!st) { st = document.createElement('style'); st.id = 'tk-chatlook'; (document.head || document.documentElement).append(st); }
+  if (st.textContent !== css) st.textContent = css;
+}
 /*
  * Darker background (0.2.19, his wish; setting darkBg): the game's blue gradient (#395673 in the middle bottom, #001926 at
  * the edges) in dark grey. Patch darkBg turns the gradient's colours into the variables set here; the loading screen
@@ -823,6 +952,22 @@ function setStepTab(block, dir) {
   (next.li.querySelector('span') || next.li).click();
   return true;
 }
+// Typing in the F8 menu's search (0.2.22): the keys stop here, before the client's other key listeners (number keys, F,
+// V ...) and the game's (W drove the tank), all registered after this one; typing itself still happens (that's the
+// key's default action). Esc goes on to the menu's own Esc handling, releases go everywhere (no held key kept from the
+// game).
+// (the F8 menu's open font list (chatLookRow): { close, row, key })
+let fontPop = null;
+for (const t of ['keydown', 'keypress']) {
+  window.addEventListener(t, (e) => {
+    if (e.key === 'Escape' || !root || !panel) return;
+    const a = root.activeElement;
+    if (a && a.closest && a.closest('.msearch')) {
+      if (t === 'keydown' && fontPop && a.closest('.fontpop')) fontPop.key(e);
+      e.stopImmediatePropagation();
+    }
+  }, true);
+}
 window.addEventListener('keydown', (e) => {
   if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
   if (settings.settingsOverlay === false || !document.documentElement.hasAttribute('data-tk-setov') || hud._setCrawling || keyWait || panel) return;
@@ -980,6 +1125,7 @@ document.addEventListener('pointerover', (e) => {
 new MutationObserver(() => {
   if (!document.documentElement) return;
   try { if (!document.getElementById('tk-darkbg')) darkBg(); } catch (err) { /* next change */ }
+  try { if (settings.chatLogCard !== false && !document.getElementById('tk-chatcard')) chatLogCard(); } catch (err) { /* next change */ }
   if (settings.settingsOverlay !== false && document.querySelector(SET_BLOCK)) { try { settingsOverlay(); } catch (err) { /* next tick */ } }
   // (the battle extras under a panel / the settings / the pause menu the moment it shows, before it's drawn: from the 150 ms
   // tick only they stayed bright on top for a moment, his find)
@@ -990,7 +1136,7 @@ new MutationObserver(() => {
   // everything below jumped down, his find 0.2.19)
   if (document.querySelector('.GameSettingsStyle-gameSettingsBlock')) { try { profileManager(); } catch (err) { /* the tick */ } }
   if (document.querySelector('.KeyboardSettingsComponentStyle-keyInput') || document.querySelector('[data-tk-keyhead]')) { try { keybindsHead(); } catch (err) { /* next change */ } }
-  if (document.querySelector(INV_BOX) || invCard.el) { try { inviteBox(); } catch (err) { /* next change */ } } else if (document.querySelector('[data-tk-invmenu]')) invMenuClose();
+  if (document.querySelector(INV_BOX) || invCard.el) { try { inviteBox(); } catch (err) { /* next change */ } } else if (document.querySelector('[data-tk-invmenu=""]')) document.querySelectorAll('[data-tk-invmenu=""]').forEach((x) => x.remove()); // (an invitation's menu only: not the match history's)
   else if (document.querySelector(SET_BLOCK)) { try { profileManagerAhead(); } catch (err) { /* built when shown */ } }
 }).observe(document, { childList: true, subtree: true });
 // (a panel screen (Invitations, friends list): a click beside its card (on its own screen, not the top bar, not on anything
@@ -1082,27 +1228,32 @@ html[data-tk-inv] ${INV_BOX}[data-tk-invcard] progress::-webkit-progress-value {
 [data-tk-invgo] > span { color: inherit !important; }
 [data-tk-invgo] i { display: inline-flex; width: .95em; height: .95em; color: rgb(255, 204, 0); }
 [data-tk-invgo] i svg { width: 100%; height: 100%; }
-[data-tk-invgo] [data-tk-invscore] { font-weight: 700; color: rgba(255, 255, 255, .62); }
-[data-tk-invgo] [data-tk-invscore] > span { color: rgba(255, 255, 255, .5) !important; }
-[data-tk-invgo] [data-tk-invscore] > span.hi { color: #fff !important; }
 html[data-tk-inv] [data-tk-invmapline] { display: none !important; }
 [data-tk-invmenu] { position: fixed; z-index: 2147483000; min-width: 9em; padding: .3em; border-radius: .5em; background: rgba(12, 14, 16, .98);
   border: 1px solid rgba(255, 255, 255, .12); box-shadow: 0 .8em 2em rgba(0, 0, 0, .6); font-family: RubikRegular, sans-serif; font-size: 14px; color: #fff; }
 [data-tk-invmenu] div { padding: .45em .8em; border-radius: .35em; cursor: pointer; white-space: nowrap; }
 [data-tk-invmenu] div:hover { background: rgba(255, 255, 255, .08); }`;
 const keepClick = (el) => { for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) el.addEventListener(t, (e) => e.stopPropagation()); };
+function invCssOn() {
+  if (!document.getElementById('tk-inv-css')) { const st = document.createElement('style'); st.id = 'tk-inv-css'; st.textContent = INV_CSS; (document.head || document.documentElement).append(st); }
+}
 function invMenuClose() { document.querySelectorAll('[data-tk-invmenu]').forEach((x) => x.remove()); }
-function invMenu(nameEl) {
+// (also the match history's names (his wish 2026-12-04): name handed in, clan tag already apart; opt.addFriend: an
+// "Add to friends" item; opt.kind marks whose menu it is (data-tk-invmenu="<kind>"; "" = an invitation's))
+function invMenu(nameEl, given, opt = {}) {
   invMenuClose();
-  const name = nameEl.textContent.replace(/^\[[^\]]*\]\s*/, '').trim();
+  invCssOn();
+  const name = given || nameEl.textContent.replace(/^\[[^\]]*\]\s*/, '').trim();
   const m = document.createElement('div');
-  m.setAttribute('data-tk-invmenu', '');
+  m.setAttribute('data-tk-invmenu', opt.kind || '');
   keepClick(m);
   const item = (text, fn) => { const d = document.createElement('div'); d.textContent = text; d.addEventListener('click', () => { invMenuClose(); fn(); }); m.append(d); };
   item('Copy name', () => { ipcRenderer.send('tk:copy', name); toast(`Copied: ${name}`, 1800); });
   const s = lobbyStore();
   const url = s && window.__tkProfile && window.__tkProfile(s, name);
   if (url) item('Profile', () => window.open(url, '_blank'));
+  if (opt.addFriend) item('Add to friends', opt.addFriend);
+  if (opt.clan) item('Clan', opt.clan);
   const r = nameEl.getBoundingClientRect();
   m.style.left = `${Math.round(r.left)}px`;
   m.style.top = `${Math.round(r.bottom + 4)}px`;
@@ -1121,11 +1272,16 @@ function invNow() {
   return { inv, ib: mine, b, nav, store };
 }
 const INV_LOCK = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 10V7.5a5 5 0 0 1 10 0V10h1.5v11h-13V10zm2.5 0h5V7.5a2.5 2.5 0 0 0-5 0z"/></svg>';
-/** The link's text: lock (private), map, mode, (type) · score, the inviter's team's score white (as in the friends list). */
+/** The link's text: lock (private), map, mode, (type). No score (0.2.22, his call: the invitation carries none
+ * (BattleInfoData: id, map name, mode, private, pro, range), from the battle list it came late or not at all). The loaded
+ * list's battle (map in the game's language) only when there as the card came: the text never changes under him. */
 function invRender(go) {
   if (go._busy) return;
   const x = invNow();
-  const ib = x && x.ib, b = x && x.b;
+  const ib = x && x.ib;
+  const at = ib ? ib.at : null;
+  if (at != null && hud._invListAt !== at) { hud._invListAt = at; hud._invList = !!(x && x.b); }
+  const b = x && x.b && (at == null || hud._invList) ? x.b : null;
   // (the server's map name carries the type in brackets: "Island (Railgun Master)")
   const raw = ib && ib.map ? String(ib.map) : '';
   const br = /^(.*?)\s*\(([^()]*)\)\s*$/.exec(raw);
@@ -1133,8 +1289,7 @@ function invRender(go) {
   const map = (b && b.map) || (br ? br[1] : raw);
   const mode = modeShort(b ? b.mode : ib && ib.mode ? ib.mode.toUpperCase() : null);
   const type = b ? (b.formatId && b.formatId !== 'CLASSIC' && b.formatName ? b.formatName : 'PRO battle') : br ? br[2] : ib && ib.pro ? 'PRO battle' : '';
-  const score = b ? (b.teams ? [b.a, b.b, b.side === 'TEAM_A', b.side === 'TEAM_B'] : [b.mine, b.other, true, false]) : null;
-  const key = map ? `${priv}|${map}|${mode}|${type}|${score}` : '';
+  const key = map ? `${priv}|${map}|${mode}|${type}` : '';
   if (go._key === key && go.childNodes.length) return;
   go._key = key;
   go.textContent = '';
@@ -1142,15 +1297,7 @@ function invRender(go) {
   if (priv) { const l = document.createElement('i'); l.innerHTML = INV_LOCK; go.append(l); }
   const t = document.createElement('span');
   t.textContent = `${map}${mode ? ` ${mode}` : ''}${type ? ` (${type})` : ''}`;
-  go.append(t);
-  if (score) {
-    const s = document.createElement('b');
-    s.setAttribute('data-tk-invscore', '');
-    const v = (n, hi) => { const e = document.createElement('span'); e.textContent = String(n); if (hi) e.className = 'hi'; return e; };
-    s.append('· ', v(score[0], score[2]), ' : ', v(score[1], score[3]));
-    go.append(s);
-  }
-  go.append('›');
+  go.append(t, '›');
 }
 /* Fades of the cards (his wish): the card shown now (outer box, its place, font size) and whose notification it is.
  * Rebuilt or closed: by the game's state, not the box's insides (his find: it still flashed while the friends list updated;
@@ -1259,10 +1406,10 @@ function inviteBox() {
   const on = settings.inviteBox !== false;
   if (on !== document.documentElement.hasAttribute('data-tk-inv')) document.documentElement.toggleAttribute('data-tk-inv', on);
   if (!on) return;
-  if (!document.getElementById('tk-inv-css')) { const st = document.createElement('style'); st.id = 'tk-inv-css'; st.textContent = INV_CSS; (document.head || document.documentElement).append(st); }
+  invCssOn();
   const boxes = [...document.querySelectorAll(INV_BOX)].filter((b) => !b.closest('[data-tk-invghost]'));
   invFadeOut(boxes);
-  // (the score as it changes, while a box is up)
+  // (the card's line as the game redraws the box, while one is up)
   if (boxes.length && !hud._invTick) hud._invTick = setInterval(() => { try { inviteBox(); } catch (e) { /* next */ } }, 1000);
   else if (!boxes.length && hud._invTick) { clearInterval(hud._invTick); hud._invTick = null; }
   for (const box of boxes) {
@@ -1313,7 +1460,7 @@ function inviteBox() {
   }
 }
 function save() {
-  try { darkBg(); settingsOverlay(); inviteBox(); } catch (e) { /* only the look */ }
+  try { darkBg(); settingsOverlay(); inviteBox(); chatLogCard(); chatLookCss(); } catch (e) { /* only the look */ }
   // (a profile switch / paste / reset is on its way: this page's settings are the OLD profile's, a save now could land
   // after the new ones and undo them; what was pending went out with the switch's own saveNow first. 0.1.236)
   try { if (hud._profSwitching) return; } catch (e) { /* hud not set up yet: start-up */ }
@@ -1349,6 +1496,13 @@ function savePayload() {
       menu: settings.menu || null,
       menuUi: settings.menuUi,
       copyButtons: settings.copyButtons !== false,
+      chatLogCard: settings.chatLogCard !== false,
+      chatColor: hud.chatColorInt() != null ? settings.chatColor : null,
+      chatSize: hud.chatSize(),
+      chatLine: hud.chatLine(),
+      chatFont: hud.chatFontName(),
+      chatLookLog: settings.chatLookLog === true,
+      legacyTeams: settings.legacyTeams === true,
       battleList: settings.battleList !== false,
       battleListKeys: settings.battleListKeys !== false,
       skipStart: settings.skipStart !== false,
@@ -1410,6 +1564,7 @@ function savePayload() {
       flagTimer: settings.flagTimer !== false,
       battleTimer: settings.battleTimer !== false,
       tabAway: settings.tabAway !== false,
+      tabSides: settings.tabSides === true,
       endScreen: settings.endScreen !== false,
       endCamera: settings.endCamera !== false,
       menuKeys: settings.menuKeys,
@@ -1498,6 +1653,9 @@ const ELEMENTS = [
   { id: 'effects', label: 'Supply effect icons', hint: 'at your HP bar', canvas: true, movable: false, live: true, patches: ['effects'] },
   // Regular supplies (centered interface: the whole supply bar).
   { id: 'supplies', label: 'Supplies', canvas: true, union: true, live: true, patches: ['supplies', 'supplyButtons'] },
+  // Emote button (update #850: the game puts it at the supply bar's end / after the alteration buttons). Its own element
+  // (0.2.22, his wish); moved or hidden, the centered bar centres without it.
+  { id: 'emoteButton', label: 'Emote button', canvas: true, union: true, live: true, patches: ['supplyButtons'] },
   // Shown/hidden objects: toggled instantly, no HUD rebuild needed.
   { id: 'ownBars', label: 'HP & reload bar', canvas: true, movable: false, visibility: true, patches: ['ownBars'] },
   { id: 'titleNames', label: 'Nicknames', canvas: true, movable: false, visibility: true, patches: ['titleNames'] },
@@ -1514,6 +1672,8 @@ const ICONS = {
   chat: '<path d="M4 5h16v10H9l-5 4z"/>',
   extras: '<path d="M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.4 6.7 19.4l1.2-6L3.4 9.3l6-.7z"/>',
   screen: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>',
+  cog: '<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>',
   hud: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="7.5" cy="15.5" r="2"/><path d="M13 16h5M14 8h4M6 8h4"/>',
   lobby: '<path d="M4 6h16M4 12h16M4 18h10"/>',
   home: '<path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v10h13V10"/><path d="M10 20v-5h4v5"/>',
@@ -1544,43 +1704,56 @@ function flagSec(kind) {
 }
 const MENU_SECTIONS = [
   { title: 'Battle', icon: 'battle', items: ['score', 'radar', 'fund', 'overdrive', 'killFeed', 'messages'] },
-  { title: 'Chat', icon: 'chat', always: true, items: [{ game: 'showChat', label: 'Show chat', hint: 'same as the game setting' }, 'chatLogBtn',
+  { title: 'Chat', icon: 'chat', always: true, items: [{ game: 'showChat', label: 'Show chat', hint: 'same as the game setting', sub: [
+    { chatLook: 'color', label: 'Text colour' }, { chatLook: 'size', label: 'Text size' }, { chatLook: 'line', label: 'Line spacing' }, { chatLook: 'font', label: 'Font' },
+    { feature: 'chatLookLog', label: 'Apply to chat log too' }] }, 'chatLogBtn',
+    { feature: 'chatLogCard', label: 'Chat log as a card', hint: 'a floating dark card, like the settings' },
     { feature: 'copyButtons', label: 'Copy buttons in chat log', hint: 'e.g. to translate' }] },
-  { title: 'Your tank', icon: 'tank', items: ['ownBars', 'effects', 'supplies', 'sideButtons'] },
+  { title: 'Your tank', icon: 'tank', items: ['ownBars', 'effects', 'supplies', 'sideButtons', 'emoteButton'] },
   { title: 'Other tanks', icon: 'tanks', items: ['titleNames', 'titleHp'] },
   { title: 'Screen', icon: 'screen', items: ['playerInfo', 'fps', 'clientInfo', { group: 'Info buttons', items: ['btnFullscreen', 'btnPause', 'btnTab'] }] },
-  { title: 'Tab statistics', icon: 'tab', always: true, items: TAB_COLS.map((c) => ({ tab: c.id, label: c.label, hint: c.hint })) },
 ];
 /*
- * The F8 menu: the home page is a 2x2 grid of tiles: the Battle HUD (MENU_SECTIONS, with IN_BATTLE on top) and these
- * areas, each a page of its own (menuPage = the area's id) with foldable sections. Items are feature rows
- * (settings[feature], unavailable when none of its patches applied) or { note } lines.
+ * The F8 menu: the home page is a search field over a grid of tiles: the Battle HUD (MENU_SECTIONS) and these areas,
+ * each a page of its own (menuPage = the area's id) with foldable sections. Items are feature rows (settings[feature],
+ * unavailable when none of its patches applied) or { note } lines. (0.2.22, his wish: more pages, a search: typing shows
+ * the matching rows of every page, usable right there.)
  */
-// (works with or without the custom interface: a section of the Battle HUD page that never dims)
-const IN_BATTLE = { title: 'In battle', icon: 'battle', always: true, items: [
-  { feature: 'endScreen', label: 'See-through end screen', hint: 'the battlefield stays visible behind the results, the battle chat stays usable; your damage, health, distance and supplies used under the table', patches: ['myStats', 'endChat', 'mySupplies'] },
-  { feature: 'endCamera', label: 'Look around on the end screen', hint: 'hold Alt, click the battlefield, move the mouse (wheel: closer / further)', patches: ['endCamera'] },
-  { feature: 'battleList', label: 'Battle list in the pause menu', hint: 'browse & join battles during a battle', patches: ['battleList'] },
-  { feature: 'battleTimer', label: 'Battle timer', hint: 'in the Tab statistics, right of the battle’s name: counts up from when you join, starts again with the next round', patches: ['battleList'] },
-  { feature: 'tabAway', label: 'Disconnected players in Tab', hint: 'who lost the connection (F5, window closed) stays in Tab, greyed out, with the time until the game removes them', patches: ['tabAway', 'battleList'] },
-] };
 const MENU_AREAS = [
-  { id: 'lobby', title: 'Lobby HUD', icon: 'home', sections: [
+  { id: 'battle', title: 'In battle', icon: 'battle', sections: [
+    { title: 'End screen', icon: 'extras', items: [
+      { feature: 'endScreen', label: 'See-through end screen', hint: 'the battlefield stays visible behind the results, the battle chat stays usable; your damage, health, distance and supplies used under the table', patches: ['myStats', 'endChat', 'mySupplies'] },
+      { feature: 'endCamera', label: 'Look around on the end screen', hint: 'hold Alt, click the battlefield, move the mouse (wheel: closer / further)', patches: ['endCamera'] },
+    ] },
+    { title: 'Tab statistics', icon: 'tab', items: [
+      { feature: 'battleTimer', label: 'Battle timer', hint: 'in the Tab statistics, right of the battle’s name: counts up from when you join, starts again with the next round', patches: ['battleList'] },
+      { feature: 'tabAway', label: 'Disconnected players in Tab', hint: 'who lost the connection (F5, window closed) stays in Tab, greyed out, with the time until the game removes them', patches: ['tabAway', 'battleList'] },
+      { feature: 'tabSides', label: 'Bravo on the right', hint: 'in team Bravo your table on the right, Alfa’s on the left', patches: ['battleList'] },
+      ...TAB_COLS.map((c) => ({ tab: c.id, label: c.label, hint: c.hint })),
+    ] },
+    { title: 'Pause menu', icon: 'battle', items: [
+      { feature: 'battleList', label: 'Battle list in the pause menu', hint: 'browse & join battles during a battle', patches: ['battleList'] },
+    ] },
+    { title: 'Teams', icon: 'tanks', items: [
+      { feature: 'legacyTeams', label: 'Legacy Team Colors', hint: 'like Flash: team Alfa red, Bravo blue', patches: ['legacyTeams'] },
+    ] },
+  ] },
+  { id: 'menu', title: 'Main menu', icon: 'home', sections: [
     { title: 'Main menu', icon: 'home', items: [
       { feature: 'playButtons', label: 'Quick buttons under PLAY', hint: 'Quick battle, Pro battles, Modes, event: one click less; a favourite in Quick access' },
-      { feature: 'escCancel', label: 'Esc ends a battle search', hint: 'on the main menu while the game searches a battle (also in fullscreen, instead of leaving it)' },
       { feature: 'numberKeys', label: 'Number keys', hint: '1-5 for the quick buttons and the favourite; on the Pro battles screen and the Modes page 1, 2, 3 ... for their cards' },
-      { feature: 'tankSpin', label: 'Fast tank spin', hint: 'flick the tank in the hangar with the mouse: it spins much faster and for much longer', patches: ['tankSpin'] },
+      { feature: 'escCancel', label: 'Esc ends a battle search', hint: 'on the main menu while the game searches a battle (also in fullscreen, instead of leaving it)' },
       { feature: 'battleLink', label: 'Battle link field', hint: 'paste a battle link (main menu or battle list), Enter opens it; private battles too', patches: ['battleList', 'gameStore', 'battleLink'] },
       { feature: 'matchHistory', label: 'Match history', hint: 'records your battles; entry in the main menu', patches: ['battleList', 'gameStore'] },
-      { feature: 'skipStart', label: 'Skip "press any button to start"', hint: 'from the next start of the client' },
       { feature: 'tweakedBanner', label: 'TWEAKED board', hint: 'on the game’s logo; drops in after the client starts or F5' },
-      { feature: 'darkBg', label: 'Darker background', hint: 'dark grey instead of the game’s blue behind the loading screen, battle list, settings ...', patches: ['darkBg'] },
-      { feature: 'settingsOverlay', label: 'Settings and invitations as a panel', hint: 'the settings and Invite friends float as a panel, the hangar or the battle keeps running behind, blurred; a click beside closes them' },
+    ] },
+    { title: 'Top bar', icon: 'screen', items: [
       { feature: 'topClock', label: 'Clock in the top bar', hint: 'the time and date, left of the fullscreen button' },
       { choice: 'clockFormat', label: 'Clock: time format', options: [['24', '24 h'], ['12', 'AM / PM']] },
       { feature: 'clockZones', label: 'World clock', hint: 'a click on the clock shows the time in big cities around the world' },
     ] },
+  ] },
+  { id: 'list', title: 'Battle list', icon: 'lobby', sections: [
     { title: 'Battle list', icon: 'lobby', items: [
       { feature: 'listColumns', label: 'Battle list columns', hint: 'map column, fund at the end, even widths, sorting', patches: ['battleList', 'gameStore'] },
       { feature: 'battleListKeys', label: 'Arrow keys in the battle list', hint: 'up/down in the list, all four in tiles; the mouse wheel too while the list has no scroll bar' },
@@ -1589,8 +1762,11 @@ const MENU_AREAS = [
       { feature: 'battlePresetsOn', label: 'Battle presets', hint: '"Save preset" in battle creation; the presets button above + in the battle list creates one in a click', patches: ['battlePresets'] },
       { feature: 'createInline', label: 'Battle creation: switches in the list', hint: 'private, bonus boxes ... toggle right where they are, no "Custom options" view', patches: ['createInline'] },
     ] },
+  ] },
+  { id: 'garage', title: 'Garage', icon: 'garage', sections: [
     { title: 'Garage', icon: 'garage', items: [
       { feature: 'garageTools', label: 'Garage tools', hint: 'item search, tab bar under the items, Paints card; augment / skin / shot colour search, one "n more to unlock" card', patches: ['battleList', 'gameStore'] },
+      { feature: 'tankSpin', label: 'Fast tank spin', hint: 'flick the tank in the hangar with the mouse: it spins much faster and for much longer', patches: ['tankSpin'] },
     ] },
   ] },
   { id: 'players', title: 'Players & accounts', icon: 'tanks', sections: [
@@ -1612,10 +1788,18 @@ const MENU_AREAS = [
       { feature: 'spotifyAutoNote', label: 'Next song note', hint: 'a short note at the top when a new song starts by itself (autoplay, the queue)' },
     ] },
   ] },
+  { id: 'general', title: 'General', icon: 'cog', sections: [
+    { title: 'Look & start', icon: 'cog', items: [
+      { feature: 'darkBg', label: 'Darker background', hint: 'dark grey instead of the game’s blue behind the loading screen, battle list, settings ...', patches: ['darkBg'] },
+      { feature: 'settingsOverlay', label: 'Settings and invitations as a panel', hint: 'the settings and Invite friends float as a panel, the hangar or the battle keeps running behind, blurred; a click beside closes them' },
+      { feature: 'skipStart', label: 'Skip "press any button to start"', hint: 'from the next start of the client' },
+    ] },
+  ] },
 ];
 const areaItems = (a) => a.sections.flatMap((sec) => sec.items);
 const APP_NAME = 'Goku’s Tanki Tweaks';
 let menuPage = 'home'; // 'home' | 'hud' | an area's id (MENU_AREAS)
+let menuSearch = ''; // the home page's search (kept through redraws, emptied when the menu closes or a page opens)
 // unfolded groups / collapsed sections are remembered in settings.menuUi
 
 // ================================================================= 4. HUD runtime
@@ -1894,7 +2078,8 @@ const hud = {
         get(target, key, receiver) {
           if (key === names.scale) {
             const v = target[key];
-            const f = follows ? 1 : L().s;
+            // (the chat history follows the chat box at its own size: the text size of the chat settings, 0.2.22)
+            const f = id === 'chatHistory' ? hud.chatSize() : follows ? 1 : L().s;
             return typeof v === 'number' && f > 0 ? v * f : v;
           }
           if (key !== names.layout) return Reflect.get(target, key);
@@ -1906,7 +2091,7 @@ const hud = {
                 // where the game would draw it (the whole element, not this part)
                 const d = makeRect(names);
                 target[names.layout].call(receiver, t, owner || n, d);
-                hud._fdef[id] = { x: d.x, y: d.y, h: d.h, S: target[names.scale] };
+                hud._fdef[id] = { x: d.x, y: d.y, h: d.h, S: target[names.scale], rows: id === 'chatHistory' ? hud.chatRows() : 0 };
                 sh = followTarget(id, d, target[names.scale]);
               } else {
                 // the point everything scales around = where it lands at scale 0
@@ -1981,6 +2166,8 @@ const hud = {
   },
   /** Patch chatEmotes: the chat lines' shift this frame (0 = x, 1 = y), for the emote pictures drawn apart from them. */
   emoteShift(i) { const s = hud._chatShift; return (s && s[i]) || 0; },
+  /** Patch legacyTeams: the switch Legacy Team Colors (the game decides the rest: team battle, team Alfa). */
+  legacyTeams() { return settings.legacyTeams === true; },
   _pivot: {},
   _fdef: {},
   _owners: {},
@@ -1988,13 +2175,19 @@ const hud = {
   _proxyIds: new WeakMap(),
 
   /*
-   * Overdrive time left. The game keeps the overdrive's charge (0-100) and a
-   * charge rate the server sets for your turret (and changes for boosts),
-   * and adds rate x frame time every frame. We get both each frame, so the
-   * time left is exact: (100 - charge) / rate. The only unknown is the unit
-   * of the frame time, which is read once from how fast the charge moves.
+   * Overdrive time left (1:23 / 83s). The game adds rate x frame time to the charge every frame (stops at 99) and the
+   * server sends its own charge every ~5 s, ROUNDED to a whole number (its charge rises 1.5 per message: +1, +2, +1 ...);
+   * the game then counts on from that whole number, a bit faster than the server really charges (~2 %). So the game's
+   * charge jumped by about ±0.5 every 5 s = ±1.7 s on the timer (measured in his battle 2026-12-04). "Ready" comes from the
+   * server when its own charge reaches 100.
+   * Here: only the server's numbers count: a straight line through the recent ones (the rounding evens out) gives the
+   * charge and how fast it really rises; the time shown counts down by itself and is brought to that line by at most
+   * ±0.3 s per second (never stops, never goes up). A kill, the overdrive used, a boost (another rate): a new line, the
+   * time jumps at once. A kill's number comes between the regular ones (his find: the timer stayed after some kills: a small
+   * kill bonus hid in the rounding): any number off the regular beat starts a new line too. Before the first server number:
+   * the game's own charge, as before.
    */
-  _od: { charge: null, rate: 0, lastAt: 0, units: [], unit: 0, shown: null },
+  _od: { charge: null, rate: 0, lastAt: 0, units: [], unit: 0, pts: [], ratio: 0, disp: null, dispAt: 0, srvAt: 0, gaps: [] },
   odCharge(charge, rate) {
     const od = hud._od;
     const now = performance.now();
@@ -2007,9 +2200,59 @@ const hud = {
         od.unit = Math.abs(m / 1000 - 1) < 0.25 ? 1000 : Math.abs(m - 1) < 0.25 ? 1 : m;
       }
     }
+    // the server's numbers: whole, not the game's own frame step (an integer the frame step lands on is left out: harmless)
+    if (od.unit && od.charge !== null && rate > 0) {
+      if (rate !== od.rate) od.pts = [];
+      const step = od.rate * od.unit * (now - od.lastAt) / 1000;
+      if (Number.isInteger(charge) && Math.abs(charge - Math.min(od.charge + step, 99)) > 0.02) hud.odServer(charge, now, rate);
+    }
     od.charge = charge;
     od.rate = rate;
     od.lastAt = now;
+  },
+  /** One of the server's numbers: onto the line, or a new line (kill, used ...) when it comes off the regular beat (the gap
+   * since the last one clearly shorter than the usual one, learnt: ~5.1 s) or can't be the line's charge rounded (the line
+   * says "between lo and hi now", a rounded number lies within half a unit of that, +0.2 for the speed's error). */
+  odServer(v, now, rate) {
+    const od = hud._od;
+    const gap = od.srvAt ? now - od.srvAt : 0;
+    od.srvAt = now;
+    if (gap > 3000 && gap < 8000) { od.gaps.push(gap); if (od.gaps.length > 9) od.gaps.shift(); }
+    const beat = od.gaps.length >= 3 ? [...od.gaps].sort((a, b) => a - b)[od.gaps.length >> 1] : 0;
+    if (v >= 100) { od.pts = []; return; }
+    const f = hud.odFit(now, rate);
+    if (!f || (beat && gap < beat * 0.85) || v - 0.5 > f.hi + 0.2 || v + 0.5 < f.lo - 0.2) { od.pts = []; od.snap = true; od.fastTo = now + 15000; }
+    od.pts.push({ t: now, v });
+    if (od.pts.length > 60) od.pts.shift();
+  },
+  /**
+   * The server's charge now: { c: charge at time now, k: charge per ms }; null without a number from it. Speed: the game's
+   * rate x how much slower the server really charges (ratio, learnt from long stretches only: rounded numbers over a
+   * short one say little; kept for the next start). Charge: each of the last numbers says "between v - 0.5 and v + 0.5"
+   * back then; carried to now and overlapped, the middle of what's left (all of them: their mean when they disagree).
+   */
+  odFit(now, rate) {
+    const od = hud._od, pts = od.pts, n = pts.length;
+    if (!n || !od.unit) return null;
+    if (!od.ratio) { const r = Number(localStorage.getItem('tk-odratio')); od.ratio = r > 0.9 && r < 1.1 ? r : 0.98; }
+    const base = rate * od.unit / 1000;
+    if (n >= 15 && pts[n - 1].t - pts[0].t >= 90000 && od.fitN !== n) {
+      od.fitN = n;
+      const mt = pts.reduce((a, p) => a + p.t, 0) / n, mv = pts.reduce((a, p) => a + p.v, 0) / n;
+      let sxy = 0, sxx = 0;
+      for (const p of pts) { sxy += (p.t - mt) * (p.v - mv); sxx += (p.t - mt) ** 2; }
+      const r = sxx > 0 ? sxy / sxx / base : 0;
+      if (r > 0.9 && r < 1.1) { od.ratio = od.ratio * 0.9 + r * 0.1; try { localStorage.setItem('tk-odratio', od.ratio.toFixed(4)); } catch (e) { /* next time */ } }
+    }
+    const k = od.ratio * base;
+    let lo = -Infinity, hi = Infinity, sum = 0;
+    const last = pts.slice(-8);
+    for (const p of last) {
+      const m = p.v - k * (p.t - now);
+      lo = Math.max(lo, m - 0.5); hi = Math.min(hi, m + 0.5); sum += m;
+    }
+    const c = lo <= hi ? (lo + hi) / 2 : sum / last.length;
+    return lo <= hi ? { c, k, lo, hi } : { c, k, lo: c - 0.5, hi: c + 0.5 };
   },
   odText(p, node) {
     try {
@@ -2024,14 +2267,20 @@ const hud = {
     const fmt = settings.odFormat || 'pct';
     const od = hud._od;
     const perSec = od.rate * od.unit;
-    if (fmt === 'pct' || !(perSec > 0) || p >= 100 || od.charge === null) { od.shown = null; return p + '%'; }
-    let left = Math.max(0, Math.ceil((100 - od.charge) / perSec));
-    // The game runs the charge ahead on its own and the server now and then
-    // sends the real value, which can be a little lower: hold the time for a
-    // moment instead of counting up. Bigger jumps (overdrive used, slower
-    // charging) are shown as they are.
-    if (od.shown != null && left > od.shown && left - od.shown <= 3) left = od.shown;
-    od.shown = left;
+    if (fmt === 'pct' || !(perSec > 0) || p >= 100 || od.charge === null) { od.disp = null; return p + '%'; }
+    const now = performance.now();
+    const f = hud.odFit(now, od.rate);
+    // (before the server's first number: the game's charge, at the server's speed)
+    const target = Math.max(0, f && f.k > 0 ? (100 - f.c) / (f.k * 1000) : (100 - od.charge) / (perSec * (od.ratio || Number(localStorage.getItem('tk-odratio')) || 0.98)));
+    // the shown time runs down by itself, at most ±0.3 s per second towards the target; more than 4 s off: at once
+    const el = Math.max(0, (now - od.dispAt) / 1000);
+    let d = od.disp == null ? null : od.disp - el;
+    if (d == null || od.snap || Math.abs(target - d) > 4) d = target;
+    else { const sl = (now < (od.fastTo || 0) ? 0.6 : 0.3) * el; d += Math.max(-sl, Math.min(sl, target - d)); }
+    od.snap = false;
+    od.disp = Math.max(0, d);
+    od.dispAt = now;
+    const left = Math.ceil(od.disp);
     return fmt === 'sec' ? left + 's' : Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');
   },
   odRefresh() {}, // (the game redraws the overdrive text every frame)
@@ -2046,11 +2295,20 @@ const hud = {
    * is always lighter than the box, so the two never meet.
    */
   _blink: new Map(), // score box -> { el, at, base, keys, max, col, blue, rect, dropAt }
-  _flags: {}, // 'blue' / 'red' -> { state, dropAt, seen }
+  _flags: {}, // 'mine' / 'other' (team) -> { state, dropAt, seen }
   ctfBlink(box, v, bg, text, field, mode, names, state) {
     try {
       let st = hud._blink.get(box);
       const blinkOn = settings.ctfBlink !== false && v > 0.001;
+      // the game gave this box the other colour (Legacy Team Colors switched): its layer and colours anew
+      if (st) {
+        const cur = text[field];
+        if (cur && cur !== st.col && cur !== st.base && !cur.__tkOrig && (cur[st.keys[2]] > cur[st.keys[0]]) !== st.blue) {
+          st.el.remove();
+          hud._blink.delete(box);
+          st = null;
+        }
+      }
       if (!st) {
         let base = text[field];
         if (base && base.__tkOrig) base = base.__tkOrig; // never take our own (whitened) colour as the original
@@ -2064,16 +2322,20 @@ const hud = {
         el.className = 'tk-ctf-blink';
         el.style.cssText = `position:fixed;left:0;top:0;width:0;height:0;pointer-events:none;z-index:2147483000;mix-blend-mode:lighten;opacity:0;background:${blue ? 'rgb(0,140,255)' : 'rgb(255,40,40)'}`;
         (document.body || document.documentElement).append(el);
-        st = { el, base, keys, max, col, blue, at: 0, rect: null, dropAt: null, born: performance.now() };
+        // whose box: blue = yours, red = the other team; with Legacy Team Colors blue = BRAVO, red = ALFA
+        let my = -1;
+        try { my = window.__tkTeamSide ? window.__tkTeamSide() : -1; } catch (e) { my = -1; }
+        const team = my < 0 ? (blue ? 'mine' : 'other') : ((blue ? 1 : 0) === my ? 'mine' : 'other');
+        st = { el, base, keys, max, col, blue, team, at: 0, rect: null, dropAt: null, born: performance.now() };
         hud._blink.set(box, st);
         hud.blinkSweep();
       }
       st.at = performance.now();
       // the flag of this side: dropped (1) after being carried (2) starts the return timer.
       // Kept per team, not per box: the game rebuilds its boxes (scoreboard hidden and
-      // shown again, HUD rebuilt) and the countdown has to survive that.
-      const side = st.blue ? 'blue' : 'red';
-      const fs = hud._flags[side] || (hud._flags[side] = { state: undefined, dropAt: null, seen: 0 });
+      // shown again, HUD rebuilt) and the countdown has to survive that. Per team, not colour: Legacy Team Colors
+      // switched in a battle swaps the colours.
+      const fs = hud._flags[st.team] || (hud._flags[st.team] = { state: undefined, dropAt: null, seen: 0 });
       const now = performance.now();
       if (now - fs.seen > 3000) { fs.state = undefined; fs.dropAt = null; } // not seen for a while: another battle
       // a rebuilt box starts out "at base" until the game hands it the real state
@@ -2430,16 +2692,60 @@ const hud = {
   },
   /*
    * The centered supply bar with the alteration buttons shown by the client (patch supplyButtons, 0.2.9): they're placed on
-   * their own (sideButtons), so the bar leaves them out of its width (devOut) and lays out the others first, in their
+   * their own (sideButtons), so the bar leaves them out of its width (barOut) and lays out the others first, in their
    * order, then the alteration buttons after them (supSlot: the slot for the game's slot d; d = 0 starts a pass). So the
    * supplies sit where they do with the alteration buttons off (they used to move a slot to the left).
+   * (0.2.22) The emote button the same way once it's moved or hidden (its own element): after them all. kind: 0 supply,
+   * 1 alteration, 2 emote.
    */
-  devOut(isDev) { return !!isDev && hud.devicesCentered(); },
-  supSlot(bar, d, isDev) {
-    if (!hud.devicesCentered()) return d;
-    if (+d === 0 || !bar.__tkPass) bar.__tkPass = { other: 0, dev: 0 };
+  emoteOut() {
+    const p = prof(), l = p.layout && p.layout.emoteButton;
+    return !!(p.hidden && p.hidden.emoteButton) || !!(l && (l.W || l.tx || l.ty));
+  },
+  // (the battle chat history's lines, patch chatRows (0.2.22, his wish): the preset's, set in the HUD editor by its top edge)
+  // (the battle chat history's text, patch chatLook / its scale: colour 0xRRGGBB or null = the game's white, font, size)
+  chatColorInt() { const c = settings.chatColor; return typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c) ? parseInt(c.slice(1), 16) : null; },
+  // (the chosen font's name, '' = the game's; the first ones were saved as keys: rubik, segoe ...)
+  chatFontName() {
+    const v = String(settings.chatFont || '').toLowerCase().replace(/\s+/g, '');
+    return (v && CHAT_FONTS.find((x) => x.toLowerCase().replace(/\s+/g, '') === v || (v === 'segoe' && x === 'Segoe UI'))) || '';
+  },
+  // (its CSS family; a web font only once it's in the page: the chat history draws each letter once, a stand-in letter
+  // would stay. Loaded -> the HUD is rebuilt with it)
+  chatFont() {
+    const n = hud.chatFontName();
+    if (!n) return '';
+    if (isWebFont(n) && !webFontOk.has(n)) {
+      if (!webFontJobs.has(n)) webFontLoad(n).then((ok) => { if (ok && hud.chatFontName() === n) { hud.requestRebuild(); chatLookCss(); } });
+      return '';
+    }
+    return chatFontCss(n);
+  },
+  chatSize() { const v = Number(settings.chatSize); return v >= 0.5 && v <= 2 ? v : 1; },
+  // (the chat history's line spacing, patch chatLine: 1 = the game's 23 units a line)
+  chatLine() { const v = Number(settings.chatLine); return v >= 0.8 && v <= 3 ? v : 1; },
+  // (the spacing the layout's height was made with (chatRows), and the shift of the lines' top: the drawing hangs them from
+  // the top, each line's text at the top of its step. The newest line's text stays where the game has it, right at the
+  // bottom of the box (his find: it moved away from the chat box with more spacing), also before the next rebuild: box
+  // bottom = top + max * 23u * laid, newest text from top + (max - 1) * 23u * now + shift)
+  chatLineLayout() { hud._chatLineLaid = hud.chatLine(); return hud._chatLineLaid; },
+  chatLineShift(u, max) {
+    const laid = hud._chatLineLaid || 1, now = hud.chatLine();
+    return 23 * u * (max * laid - 1 - (max - 1) * now);
+  },
+  // (lines shown: the editor's height is kept in lines at text size 100 % (layout rows); a bigger text = fewer lines in the
+  // same height, the box only grows wider (his wish))
+  chatRows() {
+    const l = prof().layout.chatHistory, r = l && l.rows;
+    const base = typeof r === 'number' && r >= 1 && r <= CHAT_ROWS_MAX * 2 ? r : 8;
+    return clamp(Math.floor(base / (hud.chatSize() * hud.chatLine()) + 1e-6), 1, CHAT_ROWS_MAX);
+  },
+  barOut(kind) { return kind === 1 ? hud.devicesCentered() : kind === 2 ? hud.emoteOut() : false; },
+  supSlot(bar, d, kind) {
+    if (!hud.devicesCentered() && !hud.emoteOut()) return d;
+    if (+d === 0 || !bar.__tkPass) bar.__tkPass = { other: 0, out: 0 };
     const p = bar.__tkPass;
-    return isDev ? (+bar.__tkS || 0) + p.dev++ : p.other++;
+    return hud.barOut(kind) ? (+bar.__tkS || 0) + p.out++ : p.other++;
   },
 
   /** Called by the patched game code with an element's on-screen rectangle (canvas pixels). */
@@ -2540,6 +2846,8 @@ let tabFitLoaded = false; // (the kept widths of the last page load read)
 let tabWasOpen = false;
 function tabFitTick(once) {
   let css = '';
+  try { legacyTeamsMark(); } catch (err) { hud.warn('legacy team colours', err); }
+  try { tabSideMark(once === true); } catch (err) { hud.warn('tab sides', err); }
   try { tabKdTick(); } catch (err) { hud.warn('tab K/D', err); }
   const key = TAB_COLS.filter((c) => !c.client && settings.tabHide[c.id]).map((c) => c.id).join(',');
   const nick0 = document.querySelector('td.BattleTabStatisticComponentStyle-nicknameCell');
@@ -2660,6 +2968,112 @@ function tabFitTick(once) {
  * hide rule and lookups stay the game's); the game styles a 7th column already (width, divider line). Header text in
  * the NICKNAME header's font. React leaves cells it doesn't know alone; a cell it adds later is put before ours again.
  */
+/*
+ * Legacy Team Colors (0.2.22, his wish; patch legacyTeams swaps the game's colours): Tab's two team tables take their row
+ * colours from variables of their class (blueTeamTableContainer: your team, first; redTeamTableContainer: the other; the
+ * game's blue rgb(0,212,255) / red rgb(254,102,102) at .15, selected .25): swapped while the game says the colours are
+ * swapped (window.__tkTeamFlip: switch on, team battle, you in team Alfa). The tables keep their places.
+ */
+function legacyTeamsMark() {
+  const de = document.documentElement;
+  if (!de) return;
+  const on = !!(window.__tkTeamFlip && window.__tkTeamFlip());
+  if (de.hasAttribute('data-tk-legacyteams') !== on) de.toggleAttribute('data-tk-legacyteams', on);
+  if (!on || document.getElementById('tk-legacyteams')) return;
+  const st = document.createElement('style');
+  st.id = 'tk-legacyteams';
+  const T = (c) => `html[data-tk-legacyteams] .BattleTabStatisticComponentStyle-${c}TeamTableContainer`;
+  st.textContent = `${T('blue')} { --row-background-color: rgba(254, 102, 102, .15) !important; --selected-row-background-color: rgba(254, 102, 102, .25) !important; }
+${T('red')} { --row-background-color: rgba(0, 212, 255, .15) !important; --selected-row-background-color: rgba(0, 212, 255, .25) !important; }`;
+  (document.head || de).append(st);
+}
+/**
+ * The switch flipped in a battle: shown at once. window.__tkTeamRefresh (patch legacyTeams) re-sends the game's "your team"
+ * event like its battle restart does (flags, bases, markers, CP points, tank paint, tank titles), the HUD rebuild redoes
+ * the score box / own HP bar and lays out the chat history (replayed by the game) and the kill feed again (both pick
+ * their colours then), Tab follows its mark. Battle messages: the game writes each one's colour onto the element (on
+ * every update, so a swap here lasts only until the game's next write, which has the new colours anyway): blue and red
+ * swapped on the ones shown. Radar dots keep their colour (set when a tank comes into range).
+ */
+/*
+ * The switch flipped in a battle where you're in Alfa (team battle, not spectating; his wish 2026-12-04):
+ * asked first, as mines keep the colours of the switch as it was when you joined (patch legacyTeams: __tkMineLegacy)
+ * until F5. Cancel / Continue (live) / Refresh (F5). True = asked (the box is put back until answered).
+ */
+function legacyTeamsAsk(box) {
+  if (!document.querySelector('.BattleHudComponentStyle-hudContainer')) return false;
+  const want = box.checked;
+  // (a battle without supplies (patch legacyTeams: __tkSupplies, the battle's Supplies option) has no mines: they follow
+  // the switch at once, no question (his wish: asked in every battle with supplies, mines laid or not))
+  if (window.__tkSupplies && !window.__tkSupplies()) { window.__tkMineLegacy = want; return false; }
+  let side = -1;
+  try { side = window.__tkTeamSide ? window.__tkTeamSide(true) : -1; } catch (err) { side = -1; }
+  if (side !== 0) return false; // (only in Alfa, his call: in Bravo the mines' colours stay the same either way)
+  box.checked = !want;
+  const apply = () => { box.checked = want; settings.legacyTeams = want; applyCss(); save(); legacyTeamsLive(); };
+  return tkAsk({
+    parent: root,
+    title: `Legacy Team Colors ${want ? 'on' : 'off'}`,
+    text: 'Mines will change color only after the game is refreshed (F5). Refresh now?',
+    no: 'Cancel', alt: 'Continue', go: 'Refresh', goKeep: true,
+    altTip: 'Doesn’t refresh the game: mines keep their colors until F5',
+    onAlt: apply,
+    onGo: () => { apply(); saveNow(); setTimeout(() => location.reload(), 150); },
+  }) || false;
+}
+const MSG_BLUE = 'rgb(80, 182, 255)', MSG_RED = 'rgb(255, 124, 124)'; // (the game's battle message colours)
+function legacyTeamsLive() {
+  try { legacyTeamsMark(); } catch (err) { hud.warn('legacy team colours', err); }
+  if (!document.querySelector('.BattleHudComponentStyle-hudContainer')) return; // (the handle stays from the last battle)
+  try { if (window.__tkTeamRefresh) window.__tkTeamRefresh(); } catch (err) { hud.warn('legacy team refresh', err); }
+  hud.requestRebuild();
+  for (const span of document.querySelectorAll('.BattleMessagesComponentStyle-message')) {
+    const c = span.style.color;
+    if (c === MSG_BLUE || c === MSG_RED) span.style.color = c === MSG_BLUE ? MSG_RED : MSG_BLUE;
+  }
+  try { flagIcons(); } catch (err) { hud.warn('legacy flag icons', err); }
+  // the chat input (open while switching): its look is picked when the game draws it: drawn again
+  try {
+    const box = document.querySelector('[class*="BattleChatComponentStyle-inputContainer"]');
+    const k = box && Object.keys(box).find((x) => x.startsWith('__reactFiber$'));
+    for (let f = k && box[k], i = 0; f && i < 40; f = f.return, i++) {
+      const c = f.stateNode;
+      if (c && typeof c.forceUpdate === 'function' && c.state && 'chatInputMode' in c.state) { c.forceUpdate(); break; }
+    }
+  } catch (err) { hud.warn('legacy chat input', err); }
+}
+/*
+ * Tab in team Bravo (0.2.22, his wish, F8 switch tabSides, off by default; not only with Legacy Team Colors): Alfa's table left, Bravo's (yours) right,
+ * like the join buttons. The game puts your team's table first (blueTeamTableContainer, then redTeamTableContainer, in
+ * the flex row tablesContainer); CSS order swaps them, and their tables' left paddings (yours .5em, the other .875em: the
+ * gap between them) swap with them. Your team read at most once a second, and right when Tab opens (before its frame).
+ */
+function tabSideMark(force) {
+  const de = document.documentElement;
+  if (!de) return;
+  const now = performance.now();
+  if (!force && hud._tabSideAt && now - hud._tabSideAt < 1000) return;
+  hud._tabSideAt = now;
+  let on = false;
+  try {
+    const nav = window.__tkNav, store = lobbyStore();
+    if (nav && nav.inBattle && nav.matchSnap && store && nav.inBattle(store)) {
+      const s = nav.matchSnap(store);
+      const me = s && (s.players || []).find((p) => p.me);
+      on = settings.tabSides === true && !!me && String(me.team) === 'TEAM_B';
+    }
+  } catch (e) { on = false; }
+  if (de.hasAttribute('data-tk-tabbravo') !== on) de.toggleAttribute('data-tk-tabbravo', on);
+  if (!on || document.getElementById('tk-tabbravo')) return;
+  const st = document.createElement('style');
+  st.id = 'tk-tabbravo';
+  const T = (c) => `html[data-tk-tabbravo] .BattleTabStatisticComponentStyle-${c}TeamTableContainer`;
+  st.textContent = `${T('blue')} { order: 2 !important; }
+${T('red')} { order: 1 !important; }
+${T('blue')} table { padding: 0 0 1.5em .875em !important; }
+${T('red')} table { padding: 0 0 1.5em .5em !important; }`;
+  (document.head || de).append(st);
+}
 function kdText(k, d) { return (d ? k / d : k).toFixed(2); }
 function tabKdTick() {
   const mine = document.querySelectorAll('[data-tk-kdr]');
@@ -3179,6 +3593,18 @@ const UI_CSS = `
   .tiles .tile .tt small { font-size: 11px; }
   .tiles .tile .tarrow svg { width: 13px; height: 13px; }
   .tile.warn .tt small { color: #ffcf70; }
+  /* (the home page's search, 0.2.22) */
+  [hidden] { display: none !important; }
+  .msearch { display: flex; align-items: center; gap: 8px; height: 34px; margin: 0 0 10px; padding: 0 5px 0 10px; box-sizing: border-box; cursor: text;
+    border-radius: 9px; background: rgba(0,0,0,.25); border: 1px solid var(--line); transition: border-color .12s; }
+  .msearch:focus-within { border-color: rgba(46,168,255,.6); }
+  .msearch svg { flex: none; width: 15px; height: 15px; stroke: #8fb2c6; stroke-width: 2.2; fill: none; }
+  .msearch input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: #fff; font: inherit; font-size: 12.5px; }
+  .msearch input::placeholder { color: var(--muted); }
+  .msclear { flex: none; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 16px; line-height: 1; padding: 3px 6px; border-radius: 5px; cursor: pointer; }
+  .msclear:hover { color: #fff; background: rgba(255,255,255,.08); }
+  .found > .sec:first-child { margin-top: 0; }
+  .msnone { padding: 18px 4px; text-align: center; color: var(--muted); font-size: 12px; }
   .areacard { margin-top: 0; }
   .areanote { padding: 10px 12px; color: var(--muted); font-size: 11.5px; line-height: 1.45; border-top: 1px solid var(--line); }
   .areanote:first-child { border-top: 0; }
@@ -3338,6 +3764,32 @@ const UI_CSS = `
   .minisegs .miniseg { flex: none; padding: 3px 9px; font-size: 11.5px; border: 0; border-radius: 5px; background: transparent; color: #9fbdd0; box-shadow: none; }
   .minisegs .miniseg:hover { background: rgba(255,255,255,.08); color: #fff; }
   .minisegs .miniseg.active { background: linear-gradient(180deg, #2a9cf0, #1a78c4); color: #fff; }
+  .row.stack { flex-wrap: wrap; row-gap: 6px; }
+  .lreset { display: inline-grid; place-items: center; width: 20px; height: 20px; margin: -3px 0 -3px 6px; padding: 0; border: 0;
+    border-radius: 50%; background: transparent; color: #8fb2c6; cursor: pointer; vertical-align: middle; box-shadow: none; }
+  .lreset svg { width: 13px; height: 13px; stroke: currentColor; stroke-width: 2.4; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+  .lreset:hover { color: #fff; background: rgba(255,255,255,.1); }
+  .lreset.off { visibility: hidden; }
+  .fontrow .fontbtn { margin-left: auto; display: inline-flex; align-items: center; justify-content: space-between; gap: 10px; width: 190px;
+    padding: 5px 10px; border-radius: 7px; border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.06); color: #fff;
+    font-size: 14px; cursor: pointer; box-shadow: none; }
+  .fontrow .fontbtn:hover { border-color: rgba(46,168,255,.5); }
+  .fontrow .fontbtn .fname { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .fontrow .fontbtn::after { content: ''; flex: none; border: 5px solid transparent; border-top-color: #8fb2c6; margin-top: 5px; transition: transform .12s; }
+  .fontrow.fopen .fontbtn::after { transform: rotate(180deg); margin-top: -5px; }
+  .fontpop { display: none; width: 100%; }
+  .fontpop.open { display: block; }
+  .fontpop .msearch { margin: 0 0 6px; }
+  .flist { max-height: 260px; overflow-y: auto; padding: 4px; border-radius: 8px; background: rgba(0,0,0,.22); border: 1px solid rgba(255,255,255,.08); }
+  .fitem { padding: 6px 10px; border-radius: 6px; font-size: 16px; color: #e6eef4; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .fitem.hl { background: rgba(255,255,255,.08); }
+  .fitem.active { background: linear-gradient(180deg, #2a9cf0, #1a78c4); color: #fff; }
+  .fnone { padding: 8px 10px; color: var(--muted); font-size: 12.5px; }
+  .swatches { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; }
+  .swatch { position: relative; flex: none; width: 18px; height: 18px; padding: 0; border-radius: 50%; border: 2px solid rgba(255,255,255,.14); box-shadow: none; cursor: pointer; }
+  .swatch.active { border-color: #fff; box-shadow: 0 0 0 2px rgba(46,168,255,.55); }
+  .swatch.own { display: grid; place-items: center; overflow: hidden; background: conic-gradient(#ff6b6b, #ffd166, #7ee2a8, #4cc3ff, #b18cff, #ff6b6b); }
+  .swatch.own input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; }
 
   /* collapsible group */
   .group .row.head .count { font-size: 11px; color: var(--muted); }
@@ -3493,6 +3945,10 @@ const UI_CSS = `
   .copylayer .copy.near { opacity: .85; background: rgba(255,255,255,.06); border-color: rgba(150,205,240,.22); color: #dcebf4; }
   .copylayer .copy:hover { opacity: 1; background: #1a78c4; border-color: rgba(120,200,255,.6); color: #fff; }
   .copylayer .copy.done { opacity: 1; background: #1f9d55; border-color: #3ddc84; color: #fff; }
+  .copylayer .copymenu { position: fixed; pointer-events: auto; min-width: 8em; padding: 4px; border-radius: 8px; background: rgba(12, 14, 16, .98);
+    border: 1px solid rgba(255, 255, 255, .12); box-shadow: 0 10px 28px rgba(0, 0, 0, .6); font: 14px RubikRegular, sans-serif; color: #fff; }
+  .copylayer .copymenu div { padding: 6px 12px; border-radius: 5px; cursor: pointer; white-space: nowrap; }
+  .copylayer .copymenu div:hover { background: rgba(255, 255, 255, .08); }
   .edit { position: fixed; inset: 0; pointer-events: auto; background: rgba(0, 14, 24, .22); cursor: default; }
   .toolbar {
     position: fixed; top: 76px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 12px;
@@ -3513,12 +3969,15 @@ const UI_CSS = `
     background: rgba(10, 60, 95, .9); border-radius: 3px; white-space: nowrap; pointer-events: none;
   }
   .box.round .name { left: 50%; transform: translateX(-50%); }
+  .box.top .name { bottom: auto; top: 3px; left: 3px; margin: 0; }
+  .box.top .h.n { top: 2px; }
   .h { position: absolute; width: 11px; height: 11px; background: #fff; border: 2px solid #1677b3; display: none; }
   .box.sel .h { display: block; }
   .h.nw { left: -7px; top: -7px; cursor: nwse-resize; }
   .h.ne { right: -7px; top: -7px; cursor: nesw-resize; }
   .h.sw { left: -7px; bottom: -7px; cursor: nesw-resize; }
   .h.se { right: -7px; bottom: -7px; cursor: nwse-resize; }
+  .h.n { left: 50%; top: -6px; width: 30px; height: 9px; margin-left: -15px; border-radius: 4px; cursor: ns-resize; }
   .box.big { pointer-events: none; background: transparent; }
   .box.big .name, .box.big .h { pointer-events: auto; }
   .box.big .name { cursor: move; }
@@ -3561,7 +4020,26 @@ function ensureHost() {
   for (const type of ['pointerdown', 'pointerup', 'pointermove', 'mousedown', 'mouseup', 'mousemove', 'click', 'dblclick', 'wheel', 'contextmenu']) {
     host.addEventListener(type, (e) => e.stopPropagation());
   }
+  for (const type of ['keydown', 'keyup', 'keypress']) host.addEventListener(type, keyShield);
   document.body.appendChild(host);
+}
+
+/*
+ * No keys for the game behind the F8 menu and the HUD editor (0.2.22, his find: Shift in the editor fired his nuclear supply).
+ * The game listens on window / document in the bubble phase: while one is open a press stops before it; the client's own
+ * key listeners are capture ones on window and still run. A release stops only for a press kept from the game (one held as
+ * the menu opened gets its release, else it stuck: see the F9 panel). Keys typed into the client's own fields (in the shadow
+ * root) stop at its host.
+ */
+const shieldDowns = new Set();
+function keyShield(e) {
+  if (e.type === 'keyup') { if (shieldDowns.delete(e.code)) e.stopPropagation(); return; }
+  if (!panel && !editLayer) return;
+  if (e.type === 'keydown') shieldDowns.add(e.code);
+  e.stopPropagation();
+}
+for (const type of ['keydown', 'keyup', 'keypress']) {
+  window.addEventListener(type, (e) => { if (!(host && e.composedPath().includes(host))) keyShield(e); }, true);
 }
 
 function releaseMouse() {
@@ -3589,8 +4067,11 @@ async function openMenu(page) {
   releaseMouse();
   try { patchReport = await ipcRenderer.invoke('tk:patch-report'); } catch { patchReport = []; }
   const again = !!panel;
+  const searchHad = !!(panel && root && root.activeElement && root.activeElement.closest && root.activeElement.closest('.msearch'));
+  let menuFocus = null;
   const scroll = panel ? panel.querySelector('.body')?.scrollTop || 0 : 0;
   if (panel) panel.remove();
+  fontPop = null; // (a list of the old menu)
   if (menuPage !== 'feedback') fbPreviewClose(); // (another page: the feedback picture's big view goes)
   const on = settings.custom;
 
@@ -3675,7 +4156,153 @@ async function openMenu(page) {
     if (it.hint) lbl.append(h('small', {}, it.hint));
     const r = h('label', { class: 'row' + (value === null ? ' off' : '') }, box, lbl);
     if (value === null) r.append(h('span', { class: 'tag' }, 'in battle'));
-    return r;
+    if (!it.sub) return r;
+    // (its options fold out under it, like an element's)
+    const wrap = h('div', { class: 'group always' + (settings.menuUi.open[it.game] ? ' open' : '') });
+    r.classList.add('head');
+    r.append(chevron(wrap, it.game, 'More options'));
+    wrap.append(r, h('div', { class: 'kids' }, h('div', {}, ...it.sub.map((x) => (x.chatLook ? chatLookRow(x) : featureRow(x))))));
+    return wrap;
+  };
+
+  /* The battle chat's text (0.2.22, his wish): colour (the message text; names keep the team colour, as the game), size, font.
+   * The chat history: colour for new messages, size at once, a font rebuilds the HUD (its lines start over). The chat log
+   * the same with "Apply to chat log too" (chatLookCss). */
+  const CHAT_COLORS = [[null, '#ffffff'], ['#d6dde3', '#d6dde3'], ['#ffe27a', '#ffe27a'], ['#9fdcff', '#9fdcff'], ['#b4f28c', '#b4f28c'], ['#ffb8d9', '#ffb8d9']];
+  const chatLookRow = (it) => {
+    const ok = patchReport.some((p) => p.id === (it.chatLook === 'line' ? 'chatLine' : 'chatLook') && p.ok);
+    // (a reset arrow beside the name, there while the value isn't the game's (his wish); rst.sync() after each change)
+    const rst = h('button', { class: 'lreset' });
+    rst.append(svg('<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>'));
+    const lbl = h('span', { class: 'lbl' }, it.label, rst);
+    const isDef = () => (it.chatLook === 'color' ? hud.chatColorInt() == null : it.chatLook === 'size' ? hud.chatSize() === 1
+      : it.chatLook === 'line' ? hud.chatLine() === 1 : !hud.chatFontName());
+    rst.sync = () => rst.classList.toggle('off', isDef());
+    rst.sync();
+    const done = () => { chatLookCss(); save(); rst.sync(); };
+    let ctl;
+    if (it.chatLook === 'color') {
+      ctl = h('span', { class: 'swatches' });
+      const own = h('input', { type: 'color' });
+      own.value = settings.chatColor || '#ffffff';
+      const ownBox = h('label', { class: 'swatch own' }, own);
+      const paint = () => {
+        const c = hud.chatColorInt() != null ? settings.chatColor.toLowerCase() : null;
+        const listed = CHAT_COLORS.some(([v]) => v === c);
+        for (const b of ctl.querySelectorAll('button.swatch')) b.classList.toggle('active', (b.dataset.c || null) === c);
+        ownBox.classList.toggle('active', !!c && !listed);
+        if (c && !listed) ownBox.style.background = c;
+      };
+      const pick = (v) => { settings.chatColor = v; paint(); done(); };
+      for (const [v, shown] of CHAT_COLORS) {
+        const b = h('button', { class: 'swatch' });
+        b.style.background = shown;
+        if (v) b.dataset.c = v;
+        b.addEventListener('click', (e) => { e.preventDefault(); pick(v); });
+        ctl.append(b);
+      }
+      own.addEventListener('input', () => pick(own.value.toLowerCase()));
+      ctl.append(ownBox);
+      paint();
+      rst.addEventListener('click', (e) => { e.preventDefault(); pick(null); });
+      return h('div', { class: 'row choice' + (ok ? '' : ' na') }, lbl, ctl);
+    }
+    if (it.chatLook === 'size' || it.chatLook === 'line') {
+      // (size: 70-160 %; line spacing: 80-250 %, live (the drawing reads it each frame))
+      const key = it.chatLook === 'size' ? 'chatSize' : 'chatLine';
+      const range = h('input', { type: 'range', min: key === 'chatSize' ? '70' : '80', max: key === 'chatSize' ? '160' : '250', step: '5', class: 'msecs' });
+      const val = h('span', { class: 'msecs-val' });
+      range.value = String(Math.round((key === 'chatSize' ? hud.chatSize() : hud.chatLine()) * 100));
+      const show = () => { val.textContent = `${range.value}%`; };
+      show();
+      range.addEventListener('input', () => { settings[key] = Number(range.value) / 100; show(); done(); });
+      // (the history keeps its height: a new number of lines needs the game's HUD rebuilt, once the slider is let go)
+      let rows0 = hud.chatRows();
+      const rowsCheck = () => { const r = hud.chatRows(); if (r !== rows0) { rows0 = r; hud.requestRebuild(); } };
+      range.addEventListener('change', rowsCheck);
+      rst.addEventListener('click', (e) => { e.preventDefault(); settings[key] = 1; range.value = '100'; show(); done(); rowsCheck(); });
+      return h('div', { class: 'row slider' + (ok ? '' : ' na') }, lbl, h('span', { class: 'msecs-box' }, range, val));
+    }
+    // font
+    // (a button with the font in use; it opens the list with a search (0.2.22, his wish): every name in its own font, web
+    // fonts loaded as they scroll into view; arrows + Enter, Esc closes it (fontPop))
+    const fname = h('span', { class: 'fname' });
+    const showName = () => {
+      const n = hud.chatFontName();
+      fname.textContent = n || 'Game';
+      fname.style.fontFamily = n ? chatFontCss(n) : '';
+      if (n) webFontLoad(n);
+    };
+    showName();
+    const btn = h('button', { class: 'fontbtn' }, fname);
+    const input = h('input', { type: 'text', placeholder: 'Search fonts', spellcheck: 'false' });
+    const list = h('div', { class: 'flist' });
+    const pop = h('div', { class: 'fontpop' }, h('label', { class: 'msearch' }, svg(ICONS.search), input), list);
+    const row = h('div', { class: 'row choice stack fontrow' + (ok ? '' : ' na') }, lbl, btn, pop);
+    const all = [['', 'Game'], ...chatFontsHere().map((n) => [n, n])];
+    let shown = [], hl = 0, io = null;
+    const paint = (scroll) => {
+      list.querySelectorAll('.fitem').forEach((x, i) => {
+        x.classList.toggle('hl', i === hl);
+        if (scroll && i === hl) x.scrollIntoView({ block: 'nearest' });
+      });
+    };
+    const fill = () => {
+      const q = input.value.trim().toLowerCase();
+      const now = hud.chatFontName();
+      shown = all.filter(([, t]) => !q || t.toLowerCase().includes(q));
+      if (io) io.disconnect();
+      io = new IntersectionObserver((ents) => {
+        for (const en of ents) if (en.isIntersecting) { webFontLoad(en.target.dataset.f); io.unobserve(en.target); }
+      }, { root: list, rootMargin: '120px' });
+      list.replaceChildren(...shown.map(([v, t], i) => {
+        const it = h('div', { class: 'fitem' + (v === now ? ' active' : '') }, t);
+        if (v) {
+          it.style.fontFamily = chatFontCss(v);
+          if (isWebFont(v)) { it.dataset.f = v; io.observe(it); }
+        }
+        it.addEventListener('pointermove', () => { if (hl !== i) { hl = i; paint(); } });
+        it.addEventListener('click', (e) => { e.preventDefault(); pick(v); });
+        return it;
+      }));
+      if (!shown.length) list.append(h('div', { class: 'fnone' }, 'No font found'));
+      hl = q ? 0 : Math.max(0, shown.findIndex(([v]) => v === now));
+      paint(true);
+    };
+    const open = (on) => {
+      pop.classList.toggle('open', on);
+      row.classList.toggle('fopen', on);
+      if (on) {
+        input.value = '';
+        fill();
+        input.focus();
+        fontPop = { close: () => open(false), row, key };
+      } else {
+        if (io) io.disconnect();
+        if (fontPop && fontPop.row === row) fontPop = null;
+      }
+    };
+    const pick = (v) => {
+      settings.chatFont = v;
+      showName();
+      open(false);
+      btn.focus();
+      done();
+      hud.requestRebuild();
+    };
+    function key(e) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (shown.length) { hl = (hl + (e.key === 'ArrowDown' ? 1 : -1) + shown.length) % shown.length; paint(true); }
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (shown[hl]) pick(shown[hl][0]);
+      }
+    }
+    input.addEventListener('input', fill);
+    btn.addEventListener('click', (e) => { e.preventDefault(); open(!pop.classList.contains('open')); });
+    rst.addEventListener('click', (e) => { e.preventDefault(); pick(''); });
+    return row;
   };
 
   // Client features (work with or without the custom interface).
@@ -3685,8 +4312,10 @@ async function openMenu(page) {
     box.checked = settings[it.feature] !== false;
     box.disabled = !available;
     box.addEventListener('change', () => {
+      if (it.feature === 'legacyTeams' && legacyTeamsAsk(box)) return;
       settings[it.feature] = box.checked; applyCss(); save();
       if (it.feature === 'spotify' && !box.checked) closeSpotify();
+      if (it.feature === 'legacyTeams') legacyTeamsLive();
       document.querySelectorAll('[data-tk-keyrow]').forEach(paintKeyRow);
       root.querySelectorAll(`[data-dep="${it.feature}"]`).forEach((d) => d.classList.toggle('dep-off', !box.checked));
     });
@@ -3808,13 +4437,14 @@ async function openMenu(page) {
   logo.append(svg('<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 10h4M7 14h7"/>'));
   const base = baseOf();
 
+  const itemRow = (it) => (typeof it === 'string' ? row(byId[it]) : it.note ? h('div', { class: 'areanote' }, it.note) : it.feature ? featureRow(it) : it.tab ? tabRow(it) : it.choice ? choiceRow(it) : it.game ? gameRow(it) : group(it));
   const section = (sec, key) => {
     const collapsed = !!settings.menuUi.collapsed[key];
     const head = h('h2', {});
     const arrow = h('span', { class: 'secchev' });
     arrow.append(svg('<path d="M6 9l6 6 6-6"/>'));
     head.append(svg(ICONS[sec.icon]), h('span', { class: 'sectitle' }, sec.title), h('span', { class: 'spacer' }), arrow);
-    const items = sec.items.map((it) => (typeof it === 'string' ? row(byId[it]) : it.note ? h('div', { class: 'areanote' }, it.note) : it.feature ? featureRow(it) : it.tab ? tabRow(it) : it.choice ? choiceRow(it) : it.game ? gameRow(it) : group(it)));
+    const items = sec.items.map(itemRow);
     const el = h('div', { class: 'sec' + (on || sec.always ? '' : ' off') + (collapsed ? ' collapsed' : '') },
       head, h('div', { class: 'seckids' }, h('div', {}, h('div', { class: 'card' }, ...items))));
     head.addEventListener('click', () => {
@@ -3826,7 +4456,7 @@ async function openMenu(page) {
   };
 
   // pages: the overview (a grid of areas), the battle interface, one page per area (MENU_AREAS)
-  const go = (p) => { panel.querySelector('.body').scrollTop = 0; openMenu(p); };
+  const go = (p) => { menuSearch = ''; panel.querySelector('.body').scrollTop = 0; openMenu(p); };
   const PAGES = { hud: 'Battle HUD', feedback: 'Feedback' };
   for (const a of MENU_AREAS) PAGES[a.id] = a.title;
   if (!PAGES[menuPage]) menuPage = 'home';
@@ -3857,7 +4487,6 @@ async function openMenu(page) {
         h('small', {}, on ? 'Your own layout is active' : 'Off – the game\'s own interface'),
         on ? h('small', { class: 'lock' }, 'The game\'s own "center of the screen" and "interface size" options are locked while this is on.') : ''), sw),
       on ? h('div', { class: 'pwrap' }, presetPicker) : '',
-      section(IN_BATTLE, IN_BATTLE.title),
       ...MENU_SECTIONS.map((sec) => section(sec, sec.title))];
     foot = [h('div', { class: 'buttons' }, editBtn, resetBtn), statusLine()];
   } else if (menuPage === 'feedback') {
@@ -3869,14 +4498,48 @@ async function openMenu(page) {
     body = area.sections.map((sec) => section({ ...sec, always: true }, `${area.id}:${sec.title}`));
     foot = [na.length ? h('div', { class: 'status warn' }, `A game update changed some code: ${na.map((it) => it.label).join(', ')} not working right now.`) : statusLine()];
   } else {
-    // (feedback: its own wide button under the four tiles, set apart from them; 0.2.5)
+    // (feedback: its own wide button under the tiles, set apart from them; 0.2.5)
     const fb = h('button', { class: 'fbbtn' });
     fb.append(svg('<path d="M4.5 5.5h15v10h-9l-4.5 3.5v-3.5h-1.5z" stroke-linejoin="round"/><path d="M8.5 9.5h7M8.5 12h4.5" stroke-linecap="round"/>'),
       h('span', {}, 'Send feedback'), h('small', {}, 'Bug or idea'));
     fb.addEventListener('click', (e) => { e.preventDefault(); go('feedback'); });
-    body = [h('div', { class: 'tiles' },
+    const tiles = h('div', { class: 'tiles' },
       tile('hud', 'hud', 'Battle HUD', on ? `Custom · ${cur().name || BASE_LABEL[baseOf()]}` : 'Game\'s own'),
-      ...MENU_AREAS.map(areaTile)), fb];
+      ...MENU_AREAS.map(areaTile));
+    // the search: the rows of every page whose words (label, hint, section) hold all typed words, grouped by page and
+    // section, usable right there
+    const found = h('div', { class: 'found' });
+    const input = h('input', { type: 'text', spellcheck: 'false', placeholder: 'Search' });
+    input.value = menuSearch;
+    const clear = h('button', { class: 'msclear' }, '×');
+    const search = h('label', { class: 'msearch' }, svg(ICONS.search), input, clear);
+    const hay = (it, sec) => {
+      const el = typeof it === 'string' ? byId[it] : null;
+      const parts = el ? [el.label, el.hint, el.labelCentered, el.hintCentered, ...(el.sub || []).flatMap((x) => [x.label, x.hint])]
+        : it.group ? [it.group, ...it.items.flatMap((id) => [byId[id].label, byId[id].hint])] : [it.label, it.hint, it.note];
+      return [...parts, sec.title].filter(Boolean).join(' ').toLowerCase();
+    };
+    const draw = () => {
+      const words = menuSearch.toLowerCase().split(/\s+/).filter(Boolean);
+      tiles.hidden = fb.hidden = !!words.length;
+      clear.hidden = !menuSearch;
+      if (!words.length) { found.replaceChildren(); return; }
+      const pages = [{ id: 'hud', title: 'Battle HUD', sections: MENU_SECTIONS },
+        ...MENU_AREAS.map((a) => ({ ...a, sections: a.sections.map((x) => ({ ...x, always: true })) }))];
+      const out = [];
+      for (const p of pages) {
+        for (const sec of p.sections) {
+          const hits = sec.items.filter((it) => { const t = hay(it, sec); return words.every((w) => t.includes(w)); });
+          if (hits.length) out.push(section({ ...sec, title: sec.title === p.title ? p.title : `${p.title} · ${sec.title}`, items: hits }, `search:${p.id}:${sec.title}`));
+        }
+      }
+      found.replaceChildren(...(out.length ? out : [h('div', { class: 'msnone' }, 'Nothing found')]));
+    };
+    input.addEventListener('input', () => { menuSearch = input.value; draw(); });
+    clear.addEventListener('click', (e) => { e.preventDefault(); menuSearch = ''; input.value = ''; draw(); input.focus(); });
+    draw();
+    body = [search, tiles, fb, found];
+    menuFocus = input;
     foot = [statusLine(), updateLine()];
   }
   foot = foot.filter(Boolean);
@@ -3897,6 +4560,8 @@ async function openMenu(page) {
   root.append(panel);
   panel.querySelector('.body').scrollTop = scroll;
   makeMenuDraggable(panel);
+  // (the search keeps the keyboard through a redraw after a click on a found row; a fresh menu starts in it)
+  if (menuFocus && (!again || searchHad)) { menuFocus.focus(); menuFocus.setSelectionRange(menuFocus.value.length, menuFocus.value.length); }
   if (!again) { try { mmSearchTick(); } catch (e) { /* the next tick */ } } // (fullscreen: Esc lock while it is open)
 }
 
@@ -4391,7 +5056,6 @@ function lockInfo(row, label) {
  * process catches them before the game; this side tells it when a text field
  * has focus (so a letter key still types) and when a slot waits for a key.
  */
-const MENU_KEY_DEFAULT = [{ code: 'F8' }, null, null];
 const KEY_NAMES = { ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down', PageUp: 'PgU', PageDown: 'PgDn',
   Tab: 'TAB', ShiftLeft: 'L Shift', ShiftRight: 'R Shift', ControlLeft: 'L Ctrl', ControlRight: 'R Ctrl', AltLeft: 'L Alt', AltRight: 'R Alt',
   Escape: 'Esc', Backspace: 'Backspace', Delete: 'Del', Insert: 'Ins', Enter: 'Enter', CapsLock: 'Caps' };
@@ -4800,6 +5464,14 @@ function blRowShown(row) {
   return r.top >= top - 1 && r.bottom <= b.top + box.clientTop + box.clientHeight + 1;
 }
 
+/** A hex id back to a Kotlin Long (low, high), made by the class of `like` (any Long the game handed out). */
+function hexLong(hex, like) {
+  if (!hex || !like || typeof like !== 'object') return null;
+  try {
+    const x = BigInt.asUintN(64, String(hex).startsWith('-') ? -BigInt(`0x${String(hex).slice(1)}`) : BigInt(`0x${hex}`));
+    return new like.constructor(Number(x & 0xffffffffn) | 0, Number(x >> 32n) | 0);
+  } catch (err) { return null; }
+}
 /** A Kotlin Long (two 32-bit halves) as the game writes it in hex (friend rows' ids). */
 function longHex(v) {
   if (typeof v === 'number') return v.toString(16);
@@ -4876,6 +5548,8 @@ function friendsTick() {
 /** The battle list's own parts (columns, friend counts): every second and right after the list changes. */
 function listTick() {
   try { darkBg(); } catch (e) { hud.warn('darker background', e); }
+  try { chatLogCard(); } catch (e) { hud.warn('chat log card', e); }
+  try { chatLookCss(); } catch (e) { hud.warn('chat log text', e); }
   try { settingsOverlay(); } catch (e) { hud.warn('settings over the main menu', e); }
   try { linkBox(); } catch (e) { hud.warn('battle link box', e); }
   try { learnTabs(); } catch (e) { hud.warn('battle list tabs', e); }
@@ -5156,10 +5830,13 @@ function matchFill(cur, s) {
   // everyone as last seen; who isn't there any more stays (marked gone)
   const prev = new Map((cur.players || []).map((p) => [p.id, p]));
   const now = new Set();
+  const clans = histClans(); // (clan ids for the history's Clan item, his wish)
   for (const p of s.players) {
     const id = longHex(p.id) || String(p.id);
     now.add(id);
-    prev.set(id, { id, name: p.name != null ? String(p.name) : '?', clan: p.clan ? String(p.clan) : '', rank: kNum(p.rank),
+    const cl = clans.get(id), old = prev.get(id);
+    const cid = cl ? cl.hex : old && old.cid ? old.cid : undefined;
+    prev.set(id, { id, cid, name: p.name != null ? String(p.name) : '?', clan: p.clan ? String(p.clan) : '', rank: kNum(p.rank),
       team: p.team != null ? String(p.team) : null, gs: kNum(p.gs), score: kNum(p.score) || 0, kills: kNum(p.kills) || 0,
       deaths: kNum(p.deaths) || 0, cr: kNum(p.cr), stars: kNum(p.stars), me: !!p.me, gone: p.online === false });
   }
@@ -5421,6 +6098,10 @@ button.tkh-chip:hover, button.tkh-chip.on { border-color: rgba(255,255,255,.25);
 .tkh-tr .b { font-weight: 700; }
 .tkh-tr .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tkh-tr .nm i { font-style: normal; color: rgba(255,255,255,.5); }
+.tkh-tr .pn { cursor: pointer; color: inherit; } /* (the game's "body span { color: white }" otherwise: friends' names stayed white) */
+.tkh-tr.fr .nm { color: rgb(255,221,44); }
+.tkh-tr.fr .nm i { color: rgba(255,221,44,.6); }
+.tkh-tr .pn:hover { text-decoration: underline; }
 .tkh-note { flex-basis: 100%; font-size: 12px; color: rgba(255,255,255,.45); }
 .tkh-del { flex: none; width: 34px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
   box-sizing: border-box; padding: 0; border-radius: 7px; border: 1px solid rgba(255,102,102,.35); background: rgba(220,60,60,.22);
@@ -5514,6 +6195,7 @@ function openHistory() {
   });
   // (the game below gets nothing: no clicks, wheel or keys while it's open; Esc closes)
   for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'wheel', 'contextmenu']) back.addEventListener(t, (e) => e.stopPropagation());
+  back.addEventListener('wheel', () => invMenuClose(), { passive: true }); // (a name's menu stays where it opened: closed when the list scrolls)
   back.addEventListener('mousedown', (e) => {
     if (e.target === back) { closeHistory(); return; }
     // (a click outside the category menu / win rate box closes it)
@@ -5525,7 +6207,8 @@ function openHistory() {
   hud._histKeys = (e) => {
     if (!hud._histOpen) return;
     e.stopPropagation();
-    if (e.key === 'Escape') { e.preventDefault(); closeHistory(); }
+    if (e.key === 'Escape' && e.type === 'keydown' && document.querySelector('[data-tk-invmenu]')) { e.preventDefault(); invMenuClose(); return; } // (a name's menu first)
+    if (e.key === 'Escape' && e.type === 'keydown') { e.preventDefault(); closeHistory(); }
   };
   for (const t of ['keydown', 'keyup', 'keypress']) window.addEventListener(t, hud._histKeys, true);
   document.body.append(back);
@@ -5539,6 +6222,7 @@ function openHistory() {
 }
 function closeHistory() {
   hud._histOpen = false;
+  invMenuClose();
   // (a quick fade out, then gone; it takes no clicks meanwhile)
   document.querySelectorAll('[data-tk-hist]').forEach((e) => {
     if (e.hasAttribute('data-closing')) return;
@@ -5829,6 +6513,38 @@ function histReveal(item) {
   };
   hud._histRevealRaf = requestAnimationFrame(step);
 }
+/** Your friends' ids (hex) from the lobby's Friends state (patch battleList: nav.friendIds); empty when not there. */
+function histFriends() {
+  const nav = window.__tkNav, store = lobbyStore();
+  try { return new Set(((nav && nav.friendIds && store && nav.friendIds(store)) || []).map(longHex).filter(Boolean)); } catch (err) { return new Set(); }
+}
+/** Clan ids by player id (hex -> { hex, long }) from the lobby's ClanUserInfo (patch battleList: nav.clans; the server
+ * sends it for the players it shows you: battle list, friends, clan); players without a clan left out. */
+function histClans() {
+  const nav = window.__tkNav, store = lobbyStore(), out = new Map();
+  try {
+    for (const [u, c] of (nav && nav.clans && store && nav.clans(store)) || []) {
+      const h = longHex(c), uh = longHex(u);
+      if (h && h !== '0' && uh) out.set(uh, { hex: h, long: c });
+    }
+  } catch (err) { /* none */ }
+  return out;
+}
+/** A player's clan in the game's clan screen: its players' menu's own actions (ShowForeignClan); the history closes. */
+function histShowClan(hex, like) {
+  const nav = window.__tkNav, store = lobbyStore();
+  const id = like && longHex(like) === hex ? like : hexLong(hex, like);
+  if (!id) { toast('Couldn’t open the clan', 2200); return; }
+  try { nav.showClan(store, id); closeHistory(); } catch (err) { hud.warn('show clan', err); toast('Couldn’t open the clan', 2200); }
+}
+/** A friend request by name: the game's own AddFriend, as its players' menu sends it (the server answers as there). */
+function histAddFriend(name) {
+  const nav = window.__tkNav, store = lobbyStore();
+  try {
+    store.cas(nav.addFriend(name));
+    toast(`Friend request sent to ${name}`, 2200);
+  } catch (err) { hud.warn('add friend', err); toast('Couldn’t send the friend request', 2200); }
+}
 /** The scoreboard as it was at the end (or when you left): ALFA left, BRAVO right (as the game); DM one table. */
 function historyBoard(e) {
   const box = document.createElement('div');
@@ -5843,6 +6559,7 @@ function historyBoard(e) {
   const showLeft = hud._histShowLeft.has(e.key);
   const ps = showLeft ? all : all.filter((p) => p.me || !p.gone);
   const me = ps.find((p) => p.me);
+  const friends = histFriends(); // (their names in the game's friend yellow, his wish)
   if (leftN) {
     const tog = document.createElement('div');
     tog.className = `tkh-lefttog${showLeft ? ' on' : ''}`;
@@ -5863,9 +6580,9 @@ function historyBoard(e) {
       + `<div class="tkh-tr h" style="${cols}"><span>#</span><span>PLAYER</span><span class="r">SCORE</span><span class="r">K</span><span class="r">D</span>${hasCr ? '<span class="r">CRYSTALS</span>' : ''}</div>`;
     if (!list.length) h += `<div class="tkh-tr gone" style="${cols}"><span></span><span>–</span></div>`;
     list.forEach((p, i) => {
-      h += `<div class="tkh-tr${p.me ? ' me' : ''}${p.gone ? ' gone' : ''}" style="${cols}"${p.gone ? '' : ''}>`
+      h += `<div class="tkh-tr${p.me ? ' me' : ''}${p.gone ? ' gone' : ''}${!p.me && friends.has(p.id) ? ' fr' : ''}" style="${cols}">`
         + `<span>${i + 1}</span><span class="nm">${rankPicUrl(p.rank) ? `<img src="${rankPicUrl(p.rank)}" alt="" style="width:1.3em;height:1.3em;vertical-align:-.3em;margin-right:.35em">` : ''}`
-        + `${p.clan ? `<i>[${histEsc(p.clan)}]</i> ` : ''}${histEsc(p.name)}${p.gone ? ' <i>(left)</i>' : ''}</span>`
+        + `<span class="pn" data-name="${histEsc(p.name)}" data-id="${histEsc(p.id)}"${p.cid ? ` data-cid="${histEsc(p.cid)}"` : ''}${p.me ? ' data-me="1"' : ''}>${p.clan ? `<i>[${histEsc(p.clan)}]</i> ` : ''}${histEsc(p.name)}</span>${p.gone ? ' <i>(left)</i>' : ''}</span>`
         + `<span class="r b">${p.score}</span><span class="r">${p.kills}</span><span class="r">${p.deaths}</span>`
         + (hasCr ? `<span class="r">${p.cr != null ? p.cr.toLocaleString() : ''}</span>` : '') + '</div>';
     });
@@ -5874,6 +6591,25 @@ function historyBoard(e) {
     t.innerHTML = h;
     return t;
   };
+  // (a player's name: Copy name / Profile, the invitation card's menu)
+  box.addEventListener('click', (ev) => {
+    const pn = ev.target.closest('.pn');
+    if (!pn) return;
+    ev.stopPropagation();
+    const name = pn.dataset.name;
+    // (Add to friends: not for you, not for a friend already (asked now: the list may have changed since the board was drawn))
+    const can = !pn.dataset.me && !histFriends().has(pn.dataset.id) && window.__tkNav && window.__tkNav.addFriend;
+    // (Clan: the clan id known now (lobby) or recorded in the battle; not your own clan (the game opens that one its own way))
+    const clans = window.__tkNav && window.__tkNav.showClan ? histClans() : null;
+    const live = clans && clans.get(pn.dataset.id);
+    const cid = live ? live.hex : clans && pn.dataset.cid;
+    const meRow = me && clans ? clans.get(me.id) : null;
+    const mine = (meRow && meRow.hex) || (me && me.cid);
+    let like = live ? live.long : null;
+    if (!like && clans) { const any = clans.values().next().value; like = any ? any.long : null; }
+    const clan = !pn.dataset.me && cid && cid !== mine && like ? () => histShowClan(cid, like) : null;
+    invMenu(pn, name, { kind: 'hist', addFriend: can ? () => histAddFriend(name) : null, clan });
+  });
   if (e.teamMode) {
     for (const tm of ['TEAM_A', 'TEAM_B']) box.append(table(TEAM_NAME[tm], tm === 'TEAM_A' ? e.teams.A : e.teams.B, ps.filter((p) => p.team === tm), !!me && me.team === tm, tm === 'TEAM_A' ? 'red' : 'blue'));
   } else box.append(table('PLAYERS', null, ps, false));
@@ -7870,7 +8606,8 @@ function friendFormat(box, b) {
   if (online && online.style.marginTop) online.style.marginTop = ''; // (0.1.60 moved ONLINE; not any more)
   const own = box.querySelector(':scope > [data-tk-fmt]');
   const label = [...box.children].find((c) => c !== online && !c.hasAttribute('data-tk-fmt'));
-  const text = b && b.formatId && b.formatId !== 'CLASSIC' && b.formatName ? b.formatName : null;
+  // (a private battle: the game shows no type there; the client's, PRO battles too (0.2.22, his wish))
+  const text = b && b.formatName && (b.priv || (b.formatId && b.formatId !== 'CLASSIC')) ? b.formatName : null;
   // the type ("Railgun Master", the game's "PRO battles") as big as the map line under it (.875em of the row)
   const row = box.closest('[id]');
   const rowSize = row ? parseFloat(getComputedStyle(row).fontSize) : 0;
@@ -7883,22 +8620,64 @@ function friendFormat(box, b) {
     const w = b ? '400' : '';
     if (x.style.fontWeight !== w) x.style.fontWeight = w;
   };
-  if (!text || !label) {
+  // A private battle: the game draws no type under ONLINE and gives ONLINE its looser "not in a battle" style (line
+  // height 1.375rem instead of 18px, module 82347's status block). The client's type there takes the looks of a public
+  // battle's row (its ONLINE and label classes, learnt from one on screen, kept: localStorage tk-frpub); none seen yet:
+  // ONLINE left as the game has it and a plain line laid over the room right under it (the game's label class alone is
+  // placed elsewhere, a line in the flow lifted ONLINE: his tests).
+  if (hud._frPub === undefined) { try { hud._frPub = JSON.parse(localStorage.getItem('tk-frpub')) || null; } catch (e) { hud._frPub = null; } }
+  if (label && b && !b.priv && online) {
+    const p = hud._frPub;
+    if (!p || p.online !== online.className || p.label !== label.className || p.tag !== label.tagName) {
+      hud._frPub = { online: online.className, label: label.className, tag: label.tagName };
+      try { localStorage.setItem('tk-frpub', JSON.stringify(hud._frPub)); } catch (e) { /* next time */ }
+    }
+  }
+  if (online) {
+    const priv = !!(text && b && b.priv);
+    if (online._tkSet != null && online.className !== online._tkSet) { online._tkCls = online.className; online._tkSet = null; }
+    if (priv) {
+      if (online._tkSet == null) online._tkCls = online.className;
+      const cls = hud._frPub ? hud._frPub.online : online._tkCls;
+      if (online.className !== cls) online.className = cls;
+      online._tkSet = cls;
+    } else if (online._tkSet != null) {
+      online.className = online._tkCls;
+      online._tkSet = null;
+    }
+  }
+  if (!text) {
     if (own) own.remove();
     if (label && label.style.display === 'none') label.style.display = '';
     if (label) looks(label);
     return;
   }
-  if (label.style.fontSize || label.style.fontFamily || label.style.fontWeight) { label.style.fontSize = ''; label.style.fontFamily = ''; label.style.fontWeight = ''; }
+  if (label && (label.style.fontSize || label.style.fontFamily || label.style.fontWeight)) { label.style.fontSize = ''; label.style.fontFamily = ''; label.style.fontWeight = ''; }
   let el = own;
   if (!el) {
-    el = document.createElement(label.tagName);
+    el = document.createElement(label ? label.tagName : hud._frPub ? hud._frPub.tag : 'div');
     el.setAttribute('data-tk-fmt', '');
-    label.after(el);
+    (label || online || box.lastChild).after(el);
   }
-  if (el.className !== label.className) el.className = label.className;
+  const elCls = label ? label.className : hud._frPub ? hud._frPub.label : '';
+  if (el.className !== elCls) el.className = elCls;
+  const plain = !elCls;
+  if (plain !== (el.style.position === 'absolute')) {
+    el.style.position = plain ? 'absolute' : '';
+    el.style.right = plain ? '0' : '';
+    el.style.whiteSpace = plain ? 'nowrap' : '';
+    el.style.color = plain ? 'rgba(255,255,255,.62)' : '';
+    el.style.lineHeight = plain ? '1.2' : '';
+  }
+  if (plain && online) {
+    if (getComputedStyle(box).position === 'static') box.style.position = 'relative';
+    // (ONLINE's line is 1.375rem there, the type's 18px further down in a public row: the text's bottom, not the line's)
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const top = `${Math.round(online.offsetTop + online.offsetHeight - rem * 0.125)}px`;
+    if (el.style.top !== top) el.style.top = top;
+  } else if (el.style.top) el.style.top = '';
   if (el.textContent !== text) el.textContent = text;
-  if (label.style.display !== 'none') label.style.display = 'none';
+  if (label && label.style.display !== 'none') label.style.display = 'none';
   looks(el);
 }
 
@@ -8036,13 +8815,12 @@ function friendLines() {
       row.append(line);
     }
     line._b = b;
-    // "Railgun Master · Zone  4:5": the type (PRO for Pro Battles), the map (never the battle's own
-    // name), the score in the game's order (left team : right team), their team's in white; without
-    // teams: their points : the best other's
-    const type = b.formatId && b.formatId !== 'CLASSIC' && b.formatName ? b.formatName : 'PRO';
+    // "Zone CTF – 4:5": the map (never the battle's own name), the score in the game's order (left team : right team),
+    // their team's in white; without teams: their points : the best other's. A private battle (0.2.22, his wish): a lock
+    // before the map (its type under ONLINE: friendFormat)
     // the mode right after the map ("Sandbox CTF"): short names as players say them (MODE_SHORT)
     const mode = modeShort(b.mode);
-    const key = `${type}|${b.map}|${mode}|${b.a}|${b.b}|${b.side}|${b.mine}|${b.other}`;
+    const key = `${b.priv}|${b.map}|${mode}|${b.a}|${b.b}|${b.side}|${b.mine}|${b.other}`;
     if (line._key !== key) {
       line._key = key;
       line.textContent = '';
@@ -8052,6 +8830,13 @@ function friendLines() {
       const [l, r] = b.teams
         ? [sc(b.a, b.side === 'TEAM_A' ? '#fff' : grey), sc(b.b, b.side === 'TEAM_B' ? '#fff' : grey)]
         : [sc(b.mine, '#fff'), sc(b.other, grey)];
+      if (b.priv) {
+        const k = document.createElement('i');
+        k.innerHTML = INV_LOCK;
+        k.style.cssText = 'display:inline-block;width:.95em;height:.95em;margin-right:.3em;vertical-align:-.1em';
+        k.firstChild.style.cssText = 'display:block;width:100%;height:100%';
+        line.append(k);
+      }
       line.append(`${b.map || 'Battle'}${mode ? ` ${mode}` : ''} – `, l, sc(':', grey), r);
     }
     // right edge as ONLINE; as far from the bottom as ONLINE is from the top
@@ -8542,6 +9327,9 @@ function flagTimers() {
   const now = performance.now();
   const editing = !!editLayer;
   const on = settings.flagTimer !== false && (editing || ctfNow());
+  // (the blue box is the left one, with Legacy Team Colors the red one: ALFA's, 0.2.22)
+  let legacy = false;
+  try { legacy = !!(window.__tkTeamLegacy && window.__tkTeamLegacy()); } catch (e) { legacy = false; }
   for (const side of ['blue', 'red']) {
     let st = null;
     for (const s of hud._blink.values()) if (s.blue === (side === 'blue') && now - s.at < 1000) st = s;
@@ -8558,13 +9346,13 @@ function flagTimers() {
     el.querySelector('.arc').setAttribute('stroke-dashoffset', String(100 - 100 * (left != null ? left : FLAG_RETURN_S) / FLAG_RETURN_S));
     el.classList.toggle('urgent', left != null && left <= 5);
     el.classList.toggle('preview', left == null);
-    // its own place: beside its score box, outside (blue left of it, red right of it), same height
+    // its own place: beside its score box, outside (the left box's left of it, the right box's right of it), same height
     const r = st.rect;
     const fs = Math.max(11, r.h * 0.64);
     el.style.fontSize = fs + 'px';
     const gap = Math.max(4, r.h * 0.22);
     const w = el.offsetWidth, h = el.offsetHeight;
-    el.style.left = (side === 'blue' ? r.x - gap - w : r.x + r.w + gap) + 'px';
+    el.style.left = ((side === 'blue') !== legacy ? r.x - gap - w : r.x + r.w + gap) + 'px';
     el.style.top = (r.y + (r.h - h) / 2) + 'px';
   }
 }
@@ -9320,7 +10108,11 @@ function endBar(show) {
     col = mine > other ? 'rgb(118,255,51)' : mine < other ? 'rgb(255,102,102)' : '#fff';
     // (your team's number blue, the other's red, as the game's table draws the teams (yours always blue), 0.2.17, his
     // wish; ALFA / BRAVO colours before. Yours bright, the other's dimmed)
-    const n = (v, tm) => `<span style="color:${me.team === tm ? 'rgb(96,164,255)' : 'rgb(255,112,92)'};opacity:${me.team === tm ? 1 : 0.55}">${v}</span>`;
+    // (Legacy Team Colors: ALFA red, BRAVO blue, 0.2.22, his wish; only here: the match history keeps yours blue)
+    let legacy = false;
+    try { legacy = !!(window.__tkTeamLegacy && window.__tkTeamLegacy()); } catch (e) { legacy = false; }
+    const blue = (tm) => (legacy ? tm === 'TEAM_B' : me.team === tm);
+    const n = (v, tm) => `<span style="color:${blue(tm) ? 'rgb(96,164,255)' : 'rgb(255,112,92)'};opacity:${me.team === tm ? 1 : 0.55}">${v}</span>`;
     score = `${n(a, 'TEAM_A')}<span style="color:rgba(255,255,255,.35);padding:0 .3em">:</span>${n(b, 'TEAM_B')}`;
   } else if (me) {
     const place = 1 + (s.players || []).filter((p) => !p.me && p.score > me.score).length;
@@ -9425,14 +10217,6 @@ function endScroll(box) {
   for (const k in want) if (bar.style[k] !== want[k]) bar.style[k] = want[k];
   th.style.height = `${Math.round(thH)}px`;
   th.style.top = `${Math.round(thTop)}px`;
-}
-/** The end of a round's results table (the game's BattleResultStyle / BattleResultHeaderComponentStyle ...) on screen? */
-function battleResultsUp() {
-  for (const x of document.querySelectorAll('[class*="BattleResultStyle-"], [class*="BattleResultHeaderComponentStyle-"], [class*="BattleResultNavigationComponentStyle-"]')) {
-    const r = x.getBoundingClientRect();
-    if (r.width > 0 && r.height > 0 && getComputedStyle(x).visibility !== 'hidden') return true;
-  }
-  return false;
 }
 setInterval(() => { try { battleTimer(); } catch (e) { hud.warn('battle timer', e); } }, 250);
 setInterval(() => { try { chatBtnMeasure(); } catch (e) { /* next tick */ } }, 500);
@@ -10398,6 +11182,7 @@ setInterval(() => { if (assetsOpen || document.querySelector('[data-tk-assets]')
 function closeMenu() {
   if (panel) panel.remove();
   panel = null;
+  menuSearch = '';
   fbPreviewClose(); // (the feedback picture's big view goes with the menu)
   try { mmSearchTick(); } catch (e) { /* the next tick */ } // (the Esc lock let go, unless something else needs it)
 }
@@ -10495,6 +11280,7 @@ function resetSelected() {
     hud.requestRebuild();
   } else {
     delete cur().layout[byId[selected].follows || selected];
+    if (selected === 'chatHistory' && cur().layout.chatHistory) { delete cur().layout.chatHistory; hud.requestRebuild(); }
   }
   applyCss();
   save();
@@ -10517,7 +11303,7 @@ function updateNote(missing) {
 
 /** Current window rectangle of an element, or null if not on screen. */
 /** Canvas elements we shift (and size) through their anchor. */
-const SHIFTED = ['score', 'fund', 'overdrive', 'sideButtons', 'supplies', 'killFeed'];
+const SHIFTED = ['score', 'fund', 'overdrive', 'sideButtons', 'supplies', 'emoteButton', 'killFeed'];
 const lastRect = {};
 
 /** Ask the game where an element would be drawn right now (goes through our hook, which records it). */
@@ -10575,7 +11361,8 @@ function labelOf(el) {
 function makeBox(el) {
   const box = h('div', { class: 'box' + (el.id === 'radar' ? ' round' : '') },
     h('span', { class: 'name' }, labelOf(el)));
-  for (const corner of el.resizable === false ? [] : ['nw', 'ne', 'sw', 'se']) {
+  // (the chat history: its top edge sets how many lines it keeps, chatRows)
+  for (const corner of el.id === 'chatHistory' ? ['n'] : el.resizable === false ? [] : ['nw', 'ne', 'sw', 'se']) {
     const handle = h('div', { class: 'h ' + corner });
     handle.addEventListener('pointerdown', (e) => startDrag(e, el, corner));
     box.append(handle);
@@ -10610,10 +11397,14 @@ function loop() {
       box.classList.toggle('sel', selected === el.id);
     }
     Object.assign(box.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+    if (el.id === 'chatHistory') { const nm = box.querySelector('.name'), t = `${labelOf(el)} · ${hud.chatRows()} lines`; if (nm && nm.textContent !== t) nm.textContent = t; }
     // Smaller boxes on top; screen-sized ones are only grabbed by their name tag.
     const area = r.width * r.height;
     box.style.zIndex = String(Math.max(1, 1000000 - Math.round(area / 10)));
-    box.classList.toggle('big', area > 0.35 * innerWidth * innerHeight);
+    // (the chat history grown to the top stays a normal box: grabbed anywhere, smaller ones still on top of it)
+    box.classList.toggle('big', el.id !== 'chatHistory' && area > 0.35 * innerWidth * innerHeight);
+    // (a box at the window's top: its name tag inside, else it sat above the screen)
+    box.classList.toggle('top', r.top < 22);
   }
   let hint = editLayer.querySelector('.hint');
   if (!any && !hint) editLayer.append(h('div', { class: 'hint' }, 'Join a battle to edit the HUD.'));
@@ -10653,7 +11444,8 @@ function startDrag(e, el, corner) {
     x0: e.clientX,
     y0: e.clientY,
     r0: r,
-    fixed: corner ? cornerPoint(r, OPPOSITE[corner]) : null,
+    fixed: corner && OPPOSITE[corner] ? cornerPoint(r, OPPOSITE[corner]) : null,
+    rows0: corner === 'n' ? hud.chatRows() : 0,
     target: el.follows || el.id,              // dragging the chat history moves the chat box
     layout0: layoutNow(el.follows || el.id),
     pointerId: e.pointerId,
@@ -10703,6 +11495,26 @@ function onDragMove(e) {
   const { el, r0 } = drag;
   const ddx = e.clientX - drag.x0;
   const ddy = e.clientY - drag.y0;
+
+  if (drag.corner === 'n') {
+    // ---- the chat history's lines: one more per line height dragged up (the game rebuilds its HUD for each change), up to
+    // the window's top (it grows upwards from its bottom)
+    // (a line's height from the game's own last layout (the box measured at the press can be one rebuild behind: it let
+    // the history grow past the window's top); the larger of the two)
+    const fd = hud._fdef.chatHistory, vw = view();
+    const live = fd && fd.rows > 0 && vw ? (fd.h / fd.rows) * vw.ky : 0;
+    const rowPx = Math.max(4, r0.height / drag.rows0, live || 0);
+    const fit = Math.max(1, Math.floor((r0.top + r0.height - CHAT_TOP_GAP) / rowPx));
+    const rows = clamp(Math.round(drag.rows0 - ddy / rowPx), 1, Math.min(CHAT_ROWS_MAX, fit));
+    if (rows !== hud.chatRows()) {
+      const l = { ...(cur().layout.chatHistory || {}) };
+      const base = Math.round(rows * hud.chatSize() * hud.chatLine() * 100) / 100; // (kept at size and spacing 100 %)
+      if (Math.abs(base - 8) < 0.01) delete l.rows; else l.rows = base;
+      if (Object.keys(l).length) cur().layout.chatHistory = l; else delete cur().layout.chatHistory;
+      hud.requestRebuild();
+    }
+    return;
+  }
 
   if (!drag.corner) {
     // ---- move, with snapping of the element's center to the screen's center lines
@@ -10867,16 +11679,17 @@ function messageText(row, withName) {
   return name ? `${name}: ${text}` : text;
 }
 
+/* The checkmark belongs to the message, not the button (the pool's buttons go to other rows as the list moves): the
+ * button, the battle chat log's right-click "Copy text" and Ctrl+C on a selection all mark it (0.2.22, his wish). */
+const copyDone = new WeakMap(); // row -> shown until
+function copyMark(row) { copyDone.set(row, Date.now() + 1200); }
 function copyButton() {
   const b = h('button', { class: 'copy' });
   b.append(svg(COPY_ICON));
   b.addEventListener('click', (e) => {
     if (!b._row) return;
     ipcRenderer.send('tk:copy', messageText(b._row, e.shiftKey));
-    b.replaceChildren(svg(DONE_ICON));
-    b.classList.add('done');
-    clearTimeout(b._t);
-    b._t = setTimeout(() => { b.replaceChildren(svg(COPY_ICON)); b.classList.remove('done'); }, 1200);
+    copyMark(b._row);
   });
   copyLayer.append(b);
   copyPool.push(b);
@@ -10905,12 +11718,76 @@ function copyTick() {
       b.style.display = '';
       const near = mousePos.x >= r.left - 26 && mousePos.x <= r.right && mousePos.y >= r.top && mousePos.y <= r.bottom;
       b.classList.toggle('near', near);
+      const done = (copyDone.get(row) || 0) > Date.now();
+      if (done !== b.classList.contains('done')) { b.classList.toggle('done', done); b.replaceChildren(svg(done ? DONE_ICON : COPY_ICON)); }
     }
   }
   for (let i = used; i < copyPool.length; i++) copyPool[i].style.display = 'none';
+  if (copyMenuEl && !(copyMenuEl._row && copyMenuEl._row.isConnected)) copyMenuClose();
   if (used) requestAnimationFrame(copyTick);
   else setTimeout(copyTick, 400);
 }
+
+/* The battle chat log (CHAT_CARD's window: in a battle, not the lobby chat): right-click a message -> "Copy text"; Ctrl+C copies
+ * the message under the mouse (or a selection in the log) (0.2.22, his wish). Both mark the copied messages' buttons. */
+let copyMenuEl = null;
+function logRow(el) {
+  const row = el && el.closest ? el.closest(COPY_ROW) : null;
+  const win = row && row.closest('.ChatComponentStyle-chatWindow');
+  try { return win && win.matches(CHAT_CARD) ? row : null; } catch (e) { return null; }
+}
+function copyMenuClose() { if (copyMenuEl) { copyMenuEl.remove(); copyMenuEl = null; } }
+function copyMenu(row, x, y) {
+  copyMenuClose();
+  // (copy buttons off: no layer yet)
+  ensureHost();
+  if (!copyLayer || !copyLayer.isConnected) { copyLayer = h('div', { class: 'copylayer' }); root.append(copyLayer); copyPool.length = 0; }
+  const m = h('div', { class: 'copymenu' });
+  const it = h('div', {}, 'Copy text');
+  it.addEventListener('click', () => { ipcRenderer.send('tk:copy', messageText(row, false)); copyMark(row); copyMenuClose(); });
+  m.append(it);
+  m._row = row;
+  m.style.left = `${x}px`;
+  m.style.top = `${y}px`;
+  copyLayer.append(m);
+  const r = m.getBoundingClientRect();
+  if (r.right > innerWidth) m.style.left = `${Math.max(0, x - r.width)}px`;
+  if (r.bottom > innerHeight) m.style.top = `${Math.max(0, y - r.height)}px`;
+  copyMenuEl = m;
+}
+addEventListener('contextmenu', (e) => {
+  const row = logRow(e.target);
+  if (!row) return;
+  e.preventDefault();
+  e.stopPropagation();
+  copyMenu(row, e.clientX, e.clientY);
+}, true);
+addEventListener('pointerdown', (e) => { if (copyMenuEl && !e.composedPath().includes(copyMenuEl)) copyMenuClose(); }, true);
+addEventListener('wheel', () => copyMenuClose(), { capture: true, passive: true });
+addEventListener('keydown', (e) => {
+  if (copyMenuEl && e.key === 'Escape') { copyMenuClose(); e.preventDefault(); e.stopImmediatePropagation(); return; }
+  if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || e.code !== 'KeyC' || e.repeat) return;
+  // (text selected in a field (the battle chat's input): the field's own copy)
+  const a = document.activeElement;
+  if (a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && a.selectionStart !== a.selectionEnd) return;
+  // a selection in the log (the game keeps its chat input focused while the log is open: then there's none), else the
+  // message under the mouse (his wish), its button's room on the left included
+  const sel = window.getSelection();
+  const text = sel && sel.rangeCount ? sel.toString().trim() : '';
+  const logRows = [...document.querySelectorAll(COPY_ROW)].filter((r) => logRow(r));
+  let rows = text ? logRows.filter((r) => sel.containsNode(r, true)) : [];
+  let out = text;
+  if (!rows.length) {
+    const row = logRows.find((r) => { const q = r.getBoundingClientRect(); return mousePos.x >= q.left - 26 && mousePos.x <= q.right && mousePos.y >= q.top && mousePos.y <= q.bottom; });
+    if (!row) return;
+    rows = [row];
+    out = messageText(row, false);
+  }
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  ipcRenderer.send('tk:copy', out);
+  rows.forEach(copyMark);
+}, true);
 
 // ---------------------------------------------------------------- wiring
 
@@ -11100,9 +11977,6 @@ function presetSnap() {
   if (!api || !ls || !cs) return null;
   return api.snap(cs, ls);
 }
-const presetLine = (p) => [`${p.mapName || 'Map'} ${modeShort(p.mode)}`.trim(), p.format && p.format !== 'NO_FORMAT' ? p.formatName : 'PRO',
-  `${p.maxPlayers} players`, `${p.timeLimit === '∞' || !+p.timeLimit ? '∞' : `${p.timeLimit} min`}`,
-  `score ${p.scoreLimit === '∞' || !+p.scoreLimit ? '∞' : p.scoreLimit}`].join(' · ');
 /** "Save preset" next to "All on / All off": a name (map + mode to start with), then it's kept. */
 function presetSave(anchor) {
   const p = presetSnap();
@@ -15240,7 +16114,7 @@ async function renderAccounts() {
  * beside it = nothing happens. -> true = asked (the game's step waits for run()).
  */
 const LOGOUT_CSS = `
-[data-tk-logout] { position: fixed; inset: 0; z-index: 2147483300; display: flex; align-items: center; justify-content: center;
+[data-tk-logout] { position: fixed; inset: 0; z-index: 2147483300; pointer-events: auto; display: flex; align-items: center; justify-content: center;
   background: rgba(0,0,0,.55); font: 13px/1.45 RubikRegular, sans-serif; color: #fff; opacity: 0; transition: opacity .14s ease; }
 [data-tk-logout].in { opacity: 1; }
 [data-tk-logout] .box { width: min(380px, 90vw); box-sizing: border-box; padding: 18px 20px 16px; border-radius: 12px;
@@ -15249,7 +16123,12 @@ const LOGOUT_CSS = `
 [data-tk-logout].in .box { translate: 0 0; }
 [data-tk-logout] h3 { margin: 0 0 8px; font-size: 16px; font-weight: 700; }
 [data-tk-logout] p { margin: 0 0 16px; color: rgba(255,255,255,.72); }
-[data-tk-logout] .row { display: flex; gap: 8px; justify-content: flex-end; }
+[data-tk-logout] .btns { display: flex; gap: 8px; justify-content: flex-end; }
+[data-tk-logout] .btns.three button { flex: 1 1 0; min-width: 0; white-space: nowrap; }
+[data-tk-logout] button[data-tip] { position: relative; }
+[data-tk-logout] button[data-tip]:is(:hover, :focus-visible)::after { content: attr(data-tip); position: absolute; left: 50%; bottom: calc(100% + 8px);
+  translate: -50% 0; padding: 6px 9px; border-radius: 6px; background: #05121a; border: 1px solid rgba(255,255,255,.18);
+  font: 400 12px RubikRegular, sans-serif; color: rgba(255,255,255,.9); white-space: nowrap; pointer-events: none; }
 [data-tk-logout] .tick { display: flex; align-items: center; gap: 8px; margin: -6px 0 16px; cursor: pointer; color: rgba(255,255,255,.85); user-select: none; }
 [data-tk-logout] .tick input { width: 15px; height: 15px; margin: 0; accent-color: rgb(255,110,110); cursor: pointer; }
 [data-tk-logout] .tick:hover { color: #fff; }
@@ -15264,25 +16143,39 @@ const LOGOUT_CSS = `
  * A question box over the game (0.2.15: Log out, Remember me): title, text, the go button (red unless keep = the safe
  * one is green) and the other one; Esc / a click beside it = the other one. The first button has the focus (Enter).
  */
-// (tick: a checkbox's label (unticked at first); onGo gets whether it's ticked)
-function tkAsk({ title, text, go, no, onGo, onNo, safeFirst = false, tick = '' }) {
-  if (document.querySelector('[data-tk-logout]')) return false;
-  if (!document.getElementById('tk-logout-css')) { const st = document.createElement('style'); st.id = 'tk-logout-css'; st.textContent = LOGOUT_CSS; document.head.append(st); }
+// (tick: a checkbox's label (unticked at first); onGo gets whether it's ticked. alt / onAlt: a third button between the
+// two. parent: the F8 menu's shadow root for a question from the menu (on the page it would sit under the menu). goKeep:
+// the go button green (nothing to warn about))
+// (altTip: a hover label on the third button, his ask)
+function tkAsk({ title, text, go, no, onGo, onNo, safeFirst = false, tick = '', alt = '', onAlt, altTip = '', parent = null, goKeep = false }) {
+  if (tkAskOpen()) return false;
+  const into = parent || document.body;
+  if (!(parent ? parent.querySelector('#tk-logout-css') : document.getElementById('tk-logout-css'))) {
+    const st = document.createElement('style'); st.id = 'tk-logout-css'; st.textContent = LOGOUT_CSS; (parent || document.head).append(st);
+  }
   const el = document.createElement('div');
   el.setAttribute('data-tk-logout', '');
   el.innerHTML = `<div class="box"><h3>${histEsc(title)}</h3><p>${histEsc(text)}</p>`
     + (tick ? `<label class="tick"><input type="checkbox"><span>${histEsc(tick)}</span></label>` : '')
-    + '<div class="row"></div></div>';
-  const row = el.querySelector('.row');
+    + '<div class="btns"></div></div>'; // (not "row": the F8 menu has its own .row, a question can open in there)
+  const row = el.querySelector('.btns');
   const tickBox = el.querySelector('.tick input');
   const bNo = document.createElement('button'); bNo.type = 'button'; bNo.className = safeFirst ? 'keep' : 'no'; bNo.textContent = no;
-  const bGo = document.createElement('button'); bGo.type = 'button'; bGo.className = 'go'; bGo.textContent = go;
-  row.append(bNo, bGo);
+  const bGo = document.createElement('button'); bGo.type = 'button'; bGo.className = goKeep ? 'keep' : 'go'; bGo.textContent = go;
+  row.append(bNo);
+  if (alt) {
+    row.classList.add('three'); // (three buttons: the same width)
+    const bAlt = document.createElement('button'); bAlt.type = 'button'; bAlt.className = 'no'; bAlt.textContent = alt;
+    if (altTip) bAlt.dataset.tip = altTip;
+    bAlt.addEventListener('click', () => done('alt'));
+    row.append(bAlt);
+  }
+  row.append(bGo);
   const done = (yes) => {
     window.removeEventListener('keydown', keys, true);
     el.classList.remove('in');
     setTimeout(() => el.remove(), 150);
-    try { if (yes) onGo(!!(tickBox && tickBox.checked)); else if (onNo) onNo(); } catch (e) { hud.warn('question box', e); }
+    try { if (yes === 'alt') { if (onAlt) onAlt(); } else if (yes) onGo(!!(tickBox && tickBox.checked)); else if (onNo) onNo(); } catch (e) { hud.warn('question box', e); }
   };
   const keys = (e) => { e.stopImmediatePropagation(); if (e.key === 'Escape') { e.preventDefault(); done(false); } };
   for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'wheel', 'contextmenu']) el.addEventListener(t, (e) => e.stopPropagation());
@@ -15290,10 +16183,14 @@ function tkAsk({ title, text, go, no, onGo, onNo, safeFirst = false, tick = '' }
   bNo.addEventListener('click', () => done(false));
   bGo.addEventListener('click', () => done(true));
   window.addEventListener('keydown', keys, true);
-  document.body.append(el);
+  into.append(el);
   requestAnimationFrame(() => el.classList.add('in'));
   setTimeout(() => { try { bNo.focus(); } catch (e) { /* */ } }, 0);
   return true;
+}
+/** A question box is up (on the page or in the F8 menu). */
+function tkAskOpen() {
+  return !!(document.querySelector('[data-tk-logout]') || (typeof root !== 'undefined' && root && root.querySelector('[data-tk-logout]')));
 }
 function logoutAsk(run) {
   if (document.querySelector('[data-tk-logout]')) return true;
@@ -15407,58 +16304,6 @@ function accAdd() {
   try { localStorage.removeItem(ACC_KEYS.hash); localStorage.removeItem(ACC_KEYS.old); localStorage.removeItem(ACC_KEYS.single); } catch (e) { hud._accBusy = false; hud.warn('add account', e); return; }
   ipcRenderer.send('tk:log', 'accounts: adding an account (login screen)');
   setTimeout(() => location.reload(), 150);
-}
-
-/* ------------------------------------------------------------------ Stuck keys
- * (0.2.20, his find; the official client does it too "every now and then"). The game's battle input (window keydown /
- * keyup / blur, callableName "onKeyUp" / "onBlur") handles a key's release only while its input is on (State
- * inputEnabled); a key let go while it's off (the F9 panel, a screen over the battle, the mouse given back ...) stays
- * pressed in the game: the tank drives on by itself. A release of a key that isn't pressed changes nothing there (its key
- * state acts only on a change), so for 3 s after each real release, and after the moments its input comes back (F9 panel
- * closed, mouse taken back, window focus, Esc / Enter let go), the release is sent again for each control key that isn't
- * held. In a battle only.
- */
-const KEY_CTRL = /^(Key[A-Z]|Digit\d|Arrow(Up|Down|Left|Right)|Space|Numpad\w+|Shift(Left|Right)|Control(Left|Right)|Comma|Period|Slash|Semicolon|Quote|Bracket(Left|Right)|Backslash|Minus|Equal|Backquote)$/;
-const keyHeld = new Set(), keySeen = new Set(), keyUpAt = new Map();
-let keyTimer = 0;
-window.addEventListener('keydown', (e) => { if (e.isTrusted && KEY_CTRL.test(e.code)) { keyHeld.add(e.code); keySeen.add(e.code); keyUpAt.delete(e.code); } }, true);
-window.addEventListener('keyup', (e) => {
-  if (!e.isTrusted) return;
-  keyHeld.delete(e.code);
-  if (KEY_CTRL.test(e.code)) keyUpAt.set(e.code, Date.now());
-  if (e.code === 'Escape' || e.code === 'Enter' || e.code === 'NumpadEnter') keysRelease();
-  keyTick();
-}, true);
-window.addEventListener('blur', () => keyHeld.clear());
-window.addEventListener('focus', () => keysRelease());
-document.addEventListener('pointerlockchange', () => { if (document.pointerLockElement) keysRelease(); });
-/** Every control key seen that isn't held now: its release sent again for the next 3 s. */
-function keysRelease() {
-  const now = Date.now();
-  for (const c of keySeen) if (!keyHeld.has(c)) keyUpAt.set(c, now);
-  keyTick();
-}
-function keyTick() {
-  if (keyTimer || !keyUpAt.size) return;
-  keyTimer = setInterval(() => {
-    const now = Date.now();
-    let battle = false, covered = false;
-    // (only with the battle itself in front: settings (their key rows listen to releases too), panels, the pause menu or a
-    // text field = the battle's input is off anyway; the 3 s start again once they're gone)
-    try {
-      const a = document.activeElement;
-      battle = accInBattle();
-      covered = battle && (!!document.querySelector(`[data-tk-panel], ${SET_BLOCK}, #modal-root [class*="BattlePauseMenuComponentStyle-"]`)
-        || !!(a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable)));
-    } catch (err) { /* not yet */ }
-    for (const [code, at] of keyUpAt) {
-      if (keyHeld.has(code)) { keyUpAt.delete(code); continue; }
-      if (covered) { keyUpAt.set(code, now); continue; }
-      if (now - at > 3000) { keyUpAt.delete(code); continue; }
-      if (battle) { try { window.dispatchEvent(new KeyboardEvent('keyup', { code, bubbles: true, cancelable: true })); } catch (err) { /* next */ } }
-    }
-    if (!keyUpAt.size) { clearInterval(keyTimer); keyTimer = 0; }
-  }, 300);
 }
 
 /* ------------------------------------------------------------------ Spotify panel
@@ -15649,7 +16494,6 @@ function spDropFocus(always = false) {
 function closeSpotify() {
   window.removeEventListener('pointerdown', spOutside, true);
   spDropFocus(true);
-  keysRelease();
   clearTimeout(sp.timer); clearInterval(sp.tick);
   sp.view = null; // (opened again: the player, not the playlists page)
   // the mouse back to the game (it held it when the panel opened)
@@ -16124,10 +16968,24 @@ window.addEventListener('keydown', (e) => {
   // the preset list, the share / delete box, the feedback picture's big view; text fields with their own Esc are taken
   // before this). In fullscreen the keyboard lock is held while the menu is open (mmSearchTick), held on to the keyup.
   if (e.key !== 'Escape' || e.repeat || !panel || keyWait || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
-  if (presetUi.list || presetUi.mode === 'share' || presetUi.mode === 'delete' || hud._fbPrevKey) return;
+  if (presetUi.list || presetUi.mode === 'share' || presetUi.mode === 'delete' || hud._fbPrevKey || tkAskOpen()) return;
   e.preventDefault();
   e.stopImmediatePropagation();
   escHold();
+  if (fontPop) { fontPop.close(); return; } // (the font list closes first)
+  // (a search typed in: Esc empties it first)
+  const q = menuPage === 'home' && panel.querySelector('.msearch input');
+  if (q && q.value) { menuSearch = ''; q.value = ''; q.dispatchEvent(new Event('input')); q.focus(); return; }
+  closeMenu();
+}, true);
+
+// (a click beside the F8 menu closes it (0.2.22, his wish); not while the HUD editor is up, not on the client's own boxes in
+// its layer (a preset list, a question: opened from the menu))
+window.addEventListener('pointerdown', (e) => {
+  if (fontPop && !e.composedPath().includes(fontPop.row)) fontPop.close();
+  if (!panel || editLayer || keyWait) return;
+  const path = e.composedPath();
+  if (path.includes(panel) || (host && path.includes(host))) return;
   closeMenu();
 }, true);
 
@@ -16353,4 +17211,5 @@ if (document.documentElement) menuWatchStart(); else window.addEventListener('DO
 
 // (the darker background from the very start: the loading screen shows before anything else of the client runs)
 try { darkBg(); } catch (e) { /* the 1 s tick sets it */ }
+try { chatLogCard(); } catch (e) { /* set with the next save */ }
 try { settingsOverlay(); } catch (e) { /* the 1 s tick sets it */ }

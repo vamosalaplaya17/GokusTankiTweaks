@@ -40,6 +40,13 @@ const DEFAULT_SETTINGS = {
   toolbar: null,          // editor toolbar position { x, y }, null = top center
   menu: null,             // F8 menu position { x, y }, null = centered
   copyButtons: true,      // copy buttons next to chat log messages
+  chatLogCard: true,      // the battle's chat log as a floating dark card like the settings panel (0.2.22)
+  chatColor: null,        // battle chat text colour '#rrggbb' (null = the game's white), F8 › Chat › Show chat (0.2.22)
+  chatSize: 1,            // battle chat history text size (0.7 .. 1.6)
+  chatLine: 1,            // battle chat history line spacing (0.8 .. 2.5)
+  chatFont: '',           // battle chat history font: a font's name (preload CHAT_FONTS), '' = the game's
+  chatLookLog: false,     // the same colour / size / font in the chat log
+  legacyTeams: false,     // Legacy Team Colors: team Alfa red, Bravo blue like the Flash game (patch legacyTeams, 0.2.22)
   battleList: true,       // "Battle list" item in the battle's pause menu
   battleListKeys: true,   // arrow keys move the selection in the game's battle list
   playTiles: null,        // the Play window's tiles as last seen (names, pictures) for the quick buttons
@@ -99,6 +106,7 @@ const DEFAULT_SETTINGS = {
   ctfBlink: true,         // CTF score: number and box blink along with the flag
   flagTimer: true,        // CTF: return countdown next to the score while a flag lies dropped
   tabAway: true,          // Tab: players who only disconnected stay, greyed out with the time until the kick (0.2.17)
+  tabSides: false,        // Tab in team Bravo: Alfa's table left, yours right (0.2.22, off by default)
   battleTimer: true,      // how long you've been in this battle (round), top right; movable in Edit layout
   endScreen: true,        // see-through end screen with your damage dealt / distance under the table
   endCamera: true,        // end screen: Alt + click turns the camera around your tank while Alt is held
@@ -870,8 +878,28 @@ function createWindow(acc = null) {
   });
 
   // Hotkeys, caught before the game sees them.
+  // (Chromium drops EVERY key event after a key press the browser side kept (preventDefault here), releases of other keys
+  // included, until the next key press: W held while F9 opened the Spotify panel never got its release, the tank drove on
+  // until W was pressed again (his find, DIAG 2026-12-04). So after each kept key a press + release of F24 (bound to
+  // nothing) goes to the page: the next real release gets through again.)
+  let unblockAt = 0;
+  const unblock = () => {
+    if (unblockAt) return;
+    unblockAt = 1;
+    setImmediate(() => {
+      unblockAt = 0;
+      if (contents.isDestroyed()) return;
+      try {
+        contents.sendInputEvent({ type: 'keyDown', keyCode: 'F24' });
+        contents.sendInputEvent({ type: 'keyUp', keyCode: 'F24' });
+      } catch (err) { log('keys unblock:', String(err && err.message || err)); }
+    });
+  };
   contents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
+    if (input.key === 'F24') return;
+    const pd = event.preventDefault.bind(event);
+    event = { preventDefault: () => { pd(); unblock(); } };
     // (a battle search running and the page says Esc should end it (mmSearch): caught here, before the page and before
     // the browser itself, which would leave fullscreen on Esc; the page then presses the search's Cancel. 0.2.5)
     if (input.key === 'Escape' && mmSearch.get(contents.id)) {
@@ -1421,6 +1449,55 @@ accounts.register(ipcMain, (...parts) => log(...parts), fromGame, openAccountWin
 updater.register(ipcMain, (...parts) => log(...parts), fromGame);
 
 ipcMain.handle('tk:patch-report', (e) => patchReports.get(e.sender.id) || []);
+
+/*
+ * Web fonts for the battle chat (0.2.22, his wish: fonts that work on every PC): Google Fonts (free licences), fetched once
+ * into userData/fonts, only the latin / cyrillic files. -> [{ range, data }] (data = woff2 bytes; the page makes FontFaces
+ * from the bytes: no font URL for the game page's rules), null when it can't be had.
+ */
+const FONT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+const FONT_SUBSETS = /^(latin|latin-ext|cyrillic|cyrillic-ext)$/;
+const fontJobs = new Map();
+let fontErrAt = 0;
+async function webFont(name) {
+  const dir = path.join(app.getPath('userData'), 'fonts');
+  const key = name.replace(/[^A-Za-z0-9]/g, '_');
+  const idx = path.join(dir, `${key}.json`);
+  try {
+    const faces = JSON.parse(fs.readFileSync(idx, 'utf8'));
+    return faces.map((f) => ({ range: f.range, data: fs.readFileSync(path.join(dir, f.file)) }));
+  } catch { /* not here yet */ }
+  const get = async (url, ua) => {
+    const r = await net.fetch(url, { headers: ua ? { 'User-Agent': FONT_UA } : {}, signal: AbortSignal.timeout(15000) });
+    if (!r.ok) throw new Error(`${r.status} ${url}`);
+    return r;
+  };
+  const css = await (await get(`https://fonts.googleapis.com/css2?family=${encodeURIComponent(name).replace(/%20/g, '+')}&display=swap`, true)).text();
+  const faces = [];
+  for (const m of css.matchAll(/\/\*\s*([\w-]+)\s*\*\/\s*@font-face\s*\{([^}]*)\}/g)) {
+    if (!FONT_SUBSETS.test(m[1])) continue;
+    const url = /src:\s*url\((https:\/\/fonts\.gstatic\.com\/[^)\s]+)\)/.exec(m[2]);
+    const range = /unicode-range:\s*([^;]+);/.exec(m[2]);
+    if (!url) continue;
+    faces.push({ range: range ? range[1].trim() : '', data: Buffer.from(await (await get(url[1])).arrayBuffer()) });
+  }
+  if (!faces.length) throw new Error(`no font files for ${name}`);
+  fs.mkdirSync(dir, { recursive: true });
+  faces.forEach((f, i) => { f.file = `${key}-${i}.woff2`; fs.writeFileSync(path.join(dir, f.file), f.data); });
+  fs.writeFileSync(idx, JSON.stringify(faces.map(({ range, file }) => ({ range, file }))));
+  return faces.map(({ range, data }) => ({ range, data }));
+}
+ipcMain.handle('tk:font', (event, name) => {
+  if (!fromGame(event) || typeof name !== 'string' || !/^[A-Za-z0-9 ]{1,40}$/.test(name)) return null;
+  if (!fontJobs.has(name)) {
+    fontJobs.set(name, webFont(name).catch((err) => {
+      fontJobs.delete(name); // (tried again next time)
+      if (Date.now() - fontErrAt > 60000) { fontErrAt = Date.now(); log(`font ${name}: ${err && err.message}`); }
+      return null;
+    }));
+  }
+  return fontJobs.get(name);
+});
 
 /*
  * Feedback (0.2.5, his design: built as if the client were public): a player's bug report or idea goes to a channel
