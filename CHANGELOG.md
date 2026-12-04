@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.21
+- Game update #850: every feature works again (the game had renamed its internal parts; more of them are now found again by themselves at the next update).
+- Drop Flag: the game now drops the flag with F (the grenade key), so the client no longer changes the game's Drop Flag keys; V stays the client's Hide HUD key.
+- Settings › Controls: the game's new emote keys sit in the Battle group.
+- End screen: the client's results look comes at once (the game's own results showed for a moment first).
+- Battle chat: emotes sit in their line again when the chat is moved in the HUD editor (the picture stayed where the game's chat would be).
+- Battle creation: "All off" / "All on" switch every option (only a few changed, the rest stayed as they were).
+- Battle presets: a copy of a copy is named "Name (3)" (it was "Name (2) (2)").
+- Main menu: a number key pressed right after coming back from another screen works at once (it did nothing for a moment).
+- Garage search: picking a paint scrolls the paints to it again (it stayed where it was).
+- Garage search: the suggestions no longer disappear while you type or use the arrow keys.
+- Augments / skins search: the "more to unlock" card goes away as soon as you type (it stayed for a moment).
+
 ## 0.2.20
 - Spotify panel (F9): a heart next to the song adds it to your Liked Songs (click again to take it out). The first time, Spotify asks you to log in once more for the extra permission.
 - Spotify panel: a click anywhere outside it closes it, and after a click on its buttons your keys go to the game again.

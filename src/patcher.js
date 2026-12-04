@@ -22,6 +22,18 @@ const CORE = {
   k3_1: 'enum ordinal',
   far: 'component render',
   v12s: 'HUD anchor (element, x, y)',
+  // (update #850, 2026-12-04: these renamed too and took 17 patches with them; found again the same way since)
+  oaq: 'element builder: add a child',
+  uaq: 'element builder: add a component',
+  paq: 'element builder: add a text',
+  m9m: 'element builder: build',
+  xaq: 'element builder: set props',
+  waq: 'element builder: props',
+  iav: 'text getter',
+  jav: 'text getter (2nd)',
+  fav: 'component unmount',
+  nz6: 'component start',
+  b4q: 'HUD element layout',
 };
 
 const DN = '[\\w$]+';
@@ -71,6 +83,29 @@ function findCore(code) {
   // layout patches write it: radar, score, fund, overdrive, effects)
   const an = [...code.matchAll(new RegExp(`\\.(${DN})=function\\(t,n,i\\)\\{var r=this\\.${DN}\\(t\\);return new ${DN}\\(r,n,i\\)\\}`, 'g'))];
   out.v12s = an.length === 1 ? an[0][1] : null;
+  // the element builder (every screen of the game is built with it): uaq(type, props fn) = this.<add>(<wrap>(t),n),
+  // next to it paq(text) = this.oaq(t)
+  const b = [...code.matchAll(new RegExp(`\\.(${DN})=function\\(t,n\\)\\{this\\.${DN}\\(${DN}\\(t\\),n\\)\\},${DN}\\(${DN}\\)\\.(${DN})=function\\(t\\)\\{this\\.(${DN})\\(t\\)\\}`, 'g'))];
+  if (b.length === 1) [, out.uaq, out.paq, out.oaq] = b[0];
+  // build: what a child builder is turned into before it's added ("x.oaq(y.m9m())", thousands of times)
+  out.m9m = out.oaq ? winner(tally(code, new RegExp(`\\.${desc(out.oaq)}\\(${DN}\\.(${DN})\\(\\)\\)`, 'g')), 100) : null;
+  // set props: xaq(fn) = fn(this.waq())
+  const x = [...code.matchAll(new RegExp(`\\.(${DN})=function\\(t\\)\\{t\\(this\\.(${DN})\\(\\)\\)\\}`, 'g'))];
+  if (x.length === 1) [, out.xaq, out.waq] = x[0];
+  // text getters: three members set side by side at the end of a module's interface ("X(Nt).iav=ot,X(Nt).jav=_t,
+  // X(Nt).kav=at,l=new Mt,t.$_$=t.$_$||{}"); of the matches, the one whose first member is used most
+  const tg = [...code.matchAll(new RegExp(`\\(${DN}\\)\\.(${DN})=${DN},${DN}\\(${DN}\\)\\.(${DN})=${DN},${DN}\\(${DN}\\)\\.${DN}=${DN},${DN}=new ${DN},t\\.\\$_\\$=t\\.\\$_\\$\\|\\|\\{\\}`, 'g'))]
+    .map((m) => ({ a: m[1], b: m[2], n: (code.match(new RegExp(`\\.${desc(m[1])}\\(`, 'g')) || []).length }))
+    .sort((p, q) => q.n - p.n);
+  if (tg.length && tg[0].n >= 100 && (!tg[1] || tg[1].n * 4 < tg[0].n)) { out.iav = tg[0].a; out.jav = tg[0].b; }
+  // unmount: what componentWillUnmount calls
+  out.fav = winner(tally(code, new RegExp(`\\.componentWillUnmount=function\\(\\)\\{return this\\.(${DN})\\(\\)\\}`, 'g')), 10);
+  // component start: run inside try by the component's start (".mz6=function(){try{this.nz6()}catch")
+  const st = [...new Set([...code.matchAll(new RegExp(`\\.${DN}=function\\(\\)\\{try\\{this\\.(${DN})\\(\\)\\}catch`, 'g'))].map((m) => m[1]))].filter((n) => !/_\d+$/.test(n));
+  out.nz6 = st.length === 1 ? st[0] : null;
+  // HUD element layout: empty in the element base class, between f4q(t,n){this.x.y(t,this,n)} and g4q(t,n,i){var r,e,u,s,o,_=this.z()?n:i;
+  const hl = [...code.matchAll(new RegExp(`\\.${DN}=function\\(t,n\\)\\{this\\.${DN}\\.${DN}\\(t,this,n\\)\\},${DN}\\(${DN}\\)\\.(${DN})=function\\(t,n\\)\\{\\},${DN}\\(${DN}\\)\\.${DN}=function\\(t,n,i\\)\\{var r,e,u,s,o,_=this\\.${DN}\\(\\)\\?n:i;`, 'g'))];
+  out.b4q = hl.length === 1 ? hl[0][1] : null;
   return out;
 }
 
@@ -81,14 +116,26 @@ function findCore(code) {
 function toDialect(code) {
   const found = findCore(code);
   const renamed = [], unsure = [];
+  const map = new Map(); // name in this script -> name after (all applied in one pass: swaps work too)
+  const nows = new Set(Object.values(found).filter(Boolean));
   for (const known of Object.keys(CORE)) {
     const now = found[known];
     if (!now) { unsure.push(known); continue; }
     if (now === known) continue;
-    // (the known name must be free in this script, or renaming would merge two members)
-    if (new RegExp(`\\.${desc(known)}(?![\\w$])`).test(code)) { unsure.push(known); continue; }
-    code = code.replace(new RegExp(`(?<=\\.)${desc(now)}(?![\\w$])`, 'g'), known);
+    // (the known name taken by another member in this script (update #850: bas_1 and far went to small unrelated
+    // members): that member moves aside to "<known>$tk" first, or renaming would merge two members. Only when it's used
+    // with a dot alone (an object key "known:" wouldn't follow) and the spare name is free)
+    if (new RegExp(`\\.${desc(known)}(?![\\w$])`).test(code) && !nows.has(known)) {
+      const spare = `${known}$tk`;
+      if (new RegExp(`[{,]${desc(known)}:`).test(code) || code.includes(`.${spare}`)) { unsure.push(known); continue; }
+      map.set(known, spare);
+    }
+    map.set(now, known);
     renamed.push([known, now]);
+  }
+  if (map.size) {
+    const re = new RegExp(`(?<=\\.)(${[...map.keys()].map(desc).join('|')})(?![\\w$])`, 'g');
+    code = code.replace(re, (n) => map.get(n));
   }
   return { code, renamed, unsure };
 }
@@ -136,7 +183,8 @@ function hookHudElement(code, name, id) {
   const sets = [];
   for (const m of code.matchAll(new RegExp(`this\\.${esc(F)}=`, 'g'))) {
     const at = m.index + m[0].length;
-    const add = new RegExp(`^([\\s\\S]{1,1100}?),${N}\\(this(?:\\.xz7\\(\\))?\\)\\.${N}\\(${esc(G)}\\(this\\)\\)`).exec(code.slice(at, at + 1200));
+    // (the world getter (xz7, ezf since update #850) as any name)
+    const add = new RegExp(`^([\\s\\S]{1,1100}?),${N}\\(this(?:\\.${N}\\(\\))?\\)\\.${N}\\(${esc(G)}\\(this\\)\\)`).exec(code.slice(at, at + 1200));
     if (add) sets.push({ at, expr: add[1] });
   }
   if (sets.length !== 1) return { matches: sets.length };
@@ -339,12 +387,29 @@ const SCORE_PATCHES = [
     // which sets its scaling/anchor in its constructor: _I(this,u,0,1).
     // We wrap that scaling object so the lines can be shifted per frame.
     apply(code, names) {
-      const re = /(case 0:case 1:var ([\w$]+)=[\w$]+\([\w$]+\(\)\)\.[\w$]+\([\w$]+\);)([\w$]+)\(this,\2,0,1\)/g;
+      // (update #850 sets fields in between: "...;this.q1gv_1=3,this.r1gv_1=.65,RI(this,u,0,1)")
+      const re = /(case 0:case 1:var ([\w$]+)=[\w$]+\([\w$]+\(\)\)\.[\w$]+\([\w$]+\);(?:this\.[\w$]+=[^,;()]+,)*)([\w$]+)\(this,\2,0,1\)/g;
       const found = [...code.matchAll(re)];
       if (found.length !== 1) return { matches: found.length };
       const m = found[0];
       const N = JSON.stringify(names);
       const rep = `${m[1]}${m[3]}(this,(window.__tkHud?window.__tkHud.scalingHook(${m[2]},"chatHistory",${N},this):${m[2]}),0,1)`;
+      return { matches: 1, code: code.slice(0, m.index) + rep + code.slice(m.index + m[0].length) };
+    },
+  },
+  {
+    id: 'chatEmotes',
+    label: 'Chat emotes move with the chat history',
+    // (update #850) An emote line's picture is drawn apart from the text, from the element's own default spot
+    // (its x and .65 of the height), not from the rectangle chatHistory shifts: the client's shift is added to it.
+    // for(var u=<rect>.<h>/t.<el>.<h>(),s=24*u,o=t.<el>.<x>()-s,_=t.<el>.<f>*i.<view>.<h>()+t.<el>.<f>*u,...
+    apply(code) {
+      const re = /(for\(var ([\w$]+)=[\w$]+\(\)\.[\w$]+\.[\w$]+\/([\w$]+\.[\w$]+)\.[\w$]+\(\),([\w$]+)=24\*\2,[\w$]+=\3\.[\w$]+\(\)-\4)(,[\w$]+=\3\.[\w$]+\*[\w$]+\.[\w$]+\.[\w$]+\(\)\+\3\.[\w$]+\*\2)(,)/g;
+      const found = [...code.matchAll(re)];
+      if (found.length !== 1) return { matches: found.length };
+      const m = found[0];
+      const H = '(window.__tkHud?window.__tkHud.emoteShift';
+      const rep = `${m[1]}+${H}(0):0)${m[5]}+${H}(1):0)${m[6]}`;
       return { matches: 1, code: code.slice(0, m.index) + rep + code.slice(m.index + m[0].length) };
     },
   },
@@ -452,11 +517,11 @@ const SCORE_PATCHES = [
     label: 'Overdrive time display',
     // The overdrive shows "<percent>%". Let the client choose the text (time left).
     apply(code) {
-      const re = /(t\.[\w$]+\.h60_1=i\/100,t\.[\w$]+\.e3l\(!\(100===i\)\),)t\.([\w$]+)\.s68\(i\+"%"\)/g;
+      const re = /(t\.[\w$]+\.[\w$]+=i\/100,t\.[\w$]+\.e3l\(!\(100===i\)\),)t\.([\w$]+)\.([\w$]+)\(i\+"%"\)/g;
       const found = [...code.matchAll(re)];
       if (found.length !== 1) return { matches: found.length };
       const m = found[0];
-      const rep = `${m[1]}t.${m[2]}.s68(window.__tkHud?window.__tkHud.odText(i,t,${JSON.stringify(m[2])}):i+"%")`;
+      const rep = `${m[1]}t.${m[2]}.${m[3]}(window.__tkHud?window.__tkHud.odText(i,t,${JSON.stringify(m[2])}):i+"%")`;
       return { matches: 1, code: code.slice(0, m.index) + rep + code.slice(m.index + m[0].length) };
     },
   },
@@ -472,14 +537,29 @@ const SCORE_PATCHES = [
       // (local names are the minifier's: matched by back references)
       const normal = [...code.matchAll(/(var ([\w$]+)=[\w$]+,([\w$]+)=([\w$]+)\.([\w$]+),[\w$]+=\3\.equals[^;]*?,([\w$]+)=[\w$]+\([\w$]+\(\)\)\.[\w$]+\(\2\.[\w$]+\);[\w$]+\.b3m\()([\w$]+)\(\6,\2\)\)/g)];
       const centered = [...code.matchAll(/([\w$]+)\.b3m\(([\w$]+)\(([\w$]+),([\w$]+)\)\),\1\.b4q\(t,n\)/g)];
-      if (normal.length !== 1 || centered.length !== 1) return { matches: normal.length + centered.length };
-      const dev = /case 3:([\w$]+)=new ([\w$]+)\([\w$]+,[\w$]+,[\w$]+\);break;case 4:\1=new /.exec(code); // weapon/hull device button class
       const hook = (e, id) => `(window.__tkHud?window.__tkHud.scalingHook(${e},${id},${N}):${e})`;
-      const [, nHead, z, , d, field, b, nFn] = normal[0];
+      let nEdit = null;
+      if (normal.length === 1) {
+        const [, nHead, z, , d, field, b, nFn] = normal[0];
+        nEdit = { at: normal[0].index, len: normal[0][0].length,
+          text: `${nHead}${nFn}(${hook(b, `0===${d}.${field}.k3_1?"supplies":"sideButtons"`)},${z}))` };
+      } else if (!normal.length) {
+        // (update #850) the normal layout places each button through a helper P(t, x, button, n, group):
+        // switch(type.k3_1){case 0:g=<supplies group>;...;default:throw ..("Invalid supply type")} ... P(t,..,m,n,g)
+        const W = '[\\w$]+', E = (x) => x.replace(/\$/g, '\\$');
+        const sw = [...code.matchAll(new RegExp(`switch\\(${W}\\.${W}\\.k3_1\\)\\{case 0:(${W})=(${W}\\(\\)\\.${W});break;case 2:case 1:case 3:case 4:\\1=${W}\\(\\)\\.${W};break;default:throw ${W}\\(${W}\\("Invalid supply type"\\)\\)\\}`, 'g'))];
+        const call = sw.length === 1 && new RegExp(`\\?${W}\\.${W}\\(\\)&&\\((${W})\\(t,`).exec(code.slice(sw[0].index, sw[0].index + 600));
+        const place = call && [...code.matchAll(new RegExp(`function ${E(call[1])}\\(${W},${W},(${W}),${W},(${W})\\)\\{var ${W},${W},${W}=(${W}\\(${W}\\(\\)\\)\\.${W}\\(\\2\\.${W}\\));\\1\\.b3m\\(`, 'g'))];
+        if (place && place.length === 1) {
+          const pm = place[0];
+          nEdit = { at: pm.index + pm[0].indexOf(pm[3]), len: pm[3].length, text: hook(pm[3], `${pm[2]}===${sw[0][2]}?"supplies":"sideButtons"`) };
+        }
+      }
+      if (!nEdit || centered.length !== 1) return { matches: (nEdit ? 1 : 0) + centered.length };
+      const dev = /case 3:([\w$]+)=new ([\w$]+)\([\w$]+,[\w$]+,[\w$]+\);break;case 4:\1=new /.exec(code); // weapon/hull device button class
       const [, v, cFn, o, s] = centered[0];
       const edits = [
-        { at: normal[0].index, len: normal[0][0].length,
-          text: `${nHead}${nFn}(${hook(b, `0===${d}.${field}.k3_1?"supplies":"sideButtons"`)},${z}))` },
+        nEdit,
         { at: centered[0].index, len: centered[0][0].length,
           text: `${v}.b3m(${cFn}(${hook(o, dev ? `${v} instanceof ${dev[2]}?"sideButtons":"supplies"` : '"supplies"')},${s})),${v}.b4q(t,n)` },
       ];
@@ -496,7 +576,7 @@ const SCORE_PATCHES = [
         if (loop.length === 1) {
           const lp = loop[0], slot = lp[4], Mst = lp[5];
           // the bar's width: function P(t){var n,i=t.<buttons>.<values>();if(..)n=0;else{for(var r=0,e=i.t();e.u();)e.v().<visible>()&&..(r=r+1|0);n=r}var u=..(Mst(0,n)-..
-          const pst = [...code.matchAll(new RegExp(`function ${W}\\((${W})\\)\\{var (${W}),(${W})=\\1\\.${W}\\.${W}\\(\\);if\\([^{}]{0,40}\\)\\2=0;else\\{for\\(var (${W})=0,(${W})=\\3\\.${W}\\(\\);\\5\\.${W}\\(\\);\\)(\\5\\.${W}\\(\\))\\.(${W})\\(\\)&&${W}\\(\\4=\\4\\+1\\|0\\);\\2=\\4\\}(?=var ${W}=${W}\\(${E(Mst)}\\(0,\\2\\))`, 'g'))];
+          const pst = [...code.matchAll(new RegExp(`function ${W}\\((${W})\\)\\{var (${W}),(${W})=\\1\\.${W}(?:\\.${W}\\(\\))?;if\\([^{}]{0,40}\\)\\2=0;else\\{for\\(var (${W})=0,(${W})=\\3\\.${W}\\(\\);\\5\\.${W}\\(\\);\\)(\\5\\.${W}\\(\\))\\.(${W})\\(\\)&&${W}\\(\\4=\\4\\+1\\|0\\);\\2=\\4\\}(?=var ${W}=${W}\\(${E(Mst)}\\(0,\\2\\))`, 'g'))];
           if (pst.length === 1) {
             const p = pst[0], [, bar, cnt, , , , item, vis] = p;
             const itemAt = p.index + p[0].indexOf(`${item}.${vis}()&&`);
@@ -505,8 +585,7 @@ const SCORE_PATCHES = [
             const slotAt = lp.index + lp[0].indexOf(';', lp[0].indexOf(`var ${slot}=`));
             edits.length = 0;
             edits.push(
-              { at: normal[0].index, len: normal[0][0].length,
-                text: `${nHead}${nFn}(${hook(b, `0===${d}.${field}.k3_1?"supplies":"sideButtons"`)},${z}))` },
+              nEdit,
               { at: centered[0].index, len: centered[0][0].length,
                 text: `${v}.b3m(${cFn}(${hook(o, `${v} instanceof ${dev[2]}?"sideButtons":"supplies"`)},${s})),${v}.b4q(t,n)` },
               { at: slotAt, len: 0, text: `;${slot}=window.__tkHud&&window.__tkHud.supSlot?window.__tkHud.supSlot(t,${slot},${v} instanceof ${dev[2]}):${slot}` },
@@ -527,12 +606,12 @@ const SCORE_PATCHES = [
     // The supply bar hides the weapon/hull device buttons when the interface
     // is centered: j123(type, !centered). Let the client allow them.
     apply(code) {
-      const re = /\.([\w$]+)\(([\w$]+)\(\),!t\.([\w$]+)\),([\w$]+)\.\1\(([\w$]+)\(\),!t\.\3\)\}/g;
+      const re = /\.([\w$]+)\(([\w$]+)\(\),!t\.([\w$]+)\),([\w$]+)\.\1\(([\w$]+)\(\),!t\.\3\)(?=[,}])/g;
       const found = [...code.matchAll(re)];
       if (found.length !== 1) return { matches: found.length };
       const m = found[0];
       const v = `(!t.${m[3]}||!!(window.__tkHud&&window.__tkHud.devicesCentered()))`;
-      const rep = `.${m[1]}(${m[2]}(),${v}),${m[4]}.${m[1]}(${m[5]}(),${v})}`;
+      const rep = `.${m[1]}(${m[2]}(),${v}),${m[4]}.${m[1]}(${m[5]}(),${v})`;
       return { matches: 1, code: code.slice(0, m.index) + rep + code.slice(m.index + m[0].length) };
     },
   },
@@ -848,7 +927,10 @@ const SCORE_PATCHES = [
     // Record the (translated) labels of "battle interface in the center" and
     // "battle interface size" as the settings screen shows them.
     apply(code) {
-      const a = [...code.matchAll(/i\.label=(t\.iav\([\w$]+\(\)\.[\w$]+\(\)\)),(i\.description=t\.iav\([\w$]+\(\)\.[\w$]+\(\)\),i\.checked=n\.dsr_1)/g)];
+      // (the centered setting's field from its data class: ", isCenteredLayout="+this.<field>)
+      const cf = /", isCenteredLayout="\+this\.([\w$]+)\+/.exec(code);
+      if (!cf) return { matches: 0 };
+      const a = [...code.matchAll(new RegExp(`i\\.label=(t\\.iav\\([\\w$]+\\(\\)\\.[\\w$]+\\(\\)\\)),(i\\.description=t\\.iav\\([\\w$]+\\(\\)\\.[\\w$]+\\(\\)\\),i\\.checked=n\\.${cf[1].replace(/\$/g, '\\$')})(?![\\w$])`, 'g'))];
       const b = [...code.matchAll(/var ([\w$]+)=([\w$]+\(\)\.[\w$]+\(\)),([\w$]+)=\(([\w$]+)=function\(t\)\{var n;return n=t,[^}]*\},\4\.callableName="getBattleUISizeRangeText"/g)];
       if (a.length !== 1 || b.length !== 1) return { matches: a.length + b.length };
       const edits = [
@@ -1377,7 +1459,7 @@ const FRIEND_MENU_PATCHES = [{
     const rmap = one(`i\\.config=t\\.bas_1\\.(?<cfgS>${N})\\.(?<cfgF>${N}),i\\.userRank=t\\.bas_1\\.(?<uS>${N})\\.(?<uF>${N}),`);
     const rb = one(`n\\.minRank=t\\.props\\.config\\.(?<xhm>${N})\\(\\)\\.(?<minF>${N}),n\\.maxRank=t\\.props\\.config\\.\\k<xhm>\\(\\)\\.(?<maxF>${N}),n\\.userRank=`);
     const rdef = one(`(?<vat>${N})\\(0,n\\.activeMap,n\\.config\\),`);
-    const rname = one(`\\.xuh\\(${N}\\.${N}\\(this\\.(?<f>${N})\\)\\),t\\.oaq\\(${N}\\.m9m\\(\\)\\);[^;]{0,120};[^;]{0,120}\\.paq\\((?<name>${N})\\(this\\.\\k<f>\\)\\)`);
+    const rname = one(`\\.${N}\\(${N}\\.${N}\\(this\\.(?<f>${N})\\)\\),t\\.oaq\\(${N}\\.m9m\\(\\)\\);[^;]{0,120};[^;]{0,120}\\.paq\\((?<name>${N})\\(this\\.\\k<f>\\)\\)`);
     // the editor's mode / map / limits (0.2.15, his wish), each the screen's own rule: players (blur check: min 1 or 2
     // by the mode, max the map's, halved in team modes), time / score maxima per mode (the config's entry for the
     // mode), the maps offered for a mode (your rank allowed on the map, a theme of it supporting the mode)
@@ -1454,14 +1536,16 @@ const FRIEND_MENU_PATCHES = [{
       + `modes:function(){var o=[];L(${modes[1]}).forEach(function(x){o.push(x.${E})});return o},`
       + `maps:function(s,mode){try{var M=null,o=[],u=s.bas_1.${uS}.${uF};L(${modes[1]}).forEach(function(x){x.${E}===mode&&(M=x)});if(!M)return null;`
       + `L(s.bas_1.${maps[1]}.${groupsF}.${valuesF}()).forEach(function(g){if(!${rankOk}(g,u))return;L(g.${themesF}.${valuesF}()).forEach(function(v){v.${modesF}&&v.${modesF}.${has}(M)&&o.push({map:String(v.${mapId}),theme:v.${mapTheme}?v.${mapTheme}.${E}:null,name:String(v.${mapName})})})});return o}catch(e){return null}},`
-      + `create:function(s,p){var F=null,M=null,P=null;L(${Reg}().${cards[1]}).forEach(function(f){f.${fId}===p.format&&(F=f)});`
+      // (build: the game's actions for a preset's battle, not sent (the live tests check them); create sends them)
+      + 'create:function(s,p){var b=this.build(s,p);if("string"==typeof b)return b;s.cas(b.create);s.cas(b.after);return null},'
+      + `build:function(s,p){var F=null,M=null,P=null;L(${Reg}().${cards[1]}).forEach(function(f){f.${fId}===p.format&&(F=f)});`
       + `if(!F){var d=${Reg}().${regDefault}();d&&d.${fId}===p.format&&(F=d)}`
       + `L(${modes[1]}).forEach(function(x){x.${E}===p.mode&&(M=x)});`
       + `L(s.bas_1.${maps[1]}.${groupsF}.${valuesF}()).forEach(function(g){L(g.${themesF}.${valuesF}()).forEach(function(v){String(v.${mapId})===p.map&&(!p.theme||v.${mapTheme}&&v.${mapTheme}.${E}===p.theme)&&(P=v)})});`
       + 'if(!F)return"format "+p.format+" not found";if(!M)return"mode "+p.mode+" not found";if(!P)return"map "+(p.mapName||p.map)+" not found";'
       + `var O=${List}();L(F.${fOpts}).forEach(function(x){(p.options||[]).indexOf(x.${E})>=0&&O.${add}(x)});`
-      + `s.cas(new ${Create}(new ${Opt}(F,M,P,String(p.name||${dn}(0,F,P)),nm(p.maxPlayers),nm(p.timeLimit),nm(p.scoreLimit),p.maxRank,p.minRank,${toSet}(O))));`
-      + `s.cas(new ${After}(M));return null}}};`;
+      + `return{create:new ${Create}(new ${Opt}(F,M,P,String(p.name||${dn}(0,F,P)),nm(p.maxPlayers),nm(p.timeLimit),nm(p.scoreLimit),p.maxRank,p.minRank,${toSet}(O))),`
+      + `after:new ${After}(M)}}}};`;
     // at the module's top level: right before the last function declaration ahead of START's launch
     const decl = [...code.slice(modStart, launch.index).matchAll(/}function [\w$]+\(/g)].pop();
     if (!decl) return { matches: 0, missing: 'declaration' };
@@ -1823,64 +1907,6 @@ const FRIEND_MENU_PATCHES = [{
   },
 }, {
   /*
-   * The game's default keys for Drop Flag are R and V; V is the client's hide-the-HUD key: taken out of the default
-   * (R stays). The controls module's defaults: <map>(<DropFlag>(),<keys>(0,[new <Key>(<a>()),new <Key>(<b>())])), where
-   * <DropFlag> returns the enum value new <Action>("DropFlag",n) and <b> is an import (<b>=<param>.$_$.<exp>) of the key
-   * enum's module whose export returns new <Code>("KeyV",..): checked through the module's import list, so only a
-   * real KeyV is removed. Keys someone set by hand (stored "keys.DropFlag.<i>") are the game's / preload's. (0.2.9)
-   */
-  id: 'dropFlagV',
-  label: 'Drop Flag without V by default',
-  apply(code) {
-    const N = '[\\w$]+';
-    const esc = (s) => s.replace(/\$/g, '\\$');
-    if (code.includes('/*tk-dfv*/')) return { matches: 0 };
-    // (a webpack module around a position: from its header to the next one; fresh regexes, a shared global one kept
-    // its lastIndex between calls)
-    const head = () => /[,{](\d+):\((?:t,n,i|t,n|t)\)=>\{/g;
-    const modAt = (at) => {
-      const m = [...code.slice(0, at).matchAll(head())].pop();
-      if (!m) return null;
-      const nre = head(); nre.lastIndex = at; const nx = nre.exec(code);
-      return { id: m[1], from: m.index, to: nx ? nx.index : code.length };
-    };
-    const modById = (id) => { const h = `${id}:(t,n,i)=>{`; const i = code.indexOf(h); return i < 0 ? null : modAt(i + h.length); };
-    // ("DropFlag" is in two enums: the controls' one is in the module that holds the defaults)
-    const found = [];
-    for (const act of code.matchAll(new RegExp(`(${N})=new ${N}\\("DropFlag",\\d+\\)`, 'g'))) {
-      const m = modAt(act.index);
-      if (!m) continue;
-      const sg = code.slice(m.from, m.to);
-      const get = [...sg.matchAll(new RegExp(`function (${N})\\(\\)\\{return ${N}\\(\\),${esc(act[1])}\\}`, 'g'))];
-      if (get.length !== 1) continue;
-      const d = [...sg.matchAll(new RegExp(`${N}\\(${esc(get[0][1])}\\(\\),${N}\\(0,\\[(new (${N})\\(${N}\\(\\)\\)),new \\2\\((${N})\\(\\)\\)\\]\\)\\)`, 'g'))];
-      if (d.length === 1) found.push({ mod: m, seg: sg, def: d });
-    }
-    if (found.length !== 1) return { matches: found.length };
-    const [{ mod, seg, def }] = found;
-    // the second key: an import of this module (<b>=<param>.$_$.<exp>), the param = which module (the IIFE's call)
-    const imp = new RegExp(`[,;]${esc(def[0][3])}=(${N})\\.\\$_\\$\\.(${N})[,;]`).exec(seg);
-    const iife = /^[\s\S]{0,120}?!function\(([^)]*)\)\{/.exec(seg);
-    const callAt = seg.lastIndexOf('}(t.exports');
-    const call = callAt < 0 ? null : /^\}\((t\.exports(?:,i\(\d+\))*)\)/.exec(seg.slice(callAt));
-    if (!imp || !iife || !call) return { matches: 0 };
-    const idx = iife[1].split(',').indexOf(imp[1]);
-    const arg = call[1].split(',')[idx];
-    const keyMod = arg && /^i\((\d+)\)$/.exec(arg) ? modById(/^i\((\d+)\)$/.exec(arg)[1]) : null;
-    if (!keyMod) return { matches: 0 };
-    const kseg = code.slice(keyMod.from, keyMod.to);
-    const exp = new RegExp(`t\\.\\$_\\$\\.${esc(imp[2])}=(${N})[,;]`).exec(kseg);
-    const kf = exp && new RegExp(`function ${esc(exp[1])}\\(\\)\\{return ${N}\\(\\),(${N})\\}`).exec(kseg);
-    const kv = kf && new RegExp(`[,;]${esc(kf[1])}=new ${N}\\("KeyV",`).exec(kseg);
-    if (!kv) return { matches: 0 };
-    const at = mod.from + def[0].index;
-    const old = def[0][0];
-    const text = old.replace(`,new ${def[0][2]}(${def[0][3]}())]`, ']/*tk-dfv*/');
-    if (text === old) return { matches: 0 };
-    return { matches: 1, code: code.slice(0, at) + text + code.slice(at + old.length) };
-  },
-}, {
-  /*
    * End screen column titles: the game's English texts for kills / deaths are "D", "L", "D/L" (destroyed / lost). Their
    * text keys D, L, D_L are getters of the texts class that return a translation key; the end screen's column builder
    * looks the text up with t.<translate>(<texts>().<getter>()) (0.2.8: wrapping the getters did nothing). The looked-up
@@ -1956,9 +1982,9 @@ const FRIEND_MENU_PATCHES = [{
   label: 'Battle links (private battles too)',
   apply(code) {
     const N = '[\\w$]+';
-    const m = [...code.matchAll(new RegExp(`function (${N})\\(t\\)\\{var n=${N}\\.o7t\\(\\),i=(${N})\\(\\)\\.r7t_1;if\\(\\(${N}\\(n,${N}\\)\\?n:${N}\\(\\)\\)\\.x2\\(i\\)\\)\\{var r=${N}\\(n,\\2\\(\\)\\.r7t_1\\),e=(${N})\\(r,16\\);null==e\\|\\|t\\.cas\\(new (${N})\\(e\\)\\)\\}return ${N}\\}`, 'g'))];
+    const m = [...code.matchAll(new RegExp(`function (${N})\\(t\\)\\{var n=${N}\\.${N}\\(\\),i=(${N})\\(\\)\\.(${N});if\\(\\(${N}\\(n,${N}\\)\\?n:${N}\\(\\)\\)\\.x2\\(i\\)\\)\\{var r=${N}\\(n,\\2\\(\\)\\.\\3\\),e=(${N})\\(r,16\\);null==e\\|\\|t\\.cas\\(new (${N})\\(e\\)\\)\\}return ${N}\\}`, 'g'))];
     if (m.length !== 1) return { matches: m.length };
-    const [whole, , , hexToLong, Go] = m[0];
+    const [whole, , , , hexToLong, Go] = m[0];
     // (it must be GoToBattleInfoByBattleId)
     if (!new RegExp(`\\(${Go.replace(/\$/g, '\\$')}\\)\\.toString=function\\(\\)\\{return"GoToBattleInfoByBattleId\\(`).test(code)) return { matches: 0 };
     if (code.includes('window.__tkLink=')) return { matches: 0 }; // (already patched)
@@ -2322,7 +2348,8 @@ const FRIEND_MENU_PATCHES = [{
     code = code.slice(0, mt.index) + keep + code.slice(mt.index + `this.${mt.groups.st}=${mt.groups.now}()`.length);
     const raf = loop[0].groups.raf.replace(/\$/g, '\\$');
     // its component: the constructor sets "this.<raf>=0"; its unmount = fav (the keys only)
-    const un = [...code.matchAll(new RegExp(`\\$q\\((?<c>${N})\\)\\.fav=function\\(\\)\\{(?<body>this\\.${N}\\.${N}\\(\\))\\},\\$q\\(\\k<c>\\)\\.componentWillUnmount=function\\(\\)\\{return this\\.fav\\(\\)\\}`, 'g'))]
+    // (the class helper ($q, Nq since update #850) as any name)
+    const un = [...code.matchAll(new RegExp(`(?<q>${N})\\((?<c>${N})\\)\\.fav=function\\(\\)\\{(?<body>this\\.${N}\\.${N}\\(\\))\\},\\k<q>\\(\\k<c>\\)\\.componentWillUnmount=function\\(\\)\\{return this\\.fav\\(\\)\\}`, 'g'))]
       .filter((x) => new RegExp(`function ${x.groups.c.replace(/\$/g, '\\$')}\\(\\)\\{[^}]{0,400}this\\.${raf}=0,`).test(code));
     if (un.length !== 1) return { matches: un.length };
     const at = un[0].index + un[0][0].indexOf(un[0].groups.body) + un[0].groups.body.length;
@@ -2370,7 +2397,7 @@ const FRIEND_MENU_PATCHES = [{
     if (sw.length !== 1) return { matches: 0, missing: 'engine switch' };
     const { fn, st } = sw[0].groups;
     // its frame: .iao=function(t,n){var i,r=<state of>(this); ... &&<fn>(this,r)
-    const fr = [...code.matchAll(new RegExp(`\\.iao=function\\(t,n\\)\\{var i,r=(?<en>${N})\\(this\\);(?=[^}]{0,300}&&${esc(fn)}\\(this,r\\))`, 'g'))];
+    const fr = [...code.matchAll(new RegExp(`\\.${N}=function\\(t,n\\)\\{var i,r=(?<en>${N})\\(this\\);(?=[^}]{0,300}&&${esc(fn)}\\(this,r\\))`, 'g'))];
     if (fr.length !== 1) return { matches: 0, missing: 'engine frame' };
     // the state reader: function <en>(t){var n=<query>(t.<q>,t...); ... :<IDLE>()}
     const en = code.match(new RegExp(`function ${esc(fr[0].groups.en)}\\(t\\)\\{var n=${N}\\(t\\.(?<qf>${N}),t\\.${N}\\(\\)\\);[^]{0,500}?:(?<idle>${N})\\(\\)\\}`));

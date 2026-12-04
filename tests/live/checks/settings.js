@@ -1,12 +1,12 @@
 // The game's settings: profiles in the GAME tab, the Tanki Tweaks key rows in Controls. Looks only: nothing changed.
-const { expect, check, home, screen } = require('../client.js');
+const { expect, poll, check, home, screen } = require('../client.js');
 
 /** The game's settings screen, through the main menu's SETTINGS item (English game texts). */
 async function openSettings(client) {
   const { page } = client;
   await home(client);
   await page.locator('.MainScreenComponentStyle-blockMainMenu').getByText(/^settings$/i).first().click();
-  await expect.poll(() => screen(page)).toBe('Lobby.Settings');
+  await poll(() => screen(page)).toBe('Lobby.Settings');
 }
 
 /** A settings tab by its text (GAME, CONTROLS ...; any case). */
@@ -39,7 +39,7 @@ module.exports = async function settings(client) {
     if (await screen(page) !== 'Lobby.Settings') await openSettings(client);
     await tab(page, /^controls?$/);
     const ids = await page.evaluate(() => window.__tkTest.tweakKeys());
-    await expect.poll(() => page.locator('[data-tk-keyrow]').evaluateAll((els) => els.map((e) => e.getAttribute('data-tk-keyrow'))), { timeout: 10000 })
+    await poll(() => page.locator('[data-tk-keyrow]').evaluateAll((els) => els.map((e) => e.getAttribute('data-tk-keyrow'))), { timeout: 10000 })
       .toEqual(ids);
   });
 
@@ -56,7 +56,7 @@ module.exports = async function settings(client) {
     // (beside the panel, left of it, half way down)
     const box = await page.locator('.SettingsComponentStyle-blockContentOptions').boundingBox();
     await page.mouse.click(Math.max(5, box.x / 2), box.y + box.height / 2);
-    await expect.poll(() => screen(page)).toBe('Lobby.Home');
+    await poll(() => screen(page)).toBe('Lobby.Home');
   });
 
   await check('settings search: "shadow" finds Dynamic shadows, Enter opens Graphics with it lit up', async () => {
@@ -65,7 +65,7 @@ module.exports = async function settings(client) {
     const input = page.locator('[data-tk-setsearch] input');
     await input.click();
     // (the tabs not learnt yet are gone through once)
-    await expect.poll(() => page.evaluate(() => !document.querySelector('[data-tk-crawl]') && Object.keys(window.__tkTest.settings().settingsIndex || {}).length), { timeout: 10000 }).toBeGreaterThan(5);
+    await poll(() => page.evaluate(() => !document.querySelector('[data-tk-crawl]') && Object.keys(window.__tkTest.settings().settingsIndex || {}).length), { timeout: 10000 }).toBeGreaterThan(5);
     await input.pressSequentially('shadow', { delay: 30 });
     await expect(page.locator('[data-tk-setres] .r').first()).toContainText(/shadow/i);
     await page.keyboard.press('Enter');
@@ -87,10 +87,10 @@ module.exports = async function settings(client) {
     await openSettings(client);
     const input = page.locator('[data-tk-setsearch] input');
     await expect(input).toBeFocused();
-    await expect.poll(() => page.evaluate(() => !document.querySelector('[data-tk-crawl]'))).toBe(true);
+    await poll(() => page.evaluate(() => !document.querySelector('[data-tk-crawl]'))).toBe(true);
     const before = await page.evaluate(() => (document.querySelector('[class*="activeItemOptions"][data-tk-tab]') || {}).getAttribute && document.querySelector('[class*="activeItemOptions"][data-tk-tab]').getAttribute('data-tk-tab'));
     await client.press('Down');
-    await expect.poll(() => page.evaluate(() => document.querySelector('[class*="activeItemOptions"][data-tk-tab]').getAttribute('data-tk-tab'))).not.toBe(before);
+    await poll(() => page.evaluate(() => document.querySelector('[class*="activeItemOptions"][data-tk-tab]').getAttribute('data-tk-tab'))).not.toBe(before);
     // (focus again: everything learnt, so no tab is opened behind the scenes)
     const crawled = await page.evaluate(() => new Promise((res) => {
       let seen = false;
@@ -104,7 +104,7 @@ module.exports = async function settings(client) {
     // (Esc in the empty, focused search: closes the settings at once, as the game's own Esc)
     await expect(input).toBeFocused();
     await page.keyboard.press('Escape');
-    await expect.poll(() => screen(page)).toBe('Lobby.Home');
+    await poll(() => screen(page)).toBe('Lobby.Home');
   });
 
   await home(client).catch(() => {});

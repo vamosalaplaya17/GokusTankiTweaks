@@ -3,7 +3,7 @@
  * The game stops listening 60 s after the friends list closes; unpatched, a friend who went offline after that still
  * showed ONLINE for ~30 s when the list opened again. ~3 minutes (two 65 s waits). TK_TEST_ALT=<name> picks the account.
  */
-const { expect, check, home, screen, lobbyReady } = require('../client.js');
+const { expect, poll, check, home, screen, lobbyReady } = require('../client.js');
 
 const WAIT = 65000; // (past the game's 60 s unsubscribe)
 const SEARCH = '.FriendListComponentStyle-containerFriends .SearchInputComponentStyle-searchInput input, .FriendListComponentStyle-containerFriends input.SearchInputComponentStyle-searchInput';
@@ -18,13 +18,13 @@ const status = (page, key) => page.evaluate((k) => {
 async function search(page, text) {
   const field = page.locator(SEARCH).first();
   await field.fill(text);
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(150); // (the rows follow the search a moment later; the status checks poll on)
 }
 
 async function openFriends(client, name) {
   await home(client);
   await client.press('F');
-  await expect.poll(() => screen(client.page)).toMatch(/^Lobby\.Friends\./);
+  await poll(() => screen(client.page)).toMatch(/^Lobby\.Friends\./);
   await expect(client.page.locator('.FriendListComponentStyle-blockOnline').first()).toBeVisible();
   if (name) await search(client.page, name);
 }
@@ -32,7 +32,7 @@ async function closeFriends(client) {
   await search(client.page, '').catch(() => {});
   await client.page.evaluate(() => document.activeElement && document.activeElement.blur());
   await client.press('Escape');
-  await expect.poll(() => screen(client.page)).toBe('Lobby.Home');
+  await poll(() => screen(client.page)).toBe('Lobby.Home');
 }
 
 module.exports = async function friends(client) {
@@ -47,7 +47,8 @@ module.exports = async function friends(client) {
     await expect(page.locator(SEARCH).first(), 'the friends list\'s search field').toBeVisible();
     for (const a of accounts) {
       await search(page, a.name);
-      if (await status(page, a.key)) { alt = a; break; }
+      // (the row may follow the search a moment later)
+      if (await poll(() => status(page, a.key), { timeout: 1500 }).not.toBeNull().then(() => true, () => false)) { alt = a; break; }
     }
     expect(alt, `none of the ${accounts.length} other saved account(s) is in your friends list (or TK_TEST_ALT not found)`).toBeTruthy();
     expect(await status(page, alt.key), `${alt.name} must be offline at the start`).toBe('OFFLINE');
@@ -63,7 +64,7 @@ module.exports = async function friends(client) {
     altPage = await opened;
     await lobbyReady(altPage);
     await openFriends(client, alt.name);
-    await expect.poll(() => status(page, alt.key), { timeout: 10000 }).toBe('ONLINE');
+    await poll(() => status(page, alt.key), { timeout: 10000 }).toBe('ONLINE');
     await closeFriends(client);
   });
   if (!altPage) return;
@@ -75,7 +76,7 @@ module.exports = async function friends(client) {
     const t0 = Date.now();
     await openFriends(client, alt.name);
     // (unpatched: ONLINE for ~30 s; patched: the offline came while the list was closed)
-    await expect.poll(() => status(page, alt.key), { timeout: 5000 }).toBe('OFFLINE');
+    await poll(() => status(page, alt.key), { timeout: 5000 }).toBe('OFFLINE');
     console.log(`  ${alt.name} OFFLINE ${((Date.now() - t0) / 1000).toFixed(1)} s after opening the list`);
     await closeFriends(client);
   });

@@ -140,12 +140,19 @@ async function check(name, fn) {
 /** The game screen's name (Lobby.Home, Lobby.Battles.List, Lobby.Friends.List ...). */
 const screen = (page) => page.evaluate(() => window.__tkTest.screen());
 
-/** Back to the main menu (the game's own back, as often as needed). */
+/*
+ * expect.poll with short steps (its own: 100, 250, 500 ms, then every second: up to a second lost after each change,
+ * 2026-12-04 his "they sometimes take a little time to launch the next operation").
+ */
+const poll = (fn, opts = {}) => expect.poll(fn, { intervals: [50, 50, 100, 100, 200], ...opts });
+
+/** Back to the main menu (the game's own back, as often as needed; the next step as soon as the screen changed). */
 async function home(client, page = client.page) {
   for (let i = 0; i < 6; i++) {
-    if (await screen(page) === 'Lobby.Home') return;
+    const now = await screen(page);
+    if (now === 'Lobby.Home') return;
     await page.evaluate(() => window.__tkTest.store().cas(window.__tkNav.back()));
-    await page.waitForTimeout(700);
+    await poll(() => screen(page), { timeout: 2000 }).not.toBe(now).catch(() => {});
   }
   expect(await screen(page), 'back to the main menu').toBe('Lobby.Home');
 }
@@ -156,4 +163,4 @@ const clip = {
   write: (client, t) => client.app.evaluate(({ clipboard }, x) => clipboard.writeText(x), t),
 };
 
-module.exports = { test, expect, check, home, screen, lobbyReady, clearPopups, clip, ROOT };
+module.exports = { test, expect, poll, check, home, screen, lobbyReady, clearPopups, clip, ROOT };

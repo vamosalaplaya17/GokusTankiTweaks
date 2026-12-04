@@ -94,28 +94,6 @@ const PROFILE = (() => {
   return r;
 })();
 const settings = PROFILE.settings || {};
-/*
- * V is the client's hide-the-HUD key; the game had it as Drop Flag's second key. Patch dropFlagV takes it out of the
- * game's default; keys set by hand are stored as "keys.DropFlag.<i>" = "<code>,<ctrl>" (plain or the player's "<n>_"
- * layer): a stored V comes off ONCE per storage layer (flag tk-dfv:<layer>), before the game reads its keys, so putting
- * V back by hand later stays. (0.2.9)
- */
-(function freeDropFlagV() {
-  try {
-    const layers = new Map();
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      const m = /^(-?\d+_)?keys\.DropFlag\.\d+$/.exec(k || '');
-      if (m) (layers.get(m[1] || '') || layers.set(m[1] || '', []).get(m[1] || '')).push(k);
-    }
-    for (const [layer, keys] of layers) {
-      const flag = `tk-dfv:${layer}`;
-      if (localStorage.getItem(flag)) continue;
-      localStorage.setItem(flag, '1');
-      for (const k of keys) if (/^KeyV,/.test(localStorage.getItem(k) || '')) localStorage.removeItem(k);
-    }
-  } catch (e) { /* the game's keys as they are */ }
-})();
 /** The game's hash of a player's id (Kotlin Long hashCode: low ^ high): the number of its "<n>_settings..." keys. */
 function userPrefix(key) {
   try {
@@ -1942,6 +1920,7 @@ const hud = {
                 sh = canvasShift(l, piv);
               }
               const dy = hidNow(id) ? 100000 : sh.y; // far below = hidden
+              if (id === 'chatHistory' && (!owner || n === owner)) hud._chatShift = [sh.x || 0, dy || 0];
               if (sh.x) out[names.setX](out[names.x]() + sh.x);
               if (dy) out[names.setY](out[names.y]() + dy);
               if (owner && n === owner) {
@@ -2000,6 +1979,8 @@ const hud = {
       adoptCanvasPin(id);
     } catch {}
   },
+  /** Patch chatEmotes: the chat lines' shift this frame (0 = x, 1 = y), for the emote pictures drawn apart from them. */
+  emoteShift(i) { const s = hud._chatShift; return (s && s[i]) || 0; },
   _pivot: {},
   _fdef: {},
   _owners: {},
@@ -2532,7 +2513,9 @@ const hud = {
     return true;
   },
 };
-window.__tkHud = hud;
+// (the hooks the patched game code reaches: every function read through window.__tkHud; hookWatch below)
+const hookRan = new Set();
+window.__tkHud = new Proxy(hud, { get(o, k) { const v = o[k]; if (typeof v === 'function' && typeof k === 'string') hookRan.add(k); return v; } });
 
 // ======================================================== 5. CSS for HTML parts
 
@@ -2650,6 +2633,15 @@ function tabFitTick(once) {
       // (the end screen's GS numbers lined up here too, before the frame: on the 250 ms tick they snapped into place, 0.2.17)
       if (settings.endScreen !== false && document.querySelector('.BattleKillBoardComponentStyle-tableContainer td.BattleKillBoardComponentStyle-col2')) {
         try { gsAlign(); } catch (err) { hud.warn('end screen GS', err); }
+      }
+      // (the end screen's own look (see-through, strip, your stats) in the same frame as the game's results, 0.2.21 his
+      // find: on the 250 ms tick the game's own results showed for a moment first; again once its countdown is there)
+      if (settings.endScreen !== false && document.querySelector(RESULTS_SEL)) {
+        const de = document.documentElement;
+        if (!hud._endHide || (!de.hasAttribute('data-tk-endsee') && !de.hasAttribute('data-tk-endsolid')
+          && document.querySelector('.BattleResultNavigationComponentStyle-buttonWithTimer'))) {
+          try { myStatsPanel(); } catch (err) { hud.warn('end screen stats', err); }
+        }
       }
       if (settings.tabHide.kdr) return;
       if (document.querySelector('td.BattleTabStatisticComponentStyle-dlCell')
@@ -6037,13 +6029,16 @@ function withPickWindow(then) {
   }
   const html = document.documentElement;
   let ran = false;
+  const my = hud._pickN = (hud._pickN || 0) + 1;
   const end = () => {
     obs.disconnect(); clearTimeout(timer);
-    // shown again a moment later (the window is gone by then if the game went on)
+    // (the next press is taken at once: 2, Esc, 3 quickly did nothing for 0.4 s)
+    hud._picking = false;
+    // shown again a moment later (the window is gone by then if the game went on); not if a newer press runs
     setTimeout(() => {
+      if (hud._pickN !== my) return;
       html.removeAttribute('data-tk-picking');
       document.querySelectorAll('[data-tk-pickhide]').forEach((x) => x.removeAttribute('data-tk-pickhide'));
-      hud._picking = false;
     }, 400);
   };
   const seen = () => {
@@ -6904,7 +6899,7 @@ function garageSearch() {
     for (const t of ['mousedown', 'pointerdown', 'click']) box.addEventListener(t, (e) => e.stopPropagation());
     input.addEventListener('input', () => suggest(box));
     input.addEventListener('focus', () => { if (input.value.trim()) suggest(box); });
-    input.addEventListener('blur', () => setTimeout(closeSuggest, 150));
+    input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) closeSuggest(); }, 150)); // (not if it has the focus again: the garage takes it a moment while redrawing)
     input._onEscape = () => { if (document.querySelector('[data-tk-gsuggest]')) closeSuggest(); else { input.value = ''; input.blur(); } };
     input._onEnter = () => { const s = document.querySelector('[data-tk-gsuggest]'); if (s && s._pick) s._pick(); };
     input._onKey = (e) => {
@@ -6975,11 +6970,13 @@ function altSearch() {
       const g = document.querySelector('.SkinsAndAlterationsStyle-SkinsVerticalComponent');
       if (g) g.scrollTop = 0;
       altFilter(g, input.value);
+      // (the "<n> more to unlock" card goes with the first letter, not with the next pass)
+      if (g) altLocked(g, !!input.value.trim());
       altSuggest(box);
     };
     input.addEventListener('input', run);
     input.addEventListener('focus', () => { if (input.value.trim()) altSuggest(box); });
-    input.addEventListener('blur', () => setTimeout(altCloseSuggest, 150));
+    input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) altCloseSuggest(); }, 150));
     input._onEscape = () => {
       if (document.querySelector('[data-tk-asuggest]')) altCloseSuggest();
       else if (input.value) { input.value = ''; run(); } else input.blur();
@@ -7225,7 +7222,7 @@ function suggest(box) {
     const viaGame = () => {
       const nav = window.__tkNav, store = lobbyStore();
       try { store.cas(nav.garageGo(i.item)); } catch (e) { hud.warn('garage search', e); return; }
-      centreCard(i.name);
+      centreCard(i.name, i);
     };
     // turrets / hulls: their card in the carousel stands for one of several modifications, so the
     // card itself is clicked (as by hand: selected and marked); the rest through the game's action.
@@ -7319,14 +7316,18 @@ function suggest(box) {
 /**
  * After the game's own "go to item" (paints, protection): it selects the item but doesn't scroll the
  * carousel, so its card is scrolled to the middle, as a tapped card is. Found by its name (a text of
- * its own equal to it: "Prodigi" isn't "Prodigy 2.0"), once the carousel shows it; once more a moment
- * later in case the game was still settling its list.
+ * its own equal to it: "Prodigi" isn't "Prodigy 2.0") or, for cards without a name (paints, since update #850), by
+ * its picture (the item's preview, itemPic: same path); once the carousel shows it; once more a moment later in case
+ * the game was still settling its list.
  */
-function centreCard(name) {
+function centreCard(name, item = null) {
   const key = String(name || '').trim().toLowerCase();
-  if (!key) return;
+  const path = (u) => { try { return new URL(u, location.href).pathname; } catch (e) { return null; } };
+  const pic = item ? path(itemPic(item)) : null;
+  if (!key && !pic) return;
   const find = () => [...document.querySelectorAll('.ListItemsComponentStyle-itemsListContainer .garage-item')]
-    .find((c) => [...c.querySelectorAll('*')].some((x) => !x.children.length && x.textContent.trim().toLowerCase() === key));
+    .find((c) => (key && [...c.querySelectorAll('*')].some((x) => !x.children.length && x.textContent.trim().toLowerCase() === key))
+      || (pic && [...c.querySelectorAll('img')].some((im) => path(im.src) === pic)));
   const started = Date.now();
   clearInterval(hud._centreWait);
   hud._centreWait = setInterval(() => {
@@ -7930,9 +7931,19 @@ function lobbyStore() {
     friendSeen: () => [...friendSeen],
     hex: (v) => longHex(v),
     profList: () => ipcRenderer.invoke('tk:prof-list'),
+    // (the live profile tests: the page's game settings; a switch the way the box makes it (the page starts again); the
+    // calls their clean-up needs (an export only as a look: the clipboard stays))
+    gamePrefs: () => gamePrefs(),
+    profSelect: (id) => pmSelect(document.createElement('div'), id),
+    profCall: (ch, ...a) => (/^tk:prof-(list|delete|main|order|parts)$/.test(ch) ? ipcRenderer.invoke(ch, ...a)
+      : ch === 'tk:prof-export' ? ipcRenderer.invoke(ch, a[0], a[1], true) : Promise.resolve(null)),
     history: () => ipcRenderer.invoke('tk:history-get'),
     tweakKeys: () => TWEAK_KEYS.map((k) => k.id),
     f11Cell: () => accFullscreenCell(),
+    // (the numbers the number keys reach right now: the labels can stay a moment after the screen changed)
+    numKeys: () => (numKeyTargets() || []).map((x) => x.n),
+    // (an item's picture path as the client builds it: paint cards are found by it)
+    itemPicPath: (cat, name) => { const i = (garageData() || []).find((x) => x.category === cat && String(x.name).trim() === name); const u = i && itemPic(i); return u ? new URL(u).pathname : null; },
     // (the main menu is up and nothing of the game lies over it: an ad / news box at the start, Esc closes those)
     menuFree: () => {
       const play = document.querySelector(`.${MS}playButtonContainer`);
@@ -7952,6 +7963,15 @@ function lobbyStore() {
       return c === 'free' ? 'ok' : `main menu ${c}`;
     },
     log: (s) => ipcRenderer.send('tk:log', `TEST ${s}`),
+    // battle presets: the list put back after the checks, the creation screen read, the create button's place, and
+    // presetCreate held back (never a real battle from a test: what it would send is recorded instead)
+    // (written at once: a run that ends right after putting yours back lost the 250 ms save, the test preset came back)
+    setPresets: (list) => { settings.battlePresets = list; save(); saveNow(); if (document.querySelector('[data-tk-presets]')) renderPresets(); },
+    presetSnap: () => presetSnap(),
+    createRect: () => { const c = createButtonCell(); if (!c) return null; const r = c.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; },
+    holdCreate: (on) => { hud._testCreates = on ? [] : null; },
+    creates: () => JSON.parse(JSON.stringify(hud._testCreates || [])),
+    presetsClose: () => { closePresets(); document.querySelectorAll('[data-tk-presetname]').forEach((x) => x.remove()); },
   };
 })();
 /** Friends' ids (hex) seen in a friends list (or Invite friends) this page load: patch friendsLive keeps them subscribed. */
@@ -9614,14 +9634,19 @@ function controlsRow() {
 const CONTROL_GROUPS = [
   { title: 'Driving', ids: ['turnLeft', 'turnRight', 'forward', 'backward'] },
   { title: 'Turret & shooting', ids: ['turretLeft', 'turretRight', 'turretCenter', 'shoot'] },
-  { title: 'Battle', ids: ['dropFlag', 'grenade', 'selfDestruct'] },
+  { title: 'Battle', ids: ['dropFlag', 'grenade', 'emotes', 'emoteMode', 'selfDestruct'] },
   { title: 'Camera', ids: ['cameraUp', 'cameraDown'] },
   { title: 'Interface', ids: ['statistics', 'garage', 'pause'] },
   { title: 'Tanki Tweaks', ids: TWEAK_KEYS.map((d) => d.id) },
 ];
-// the game's order (after the overdrive & supplies block)
-const CONTROL_ORDER = ['turretLeft', 'turretRight', 'turretCenter', 'turnLeft', 'turnRight', 'forward', 'backward', 'shoot',
-  'garage', 'selfDestruct', 'statistics', 'cameraUp', 'cameraDown', 'dropFlag', 'grenade', 'pause'];
+// the game's order (after the overdrive & supplies block; the action enum's order): picked by the number of rows.
+// Update #850 (2026-12-04): Drop Flag merged into Drop Grenade (F), emote selector (R) + emote send mode added.
+const CONTROL_ORDERS = [
+  ['turretLeft', 'turretRight', 'turretCenter', 'turnLeft', 'turnRight', 'forward', 'backward', 'shoot',
+    'garage', 'selfDestruct', 'statistics', 'cameraUp', 'cameraDown', 'grenade', 'pause', 'emotes', 'emoteMode'],
+  ['turretLeft', 'turretRight', 'turretCenter', 'turnLeft', 'turnRight', 'forward', 'backward', 'shoot',
+    'garage', 'selfDestruct', 'statistics', 'cameraUp', 'cameraDown', 'dropFlag', 'grenade', 'pause'],
+];
 const CONTROL_NAMES = { 'rotate turret left': 'turretLeft', 'rotate turret right': 'turretRight', 'center turret': 'turretCenter',
   'turn tank left': 'turnLeft', 'turn tank right': 'turnRight', 'move tank forward': 'forward', 'move tank backwards': 'backward',
   shoot: 'shoot', 'quick garage': 'garage', 'self-destruction': 'selfDestruct', statistics: 'statistics', 'move camera up': 'cameraUp',
@@ -9635,9 +9660,9 @@ function controlsGroups() {
   const list = rows[0].parentElement;
   if (!list || rows.some((r) => r.parentElement !== list)) return; // not one list: leave it alone
   const game = rows.filter((r) => !r.hasAttribute('data-tk-keyrow'));
-  const byIndex = game.length === CONTROL_ORDER.length;
+  const byIndex = CONTROL_ORDERS.find((o) => o.length === game.length);
   const idOf = (r, i) => {
-    if (byIndex) return CONTROL_ORDER[i];
+    if (byIndex) return byIndex[i];
     return CONTROL_NAMES[r.querySelector(`.${K}label`).textContent.trim().toLowerCase()] || null;
   };
   if (getComputedStyle(list).display !== 'flex') { list.style.display = 'flex'; list.style.flexDirection = 'column'; }
@@ -10237,7 +10262,7 @@ setInterval(() => { try { updateNotice(); } catch (e) { /* next time */ } }, 200
 // (the first update check as soon as the lobby is loaded, 0.2.17, his wish (was 15 s after the start): told once per page;
 // updater.js checks then if it hasn't yet)
 const updLoadedTimer = setInterval(() => {
-  try { if (!accInBattle() && accFullscreenCell()) { clearInterval(updLoadedTimer); ipcRenderer.send('tk:update-loaded'); patchNotice(); } } catch (e) { /* next time */ }
+  try { if (!accInBattle() && accFullscreenCell()) { clearInterval(updLoadedTimer); ipcRenderer.send('tk:update-loaded'); patchNotice(); hookWatch(); } } catch (e) { /* next time */ }
 }, 500);
 /*
  * After a game update (2026-12-03, his wish: robust against game updates): patches that don't match the new script are
@@ -10253,6 +10278,51 @@ async function patchNotice() {
   if (seen === script) return;
   try { localStorage.setItem('tk-patchwarn', script); } catch (e) { /* shown again next time */ }
   toast(`Game update: ${failed.length} ${failed.length === 1 ? 'feature isn’t' : 'features aren’t'} working right now (F8 shows which)`, 8000);
+}
+/*
+ * Silent hooks (after update #850): a patch can match a new script and still sit where the game never runs it (the
+ * injected APIs once returned '' while their patch said ok). The page learns which __tkHud hooks the game reaches; after
+ * a game update, each battle of 2+ minutes logs the hooks that ran with earlier scripts and not yet with this one
+ * ("hooks not reached yet ..." in hud-log.txt, when the list changed; some run only in certain modes / screens).
+ * Per storage: localStorage tk-hooks { script, seen (earlier scripts), now (this one), logged }.
+ */
+const HOOK_KEY = 'tk-hooks';
+let hookScript = null, hookBattleAt = 0;
+function hookState() { try { return JSON.parse(REAL_LS.getItem(HOOK_KEY) || 'null') || {}; } catch (e) { return {}; } }
+function hookPut(st) { try { REAL_LS.setItem(HOOK_KEY, JSON.stringify(st)); } catch (e) { /* next time */ } }
+async function hookWatch() {
+  const rep = await ipcRenderer.invoke('tk:patch-report').catch(() => []);
+  const script = rep && rep[0] && rep[0].script;
+  if (!script) return;
+  const st = hookState();
+  if (st.script !== script) hookPut({ script, seen: [...new Set([...(st.seen || []), ...(st.now || [])])], now: [], logged: '' });
+  hookScript = script;
+  setInterval(hookTick, 5000);
+  addEventListener('pagehide', hookSave);
+}
+function hookSave() {
+  const st = hookState();
+  if (!hookScript || st.script !== hookScript) return null;
+  const now = new Set(st.now || []);
+  const before = now.size;
+  for (const k of hookRan) now.add(k);
+  if (now.size !== before) { st.now = [...now]; hookPut(st); }
+  return st;
+}
+function hookTick() {
+  const st = hookSave();
+  if (!st) return;
+  if (accInBattle()) { if (!hookBattleAt) hookBattleAt = Date.now(); return; }
+  if (!hookBattleAt) return;
+  const long = Date.now() - hookBattleAt >= 120000;
+  hookBattleAt = 0;
+  if (!long || !(st.seen || []).length) return;
+  const now = new Set(st.now || []);
+  const silent = st.seen.filter((k) => !now.has(k) && typeof hud[k] === 'function').sort().join(' ');
+  if (silent === (st.logged || '')) return;
+  st.logged = silent;
+  hookPut(st);
+  ipcRenderer.send('tk:log', silent ? `hooks not reached yet on ${hookScript}: ${silent}` : `hooks: all reached again on ${hookScript}`);
 }
 
 /*
@@ -10910,19 +10980,33 @@ function reactKey(el) {
 function optionsAll(on) {
   if (hud._optAllBusy) return;
   hud._optAllBusy = true;
-  let round = 0;
+  // One switch at a time (0.2.21, found by the live tests): the game handles a click with the options as last drawn, so
+  // several clicks in one go kept only the last one (All off left 9 of 14 on). The next click once the last one shows;
+  // the game's rules may switch others along. A switch the game doesn't change (its rules) is left alone.
+  const stuck = new Set();
+  let wait = null, waited = 0, steps = 0;
   const step = () => {
-    let clicked = 0;
+    if (wait && wait.input.isConnected && wait.input.checked === wait.was) {
+      if (waited++ < 15) { setTimeout(step, 30); return; }
+      stuck.add(wait.input);
+    }
+    wait = null; waited = 0;
+    const first = document.querySelector(OPT_ROW);
     for (const row of document.querySelectorAll(OPT_ROW)) {
       const input = row.querySelector('input[type="checkbox"]');
-      if (!input || input.disabled) continue;
+      if (!input || input.disabled || stuck.has(input)) continue;
+      // (the game's rows had the option's name as their React key; since update #850 they don't: Private is the first row)
       const key = reactKey(row) || '';
-      const isPrivate = /private/i.test(key) || (!key && row === document.querySelector(OPT_ROW));
+      const isPrivate = /private/i.test(key) || (!key && row === first);
       const want = on ? !isPrivate || input.checked : false;
-      if (input.checked !== want) { input.click(); clicked++; }
+      if (input.checked !== want && ++steps <= 60) {
+        wait = { input, was: input.checked };
+        input.click();
+        setTimeout(step, 30);
+        return;
+      }
     }
-    // (the game's rules may switch others along: again until nothing differs, at most 5 rounds)
-    if (clicked && ++round < 5) setTimeout(step, 80); else hud._optAllBusy = false;
+    hud._optAllBusy = false;
   };
   step();
 }
@@ -11979,7 +12063,7 @@ function footPad(list, stripTop) {
 /*
  * Friends list key (0.2.9, his wish; setting friendsKey, default F; Controls › Tanki Tweaks): opens the friends list as the
  * lobby footer's friends button does (patch friendsKey: window.__tkFriends()), on the main menu and on the battle list
- * (patch viewListL moved the battle preview's "View list" from F to L). Never in a battle (F = Drop Flag), while typing,
+ * (patch viewListL moved the battle preview's "View list" from F to L). Never in a battle (F = the game's grenade / drop flag), while typing,
  * with a client window open or a game window over the screen.
  */
 function friendsKeyScreen() {
@@ -12900,7 +12984,7 @@ function presetNameTaken(label, except = -1) {
 }
 /** "Name (2)", "(3)" ... the first one free (a name with a number counts on from its base). */
 function presetFreeName(label) {
-  const stem = String(label || '').trim().replace(/ (d+)$/, '');
+  const stem = String(label || '').trim().replace(/ \(\d+\)$/, '');
   for (let k = 2; ; k++) if (!presetNameTaken(`${stem} (${k})`)) return `${stem} (${k})`;
 }
 /** A button pressed while its name is taken: red, a shake, the note above it. */
@@ -13334,6 +13418,8 @@ function presetCreate(p) {
       if (Number.isFinite(v) && v > 0 && most > 0 && v > most) q[k] = String(most);
     }
   }
+  // (test mode only (window.__tkTest.holdCreate): recorded, no battle)
+  if (hud._testCreates) { hud._testCreates.push(q); closePresets(); return; }
   try { err = api.create(store, q); } catch (e) { err = String(e && e.message || e); }
   if (err) { ipcRenderer.send('tk:log', `battle preset "${p.label}": ${err}`); renderPresets(`Couldn't create it: ${err}`); return; }
   ipcRenderer.send('tk:log', `battle preset "${p.label}": created`);

@@ -1,7 +1,7 @@
 {
   "name": "gokus-tanki-tweaks",
   "productName": "Goku's Tanki Tweaks",
-  "version": "0.2.20",
+  "version": "0.2.21",
   "description": "Goku's Tanki Tweaks: a Tanki Online desktop client with a customisable battle HUD and quality-of-life tweaks.",
   "main": "src/main.js",
   "private": true,

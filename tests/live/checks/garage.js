@@ -1,62 +1,280 @@
-// Garage: the client's bar and item search (Ctrl+F). Nothing is bought or equipped.
-const { expect, check, home } = require('../client.js');
+/*
+ * Garage: the paint box on the overview, the client's tab bar and item search (each tab: turrets + hulls together,
+ * protection by name or type, paints with rarity / star), picking from it, and the Augments / Skins / Shot color screens
+ * (search, "<n> more to unlock"). Nothing is bought or equipped: NEVER Enter here (on an item's screen Enter = buy /
+ * upgrade); picks are clicks on suggestions, only of what you have on (one press selects; two within 0.5 s would equip).
+ */
+const { expect, poll, check, home, screen } = require('../client.js');
+
+const TABS = { WEAPON: 0, ARMOR: 1, RESISTANCE_MODULE: 4, PAINT: 6 };
+const PH = { WEAPON: 'turrets and hulls', ARMOR: 'turrets and hulls', RESISTANCE_MODULE: 'protection modules', PAINT: 'paints' };
+const GRID = '.SkinsAndAlterationsStyle-SkinsVerticalComponent';
+
+/** The open item tab's place (0 turrets ... 6 paints), -1 when none. */
+const tabNow = (page) => page.evaluate(() => [...document.querySelectorAll('.GarageMenuComponentStyle-garageMenuContainer .MenuComponentStyle-mainMenuItem')]
+  .findIndex((t) => t.classList.contains('-activeMenu')));
+
+/** Into the garage through the main menu's GARAGE (its overview), with its items loaded. */
+async function toGarage(client) {
+  const { page } = client;
+  await home(client);
+  await page.locator('.MainScreenComponentStyle-blockMainMenu').getByText(/^garage$/i).first().click();
+  await poll(() => screen(page), { timeout: 30000 }).toMatch(/^Garage\b/);
+  await poll(() => page.evaluate(() => (window.__tkNav.garageItems(window.__tkTest.store()) || []).length), { timeout: 30000 }).toBeGreaterThan(0);
+}
+
+/** An item of the garage's data: what you have on in `cat` (else `alt`: 'owned' / 'favorite'). */
+const itemOf = (page, cat, alt = null) => page.evaluate(({ cat, alt }) => {
+  const all = (window.__tkNav.garageItems(window.__tkTest.store()) || []).filter((i) => i && i.name && i.category === cat && i.visible !== false);
+  const it = (alt === 'favorite' ? all.find((i) => i.favorite) : null) || all.find((i) => i.mounted) || (alt === 'owned' ? all.find((i) => i.owned) : null);
+  return it ? { name: String(it.name).trim(), types: (it.types || []).map(String), rarity: it.rarity ? String(it.rarity) : null, favorite: !!it.favorite, mounted: !!it.mounted } : null;
+}, { cat, alt });
+
+/** The item tab of `cat` open (through the game's "go to item" with what you have on there), inside the garage. */
+async function toTab(client, cat) {
+  const { page } = client;
+  const go = () => page.evaluate((cat) => {
+    const s = window.__tkTest.store(), nav = window.__tkNav;
+    const it = (nav.garageItems(s) || []).find((i) => i && i.category === cat && i.mounted && i.item);
+    if (!it) return false;
+    s.cas(nav.garageGo(it.item));
+    return true;
+  }, cat);
+  if (!(await go())) throw new Error(`nothing on in ${cat}`);
+  // (from the overview the game's action can stop there the first time: once more)
+  try { await poll(() => tabNow(page), { timeout: 6000 }).toBe(TABS[cat]); } catch (e) { await go(); await poll(() => tabNow(page), { timeout: 20000 }).toBe(TABS[cat]); }
+  await expect(page.locator('[data-tk-gsearch] input')).toBeVisible();
+}
+
+/** Another tab through the client's bar (its copy at the bottom; the game's own one is hidden). */
+async function barTab(page, cat) {
+  await page.locator('[data-tk-gbar] .MenuComponentStyle-mainMenuItem').nth(TABS[cat]).click();
+  await poll(() => tabNow(page)).toBe(TABS[cat]);
+}
+
+const field = (page) => page.locator('[data-tk-gsearch] input');
+const pane = (page) => page.locator('[data-tk-gsuggest]');
+const rows = (page) => pane(page).locator(':scope > div');
+const rowOf = (page, name) => rows(page).filter({ hasText: name });
+
+/** The carousel's card of `name` (a paint: by its picture, its cards have no name) lies in the carousel's view. */
+const cardInView = (page, name, cat) => page.evaluate(({ name, cat }) => {
+  const key = name.toLowerCase();
+  const pic = cat === 'PAINT' ? window.__tkTest.itemPicPath(cat, name) : null;
+  const path = (u) => { try { return new URL(u).pathname; } catch (e) { return null; } };
+  const list = document.querySelector('.ListItemsComponentStyle-itemsListContainer');
+  const card = [...document.querySelectorAll('.ListItemsComponentStyle-itemsListContainer .garage-item')].find((c) => (pic
+    ? [...c.querySelectorAll('img')].some((im) => path(im.src) === pic)
+    : c.textContent.trim().toLowerCase().startsWith(key)));
+  if (!list || !card) return 'no card';
+  const l = list.getBoundingClientRect(), r = card.getBoundingClientRect(), mid = r.left + r.width / 2;
+  return mid > l.left && mid < l.right ? 'in view' : 'out of view';
+}, { name, cat });
+
+/*
+ * The augment grid: named cards (shown or not), the locked "?" cards, the client's "<n> more to unlock" card: its text,
+ * shown, and last on screen (CSS order puts it after whatever the game adds).
+ */
+const gridState = (page) => page.evaluate((sel) => {
+  const g = document.querySelector(sel);
+  if (!g) return null;
+  const shown = (c) => getComputedStyle(c).display !== 'none';
+  const sum = g.querySelector(':scope > [data-tk-alocksum]');
+  const cards = [...g.children].filter((c) => c !== sum);
+  const nameOf = (c) => { const n = c.querySelector('.SkinCellStyle-nameDevices'); return n ? n.textContent.trim() : ''; };
+  const locked = cards.filter((c) => !nameOf(c) && c.querySelector('img[src*="unavailable"]'));
+  let sumLast = null;
+  if (sum && shown(sum)) {
+    const s = sum.getBoundingClientRect();
+    sumLast = cards.filter(shown).every((c) => { const r = c.getBoundingClientRect(); return r.top < s.top - 2 || (Math.abs(r.top - s.top) <= 2 && r.left < s.left); });
+  }
+  return {
+    named: cards.filter(nameOf).map((c) => ({ name: nameOf(c), shown: shown(c), mounted: !!c.querySelector('.SkinCellStyle-mountIcon') })),
+    locked: locked.length, lockedShown: locked.filter(shown).length,
+    sum: sum ? sum.textContent.trim() : null, sumShown: !!sum && shown(sum), sumLast,
+  };
+}, GRID);
+
+/** "<n> more to unlock" = the locked cards, all of them hidden; none locked = no such card. */
+async function sumRight(page, where) {
+  // (the game fills the grid in a moment, the client's pass follows: until the card says what the grid has)
+  const agrees = (g) => !!g && g.named.length > 0 && g.sum === (g.locked ? `${g.locked} more to unlock` : null);
+  await poll(async () => agrees(await gridState(page)), { timeout: 10000 }).toBe(true).catch(() => {});
+  const g = await gridState(page);
+  expect(g, `${where}: the grid`).toBeTruthy();
+  expect(g.sum, `${where}: the card for the ${g.locked} locked ones`).toBe(g.locked ? `${g.locked} more to unlock` : null);
+  expect(g.lockedShown, `${where}: locked cards hidden`).toBe(0);
+  if (g.locked) {
+    expect(g.sumShown, `${where}: the sum card shown`).toBe(true);
+    expect(g.sumLast, `${where}: the sum card last`).toBe(true);
+  }
+  return g;
+}
 
 module.exports = async function garage(client) {
   const { page } = client;
 
+  await check('garage overview: your paint in the Hulls card, a click opens the paints', async () => {
+    await toGarage(client);
+    await expect(page.locator('.MountedItemsStyle-containerBlockGarage').first()).toBeVisible({ timeout: 15000 });
+    const box = page.locator('[data-tk-paintbox]');
+    await expect(box).toBeVisible();
+    await poll(() => box.evaluate((b) => b.style.backgroundImage), { message: 'the paint\'s picture' }).toMatch(/image\.webp/);
+    await box.click();
+    await poll(() => tabNow(page), { timeout: 10000 }).toBe(TABS.PAINT);
+  });
+
   await check('garage: the bar shows, Ctrl+F searches the garage, Esc closes the suggestions then empties the search', async () => {
-    await home(client);
-    // (the game's own "go to the garage on this item", with one of your paints: a category view, where the client's bar
-    // is; the garage's items come with its first visit: the main menu's GARAGE first (its overview) if none yet)
-    const go = () => page.evaluate(() => {
-      const s = window.__tkTest.store(), nav = window.__tkNav;
-      const items = (nav.garageItems(s) || []).filter((i) => i && i.name && i.item);
-      // (the equipped paint: the garage then shows nothing other than what you have on)
-      const it = items.find((i) => i.category === 'PAINT' && i.mounted) || items.find((i) => i.mounted);
-      if (!it) return null;
-      s.cas(nav.garageGo(it.item));
-      return String(it.name);
-    });
-    let name = await go();
-    if (!name) {
-      await page.locator('.MainScreenComponentStyle-blockMainMenu').getByText(/^garage$/i).first().click();
-      await expect.poll(async () => (name = await go()), { timeout: 30000, message: 'garage items after opening the garage' }).toBeTruthy();
-    }
-    // (the first visit loads the hangar)
-    const where = () => page.evaluate(() => [
-      `screen ${window.__tkTest.screen()}`,
-      `garage ${!!document.querySelector('.GarageCommonStyle-garageContainer')}`,
-      `menu ${!!document.querySelector('.GarageMenuComponentStyle-garageMenuContainer')}`,
-      `QE ${!!document.querySelector('.GarageMenuComponentStyle-garageMenuContainer .MenuComponentStyle-blockButtonsQECommunity')}`,
-      `list ${!!document.querySelector('.ListItemsComponentStyle-itemsListContainer')}`,
-      `garageTools ${window.__tkTest.settings().garageTools}`,
-    ].join(', '));
-    // (from outside the garage the game's action stops at the garage's overview; inside it, it opens the item's category:
-    // asked once more after a moment)
-    const bar = page.locator('[data-tk-gbar]').first();
-    try { await expect(bar).toBeAttached({ timeout: 6000 }); } catch (e) {
-      await go();
-      try { await expect(bar).toBeAttached({ timeout: 30000 }); } catch (err) { throw new Error(`no garage bar (went to ${name}; ${await where()})`); }
-    }
-    const input = page.locator('[data-tk-gsearch] input');
-    await expect(input).toBeVisible();
+    await toTab(client, 'PAINT');
+    await expect(page.locator('[data-tk-gbar]').first()).toBeAttached();
+    const input = field(page);
     // (the garage may still be building its view and take the focus back: Ctrl+F again then, for up to 10 s; a flaky
     // failure in a full run, 2026-12-03)
     await expect(async () => {
       await client.press('f', ['control']);
       await expect(input).toBeFocused({ timeout: 2000 });
     }).toPass({ timeout: 10000 });
-    const want = name || await page.evaluate(() => { const s = window.__tkTest.store(); const i = (window.__tkNav.garageItems(s) || []).find((x) => x.owned && x.name); return i ? String(i.name) : null; });
-    expect(want, 'no garage items').toBeTruthy();
+    const want = (await itemOf(page, 'PAINT')).name;
     await input.fill(want.slice(0, Math.min(5, want.length)));
-    const pane = page.locator('[data-tk-gsuggest]');
-    await expect(pane).toBeVisible();
-    await expect(pane).toContainText(want);
+    await expect(pane(page)).toBeVisible();
+    await expect(pane(page)).toContainText(want);
     // (first Esc: the suggestions go; second: the field empties)
     await client.press('Escape');
-    await expect(pane).toHaveCount(0);
+    await expect(pane(page)).toHaveCount(0);
     await client.press('Escape');
     await expect(input).toHaveValue('');
+  });
+
+  await check('garage search on each tab: turrets and hulls together, protection by name and type, paints with rarity / favourite star, "Nothing found", arrow keys', async () => {
+    await toTab(client, 'WEAPON');
+    for (const cat of ['WEAPON', 'ARMOR', 'RESISTANCE_MODULE', 'PAINT']) {
+      await barTab(page, cat);
+      await expect(field(page), `${cat}: its field`).toHaveAttribute('placeholder', `Search ${PH[cat]}`);
+      const it = await itemOf(page, cat, 'owned');
+      if (!it) continue;
+      await field(page).fill(it.name);
+      await expect(rowOf(page, it.name).first(), `${cat}: ${it.name} found`).toBeVisible();
+      if (it.mounted) await expect(rowOf(page, it.name).first()).toContainText('Equipped');
+      if (cat === 'WEAPON' || cat === 'ARMOR') {
+        // (the other kind in the same search, with its tag)
+        const other = cat === 'WEAPON' ? 'ARMOR' : 'WEAPON';
+        const o = await itemOf(page, other, 'owned');
+        if (o) {
+          await field(page).fill(o.name);
+          await expect(rowOf(page, o.name).first(), `${cat}: the ${other} ${o.name} found too`).toContainText(other === 'ARMOR' ? 'Hull' : 'Turret');
+        }
+      }
+      if (cat === 'RESISTANCE_MODULE' && it.types.length) {
+        // (by its type: "Firebird" for "Firebird resistance")
+        const word = it.types[0].replace(/\s+resistance$/i, '').trim();
+        await field(page).fill(word);
+        await expect(rowOf(page, it.name).first(), `protection by its type "${word}"`).toBeVisible();
+        await expect(rowOf(page, it.name).first()).toContainText(`(${word}`);
+      }
+      if (cat === 'PAINT') {
+        if (it.rarity) expect(await rowOf(page, it.name).first().locator('svg path[d^="M5 0"]').count(), `${it.name}: its rarity diamond`).toBe(1);
+        const fav = await itemOf(page, 'PAINT', 'favorite');
+        if (fav && fav.favorite) {
+          await field(page).fill(fav.name);
+          await expect(rowOf(page, fav.name).first().locator('svg path[fill="#ffb800"]'), `${fav.name}: the favourite star`).toHaveCount(1);
+        }
+        // arrow keys move the mark (Enter is never pressed here: on an item's screen it buys / upgrades)
+        await field(page).fill('a');
+        expect(await rows(page).count(), 'several paints with an a').toBeGreaterThan(2);
+        const lit = () => rows(page).evaluateAll((rs) => { const i = rs.findIndex((r) => /255, 255, 255/.test(r.style.background)); return i >= 0 ? i : `${i} of ${rs.length} [${rs.slice(0, 3).map((r) => r.style.background).join('|')}]`; });
+        // (the marked row, and whether the field still has the focus: the suggestions go with it)
+        const st = async () => `row ${await lit()}, focus ${await field(page).evaluate((e) => e === document.activeElement)}`
+          + (await rows(page).count() ? '' : ` (value "${await field(page).inputValue()}", tab ${await tabNow(page)}, panes ${await pane(page).count()})`);
+        expect(await st()).toBe('row 0, focus true');
+        await client.press('Down');
+        await poll(st).toBe('row 1, focus true');
+        await client.press('Up');
+        await poll(st).toBe('row 0, focus true');
+      }
+      await field(page).fill('zzqqxx-nothing-like-this');
+      await expect(pane(page), `${cat}: nothing`).toHaveText('Nothing found');
+      await client.press('Escape');
+      await client.press('Escape');
+      await expect(field(page)).toHaveValue('');
+    }
+  });
+
+  await check('garage search: a pick goes to the item (your hull from the Turrets tab: Hulls opens; your paint: scrolled to)', async () => {
+    await toTab(client, 'WEAPON');
+    const hull = await itemOf(page, 'ARMOR');
+    if (hull) {
+      await field(page).fill(hull.name);
+      await rowOf(page, hull.name).first().click();
+      await poll(() => tabNow(page), { timeout: 5000 }).toBe(TABS.ARMOR);
+      await expect(field(page)).toHaveValue('');
+      await poll(() => cardInView(page, hull.name, 'ARMOR'), { timeout: 5000 }).toBe('in view');
+    }
+    const paint = await itemOf(page, 'PAINT');
+    if (paint) {
+      await barTab(page, 'PAINT');
+      await field(page).fill(paint.name);
+      await rowOf(page, paint.name).first().click();
+      await expect(field(page)).toHaveValue('');
+      await poll(() => cardInView(page, paint.name, 'PAINT'), { timeout: 5000 }).toBe('in view');
+    }
+  });
+
+  await check('augments (F on your turret): Ctrl+F, the search filters the grid, a pick, "<n> more to unlock" = the locked ones; Skins and Shot color too; your hull\'s', async () => {
+    await toTab(client, 'WEAPON');
+    await page.evaluate(() => document.activeElement && document.activeElement.blur()); // (F into a field would only type)
+    await client.press('f'); // (the game's own key for Augments/Skins)
+    await poll(() => screen(page), { timeout: 10000 }).toBe('Garage.WeaponAlterations');
+    const input = page.locator('[data-tk-asearch] input');
+    await expect(input).toBeVisible();
+    await expect(input).toHaveAttribute('placeholder', 'Search augments');
+    const g = await sumRight(page, 'augments');
+    await expect(async () => {
+      await client.press('f', ['control']);
+      await expect(input).toBeFocused({ timeout: 2000 });
+    }).toPass({ timeout: 10000 });
+    // a word of a card's name: only the cards with it, the sum card not while searching
+    const named = g.named.filter((c) => c.name);
+    expect(named.length, 'cards with a name').toBeGreaterThan(0);
+    const word = named[named.length - 1].name.split(/\s+/).sort((a, b) => b.length - a.length)[0].replace(/"/g, '').toLowerCase();
+    await input.fill(word);
+    const want = named.filter((c) => c.name.toLowerCase().includes(word)).map((c) => c.name);
+    await poll(async () => (await gridState(page)).named.filter((c) => c.shown).map((c) => c.name), { message: `cards with "${word}"` }).toEqual(want);
+    expect((await gridState(page)).sumShown, 'no sum card while searching').toBe(false);
+    await expect(page.locator('[data-tk-asuggest] > div')).toHaveCount(want.length);
+    await input.fill('zzqqxx-nothing-like-this');
+    await poll(async () => (await gridState(page)).named.filter((c) => c.shown).length).toBe(0);
+    await expect(page.locator('[data-tk-asuggest]')).toHaveText('Nothing found');
+    await poll(() => page.locator('[data-tk-asearch]').evaluate((b) => b.style.borderColor), { message: 'the field red' }).toMatch(/255, 102, 102/);
+    // a pick (only the one you have on: a press selects it): just that card shown, its name in the field
+    const on = named.find((c) => c.mounted);
+    if (on) {
+      await input.fill(on.name);
+      await page.locator('[data-tk-asuggest] > div').filter({ hasText: on.name }).first().click();
+      await expect(input).toHaveValue(on.name);
+      await poll(async () => (await gridState(page)).named.filter((c) => c.shown).map((c) => c.name)).toEqual([on.name]);
+      await input.focus();
+    }
+    // Esc: the suggestions, then the field empties: everything back, the sum card too
+    for (let n = 0; n < 2 && (await input.inputValue()); n++) await client.press('Escape');
+    await expect(input).toHaveValue('');
+    await poll(async () => (await gridState(page)).named.every((c) => c.shown)).toBe(true);
+    await sumRight(page, 'augments after the search');
+    // the other tabs: their own field (empty), their own sum
+    const tabs = page.locator('.GarageCommonStyle-garageContainer .MenuComponentStyle-blockButtonsQECommunity .MenuComponentStyle-mainMenuItem');
+    for (const [k, name] of [[1, 'skins'], [2, 'shot color']]) {
+      await input.fill('x');
+      await tabs.nth(k).click();
+      await expect(input, `${name}: its field`).toHaveAttribute('placeholder', `Search ${name}`);
+      await expect(input).toHaveValue('');
+      await sumRight(page, name);
+    }
+    await home(client);
+    await toGarage(client);
+    await toTab(client, 'ARMOR');
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    await client.press('f');
+    await poll(() => screen(page), { timeout: 10000 }).toBe('Garage.HullAlterations');
+    await sumRight(page, 'hull augments');
     await home(client);
   });
 };

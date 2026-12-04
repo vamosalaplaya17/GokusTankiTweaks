@@ -8,7 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { applyPatches, ALL_PATCHES } = require('../src/patcher.js');
+const { applyPatches, ALL_PATCHES, CORE } = require('../src/patcher.js');
 const { gameScript, CACHE } = require('../tests/unit/game-script.js');
 
 const LAST_GOOD = path.join(CACHE, 'last-good.txt');
@@ -56,7 +56,8 @@ function literalNames(src) {
     const p = byId.get(f.id);
     if (!p) continue;
     const src = [p.apply, p.prepare, p.find, p.replace].filter(Boolean).map((x) => String(x)).join('\n');
-    const hints = literalNames(src).map((n) => {
+    // (core names are translated back before patching: not a cause)
+    const hints = literalNames(src).filter((n) => !(n in CORE)).map((n) => {
       const to = map[n] && map[n][0];
       return to && to[0] !== n ? `${n} -> ${to[0]} (${to[1]}x)` : null;
     }).filter(Boolean);

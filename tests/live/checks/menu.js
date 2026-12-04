@@ -1,5 +1,5 @@
 // Main menu: number keys, battle link field, top bar clock, match history, the account switcher's order, Esc on news.
-const { expect, check, home, screen } = require('../client.js');
+const { expect, poll, check, home, screen } = require('../client.js');
 
 const free = (page) => page.evaluate(() => window.__tkTest.menuFree());
 
@@ -9,14 +9,18 @@ module.exports = async function menu(client) {
   // (never 1 (quick battle) / 4 (event) / 5 (favourite): those start a matchmaking search)
   await check('number keys: labels on the main menu; 2 = Pro battles, 3 = Modes, with their own labels', async () => {
     await home(client);
-    await expect.poll(() => page.locator('[data-tk-playrow] [data-tk-numkey]').count()).toBeGreaterThanOrEqual(4);
+    await poll(() => page.locator('[data-tk-playrow] [data-tk-numkey]').count()).toBeGreaterThanOrEqual(4);
+    const ready = () => poll(() => page.evaluate(() => window.__tkTest.numKeys()), { timeout: 5000 }).toEqual(expect.arrayContaining([2, 3]));
+    await ready();
     await client.press('2');
-    await expect.poll(() => screen(page)).toMatch(/^Lobby\.Battles\.(ProBattles|List)$/);
-    if (await screen(page) === 'Lobby.Battles.ProBattles') await expect.poll(() => page.locator('[data-tk-numkey]').count()).toBeGreaterThan(0);
+    await poll(() => screen(page)).toMatch(/^Lobby\.Battles\.(ProBattles|List)$/);
+    if (await screen(page) === 'Lobby.Battles.ProBattles') await poll(() => page.locator('[data-tk-numkey]').count()).toBeGreaterThan(0);
     await home(client);
+    // (right after "back" the main menu can be still coming in: the keys act once nothing lies over it)
+    await ready();
     await client.press('3');
-    await expect.poll(() => screen(page)).toBe('Lobby.Battles.Modes');
-    await expect.poll(() => page.locator('[data-tk-numkey]').count()).toBeGreaterThan(0);
+    await poll(() => screen(page)).toBe('Lobby.Battles.Modes');
+    await poll(() => page.locator('[data-tk-numkey]').count()).toBeGreaterThan(0);
     await home(client);
   });
 
@@ -53,7 +57,7 @@ module.exports = async function menu(client) {
     const win = page.locator('[data-tk-hist]');
     await expect(win).toBeVisible();
     await expect(win.locator('[data-tk-histlist]')).toBeVisible();
-    if (n) await expect.poll(() => win.locator('[data-tk-histlist] > *').count(), { message: `${n} saved battles, none shown` }).toBeGreaterThan(0);
+    if (n) await poll(() => win.locator('[data-tk-histlist] > *').count(), { message: `${n} saved battles, none shown` }).toBeGreaterThan(0);
     await client.press('Escape');
     await expect(win).toHaveCount(0);
     expect(await free(page)).toBe('ok');
@@ -101,6 +105,61 @@ module.exports = async function menu(client) {
     expect(v, own ? 'the button in the main row' : 'no button without an own order').toEqual(own ? { inMain: true, anywhere: 1 } : { inMain: false, anywhere: 0 });
   });
 
+  // (typing only: no Enter, that would switch the account)
+  await check('account switcher: the search shows only the accounts whose name has the text', async () => {
+    await home(client);
+    const accounts = await page.evaluate(() => window.__tkTest.accounts());
+    if (accounts.length < 2) return;
+    await client.press('F2');
+    const box = page.locator('[data-tk-acc]');
+    await expect(box).toBeVisible();
+    const input = box.locator('.tka-search input');
+    const name = accounts[accounts.length - 1].name;
+    const part = name.slice(0, Math.max(3, Math.ceil(name.length / 2))).toLowerCase();
+    const want = accounts.filter((a) => a.name.toLowerCase().includes(part)).length;
+    await input.fill(part);
+    await expect(box.locator('.tka-row:visible')).toHaveCount(want);
+    await input.fill('zzqqxx-nobody');
+    await expect(box.locator('.tka-row:visible')).toHaveCount(0);
+    await input.fill('');
+    await expect(box.locator('.tka-row:visible')).toHaveCount(accounts.length);
+    await client.press('Escape');
+    await poll(async () => { if (await box.isVisible()) await client.press('Escape'); return box.isVisible(); }, { timeout: 5000 }).toBe(false);
+  });
+
+  // (every F8 page: what a game update broke shows as "unavailable" there; one switch on and off again)
+  await check('F8 menu: every page without an unavailable feature; a switch saves and works (Darker background, put back)', async () => {
+    await home(client);
+    await client.press('F8');
+    const ui = page.locator('#tk-hud-ui');
+    await expect(ui.locator('.tile').first()).toBeVisible();
+    const tiles = await ui.locator('.tile b').allInnerTexts();
+    expect(tiles.length, 'the home page\'s tiles').toBeGreaterThanOrEqual(4);
+    for (const t of tiles) {
+      await ui.locator('.tile', { hasText: t }).first().click();
+      await expect(ui.locator('.panel .x.back')).toBeVisible();
+      await expect(ui.locator('.row').first(), `${t}: its switches`).toBeAttached();
+      expect(await ui.locator('.row .tag', { hasText: 'unavailable' }).count(), `${t}: features unavailable`).toBe(0);
+      await ui.locator('.panel .x.back').click();
+      await expect(ui.locator('.tile').first()).toBeVisible();
+    }
+    // Darker background: off / on, saved and the page's colours follow (back as it was)
+    await ui.locator('.tile', { hasText: 'Lobby HUD' }).first().click();
+    const box = ui.locator('label.row', { hasText: 'Darker background' }).locator('input');
+    const was = await page.evaluate(() => window.__tkTest.settings().darkBg !== false);
+    try {
+      for (const want of [!was, was]) {
+        await box.dispatchEvent('click');
+        await poll(() => page.evaluate(() => window.__tkTest.settings().darkBg !== false)).toBe(want);
+        await poll(() => page.evaluate(() => !!document.getElementById('tk-darkbg')), { message: 'the dark colours' }).toBe(want);
+      }
+    } finally {
+      if (await page.evaluate(() => window.__tkTest.settings().darkBg !== false) !== was) await box.dispatchEvent('click');
+    }
+    await client.press('Escape');
+    await expect(ui.locator('.panel')).toBeHidden();
+  });
+
   // (looks only: the panel asks Spotify what's playing; no button is pressed, the music isn't touched)
   await check('Spotify panel: F9 opens it with your login\'s state, F9 closes it', async () => {
     if ((await page.evaluate(() => window.__tkTest.settings().spotify)) === false) return;
@@ -109,7 +168,7 @@ module.exports = async function menu(client) {
     const panel = page.locator('[data-tk-spotify]');
     await expect(panel).toBeVisible();
     // (logged in: a song, "nothing playing" or an error from Spotify; not logged in: the login)
-    await expect.poll(() => panel.innerText(), { timeout: 10000 }).toMatch(/\S{3,}/);
+    await poll(() => panel.innerText(), { timeout: 10000 }).toMatch(/\S{3,}/);
     await client.press('F9');
     await expect(panel).toHaveCount(0);
   });
@@ -119,8 +178,8 @@ module.exports = async function menu(client) {
     const news = page.locator('.FooterComponentStyle-newsButton').first();
     if (!(await news.isVisible())) return;
     await news.click();
-    await expect.poll(() => free(page), { message: 'news over the main menu' }).not.toBe('ok');
+    await poll(() => free(page), { message: 'news over the main menu' }).not.toBe('ok');
     await client.press('Escape');
-    await expect.poll(() => free(page)).toBe('ok');
+    await poll(() => free(page)).toBe('ok');
   });
 };

@@ -1,7 +1,7 @@
 // The friends list as a panel like the settings (0.2.19, setting settingsOverlay): the card drawn behind its contents, the
 // screen it came from behind it (main menu / battle list), the REQUEST tab, a click beside. Looks only: nothing sent,
 // no request accepted or declined.
-const { expect, check, home, screen } = require('../client.js');
+const { expect, poll, check, home, screen } = require('../client.js');
 
 const CARD = '[data-tk-panel="friends"]';
 
@@ -32,8 +32,8 @@ function tabsTop(root) {
 
 async function openFriends(client) {
   await client.press('F');
-  await expect.poll(() => screen(client.page)).toMatch(/^Lobby\.Friends\./);
-  await expect.poll(() => card(client.page), { timeout: 10000 }).toBeTruthy();
+  await poll(() => screen(client.page)).toMatch(/^Lobby\.Friends\./);
+  await poll(() => card(client.page), { timeout: 10000 }).toBeTruthy();
 }
 
 /** A click on the screen's bare background, left of the card, half way down. */
@@ -66,8 +66,8 @@ module.exports = async function panels(client) {
     if (!/^Lobby\.Friends\./.test(await screen(page))) await openFriends(client);
     const friendsCard = await card(page);
     await page.keyboard.press('e');
-    await expect.poll(() => screen(page)).toBe('Lobby.Friends.Request');
-    await expect.poll(() => page.locator('[data-tk-reqtitle]').count()).toBe(1);
+    await poll(() => screen(page)).toBe('Lobby.Friends.Request');
+    await poll(() => page.locator('[data-tk-reqtitle]').count()).toBe(1);
     const c = await card(page);
     expect(Math.round(c.left), 'same left as the friends tab').toBe(Math.round(friendsCard.left));
     expect(Math.round(c.width), 'same width as the friends tab').toBe(Math.round(friendsCard.width));
@@ -83,23 +83,22 @@ module.exports = async function panels(client) {
     expect(Math.abs(v.tableLeft - v.headLeft), 'the table lined up with the header row').toBeLessThanOrEqual(1);
     expect(v.theadShown, 'no NAME / ACTION row').toBe(false);
     await page.keyboard.press('q');
-    await expect.poll(() => screen(page)).toBe('Lobby.Friends.List');
+    await poll(() => screen(page)).toBe('Lobby.Friends.List');
   });
 
   await check('friends list: a click beside the card goes back', async () => {
     if (!/^Lobby\.Friends\./.test(await screen(page))) { await home(client); await openFriends(client); }
     await clickBeside(page);
-    await expect.poll(() => screen(page)).toBe('Lobby.Home');
+    await poll(() => screen(page)).toBe('Lobby.Home');
   });
 
   await check('friends list from the battle list (F): the battle list behind, in its own place, presets button too', async () => {
     await home(client);
     await page.evaluate(() => { const s = window.__tkTest.store(); s.cas(window.__tkNav.list()); window.__tkNav.request(s); });
-    await expect.poll(() => screen(page)).toBe('Lobby.Battles.List');
+    await poll(() => screen(page)).toBe('Lobby.Battles.List');
     await expect(page.locator('.ProBattlesComponentStyle-battlesContainer').first()).toBeVisible({ timeout: 15000 });
-    await page.waitForTimeout(1000);
     // (the format tabs come with the server's answer, after the rows can already be there)
-    await expect.poll(() => page.evaluate(`(${tabsTop})(document)`), { timeout: 15000, message: 'the battle list\'s tab row (PRO BATTLES)' }).not.toBeNull();
+    await poll(() => page.evaluate(`(${tabsTop})(document)`), { timeout: 15000, message: 'the battle list\'s tab row (PRO BATTLES)' }).not.toBeNull();
     const realTop = await page.evaluate(`(${tabsTop})(document)`);
     const presets = await page.evaluate(() => { const p = document.querySelector('body > [data-tk-presetbtn]'); return !!p && p.getClientRects().length > 0; });
     await openFriends(client);
@@ -109,7 +108,7 @@ module.exports = async function panels(client) {
     expect(Math.abs(cp.tabsTop - realTop), 'the copy\'s tab row where the real one was').toBeLessThanOrEqual(3);
     if (presets) expect(cp.presets, 'the PRESETS button in the copy').toBe(true);
     await clickBeside(page);
-    await expect.poll(() => screen(page)).toBe('Lobby.Battles.List');
+    await poll(() => screen(page)).toBe('Lobby.Battles.List');
     await home(client);
   });
 };

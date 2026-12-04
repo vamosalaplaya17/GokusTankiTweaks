@@ -9,8 +9,10 @@ const GROUPS = {
   lobby: require('./checks/lobby.js'),
   menu: require('./checks/menu.js'),
   battlelist: require('./checks/battlelist.js'),
+  presets: require('./checks/presets.js'),
   garage: require('./checks/garage.js'),
   settings: require('./checks/settings.js'),
+  profiles: require('./checks/profiles.js'),
   panels: require('./checks/panels.js'),
   friends: require('./checks/friends.js'), // (last: ~2 minutes)
 };
