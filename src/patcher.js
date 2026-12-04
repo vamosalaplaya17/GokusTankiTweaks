@@ -1607,7 +1607,40 @@ const FRIEND_MENU_PATCHES = [{
    */
   id: 'battleLog',
   label: 'Kill feed hides with the HUD',
-  apply(code) { return hookHudElement(code, 'logHudElement', 'battleLog'); },
+  // (id "killFeed" since 0.2.20: the F8 switch and the editor's element of that name; V hides it as before)
+  apply(code) { return hookHudElement(code, 'logHudElement', 'killFeed'); },
+}, {
+  /*
+   * The kill feed in the HUD editor (0.2.20, his wish). Its element (ActionLog, getter "logHudElement") is built with a
+   * function "getActionLogAreaInWindowCoordinates" (screen size -> the rectangle it's drawn in, right-aligned; one per
+   * interface, handed over by a setter (font info, ?, area function)). The setter wraps that function:
+   * __tkHud.areaHook(fn, "killFeed", rect field names) returns a function that shifts the rectangle by the editor's
+   * offset and reports it as the element's box. Rect fields from the element's layout: x / y / width / height.
+   */
+  id: 'killFeed',
+  label: 'Kill feed position',
+  apply(code) {
+    if (code.includes('"killFeed",{"x":')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const esc = (s) => s.replace(/\$/g, '\\$');
+    // (no "this.<f>=" before it: patch battleLog wraps that expression)
+    const mk = [...code.matchAll(new RegExp(`new (?<cls>${N})\\(function\\(t\\)\\{var n=t\\.(?<hf>${N});if\\(null!=n\\)return n;${N}\\("getActionLogAreaInWindowCoordinates"\\)\\}`, 'g'))];
+    if (mk.length !== 1) return { matches: 0, missing: 'element' };
+    const { cls, hf } = mk[0].groups;
+    // its layout: <cls>.<m>=function(t,n){var i=this.<area>(n),r=...;this.<sw>(i.<w>/r),this.<sh>(i.<h>/r),this.<sx>(i.<right>()-this.<own w>()),this.<sy>(i.<y>)
+    const lay = [...code.matchAll(new RegExp(`${N}\\(${esc(cls)}\\)\\.${N}=function\\(t,n\\)\\{var i=this\\.${N}\\(n\\),r=${N}\\(${N}\\(\\)\\)\\.${N}\\(\\);this\\.${N}\\(i\\.(?<w>${N})\\/r\\),this\\.${N}\\(i\\.(?<h>${N})\\/r\\),this\\.${N}\\(i\\.(?<rt>${N})\\(\\)-this\\.${N}\\(\\)\\),this\\.${N}\\(i\\.(?<y>${N})\\)`, 'g'))];
+    if (lay.length !== 1) return { matches: 0, missing: 'layout' };
+    const { w, h, rt, y } = lay[0].groups;
+    const xs = [...new Set([...code.matchAll(new RegExp(`\\.${esc(rt)}=function\\(\\)\\{return this\\.(?<x>${N})\\+this\\.${esc(w)}\\}`, 'g'))].map((m) => m.groups.x))];
+    if (xs.length !== 1) return { matches: 0, missing: 'rect x' };
+    // the setter: .<m>=function(t,n,i){this.<a>=t,this.<b>=n,this.<hf>=i}
+    const set = [...code.matchAll(new RegExp(`\\.${N}=function\\(t,n,i\\)\\{this\\.${N}=t,this\\.${N}=n,this\\.${esc(hf)}=i\\}`, 'g'))];
+    if (set.length !== 1) return { matches: 0, missing: 'setter' };
+    const at = set[0].index + set[0][0].length - 2; // (before "i}")
+    const k = JSON.stringify({ x: xs[0], y, w, h });
+    const wrap = `(function(f){return window.__tkHud&&window.__tkHud.areaHook?window.__tkHud.areaHook(f,"killFeed",${k}):f})(i)`;
+    return { matches: 1, code: code.slice(0, at) + wrap + code.slice(at + 1) };
+  },
 }, {
   /*
    * The friends list from a key (0.2.9): the lobby footer's friends button (style friendButton) is built as
@@ -2294,6 +2327,58 @@ const FRIEND_MENU_PATCHES = [{
     if (un.length !== 1) return { matches: un.length };
     const at = un[0].index + un[0][0].indexOf(un[0].groups.body) + un[0].groups.body.length;
     return { matches: 1, code: code.slice(0, at) + `,/*tk-invt*/window.cancelAnimationFrame(this.${loop[0].groups.raf})` + code.slice(at) };
+  },
+}, {
+  /*
+   * Engine sound starts over when the direction flips (0.2.20, his find + wish: switching between W and S kept playing
+   * the same rev-up / moving sound on). The tank's engine sound (module 87072, sounds "idle engine" / "moving engine")
+   * switches between SILENT / IDLE / MOVING / TURNING by the controls (ChassisControlQuery(moving, turning), 0.25 s
+   * steady): a quick W -> S stays MOVING, its sound (one source "acceleration, then the move loop", MoveSoundId) runs
+   * on. (1st try skipped the rev-up after a short stop: his "it should just restart from the beginning".)
+   * Here: the query's two fillers (hover chassis: HoverChassisControlState forwardSpeed; tracked: the signed forward
+   * axis) also note the direction (query.__tkDir -1 / 0 / 1); the engine's frame calls __tkHud.engineDir(playing state,
+   * query, new state, component, restart) right after it read the state; restart = the game's own IDLE then MOVING
+   * switch in one go (the moving sound stopped with its 0.2 s fade, started again from its start).
+   */
+  id: 'engineRev',
+  label: 'Engine sound: starts over when the direction flips',
+  apply(code) {
+    if (code.includes('/*tk-engine*/')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const esc = (s) => s.replace(/\$/g, '\\$');
+    // the query's "moving" field
+    const q = code.match(new RegExp(`"ChassisControlQuery\\(moving="\\+this\\.(?<mv>${N})\\+", turning="`));
+    if (!q) return { matches: 0, missing: 'query' };
+    const mv = esc(q.groups.mv);
+    // its fillers: hover = function(a){return a.<mv>=<moving fn>(<comp>),...}, tracked = function(a){return a.<mv>=!(0===<x>.<y>.<z>),...}
+    const fills = [...code.matchAll(new RegExp(`function\\((?<a>[a-z])\\)\\{return \\k<a>\\.${mv}=(?:(?<pf>${N})\\((?<o>${N})\\)|!\\(0===(?<fw>${N}\\.${N}\\.${N})\\)),`, 'g'))];
+    if (fills.length !== 2) return { matches: 0, missing: `fillers ${fills.length}` };
+    const ins = [];
+    for (const f of fills) {
+      let fw = f.groups.fw;
+      if (!fw) {
+        // the hover one's moving fn: function <pf>(t){return!(0===t.<x>.<forward>&&0===t.<x>.<right>)}
+        const pm = code.match(new RegExp(`function ${esc(f.groups.pf)}\\(t\\)\\{return!\\(0===t\\.(?<x>${N})\\.(?<f>${N})&&0===t\\.\\k<x>\\.${N}\\)\\}`));
+        if (!pm) return { matches: 0, missing: 'hover forward' };
+        fw = `${f.groups.o}.${pm.groups.x}.${pm.groups.f}`;
+      }
+      const at = f.index + `function(${f.groups.a}){return `.length;
+      ins.push({ at, text: `${f.groups.a}.__tkDir=${fw}>0?1:${fw}<0?-1:0,` });
+    }
+    // the engine's state switch: function <fn>(t,n){switch(t.<state>=n,t.<state>.k3_1){case 0: ... case 2:...(t,t.<moving>);break;
+    const sw = [...code.matchAll(new RegExp(`function (?<fn>${N})\\((?<t>[a-z]),(?<n>[a-z])\\)\\{switch\\(\\k<t>\\.(?<st>${N})=\\k<n>,\\k<t>\\.\\k<st>\\.k3_1\\)\\{case 0:[^}]{0,200}?case 2:${N}\\(\\k<t>,\\k<t>\\.${N}\\),${N}\\(\\k<t>,\\k<t>\\.${N}\\);break;`, 'g'))];
+    if (sw.length !== 1) return { matches: 0, missing: 'engine switch' };
+    const { fn, st } = sw[0].groups;
+    // its frame: .iao=function(t,n){var i,r=<state of>(this); ... &&<fn>(this,r)
+    const fr = [...code.matchAll(new RegExp(`\\.iao=function\\(t,n\\)\\{var i,r=(?<en>${N})\\(this\\);(?=[^}]{0,300}&&${esc(fn)}\\(this,r\\))`, 'g'))];
+    if (fr.length !== 1) return { matches: 0, missing: 'engine frame' };
+    // the state reader: function <en>(t){var n=<query>(t.<q>,t...); ... :<IDLE>()}
+    const en = code.match(new RegExp(`function ${esc(fr[0].groups.en)}\\(t\\)\\{var n=${N}\\(t\\.(?<qf>${N}),t\\.${N}\\(\\)\\);[^]{0,500}?:(?<idle>${N})\\(\\)\\}`));
+    if (!en) return { matches: 0, missing: 'engine state' };
+    ins.push({ at: fr[0].index + fr[0][0].length, text: `/*tk-engine*/window.__tkHud&&window.__tkHud.engineDir&&window.__tkHud.engineDir(this.${st},this.${en.groups.qf},r,this,function(s){${fn}(s,${en.groups.idle}()),${fn}(s,r)});` });
+    ins.sort((a, b) => b.at - a.at);
+    for (const x of ins) code = code.slice(0, x.at) + x.text + code.slice(x.at);
+    return { matches: 1, code };
   },
 }, {
   /*

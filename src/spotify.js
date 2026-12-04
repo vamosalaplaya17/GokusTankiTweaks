@@ -23,7 +23,9 @@ const { spawn, execFile } = require('child_process');
 const PORT = 43821;
 const REDIRECT = `http://127.0.0.1:${PORT}/callback`;
 // (0.2.17: also your playlists, for the panel's playlist list; a login from before lacks them: the panel asks to log in again)
-const SCOPES = 'user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative';
+// (0.2.20: also your Liked Songs, for the panel's heart; same: a login from before is asked to log in again on the first like)
+const SCOPES = 'user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative user-library-read user-library-modify';
+const hasScope = (s) => !!(auth && auth.scope && auth.scope.split(' ').includes(s));
 const DEFAULT_CLIENT_ID = '1a6cd14ad5d945c8a34d8961ef82483d'; // Goku's Tanki Tweaks' Spotify app
 
 const authFile = () => path.join(app.getPath('userData'), 'spotify-auth.json');
@@ -219,7 +221,38 @@ async function playerState() {
     volume: d.device ? d.device.volume_percent : null, canVolume: !!(d.device && d.device.supports_volume !== false),
     device: d.device ? d.device.name : null, id: it.id || it.uri || it.name,
     context: await contextOf(d.context, it),
+    uri: it.uri || null, liked: await likedOf(it.uri), canLike: likeable(it.uri),
   };
+}
+/*
+ * The heart (0.2.20, his wish): is the song in your Liked Songs. Spotify's library endpoints since its February 2026 API
+ * change (PUT / DELETE /me/library, GET /me/library/contains, by URI; /me/tracks is gone for apps like this one). Asked
+ * once per song and again every 15 s (liked in the Spotify app meanwhile); null = unknown (older login, local file).
+ */
+const likeable = (uri) => typeof uri === 'string' && /^spotify:(track|episode):[A-Za-z0-9]{10,40}$/.test(uri);
+let likedCache = { uri: null, value: null, at: 0 };
+async function likedOf(uri) {
+  if (!likeable(uri) || !hasScope('user-library-read')) return null;
+  if (likedCache.uri === uri && Date.now() - likedCache.at < 15000) return likedCache.value;
+  const r = await api('GET', `/me/library/contains?uris=${encodeURIComponent(uri)}`);
+  const v = r.ok && Array.isArray(r.data) ? !!r.data[0] : (likedCache.uri === uri ? likedCache.value : null);
+  likedCache = { uri, value: v, at: Date.now() };
+  return v;
+}
+/** Into / out of your Liked Songs: { ok, liked } or { needLogin } (a login from before 0.2.20) or { error }. */
+async function like(v) {
+  const uri = v && v.uri, on = !!(v && v.on);
+  if (!likeable(uri)) return { error: 'This can’t be added to Liked Songs.' };
+  loadAuth();
+  if (!auth.refresh) return { error: NOT_IN };
+  if (!auth.scope) { try { await refreshToken(); } catch (e) { /* asked below */ } }
+  if (!hasScope('user-library-modify')) return { needLogin: true };
+  const r = await api(on ? 'PUT' : 'DELETE', `/me/library?uris=${encodeURIComponent(uri)}`);
+  if (r.loggedOut) return { error: NOT_IN };
+  if (r.status === 403 || r.status === 401) return { needLogin: true };
+  if (r.error) return { error: r.error };
+  likedCache = { uri, value: on, at: Date.now() };
+  return { ok: true, liked: on };
 }
 /*
  * Where the song plays from (0.2.17, the panel's playlist row): Spotify's "context" (a playlist, an album, an artist, your
@@ -389,6 +422,7 @@ const ACTIONS = {
   wake: () => wakeDevice(),
   playlists: () => playlists(),
   playContext: (uri) => playContext(uri),
+  like: (v) => like(v),
   play: () => api('PUT', '/me/player/play'),
   pause: () => api('PUT', '/me/player/pause'),
   next: () => api('POST', '/me/player/next'),

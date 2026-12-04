@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.20
+- Spotify panel (F9): a heart next to the song adds it to your Liked Songs (click again to take it out). The first time, Spotify asks you to log in once more for the extra permission.
+- Spotify panel: a click anywhere outside it closes it, and after a click on its buttons your keys go to the game again.
+- Battle HUD: the kill feed can be switched off in the F8 menu and moved in the HUD editor.
+- Battles: the engine sound starts over when you switch between forwards and backwards (before, the game kept playing the same rev-up sound on).
+- Battles: no more stuck keys (the tank driving on by itself after you let go of a key while the game wasn't listening, e.g. with a panel, the pause menu or the mouse released). The official client has this too; the client now tells the game again that the key is up.
+- Invite friends over a battle: the BACK and INVITE buttons sit higher, as far from the panel's bottom edge as from its sides.
+
 ## 0.2.19
 - Game updates: the client copes better when the game renames its internal parts (the most used ones are found again by themselves), and when a game update still breaks something, a short note in the lobby says how many features aren't working (F8 shows which), once per update.
 - Friends list: friends no longer show as online or in a battle when they've gone offline or left it. Once you've opened the list, your friends' status keeps coming in live, in the lobby and in battles (before, after the list had been closed for a minute, the game stopped listening and showed the old status for about 30 s when opened again, a left battle for good).

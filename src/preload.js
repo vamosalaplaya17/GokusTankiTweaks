@@ -532,7 +532,33 @@ function panelMeasureOne(block) {
       for (const c of block.children) { const x = c.getBoundingClientRect(); if (x.width && x.height) bo = Math.max(bo, x.bottom); }
     }
   }
-  bo = friends && block.querySelector('.FriendListComponentStyle-scrollCommunity') ? maxBottom : Math.min(bo + py, maxBottom);
+  // (Invitations: the game sizes it for the full window, its buttons sat at the very bottom and the card's gap under
+  // them came out smaller than at the sides (his find). The buttons go up to the side gap above the card's lowest
+  // bottom, the player list shorter by as much (it would run under them). Measured each time from the game's own layout
+  // (styles cleared and set again in one go: nothing drawn in between; the page watcher only reacts to added / removed
+  // elements). A shorter list alone didn't move them (1st try): the buttons are moved themselves, after the list)
+  const btns = !friends && block.querySelector('.InvitationWindowsComponentStyle-buttonsContainer');
+  if (btns) {
+    const users = block.querySelector('.InvitationWindowsComponentStyle-usersScroll');
+    // (the drawn buttons' bottom, not their container's: it may have room below them)
+    const low = () => {
+      let y = -Infinity;
+      for (const x of btns.querySelectorAll('.InvitationWindowsComponentStyle-backButton, .InvitationWindowsComponentStyle-inviteButton')) { const q = x.getBoundingClientRect(); if (q.height) y = Math.max(y, q.bottom); }
+      return y === -Infinity ? btns.getBoundingClientRect().bottom : y;
+    };
+    btns.style.transform = '';
+    if (users) users.style.maxHeight = '';
+    const target = maxBottom - px;
+    const d = Math.round(low() - target);
+    if (d > 0) {
+      if (users) users.style.maxHeight = `${Math.max(80, Math.round(users.getBoundingClientRect().height - d))}px`;
+      const d2 = Math.round(low() - target);
+      if (d2 > 0) btns.style.transform = `translateY(-${d2}px)`;
+    }
+    // (the card ends the side gap below the buttons, whatever of the game's reaches lower)
+    bo = low();
+  }
+  bo = friends && block.querySelector('.FriendListComponentStyle-scrollCommunity') ? maxBottom : Math.min(bo + (btns ? px : py), maxBottom);
   // (the top: clear of the top bar)
   const cell = accFullscreenCell();
   const bar = cell && topBarOf(cell);
@@ -1480,6 +1506,8 @@ const ELEMENTS = [
   { id: 'flagTimerRed', label: 'Red flag timer', hint: 'CTF', sel: '#tk-flagtimer-red', optional: true },
   // Crystal counter at the bottom right: move and hide (no resize).
   { id: 'fund', label: 'Battle fund', hint: 'crystals', canvas: true, resizable: false, patches: ['fund'] },
+  // Kill feed (top right, drawn on the canvas): hide (the game's own show / hide, like V) and move (no resize). 0.2.20
+  { id: 'killFeed', label: 'Kill feed', hint: 'kills, supplies used', canvas: true, resizable: false, visibility: true, patches: ['battleLog', 'killFeed'] },
   // Overdrive charge circle. Box = everything drawn through its anchor.
   { id: 'overdrive', label: 'Overdrive', canvas: true, union: true, live: true, patches: ['overdriveAnchor'],
     sub: [{ choice: 'odFormat', label: 'Shows', options: [['pct', '%'], ['mmss', '1:23'], ['sec', '83s']] }] },
@@ -1537,7 +1565,7 @@ function flagSec(kind) {
   return set && v >= 0 && v <= 5 ? Math.round(v * 2) / 2 : (FLAG_SEC_DEFAULT[kind] || 4);
 }
 const MENU_SECTIONS = [
-  { title: 'Battle', icon: 'battle', items: ['score', 'radar', 'fund', 'overdrive', 'messages'] },
+  { title: 'Battle', icon: 'battle', items: ['score', 'radar', 'fund', 'overdrive', 'killFeed', 'messages'] },
   { title: 'Chat', icon: 'chat', always: true, items: [{ game: 'showChat', label: 'Show chat', hint: 'same as the game setting' }, 'chatLogBtn',
     { feature: 'copyButtons', label: 'Copy buttons in chat log', hint: 'e.g. to translate' }] },
   { title: 'Your tank', icon: 'tank', items: ['ownBars', 'effects', 'supplies', 'sideButtons'] },
@@ -1601,7 +1629,7 @@ const MENU_AREAS = [
   ] },
   { id: 'music', title: 'Music', icon: 'note', sections: [
     { title: 'Music', icon: 'note', items: [
-      { feature: 'spotify', label: 'Spotify panel', hint: 'its key (F9) in the game\'s Controls settings: the song playing, play / pause, next, shuffle, repeat, volume (Premium)' },
+      { feature: 'spotify', label: 'Spotify panel', hint: 'its key (F9) in the game\'s Controls settings: the song playing, like it, play / pause, next, shuffle, repeat, volume (Premium)' },
       { feature: 'spotifyHotkeys', label: 'Spotify keys', hint: 'Ctrl+F10 previous, Ctrl+F11 play / pause, Ctrl+F12 next (keys: game Settings › Controls) (through the panel\'s Spotify login, Premium); a short note shows the song' },
       { feature: 'spotifyAutoNote', label: 'Next song note', hint: 'a short note at the top when a new song starts by itself (autoplay, the queue)' },
     ] },
@@ -1935,6 +1963,34 @@ const hud = {
     }
   },
 
+  /*
+   * An element drawn inside a rectangle the game computes from the screen size (the kill feed: patch killFeed).
+   * Wraps that function: the rectangle shifted by the editor's offset (pinned like score / fund, no size), reported as
+   * the element's box. k = the rectangle's field names { x, y, w, h }. A copy is shifted (the game may keep its own).
+   */
+  areaHook(f, id, k) {
+    if (typeof f !== 'function' || !k) return f;
+    return function (...args) {
+      const r = f.apply(this, args);
+      try {
+        if (!r || typeof r[k.x] !== 'number' || typeof r[k.y] !== 'number') return r;
+        const vw = viewFast();
+        const piv = { x: r[k.x], y: r[k.y], W: vw ? vw.W : 0, H: vw ? vw.H : 0, S: 1 };
+        hud._pivot[id] = piv;
+        const sh = canvasShift(prof().layout[id] || {}, piv);
+        let out = r;
+        if (sh.x || sh.y) {
+          out = Object.assign(Object.create(Object.getPrototypeOf(r)), r);
+          out[k.x] = r[k.x] + sh.x;
+          out[k.y] = r[k.y] + sh.y;
+        }
+        hud._laid[id] = { x: out[k.x], y: out[k.y], w: out[k.w], h: out[k.h], at: performance.now() };
+        adoptCanvasPin(id);
+        return out;
+      } catch (e) { return r; }
+    };
+  },
+
   /** Where an element is really drawn: run the game's own placement for it. */
   drawn(id, node, viewRect, names) {
     try {
@@ -2259,6 +2315,21 @@ const hud = {
   logoutAsk(run) { try { return logoutAsk(run); } catch (e) { hud.warn('log out', e); return false; } },
   /** "Remember me" unticked on the login screen (patch rememberMe): asked first; true = asked, run() unticks. */
   rememberOff(run, login) { try { return rememberOff(run, login); } catch (e) { hud.warn('remember me', e); return false; } },
+  /*
+   * A tank's engine sound, each frame (patch engineRev; states SILENT 0, IDLE 1, MOVING 2, TURNING 3; query.__tkDir =
+   * the controls' direction -1 / 0 / 1). Moving on and the direction flipped (W -> S quickly, the game stays MOVING and
+   * its sound ran on): restart() = the moving sound from its start (his wish, 0.2.20). The last direction is kept on the
+   * engine component (one per tank); 0 (no key for a moment) doesn't count.
+   */
+  engineDir(cur, q, next, comp, restart) {
+    try {
+      const d = q && q.__tkDir;
+      if (!d || !comp) return;
+      const last = comp.__tkDir;
+      comp.__tkDir = d;
+      if (last && last !== d && cur && cur.k3_1 === 2 && next && next.k3_1 === 2) restart(comp);
+    } catch (e) { /* the game's sound as it was */ }
+  },
   battleScreen(on) {
     if (hud._blOn === !!on) return;
     hud._blOn = !!on;
@@ -3019,7 +3090,7 @@ const round2 = (n) => Math.round(n * 100) / 100;
 function setCanvasLayout(id, l, rect) {
   const { dx, dy, W, H, qx, qy, px, py, S0, ...rest } = l; // (other elements use dx/dy; these don't)
   const out = { ...rest, tx: round2(l.tx || 0), ty: round2(l.ty || 0) };
-  if (id === 'fund') delete out.s;
+  if (id === 'fund' || id === 'killFeed') delete out.s;
   const piv = hud._pivot[id];
   const vw = view();
   if (piv && piv.W && rect && vw) {
@@ -10376,7 +10447,7 @@ function updateNote(missing) {
 
 /** Current window rectangle of an element, or null if not on screen. */
 /** Canvas elements we shift (and size) through their anchor. */
-const SHIFTED = ['score', 'fund', 'overdrive', 'sideButtons', 'supplies'];
+const SHIFTED = ['score', 'fund', 'overdrive', 'sideButtons', 'supplies', 'killFeed'];
 const lastRect = {};
 
 /** Ask the game where an element would be drawn right now (goes through our hook, which records it). */
@@ -12402,8 +12473,8 @@ function hudToggleAll(on) {
   document.documentElement.toggleAttribute('data-tk-hudoff', on);
   applyCss();
   for (const el of ELEMENTS) if (el.visibility) { try { hud.applyVisibility(el.id); } catch (e) { /* not there */ } }
-  // (the centre dot and the kill feed: patches aimDot / battleLog)
-  for (const id of ['aimDot', 'battleLog']) { try { hud.applyVisibility(id); } catch (e) { /* not there */ } }
+  // (the centre dot: patch aimDot; the kill feed (patch battleLog) is an element with visibility above)
+  for (const id of ['aimDot']) { try { hud.applyVisibility(id); } catch (e) { /* not there */ } }
   try { hud.requestRebuild(); } catch (e) { hud.warn('hide HUD rebuild', e); }
 }
 window.addEventListener('keydown', (e) => {
@@ -15252,6 +15323,58 @@ function accAdd() {
   setTimeout(() => location.reload(), 150);
 }
 
+/* ------------------------------------------------------------------ Stuck keys
+ * (0.2.20, his find; the official client does it too "every now and then"). The game's battle input (window keydown /
+ * keyup / blur, callableName "onKeyUp" / "onBlur") handles a key's release only while its input is on (State
+ * inputEnabled); a key let go while it's off (the F9 panel, a screen over the battle, the mouse given back ...) stays
+ * pressed in the game: the tank drives on by itself. A release of a key that isn't pressed changes nothing there (its key
+ * state acts only on a change), so for 3 s after each real release, and after the moments its input comes back (F9 panel
+ * closed, mouse taken back, window focus, Esc / Enter let go), the release is sent again for each control key that isn't
+ * held. In a battle only.
+ */
+const KEY_CTRL = /^(Key[A-Z]|Digit\d|Arrow(Up|Down|Left|Right)|Space|Numpad\w+|Shift(Left|Right)|Control(Left|Right)|Comma|Period|Slash|Semicolon|Quote|Bracket(Left|Right)|Backslash|Minus|Equal|Backquote)$/;
+const keyHeld = new Set(), keySeen = new Set(), keyUpAt = new Map();
+let keyTimer = 0;
+window.addEventListener('keydown', (e) => { if (e.isTrusted && KEY_CTRL.test(e.code)) { keyHeld.add(e.code); keySeen.add(e.code); keyUpAt.delete(e.code); } }, true);
+window.addEventListener('keyup', (e) => {
+  if (!e.isTrusted) return;
+  keyHeld.delete(e.code);
+  if (KEY_CTRL.test(e.code)) keyUpAt.set(e.code, Date.now());
+  if (e.code === 'Escape' || e.code === 'Enter' || e.code === 'NumpadEnter') keysRelease();
+  keyTick();
+}, true);
+window.addEventListener('blur', () => keyHeld.clear());
+window.addEventListener('focus', () => keysRelease());
+document.addEventListener('pointerlockchange', () => { if (document.pointerLockElement) keysRelease(); });
+/** Every control key seen that isn't held now: its release sent again for the next 3 s. */
+function keysRelease() {
+  const now = Date.now();
+  for (const c of keySeen) if (!keyHeld.has(c)) keyUpAt.set(c, now);
+  keyTick();
+}
+function keyTick() {
+  if (keyTimer || !keyUpAt.size) return;
+  keyTimer = setInterval(() => {
+    const now = Date.now();
+    let battle = false, covered = false;
+    // (only with the battle itself in front: settings (their key rows listen to releases too), panels, the pause menu or a
+    // text field = the battle's input is off anyway; the 3 s start again once they're gone)
+    try {
+      const a = document.activeElement;
+      battle = accInBattle();
+      covered = battle && (!!document.querySelector(`[data-tk-panel], ${SET_BLOCK}, #modal-root [class*="BattlePauseMenuComponentStyle-"]`)
+        || !!(a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable)));
+    } catch (err) { /* not yet */ }
+    for (const [code, at] of keyUpAt) {
+      if (keyHeld.has(code)) { keyUpAt.delete(code); continue; }
+      if (covered) { keyUpAt.set(code, now); continue; }
+      if (now - at > 3000) { keyUpAt.delete(code); continue; }
+      if (battle) { try { window.dispatchEvent(new KeyboardEvent('keyup', { code, bubbles: true, cancelable: true })); } catch (err) { /* next */ } }
+    }
+    if (!keyUpAt.size) { clearInterval(keyTimer); keyTimer = 0; }
+  }, 300);
+}
+
 /* ------------------------------------------------------------------ Spotify panel
  * F9 (settings.spotifyKey, caught in main.js) opens a small panel: the song playing on your Spotify
  * (cover, title, artists), time played / left (click the bar to jump), previous / play-pause / next,
@@ -15270,6 +15393,8 @@ const SP_ICON = {
   vol: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>',
   mute: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 9v6h4l5 5V4L7 9H3zm13.59 3L19 9.59 17.59 8.17 15.17 10.6 12.76 8.17 11.34 9.59 13.76 12l-2.42 2.41 1.42 1.42 2.41-2.42 2.42 2.42L19 14.41z"/></svg>',
   list: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 6h12v2H3zm0 5h12v2H3zm0 5h8v2H3zm14-10h4v2h-2v8.5a2.5 2.5 0 1 1-2-2.45z"/></svg>',
+  heart: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35 10.55 20.03C5.4 15.36 2 12.27 2 8.5 2 5.41 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.41 22 8.5c0 3.77-3.4 6.86-8.55 11.54z"/></svg>',
+  heartOff: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.41 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.41 19.58 3 16.5 3zm-4.4 15.55-.1.1-.1-.1C7.14 14.24 4 11.39 4 8.5 4 6.5 5.5 5 7.5 5c1.54 0 3.04.99 3.57 2.36h1.87C13.46 5.99 14.96 5 16.5 5c2 0 3.5 1.5 3.5 3.5 0 2.89-3.14 5.74-7.9 10.05z"/></svg>',
 };
 const SP_CSS = `
 [data-tk-spotify] { position: fixed; z-index: 2147480500; width: 340px; border-radius: 10px; overflow: hidden; font-family: RubikRegular, sans-serif;
@@ -15290,6 +15415,12 @@ const SP_CSS = `
 .tks-cover { flex: none; width: 56px; height: 56px; border-radius: 5px; background: rgba(255,255,255,.06) center/cover no-repeat; display: flex; align-items: center; justify-content: center; color: rgba(255,255,255,.25); }
 .tks-cover svg { width: 26px; height: 26px; }
 .tks-title { font-weight: 700; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* (the heart: in / out of your Liked Songs, 0.2.20) */
+.tks-like { flex: none; border: 0; background: transparent; padding: 4px; border-radius: 50%; display: flex; cursor: pointer; color: rgba(255,255,255,.55); transition: color .12s, transform .12s; }
+.tks-like svg { width: 20px; height: 20px; }
+.tks-like:hover { color: #fff; transform: scale(1.08); }
+.tks-like.tks-on { color: #1ed760; }
+.tks-like:disabled { opacity: .5; cursor: default; transform: none; }
 .tks-artist { margin-top: 3px; color: rgba(255,255,255,.55); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tks-bar { position: relative; height: 14px; margin-top: 14px; cursor: pointer; }
 .tks-bar::before { content: ""; position: absolute; left: 0; right: 0; top: 5px; height: 4px; border-radius: 2px; background: rgba(255,255,255,.14); }
@@ -15357,8 +15488,8 @@ const spTime = (ms) => { const s = Math.max(0, Math.floor((ms || 0) / 1000)); re
 function toggleSpotify() { if (sp.el) closeSpotify(); else openSpotify(); }
 /*
  * In battle with mouse controls the game holds the mouse (the browser's pointer lock): the panel lets
- * it go while it's open (you get a pointer) and gives it back when it's closed with F9 / ✕. Clicking
- * outside the panel gives it back to the game as before: then the panel closes too.
+ * it go while it's open (you get a pointer) and gives it back when it's closed with F9 / ✕ / a click
+ * outside the panel (that click closes it anywhere, 0.2.20).
  */
 document.addEventListener('pointerlockchange', () => {
   if (sp.el && sp.lockEl && document.pointerLockElement) { sp.lockEl = null; closeSpotify(); }
@@ -15374,8 +15505,22 @@ function openSpotify() {
   el.setAttribute('data-tk-spotify', '');
   el.innerHTML = `<div class="tks-head"><span class="tks-logo">${SP_ICON.note}</span><span class="tks-name">SPOTIFY</span><span class="tks-dev"></span>`
     + '<button type="button" class="tks-x">✕</button></div><div class="tks-body"></div>';
-  // (the game below gets none of the panel's clicks, wheel or typing)
-  for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'wheel', 'contextmenu', 'keydown', 'keyup', 'keypress']) el.addEventListener(t, (e) => e.stopPropagation());
+  // (the game below gets none of the panel's clicks, wheel or typing. A key / button RELEASE is kept from it only when the
+  // panel had its press: W held, a click on the panel (its button takes the focus), W let go = the release went to the
+  // panel and the game drove on by itself (his find, 0.2.20))
+  const downs = new Set();
+  for (const t of ['mousedown', 'pointerdown', 'click', 'wheel', 'contextmenu', 'keypress']) el.addEventListener(t, (e) => e.stopPropagation());
+  // (only a fresh press counts: W held from before sends repeats to a focused panel button, and counting those kept W's
+  // release from the game again, his 2nd find)
+  el.addEventListener('keydown', (e) => { if (!e.repeat) downs.add(`k${e.code}`); e.stopPropagation(); });
+  el.addEventListener('pointerdown', (e) => downs.add(`p${e.button}`));
+  el.addEventListener('mousedown', (e) => downs.add(`m${e.button}`));
+  el.addEventListener('keyup', (e) => { if (downs.delete(`k${e.code}`)) e.stopPropagation(); });
+  el.addEventListener('pointerup', (e) => { if (downs.delete(`p${e.button}`)) e.stopPropagation(); });
+  el.addEventListener('mouseup', (e) => { if (downs.delete(`m${e.button}`)) e.stopPropagation(); });
+  // (a clicked button / the volume slider doesn't keep the keyboard: the keys go on driving the tank; text fields keep it)
+  el.addEventListener('click', () => setTimeout(spDropFocus, 0));
+  el.addEventListener('change', () => setTimeout(spDropFocus, 0));
   el.querySelector('.tks-x').addEventListener('click', closeSpotify);
   // dragged by its top bar; the place is kept
   const head = el.querySelector('.tks-head');
@@ -15399,8 +15544,26 @@ function openSpotify() {
   spRender();
   spPoll();
   sp.tick = setInterval(spProgress, 250);
+  window.addEventListener('pointerdown', spOutside, true);
+}
+// (a click anywhere outside the panel closes it (his wish, 0.2.20); the click itself still goes to the game)
+function spOutside(e) {
+  if (!sp.el) { window.removeEventListener('pointerdown', spOutside, true); return; }
+  if (e.composedPath().includes(sp.el)) return;
+  closeSpotify();
+}
+/** The keyboard out of the panel, unless a text field has it (search, Client ID). */
+function spDropFocus(always = false) {
+  const a = document.activeElement;
+  const el = sp.el || a && a.closest && a.closest('[data-tk-spotify]');
+  if (!a || !el || !el.contains(a)) return;
+  if (!always && a.tagName === 'INPUT' && a.type !== 'range') return;
+  try { a.blur(); } catch (e) { /* stays */ }
 }
 function closeSpotify() {
+  window.removeEventListener('pointerdown', spOutside, true);
+  spDropFocus(true);
+  keysRelease();
   clearTimeout(sp.timer); clearInterval(sp.tick);
   sp.view = null; // (opened again: the player, not the playlists page)
   // the mouse back to the game (it held it when the panel opened)
@@ -15424,6 +15587,8 @@ async function spPoll() {
   if (!sp.el) return;
   let wait = 1000;
   if (s && s.retryAfter) wait = Math.max(1000, s.retryAfter * 1000);
+  // (a like on its way: the heart stays as clicked, the answer may still be the old one)
+  if (s && !s.error && sp.liking && sp.state && s.uri === sp.state.uri) s.liked = sp.state.liked;
   if (s && !s.error) { sp.state = s; sp.at = Date.now(); sp.err = ''; } else if (s && s.error) { sp.state = { ...(sp.state || {}), loggedIn: s.loggedIn !== false }; sp.err = s.error; }
   spRender();
   sp.timer = setTimeout(spPoll, wait);
@@ -15501,7 +15666,7 @@ function spRender() {
   // the player (built once, then only updated)
   if (body._key !== 'player') {
     body._key = 'player';
-    body.innerHTML = '<div class="tks-song"><div class="tks-cover"></div><div style="min-width:0;flex:1"><div class="tks-title"></div><div class="tks-artist"></div></div></div>'
+    body.innerHTML = '<div class="tks-song"><div class="tks-cover"></div><div style="min-width:0;flex:1"><div class="tks-title"></div><div class="tks-artist"></div></div><button type="button" class="tks-like"></button></div>'
       + '<div class="tks-bar"><div class="tks-fill"></div><div class="tks-dot"></div></div><div class="tks-times"><span></span><span></span></div>'
       + `<div class="tks-ctrl"><button type="button" class="tks-b tks-sm" data-a="shuffle">${SP_ICON.shuffle}</button>`
       + `<button type="button" class="tks-b" data-a="prev">${SP_ICON.prev}</button>`
@@ -15519,6 +15684,7 @@ function spRender() {
       spDo('seek', ms, (x) => { x.progress = ms; });
     });
     body.querySelector('[data-a="play"]').addEventListener('click', () => { const p = sp.state && sp.state.playing; spDo(p ? 'pause' : 'play', null, (x) => { x.progress = x.progress + (x.playing ? Date.now() - sp.at : 0); x.playing = !p; }); });
+    body.querySelector('.tks-like').addEventListener('click', spLike);
     body.querySelector('[data-a="prev"]').addEventListener('click', () => spDo('prev'));
     body.querySelector('[data-a="next"]').addEventListener('click', () => spDo('next'));
     body.querySelector('[data-a="shuffle"]').addEventListener('click', () => { const v = !(sp.state && sp.state.shuffle); spDo('shuffle', v, (x) => { x.shuffle = v; }); });
@@ -15564,6 +15730,12 @@ function spRender() {
       img.src = want;
     }
   }
+  const heart = body.querySelector('.tks-like');
+  heart.style.display = s.canLike ? '' : 'none';
+  const hk = s.liked ? 'heart' : 'heartOff';
+  if (heart._k !== hk) { heart._k = hk; heart.innerHTML = SP_ICON[hk]; }
+  heart.classList.toggle('tks-on', !!s.liked);
+  heart.disabled = !!sp.liking;
   const play = body.querySelector('[data-a="play"]');
   const pk = s.playing ? 'pause' : 'play';
   if (play._k !== pk) { play._k = pk; play.innerHTML = SP_ICON[pk];  }
@@ -15596,6 +15768,29 @@ function spRender() {
   if (ctxEl && ctxEl._html !== ctxHtml) { ctxEl._html = ctxHtml; ctxEl.innerHTML = ctxHtml; }
   body.querySelector('.tks-err').textContent = sp.err || '';
   spProgress();
+}
+/*
+ * The heart (0.2.20, his wish): the song into / out of your Liked Songs, shown at once. A login from before 0.2.20 lacks
+ * the permission: Spotify's login page opens (as "Log in again" on the playlists page), then the like is sent.
+ */
+async function spLike() {
+  const s = sp.state;
+  if (!s || !s.uri || sp.liking) return;
+  const uri = s.uri, on = !s.liked;
+  sp.liking = true;
+  s.liked = on; sp.err = ''; spRender();
+  let r = await spCall('like', { uri, on });
+  if (r && r.needLogin) {
+    sp.err = 'Liking songs needs one more permission: log in on the Spotify page that opened in your browser.';
+    spRender();
+    const l = await spCall('login');
+    r = l && l.error ? l : await spCall('like', { uri, on });
+    if (r && r.needLogin) r = { error: 'Spotify didn’t give the permission.' };
+  }
+  sp.liking = false;
+  if (sp.state && sp.state.uri === uri) sp.state.liked = r && r.ok ? r.liked : !on;
+  sp.err = r && r.error ? r.error : '';
+  spRender();
 }
 const SP_CTX = { playlist: 'Playlist', album: 'Album', artist: 'Artist', show: 'Podcast' };
 /*

@@ -11,7 +11,7 @@ It loads the official game and changes a few things on the way. The game itself,
 Everything can be switched on and off in the **F8 menu**: Battle HUD, Lobby HUD, Players & accounts, Music.
 
 **Battle HUD**
-- Hide, move and resize HUD elements: radar, team score, battle fund, overdrive, supplies, nuclear / alteration buttons, chat and more, with snapping to the screen's centre lines.
+- Hide, move and resize HUD elements: radar, team score, battle fund, kill feed, overdrive, supplies, nuclear / alteration buttons, chat and more, with snapping to the screen's centre lines.
 - Start from the game's *Normal* or *Centered* layout, save your own presets and share them as a code.
 - Overdrive time left as `1:23` or `83s` instead of %.
 - Tab statistics: choose its columns, a K/D column; a battle timer (how long you've been in the battle) next to the battle's options. Friends are yellow in both teams. A player who lost the connection (F5, window closed) stays in the list, greyed out, with the time until the game removes him; players who really leave disappear as usual (greyed out at once, gone as soon as it's clear).
@@ -46,7 +46,7 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD, Lobby HUD,
 - Fast reloads: the game script is prepared once per game version, in the background (F5 takes seconds less, and the other windows never stall meanwhile).
 
 **Music**
-- A **Spotify panel** (F9): the song playing, play / pause, next, shuffle, repeat, volume, plus keys for previous / play-pause / next. A short note shows the song when one starts by itself (autoplay, the queue). It shows where the song plays from, and lets you pick one of your playlists (with a search). Nothing playing, or Spotify not even open: "Play on this PC" (and the keys) start it on this PC, where you left off. Needs a one-time setup, see [Spotify panel](#spotify-panel).
+- A **Spotify panel** (F9): the song playing, a heart to add it to your Liked Songs, play / pause, next, shuffle, repeat, volume, plus keys for previous / play-pause / next. A short note shows the song when one starts by itself (autoplay, the queue). It shows where the song plays from, and lets you pick one of your playlists (with a search). Nothing playing, or Spotify not even open: "Play on this PC" (and the keys) start it on this PC, where you left off. Needs a one-time setup, see [Spotify panel](#spotify-panel).
 
 ## Install (Windows)
 

@@ -12,7 +12,7 @@ const path = require('path');
 const { load } = require('./sandbox.js');
 
 const HOST = os.hostname();
-const song = (i) => ({ id: `song${i}`, name: ['Alpha', 'Bravo', 'Charlie', 'Delta'][i % 4], duration_ms: 180000, artists: [{ name: 'Band' }], album: { images: [{ url: 'https://i.scdn.co/image/abc', width: 64 }] } });
+const song = (i) => ({ id: `song${i}`, uri: `spotify:track:songsongso${i}`, name: ['Alpha', 'Bravo', 'Charlie', 'Delta'][i % 4], duration_ms: 180000, artists: [{ name: 'Band' }], album: { images: [{ url: 'https://i.scdn.co/image/abc', width: 64 }] } });
 
 /** A small Spotify: devices, the player, playlists, tokens. */
 class FakeSpotify {
@@ -23,7 +23,8 @@ class FakeSpotify {
     this.idx = 0;
     this.context = o.context || null;
     this.playlists = o.playlists || [];
-    this.scope = o.scope || 'user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative';
+    this.scope = o.scope || 'user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative user-library-read user-library-modify';
+    this.liked = new Set(o.liked || []);
     this.running = o.running !== false; // (Spotify.exe running on this PC)
     this.appearAfter = o.appearAfter ?? 2; // (a started app shows in the devices after this many polls)
     this.never = !!o.never; // (a started app never shows up)
@@ -87,6 +88,15 @@ class FakeSpotify {
       if (!this.scope.includes('playlist-read-private')) return this.res(403, { error: { status: 403, message: 'Insufficient client scope' } });
       const off = +u.searchParams.get('offset') || 0, lim = +u.searchParams.get('limit') || 20;
       return this.res(200, { items: this.playlists.slice(off, off + lim) });
+    }
+    // (the library since Spotify's February 2026 change: URIs in the query)
+    if (p === '/me/library' || p === '/me/library/contains') {
+      const need = method === 'GET' ? 'user-library-read' : 'user-library-modify';
+      if (!this.scope.split(' ').includes(need)) return this.res(403, { error: { status: 403, message: 'Insufficient client scope' } });
+      const uris = (u.searchParams.get('uris') || '').split(',').filter(Boolean);
+      if (method === 'GET') return this.res(200, uris.map((x) => this.liked.has(x)));
+      for (const x of uris) { if (method === 'PUT') this.liked.add(x); else this.liked.delete(x); }
+      return this.res(200);
     }
     const pl = p.match(/^\/playlists\/(\w+)$/);
     if (method === 'GET' && pl) return this.res(200, { name: `List ${pl[1]}` });
@@ -224,6 +234,36 @@ test('playlists: every page; an old login without the permission is asked to log
   t = spotify(new FakeSpotify({ devices: [PC], activeId: 'pc', playlists: lists, scope: 'user-read-playback-state user-modify-playback-state' }));
   try {
     assert.deepEqual(await t.call('playlists'), { needLogin: true });
+  } finally { t.s.cleanup(); }
+});
+
+test('the heart: liked state per song, like / unlike, an old login is asked to log in again', async () => {
+  const A = 'spotify:track:songsongso0';
+  let t = spotify(new FakeSpotify({ devices: [PC], activeId: 'pc', playing: true, liked: [A] }));
+  try {
+    let st = await t.call('state');
+    assert.equal(st.uri, A);
+    assert.equal(st.liked, true);
+    assert.equal(st.canLike, true);
+    await t.call('state');
+    assert.equal(t.sp.calls.filter((c) => c.startsWith('GET /me/library/contains')).length, 1, 'asked once per song');
+    assert.deepEqual(await t.call('like', { uri: A, on: false }), { ok: true, liked: false });
+    assert.equal(t.sp.liked.has(A), false);
+    assert.ok(t.sp.calls.includes(`DELETE /me/library?uris=${encodeURIComponent(A)}`), t.sp.calls.join(', '));
+    st = await t.call('state');
+    assert.equal(st.liked, false, 'kept after the unlike');
+    assert.deepEqual(await t.call('like', { uri: A, on: true }), { ok: true, liked: true });
+    assert.equal(t.sp.liked.has(A), true);
+    assert.match((await t.call('like', { uri: 'spotify:local:x:y:z:1', on: true })).error, /can.t be added/);
+    assert.match((await t.call('like', { uri: 'spotify:track:a?b', on: true })).error, /can.t be added/);
+  } finally { t.s.cleanup(); }
+  t = spotify(new FakeSpotify({ devices: [PC], activeId: 'pc', scope: 'user-read-playback-state user-modify-playback-state' }));
+  try {
+    const st = await t.call('state');
+    assert.equal(st.liked, null, 'unknown without the permission');
+    assert.equal(st.canLike, true);
+    assert.equal(t.sp.calls.filter((c) => c.includes('/me/library')).length, 0, 'not asked without the permission');
+    assert.deepEqual(await t.call('like', { uri: A, on: true }), { needLogin: true });
   } finally { t.s.cleanup(); }
 });
 
