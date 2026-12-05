@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.24
+- Spotify panel (F9): the field for your own Spotify app's Client ID starts empty (it showed the client's built-in one).
+
 ## 0.2.23
 - Battle chat history (F8 › Battle HUD › Chat › Show chat): "Shown for" sets how long it stays after the last message (2-60 s or always; the game's is 10 s), and "Fade out" lets it fade away instead of vanishing at once (on by default).
 - HUD editor: the chat history box has a lock at its bottom right: open it to move the history on its own, away from the chat box; close it and it moves with the chat box again, from where it is. Its right edge sets the line length: long messages wrap sooner (like its top edge sets the lines). Travels with HUD presets and share codes.

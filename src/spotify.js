@@ -206,7 +206,8 @@ async function api(method, p, retry = true, body = null) {
 
 async function playerState() {
   const r = await api('GET', '/me/player?additional_types=episode');
-  if (r.loggedOut) return { loggedIn: false, clientId: clientId() };
+  // (only an own Client ID: the field for it stays empty with the built-in one, 0.2.24)
+  if (r.loggedOut) return { loggedIn: false, clientId: loadAuth().clientId || '' };
   if (r.error) return { loggedIn: true, error: r.error, retryAfter: r.retryAfter };
   const d = r.data;
   if (!d || !d.item) return { loggedIn: true, active: !!(d && d.device), device: d && d.device ? d.device.name : null };
