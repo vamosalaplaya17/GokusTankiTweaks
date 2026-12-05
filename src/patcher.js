@@ -419,7 +419,8 @@ const SCORE_PATCHES = [
       if (found.length !== 1) return { matches: found.length };
       const m = found[0];
       const H = '(window.__tkHud?window.__tkHud.emoteShift';
-      const rep = `${m[1]}+${H}(0):0)${m[5]}+${H}(1):0)${m[6]}`;
+      // (y: also the unit u, the client centres the picture on its line: hud.emoteShift)
+      const rep = `${m[1]}+${H}(0):0)${m[5]}+${H}(1,${m[2]}):0)${m[6]}`;
       return { matches: 1, code: code.slice(0, m.index) + rep + code.slice(m.index + m[0].length) };
     },
   },
@@ -2799,10 +2800,91 @@ const FRIEND_MENU_PATCHES = [{
     if (Math.abs(uni[1].index - uni[0].index) > 3000 || Math.abs(emo[0].index - uni[1].index) > 3000) return { matches: 0, missing: 'apart' };
     const SH = (u, max) => `(window.__tkHud&&window.__tkHud.chatLineShift?window.__tkHud.chatLineShift(${u},${max}):0)`;
     const edits = [
-      ...uni.map((m) => ({ m, to: `${m[1]}(${m[2]}+${SH(m[4], m[6])})${m[3]}23*${LH}*${m[4]}${m[5]}` })),
+      // (the name icons (rank ...) a little up onto the text's middle, his find: __tkHud.chatIconDy(u))
+      ...uni.map((m) => ({ m, to: `${m[1]}(${m[2]}+${SH(m[4], m[6])}${code[m.index + m[0].length] === ',' ? `+(window.__tkHud&&window.__tkHud.chatIconDy?window.__tkHud.chatIconDy(${m[4]}):0)` : ''})${m[3]}23*${LH}*${m[4]}${m[5]}` })),
       ...emo.map((m) => ({ m, to: `${m[1]}23*${LH}*${m[2]}${m[3]}` })),
     ].sort((x, y) => y.m.index - x.m.index);
     for (const { m, to } of edits) code = code.slice(0, m.index) + to + code.slice(m.index + m[0].length);
+    return { matches: 1, code };
+  },
+}, {
+  id: 'chatWidth',
+  label: 'Chat history: line length',
+  // (0.2.23, his wish: long messages cluttered the screen) The battle chat history (module 87072) wraps a message at its
+  // layout's width (480 units on a computer: "case 0:case 1:this.<w>(480),this.<h>(184 ..."; a word that would cross it
+  // starts a new line). The width times __tkHud.chatWidth() (1 = the game's): shorter lines, a narrower box.
+  apply(code) {
+    if (code.includes('/*tk-chatwidth*/')) return { matches: 0 };
+    const found = [...code.matchAll(/(case 0:case 1:this\.[\w$]+\()480(\),this\.[\w$]+\((?:184|\/\*tk-chatrows\*\/))/g)];
+    if (found.length !== 1) return { matches: found.length };
+    const m = found[0];
+    const W = '/*tk-chatwidth*/480*(window.__tkHud&&window.__tkHud.chatWidth?window.__tkHud.chatWidth():1)';
+    return { matches: 1, code: code.slice(0, m.index) + m[1] + W + m[2] + code.slice(m.index + m[0].length) };
+  },
+}, {
+  id: 'chatTime',
+  label: 'Chat history: how long it stays, fade out',
+  // (0.2.23, his wish) The battle chat history (module 87072) shows while now < last message + 10 s (durations are plain
+  // seconds): each frame "<el>.<visible>(this.<on>&&this.<show>&&(this.<inputOpen>||<cmp>(t,X(this))<0))", X(t) =
+  // plus(t.<last>, <consts>().<10 s>) (also handed on when the HUD is rebuilt: patch chatKeep). The 10 s from
+  // __tkHud.chatTime(10 s). Fade: the seconds left go to __tkHud.chatFade(left) -> window.__tkChatA (1 while the input is
+  // open); the text and name-icon shaders get a uniform u_tkAlpha (their colour's alpha times it, as the engine's own
+  // sprite shaders do with "alpha"), set each frame next to their line height; the emote pictures' program has an
+  // "alpha" uniform the game sets to 1: window.__tkChatA there.
+  apply(code) {
+    if (code.includes('/*tk-chattime*/')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const esc = (s) => s.replace(/\$/g, '\\$');
+    const A = '(window.__tkChatA!=null?window.__tkChatA:1)';
+    const miss = [];
+    const one = (name, re) => { const m = [...code.matchAll(re)]; if (m.length !== 1) miss.push(`${name} ${m.length}`); return m[0]; };
+    // the hide time fn: the one whose result is handed on at "onChatRebuild"
+    const cb = one('rebuild', new RegExp(`\\.${N}\\(new ${N}\\((${N})\\(${N}\\)\\)\\)(?=[^;{}]{0,200}?\\}\\)\\.callableName="onChatRebuild")`, 'g'));
+    const X = cb && cb[1];
+    const xf = X && one('hide time', new RegExp(`function ${esc(X)}\\(t\\)\\{return (${N})\\(t\\.(${N}),(${N}\\(\\)\\.${N})\\)\\}`, 'g'));
+    const vis = X && one('visible', new RegExp(`\\.uao=function\\(t,n\\)\\{${N}\\(this\\)\\.${N}\\(this\\.${N}&&this\\.${N}&&\\(this\\.(${N})\\|\\|${N}\\(t,${esc(X)}\\(this\\)\\)<0\\)\\)\\}`, 'g'));
+    // the two programs (name icons: u_texture, text: u_fontTexture) and their uniforms
+    const progs = [...code.matchAll(new RegExp(`\\.i3i=function\\(t\\)\\{this\\.${N}=this\\.(${N})\\("(u_texture|u_fontTexture)"\\)[^{}]*?this\\.${N}=this\\.\\1\\("u_maxLines"\\)\\}`, 'g'))];
+    if (progs.length !== 2 || progs[0][2] === progs[1][2]) miss.push(`programs ${progs.length}`);
+    // each frame: "<gl>.<set1f>(<prog>.<lineHeight>,23*" (text and icons)
+    const lh = [...code.matchAll(new RegExp(`(${N})\\.(${N})\\((${N})\\.${N},23\\*`, 'g'))];
+    if (lh.length !== 2 || Math.abs(lh[0].index - lh[1].index) > 3000) miss.push(`line heights ${lh.length}`);
+    // the emote pictures: "for(var u=...,s=24*u, ..." then "<set>(<prog>.<alpha>,<gl>,1),"
+    const emo = one('emotes', new RegExp(`for\\(var ${N}=${N}\\(\\)\\.${N}\\.${N}\\/${N}\\.${N}\\.${N}\\(\\),${N}=24\\*`, 'g'));
+    const emoA = emo && new RegExp(`(${N}\\(${N}\\.${N},${N},)1(\\),${N}\\.${N}\\(${N}\\.${N}\\)\\}\\}\\(this,t,n\\))`).exec(code.slice(emo.index, emo.index + 900));
+    if (emo && !emoA) miss.push('emote alpha');
+    if (miss.length) return { matches: 0, missing: miss.join(', ') };
+    const edits = [];
+    const lit = (from, after, before, label) => {
+      const i = code.indexOf(from, after);
+      if (i < 0 || i > before) { miss.push(label); return; }
+      edits.push({ at: i, len: from.length, text: null, from });
+      return i;
+    };
+    // hide time + fade
+    edits.push({ at: xf.index, len: xf[0].length,
+      text: `function ${X}(t){return ${xf[1]}(t.${xf[2]},window.__tkHud&&window.__tkHud.chatTime?window.__tkHud.chatTime(${xf[3]}):${xf[3]})}` });
+    const body = vis.index + vis[0].indexOf('{') + 1;
+    edits.push({ at: body, len: 0,
+      text: `/*tk-chattime*/window.__tkChatA=this.${vis[1]}?1:window.__tkHud&&window.__tkHud.chatFade?window.__tkHud.chatFade(+${X}(this)-+t):1;` });
+    // the programs: the uniform's place, and in their fragment shaders (the next ones after each)
+    for (const p of progs) {
+      const end = p.index + p[0].length - 1;
+      edits.push({ at: end, len: 0, text: `,this.__tkA=this.${p[1]}("u_tkAlpha")` });
+      const tex = p[2];
+      const decl = `uniform sampler2D ${tex};`;
+      const out = tex === 'u_fontTexture' ? 'outColor0 = vec4(texel.rgb * v_textColor, texel.a);' : 'outColor0 = texture(u_texture, v_uv);';
+      const di = lit(decl, end, end + 5000, `${tex} declaration`);
+      if (di != null) edits[edits.length - 1].text = `${decl} uniform float u_tkAlpha;`;
+      const oi = lit(out, end, end + 5000, `${tex} output`);
+      if (oi != null) edits[edits.length - 1].text = tex === 'u_fontTexture'
+        ? 'outColor0 = vec4(texel.rgb * v_textColor, texel.a * u_tkAlpha);'
+        : 'outColor0 = texture(u_texture, v_uv) * vec4(1.0, 1.0, 1.0, u_tkAlpha);';
+    }
+    for (const m of lh) edits.push({ at: m.index, len: 0, text: `${m[1]}.${m[2]}(${m[3]}.__tkA,${A}),` });
+    edits.push({ at: emo.index + emoA.index, len: emoA[0].length, text: `${emoA[1]}${A}${emoA[2]}` });
+    if (miss.length) return { matches: 0, missing: miss.join(', ') };
+    for (const e of edits.sort((x, y) => y.at - x.at)) code = code.slice(0, e.at) + e.text + code.slice(e.at + e.len);
     return { matches: 1, code };
   },
 }, {

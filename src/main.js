@@ -44,6 +44,9 @@ const DEFAULT_SETTINGS = {
   chatColor: null,        // battle chat text colour '#rrggbb' (null = the game's white), F8 › Chat › Show chat (0.2.22)
   chatSize: 1,            // battle chat history text size (0.7 .. 1.6)
   chatLine: 1,            // battle chat history line spacing (0.8 .. 2.5)
+  chatWidth: 1,           // battle chat history line length (0.3 .. 1 of the game's), 0.2.23
+  chatTime: 10,           // seconds the battle chat history stays after the last message (2 .. 60, 0 = always), 0.2.23
+  chatFade: true,         // the battle chat history fades out before it goes, 0.2.23
   chatFont: '',           // battle chat history font: a font's name (preload CHAT_FONTS), '' = the game's
   chatLookLog: false,     // the same colour / size / font in the chat log
   legacyTeams: false,     // Legacy Team Colors: team Alfa red, Bravo blue like the Flash game (patch legacyTeams, 0.2.22)

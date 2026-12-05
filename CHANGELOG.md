@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.23
+- Battle chat history (F8 › Battle HUD › Chat › Show chat): "Shown for" sets how long it stays after the last message (2-60 s or always; the game's is 10 s), and "Fade out" lets it fade away instead of vanishing at once (on by default).
+- HUD editor: the chat history box has a lock at its bottom right: open it to move the history on its own, away from the chat box; close it and it moves with the chat box again, from where it is. Its right edge sets the line length: long messages wrap sooner (like its top edge sets the lines). Travels with HUD presets and share codes.
+- Battle chat history: emote pictures and rank icons sit in the middle of their line (the game draws emotes a bit high, rank icons a bit low).
+- End screen: the battle chat log stays on top of the results' footer (damage dealt, taken, distance) like it does over the results themselves, also while it slides in (the footer lay over it), and the footer fades / dims together with the results.
+
 ## 0.2.22
 - Battles: a key you hold while pressing one of the client's keys (F9 Spotify panel, F8 menu, Ctrl+F10 / F11 / F12) no longer sticks when you let go of it (the tank drove on until you pressed the key again).
 - Battles: the emote button's key letter (T) goes away with the game's "Display hotkeys on buttons in battle" off, like the supply buttons' (the game forgot it there).

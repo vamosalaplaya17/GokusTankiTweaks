@@ -294,6 +294,10 @@ let saveTimer = null;
  * the lobby chat's channels and input, empty here). Margins keep the slide-in (an !important right would stop it); no
  * overflow hidden: the resize handle sits just outside its left edge. The lobby chat (has an input) is left alone.
  */
+// (the game's chat history draws emote pictures ~3 px (at 1080p) above the text's middle and the rank star ~1 px below it:
+// centred by the client, in the chat's units u (a line = 23 u); his find from a screenshot, 0.2.23)
+const CHAT_EMOTE_DY = 4.5, CHAT_ICON_DY = -1.5;
+const CHAT_FADE = 0.35; // seconds the battle chat history takes to fade out (patch chatTime)
 const CHAT_CARD = 'body:has(.BattleComponentStyle-canvasContainer) .ChatComponentStyle-chatWindow:not(:has(input, textarea, .ChatComponentStyle-upMenu, .ChatComponentStyle-sendButton))';
 function chatLogCard() {
   if (!document.documentElement) return;
@@ -1500,6 +1504,9 @@ function savePayload() {
       chatColor: hud.chatColorInt() != null ? settings.chatColor : null,
       chatSize: hud.chatSize(),
       chatLine: hud.chatLine(),
+      chatWidth: hud.chatWidth(),
+      chatTime: settings.chatTime === 0 ? 0 : hud.chatTime(10),
+      chatFade: settings.chatFade !== false,
       chatFont: hud.chatFontName(),
       chatLookLog: settings.chatLookLog === true,
       legacyTeams: settings.legacyTeams === true,
@@ -1706,6 +1713,8 @@ const MENU_SECTIONS = [
   { title: 'Battle', icon: 'battle', items: ['score', 'radar', 'fund', 'overdrive', 'killFeed', 'messages'] },
   { title: 'Chat', icon: 'chat', always: true, items: [{ game: 'showChat', label: 'Show chat', hint: 'same as the game setting', sub: [
     { chatLook: 'color', label: 'Text colour' }, { chatLook: 'size', label: 'Text size' }, { chatLook: 'line', label: 'Line spacing' }, { chatLook: 'font', label: 'Font' },
+    { chatLook: 'time', label: 'Shown for' }, // (line length: the chat history's right edge in the HUD editor, his call)
+    { feature: 'chatFade', label: 'Fade out', hint: 'before it disappears', patches: ['chatTime'] },
     { feature: 'chatLookLog', label: 'Apply to chat log too' }] }, 'chatLogBtn',
     { feature: 'chatLogCard', label: 'Chat log as a card', hint: 'a floating dark card, like the settings' },
     { feature: 'copyButtons', label: 'Copy buttons in chat log', hint: 'e.g. to translate' }] },
@@ -1887,7 +1896,7 @@ function followTarget(id, def, S) {
 function pinFollowers(id, l) {
   const vw = viewFast();
   for (const el of ELEMENTS) {
-    if (el.follows !== id) continue;
+    if (followOf(el.id) !== id) continue;
     const d = hud._fdef[el.id];
     if (!d || !vw) continue;
     const sh = followShift(el.id); // = where it is now, moved along with the chat box
@@ -1897,6 +1906,17 @@ function pinFollowers(id, l) {
     } };
   }
 }
+
+/** What an element follows now. The chat history can be detached from the chat box in the HUD editor (0.2.23, his wish;
+ * layout.chatHistory.free): then it has a place of its own like the score box (tx / ty, pinned to the window). */
+function followOf(id) {
+  const el = byId[id];
+  if (!el || !el.follows) return null;
+  if (id === 'chatHistory') { const l = prof().layout.chatHistory; if (l && l.free) return null; }
+  return el.follows;
+}
+/** A canvas element placed by tx / ty (SHIFTED), the detached chat history too. */
+function shiftedNow(id) { return SHIFTED.includes(id) || (id === 'chatHistory' && !!byId[id] && !followOf(id)); }
 
 /** Shift of an element that follows an HTML element: as much as that element moved (canvas px). */
 function followShift(id) {
@@ -2065,7 +2085,6 @@ const hud = {
    */
   scalingHook(base, id, names, owner) {
     if (!base || typeof base !== 'object' || !names) return base;
-    const follows = byId[id] && byId[id].follows;
     const unionParts = byId[id] && byId[id].union ? (hud._parts[id] = hud._parts[id] || new Map()) : null;
     if (id === 'supplies') hud._supHooked = true;
     if (owner) hud._owners[id] = { owner, names };
@@ -2079,7 +2098,7 @@ const hud = {
           if (key === names.scale) {
             const v = target[key];
             // (the chat history follows the chat box at its own size: the text size of the chat settings, 0.2.22)
-            const f = id === 'chatHistory' ? hud.chatSize() : follows ? 1 : L().s;
+            const f = id === 'chatHistory' ? hud.chatSize() : followOf(id) ? 1 : L().s;
             return typeof v === 'number' && f > 0 ? v * f : v;
           }
           if (key !== names.layout) return Reflect.get(target, key);
@@ -2087,18 +2106,30 @@ const hud = {
             const r = target[names.layout].call(receiver, t, n, out);
             try {
               let sh;
-              if (follows) {
+              if (followOf(id)) {
                 // where the game would draw it (the whole element, not this part)
                 const d = makeRect(names);
                 target[names.layout].call(receiver, t, owner || n, d);
                 hud._fdef[id] = { x: d.x, y: d.y, h: d.h, S: target[names.scale], rows: id === 'chatHistory' ? hud.chatRows() : 0 };
                 sh = followTarget(id, d, target[names.scale]);
+                // (the chat history locked to the chat box away from the game's place: its offset, 0.2.23)
+                const fl = L();
+                if (id === 'chatHistory' && (fl.ox || fl.oy)) {
+                  const k = fl.oR ? remPx() / fl.oR : 1;
+                  sh = { x: sh.x + k * (fl.ox || 0), y: sh.y + k * (fl.oy || 0) };
+                }
               } else {
                 // the point everything scales around = where it lands at scale 0
                 const q = makeRect(names);
                 target[names.layout].call({ [names.scale]: 0 }, t, n, q);
                 const piv = { x: q.x, y: q.y, W: t[names.w](), H: t[names.h](), S: target[names.scale] };
                 hud._pivot[id] = piv;
+                if (id === 'chatHistory') {
+                  // (detached: its lines' height for the editor's top handle, as when it follows)
+                  const d = makeRect(names);
+                  target[names.layout].call(receiver, t, owner || n, d);
+                  hud._fdef[id] = { x: d.x, y: d.y, h: d.h, S: target[names.scale], rows: hud.chatRows() };
+                }
                 if (id === 'radar') adoptRadarPin();
                 const l = L();
                 if (l.W && l.S0 === undefined && piv.S > 0) { const st = pinStore(id); if (st) { st.S0 = piv.S; save(); } }
@@ -2165,7 +2196,10 @@ const hud = {
     } catch {}
   },
   /** Patch chatEmotes: the chat lines' shift this frame (0 = x, 1 = y), for the emote pictures drawn apart from them. */
-  emoteShift(i) { const s = hud._chatShift; return (s && s[i]) || 0; },
+  // (y: + CHAT_EMOTE_DY units: the game draws the picture above its line's middle; his find, 0.2.23)
+  emoteShift(i, u) { const s = hud._chatShift; return ((s && s[i]) || 0) + (i === 1 && u > 0 ? CHAT_EMOTE_DY * u : 0); },
+  // (the chat history's name icons (rank ...): CHAT_ICON_DY units, onto the text's middle)
+  chatIconDy(u) { return u > 0 ? CHAT_ICON_DY * u : 0; },
   /** Patch legacyTeams: the switch Legacy Team Colors (the game decides the rest: team battle, team Alfa). */
   legacyTeams() { return settings.legacyTeams === true; },
   _pivot: {},
@@ -2724,6 +2758,20 @@ const hud = {
   chatSize() { const v = Number(settings.chatSize); return v >= 0.5 && v <= 2 ? v : 1; },
   // (the chat history's line spacing, patch chatLine: 1 = the game's 23 units a line)
   chatLine() { const v = Number(settings.chatLine); return v >= 0.8 && v <= 3 ? v : 1; },
+  // (0.2.23, his wish: less clutter) the chat history's line length (patch chatWidth: 1 = the game's 480 units), how long
+  // it stays after the last message (patch chatTime: seconds, 0 = always; 10 = the game's own value handed in) and its
+  // fade out (the seconds left -> opacity, the last CHAT_FADE seconds)
+  chatWidth() { const v = Number(settings.chatWidth); return v >= 0.3 && v <= 1 ? v : 1; },
+  chatTime(def) {
+    const v = Number(settings.chatTime);
+    if (settings.chatTime === 0) return 1e7;
+    return v >= 2 && v <= 60 && v !== 10 ? v : def;
+  },
+  chatFade(left) {
+    if (settings.chatFade === false || !(left >= 0) || left >= CHAT_FADE) return 1;
+    const k = left / CHAT_FADE;
+    return k * k * (3 - 2 * k); // (smooth)
+  },
   // (the spacing the layout's height was made with (chatRows), and the shift of the lines' top: the drawing hangs them from
   // the top, each line's text at the top of its step. The newest line's text stays where the game has it, right at the
   // bottom of the box (his find: it moved away from the chat box with more spacing), also before the next rebuild: box
@@ -3057,7 +3105,8 @@ function tabSideMark(force) {
   let on = false;
   try {
     const nav = window.__tkNav, store = lobbyStore();
-    if (nav && nav.inBattle && nav.matchSnap && store && nav.inBattle(store)) {
+    // (the whole match read only with the switch on: it ran every second in every battle)
+    if (settings.tabSides === true && nav && nav.inBattle && nav.matchSnap && store && nav.inBattle(store)) {
       const s = nav.matchSnap(store);
       const me = s && (s.players || []).find((p) => p.me);
       on = settings.tabSides === true && !!me && String(me.team) === 'TEAM_B';
@@ -3978,6 +4027,12 @@ const UI_CSS = `
   .h.sw { left: -7px; bottom: -7px; cursor: nesw-resize; }
   .h.se { right: -7px; bottom: -7px; cursor: nwse-resize; }
   .h.n { left: 50%; top: -6px; width: 30px; height: 9px; margin-left: -15px; border-radius: 4px; cursor: ns-resize; }
+  .h.e { top: 50%; right: -6px; width: 9px; height: 30px; margin-top: -15px; border-radius: 4px; cursor: ew-resize; }
+  .box .lock { position: absolute; right: 4px; bottom: 4px; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 5px;
+    display: grid; place-items: center; background: rgba(10, 60, 95, .9); color: #fff; cursor: pointer; }
+  .box .lock:hover { background: #1677b3; }
+  .box .lock.open { color: #ffcf70; }
+  .box .lock svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
   .box.big { pointer-events: none; background: transparent; }
   .box.big .name, .box.big .h { pointer-events: auto; }
   .box.big .name { cursor: move; }
@@ -4170,13 +4225,15 @@ async function openMenu(page) {
    * the same with "Apply to chat log too" (chatLookCss). */
   const CHAT_COLORS = [[null, '#ffffff'], ['#d6dde3', '#d6dde3'], ['#ffe27a', '#ffe27a'], ['#9fdcff', '#9fdcff'], ['#b4f28c', '#b4f28c'], ['#ffb8d9', '#ffb8d9']];
   const chatLookRow = (it) => {
-    const ok = patchReport.some((p) => p.id === (it.chatLook === 'line' ? 'chatLine' : 'chatLook') && p.ok);
+    const pid = { line: 'chatLine', width: 'chatWidth', time: 'chatTime' }[it.chatLook] || 'chatLook';
+    const ok = patchReport.some((p) => p.id === pid && p.ok);
     // (a reset arrow beside the name, there while the value isn't the game's (his wish); rst.sync() after each change)
     const rst = h('button', { class: 'lreset' });
     rst.append(svg('<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>'));
     const lbl = h('span', { class: 'lbl' }, it.label, rst);
     const isDef = () => (it.chatLook === 'color' ? hud.chatColorInt() == null : it.chatLook === 'size' ? hud.chatSize() === 1
-      : it.chatLook === 'line' ? hud.chatLine() === 1 : !hud.chatFontName());
+      : it.chatLook === 'line' ? hud.chatLine() === 1
+        : it.chatLook === 'time' ? settings.chatTime !== 0 && hud.chatTime(10) === 10 : !hud.chatFontName());
     rst.sync = () => rst.classList.toggle('off', isDef());
     rst.sync();
     const done = () => { chatLookCss(); save(); rst.sync(); };
@@ -4221,6 +4278,17 @@ async function openMenu(page) {
       const rowsCheck = () => { const r = hud.chatRows(); if (r !== rows0) { rows0 = r; hud.requestRebuild(); } };
       range.addEventListener('change', rowsCheck);
       rst.addEventListener('click', (e) => { e.preventDefault(); settings[key] = 1; range.value = '100'; show(); done(); rowsCheck(); });
+      return h('div', { class: 'row slider' + (ok ? '' : ' na') }, lbl, h('span', { class: 'msecs-box' }, range, val));
+    }
+    if (it.chatLook === 'time') {
+      // (2-60 s after the last message, the right end = always; live)
+      const range = h('input', { type: 'range', min: '2', max: '61', step: '1', class: 'msecs' });
+      const val = h('span', { class: 'msecs-val' });
+      range.value = String(settings.chatTime === 0 ? 61 : hud.chatTime(10));
+      const show = () => { val.textContent = range.value === '61' ? 'Always' : `${range.value} s`; };
+      show();
+      range.addEventListener('input', () => { settings.chatTime = range.value === '61' ? 0 : Number(range.value); show(); done(); });
+      rst.addEventListener('click', (e) => { e.preventDefault(); settings.chatTime = 10; range.value = '10'; show(); done(); });
       return h('div', { class: 'row slider' + (ok ? '' : ' na') }, lbl, h('span', { class: 'msecs-box' }, range, val));
     }
     // font
@@ -9772,7 +9840,56 @@ body:not(:has(.BattleKillBoardComponentStyle-tableContainer)) :is([data-tk-mysta
   // right under the panel, as wide as it, in the table's text size
   const fs = `${parseFloat(getComputedStyle(table).fontSize) || 16}px`;
   const want = { fontSize: fs, left: `${Math.round(r.left)}px`, top: `${Math.round(r.bottom)}px`, width: `${Math.round(r.width)}px` };
+  // (the game draws the battle chat log over its results: the footer goes under it the same way, the part under the
+  // chat log cut away (his find: the footer lay over the chat log). The footer sits on top of the page, so: clipped)
   for (const k in want) if (box.style[k] !== want[k]) box.style[k] = want[k];
+  // (the chat log cut-out and the panel's look every frame while it's up: on the 250 ms tick it lay over the chat log
+  // sliding in for a moment, and kept its colour while the game faded / dimmed the results, his find)
+  box._table = table;
+  if (!box._follow) {
+    const step = () => {
+      if (!box.isConnected) { box._follow = 0; return; }
+      try { endFooterFollow(box); } catch (e) { /* next frame */ }
+      box._follow = requestAnimationFrame(step);
+    };
+    box._follow = requestAnimationFrame(step);
+  }
+  endFooterFollow(box);
+}
+/** The end screen footer's per-frame part: the chat log's cut-out (endUnderChat) and the results panel's opacity /
+ * filter (what the game puts on it or its parents) copied. */
+function endFooterFollow(box) {
+  const table = box._table;
+  if (!table || !table.isConnected) return;
+  const r = table.getBoundingClientRect();
+  const clip = endUnderChat({ left: r.left, right: r.right, width: r.width, top: r.bottom, bottom: r.bottom + box.offsetHeight });
+  let op = 1, filter = '';
+  for (let n = table; n && n !== document.body && n.nodeType === 1; n = n.parentElement) {
+    const cs = getComputedStyle(n);
+    op *= parseFloat(cs.opacity) || (cs.opacity === '0' ? 0 : 1);
+    if (!filter && cs.filter && cs.filter !== 'none') filter = cs.filter;
+  }
+  const o = op >= 0.999 ? '' : String(Math.round(op * 1000) / 1000);
+  if (box.style.clipPath !== clip) box.style.clipPath = clip;
+  if (box.style.opacity !== o) box.style.opacity = o;
+  if (box.style.filter !== filter) box.style.filter = filter;
+}
+/** clip-path for a client part of the end screen so the battle chat log (a game window drawn over the results) stays on
+ * top of it: the side the chat log covers cut away; '' = nothing over it. */
+function endUnderChat(b) {
+  if (!b || !b.width) return '';
+  let cut = '';
+  for (const w of document.querySelectorAll('.ChatComponentStyle-chatWindow')) {
+    const c = w.getBoundingClientRect();
+    if (!c.width || !c.height || c.left >= b.right || c.right <= b.left || c.top >= b.bottom || c.bottom <= b.top) continue;
+    const st = getComputedStyle(w);
+    if (st.visibility === 'hidden' || +st.opacity === 0) continue;
+    // (from the side it comes in from: a chat log on the right cuts the right end, on the left the left)
+    cut = c.left + c.width / 2 >= b.left + b.width / 2
+      ? `inset(-3em ${Math.max(0, Math.round(b.right - c.left))}px -3em -3em)`
+      : `inset(-3em -3em -3em ${Math.max(0, Math.round(c.right - b.left))}px)`;
+  }
+  return cut;
 }
 // the stats' icons (line drawings in currentColor, the size of the text)
 const END_ICON = {
@@ -11268,6 +11385,52 @@ function closeEditor() {
 function select(id) {
   selected = id;
   for (const [bid, box] of boxes) box.classList.toggle('sel', bid === id);
+  selectSync();
+}
+/** The chat history box's lock (bottom right, his wish): closed = on the chat box (moves with it), open = on its own. */
+const LOCK_SVG = {
+  on: '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg>',
+  off: '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 7.6-1.8"/></svg>',
+};
+function selectSync() {
+  const b = boxes.get('chatHistory');
+  const lock = b && b.querySelector('.lock');
+  if (!lock) return;
+  const on = !!followOf('chatHistory');
+  if (lock.dataset.on === String(on)) return;
+  lock.dataset.on = String(on);
+  lock.classList.toggle('open', !on);
+  lock.innerHTML = on ? LOCK_SVG.on : LOCK_SVG.off;
+}
+/** Detach: the history keeps its place on screen and moves on its own from now on. Attach: it keeps its place too and
+ * moves with the chat box from now on (his wish: locking put it back at the game's place): its distance from where the
+ * chat box would put it is kept (ox / oy, canvas px at root font size oR, applied in the scaling hook). */
+function toggleChatDetach() {
+  const { ox, oy, oR, ...l } = { ...(cur().layout.chatHistory || {}) };
+  const sh = hud._chatShift || [0, 0];
+  if (followOf('chatHistory')) {
+    const box = hud._laid.chatHistory, vw = view();
+    l.free = true;
+    l.tx = round2(sh[0] || 0);
+    l.ty = round2(sh[1] > 50000 ? 0 : sh[1] || 0); // (far below = hidden by the client: no place)
+    cur().layout.chatHistory = l;
+    // (pinned to the window like the score box, from where it is now)
+    if (box && vw) setCanvasLayout('chatHistory', l, { left: vw.ox + box.x * vw.kx, top: vw.oy + box.y * vw.ky, width: box.w * vw.kx, height: box.h * vw.ky });
+  } else {
+    const nl = l.rows ? { rows: l.rows } : {};
+    cur().layout.chatHistory = nl;
+    // (where the chat box would put it now, without an offset: the offset = the rest)
+    const d = hud._fdef.chatHistory;
+    if (d && sh[1] < 50000) {
+      const f = followTarget('chatHistory', d, d.S);
+      const dx = round2((sh[0] || 0) - f.x), dy = round2((sh[1] || 0) - f.y);
+      if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) Object.assign(nl, { ox: dx, oy: dy, oR: remPx() });
+    }
+    if (!Object.keys(nl).length) delete cur().layout.chatHistory;
+  }
+  selectSync();
+  applyCss();
+  save();
 }
 
 function resetSelected() {
@@ -11278,6 +11441,11 @@ function resetSelected() {
   } else if (SHIFTED.includes(selected)) {
     delete cur().layout[selected];
     hud.requestRebuild();
+  } else if (selected === 'chatHistory' && !followOf('chatHistory')) {
+    // (detached: back on the chat box, at the game's place; its lines stay)
+    const rows = (cur().layout.chatHistory || {}).rows;
+    if (rows) cur().layout.chatHistory = { rows }; else delete cur().layout.chatHistory;
+    selectSync();
   } else {
     delete cur().layout[byId[selected].follows || selected];
     if (selected === 'chatHistory' && cur().layout.chatHistory) { delete cur().layout.chatHistory; hud.requestRebuild(); }
@@ -11361,11 +11529,17 @@ function labelOf(el) {
 function makeBox(el) {
   const box = h('div', { class: 'box' + (el.id === 'radar' ? ' round' : '') },
     h('span', { class: 'name' }, labelOf(el)));
-  // (the chat history: its top edge sets how many lines it keeps, chatRows)
-  for (const corner of el.id === 'chatHistory' ? ['n'] : el.resizable === false ? [] : ['nw', 'ne', 'sw', 'se']) {
+  // (the chat history: its top edge sets how many lines it keeps (chatRows), its right edge the line length (chatWidth))
+  for (const corner of el.id === 'chatHistory' ? ['n', 'e'] : el.resizable === false ? [] : ['nw', 'ne', 'sw', 'se']) {
     const handle = h('div', { class: 'h ' + corner });
     handle.addEventListener('pointerdown', (e) => startDrag(e, el, corner));
     box.append(handle);
+  }
+  if (el.id === 'chatHistory') {
+    const lock = h('button', { class: 'lock', type: 'button' });
+    lock.addEventListener('pointerdown', (e) => e.stopPropagation());
+    lock.addEventListener('click', (e) => { e.stopPropagation(); toggleChatDetach(); });
+    box.append(lock);
   }
   box.addEventListener('pointerdown', (e) => {
     if (e.target.classList.contains('h')) return;
@@ -11395,9 +11569,14 @@ function loop() {
       box = makeBox(el);
       boxes.set(el.id, box);
       box.classList.toggle('sel', selected === el.id);
+      if (el.id === 'chatHistory') selectSync();
     }
     Object.assign(box.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
-    if (el.id === 'chatHistory') { const nm = box.querySelector('.name'), t = `${labelOf(el)} · ${hud.chatRows()} lines`; if (nm && nm.textContent !== t) nm.textContent = t; }
+    if (el.id === 'chatHistory') {
+      const w = Math.round(hud.chatWidth() * 100);
+      const nm = box.querySelector('.name'), t = `${labelOf(el)} · ${hud.chatRows()} lines${w !== 100 ? ` · ${w} % wide` : ''}`;
+      if (nm && nm.textContent !== t) nm.textContent = t;
+    }
     // Smaller boxes on top; screen-sized ones are only grabbed by their name tag.
     const area = r.width * r.height;
     box.style.zIndex = String(Math.max(1, 1000000 - Math.round(area / 10)));
@@ -11426,7 +11605,7 @@ function cornerPoint(r, corner) {
 
 /** An element's layout as if it had been set at the current window size. */
 function layoutNow(id) {
-  if (SHIFTED.includes(id)) return canvasLayoutNow(id);
+  if (shiftedNow(id)) return canvasLayoutNow(id);
   const l = { dx: 0, dy: 0, s: 1, ...(cur().layout[id] || {}) };
   const now = byId[id] && !byId[id].canvas ? htmlLayout(id) : null;
   return now ? { ...l, dx: Math.round(now.dx), dy: Math.round(now.dy) } : l;
@@ -11446,8 +11625,9 @@ function startDrag(e, el, corner) {
     r0: r,
     fixed: corner && OPPOSITE[corner] ? cornerPoint(r, OPPOSITE[corner]) : null,
     rows0: corner === 'n' ? hud.chatRows() : 0,
-    target: el.follows || el.id,              // dragging the chat history moves the chat box
-    layout0: layoutNow(el.follows || el.id),
+    w0: corner === 'e' ? hud.chatWidth() : 0,
+    target: followOf(el.id) || el.id,         // dragging the chat history moves the chat box (unless detached)
+    layout0: layoutNow(followOf(el.id) || el.id),
     pointerId: e.pointerId,
   };
   e.target.setPointerCapture(e.pointerId);
@@ -11469,7 +11649,7 @@ function showGuides(v, hz, gx = innerWidth / 2, gy = innerHeight / 2) {
 function snapToOthers(el, rect) {
   // (a part inside another one snaps to it too: the chat log button to the chat box, 0.2.14; the other way not, the
   // button moves along with the chat)
-  const skip = new Set([el.id, el.follows, ...ELEMENTS.filter((x) => x.parent === el.id || x.follows === el.id).map((x) => x.id)]);
+  const skip = new Set([el.id, followOf(el.id), ...ELEMENTS.filter((x) => x.parent === el.id || followOf(x.id) === el.id).map((x) => x.id)]);
   const xs = [rect.left, rect.left + rect.width / 2, rect.left + rect.width];
   const ys = [rect.top, rect.top + rect.height / 2, rect.top + rect.height];
   let bx = null, by = null;
@@ -11516,6 +11696,17 @@ function onDragMove(e) {
     return;
   }
 
+  if (drag.corner === 'e') {
+    // ---- the chat history's line length (0.2.23, his wish): the box's width, in 5 % steps of the game's (30-100 %); the game
+    // lays its lines out again with each step (a HUD rebuild, like the lines above). It grows from its left edge.
+    const w = clamp(Math.round((drag.w0 * (r0.width + ddx) / Math.max(1, r0.width)) * 20) / 20, 0.3, 1);
+    if (w !== hud.chatWidth()) {
+      settings.chatWidth = w;
+      hud.requestRebuild();
+    }
+    return;
+  }
+
   if (!drag.corner) {
     // ---- move, with snapping of the element's center to the screen's center lines
     let mx = ddx;
@@ -11552,7 +11743,7 @@ function onDragMove(e) {
 
     if (el.id === 'radar') {
       setRadarRect({ left: r0.left + mx, top: r0.top + my, width: r0.width, height: r0.height });
-    } else if (SHIFTED.includes(el.id)) {
+    } else if (shiftedNow(el.id)) {
       const vw = view();
       if (vw) setCanvasLayout(el.id, { ...drag.layout0, tx: drag.layout0.tx + mx / vw.kx, ty: drag.layout0.ty + my / vw.ky },
         { left: r0.left + mx, top: r0.top + my, width: r0.width, height: r0.height });
