@@ -26,7 +26,6 @@ const REDIRECT = `http://127.0.0.1:${PORT}/callback`;
 // (0.2.20: also your Liked Songs, for the panel's heart; same: a login from before is asked to log in again on the first like)
 const SCOPES = 'user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative user-library-read user-library-modify';
 const hasScope = (s) => !!(auth && auth.scope && auth.scope.split(' ').includes(s));
-const DEFAULT_CLIENT_ID = '1a6cd14ad5d945c8a34d8961ef82483d'; // Goku's Tanki Tweaks' Spotify app
 
 const authFile = () => path.join(app.getPath('userData'), 'spotify-auth.json');
 const b64url = (buf) => buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -39,7 +38,9 @@ function loadAuth() {
   auth = {};
   try {
     const raw = JSON.parse(fs.readFileSync(authFile(), 'utf8'));
-    auth.clientId = raw.clientId || null;
+    // (a Client ID counts once a login worked with it (used, or a login there now): one typed in and never logged in
+    // with doesn't hide the setup steps after a restart, 0.2.25 his find)
+    auth.clientId = (raw.used || raw.refresh) && raw.clientId ? raw.clientId : null;
     auth.scope = typeof raw.scope === 'string' ? raw.scope : null;
     if (raw.refresh) auth.refresh = raw.enc ? safeStorage.decryptString(Buffer.from(raw.refresh, 'base64')) : raw.refresh;
   } catch { /* not logged in */ }
@@ -50,7 +51,7 @@ function saveAuth() {
   // closes, and you log in again next time)
   let enc = false;
   try { enc = safeStorage.isEncryptionAvailable(); } catch { enc = false; }
-  const data = { clientId: auth.clientId || null, enc: true, refresh: null, scope: auth.scope || null };
+  const data = { clientId: auth.clientId || null, used: !!auth.clientId, enc: true, refresh: null, scope: auth.scope || null };
   if (auth.refresh && enc) data.refresh = safeStorage.encryptString(auth.refresh).toString('base64');
   else if (auth.refresh) log('spotify: Windows encryption unavailable, the login is not saved');
   try {
@@ -59,7 +60,8 @@ function saveAuth() {
     fs.renameSync(tmp, authFile());
   } catch (err) { log('spotify: could not save login:', err && err.message); }
 }
-const clientId = () => loadAuth().clientId || DEFAULT_CLIENT_ID;
+// (every user's own Spotify app, 0.2.25 his call: the client has no app of its own any more)
+const clientId = () => loadAuth().clientId || null;
 
 /*
  * Every request to Spotify has a time limit (0.2.19, his find: Spotify stopped working until both were restarted). Without
@@ -82,7 +84,7 @@ async function tokenRequest(params) {
   const res = await fetch('https://accounts.spotify.com/api/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ client_id: clientId(), ...params }).toString(),
+    body: new URLSearchParams({ client_id: clientId(), ...params }).toString(), // (params.client_id: a login's new app)
     signal: AbortSignal.timeout(TOKEN_WAIT),
   });
   const json = await res.json().catch(() => ({}));
@@ -99,9 +101,44 @@ let server = null;
 function stopServer() { if (server) { try { server.close(); } catch {} server = null; } }
 const page = (title, text) => `<!doctype html><meta charset="utf-8"><title>${title}</title><body style="font-family:system-ui,sans-serif;background:#0b1d29;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh;margin:0"><div style="text-align:center"><h2 style="margin:0 0 8px">${title}</h2><p style="color:#9fb3c2;margin:0">${text}</p></div>`;
 
-function login(id) {
+/*
+ * The login (0.2.25, his friend's setup): id = the panel's Client ID field: your own Spotify app's Client ID, saved once the
+ * login worked with it; empty, a typo or an app Spotify doesn't know is refused before the browser opens (a typo fell back
+ * to a built-in app silently before; the client has none any more). No id given: the saved one. Cancel ends a login
+ * waiting for the browser (an error page there never answers: the panel waited 5 minutes).
+ */
+let cancelLogin = null;
+/*
+ * Is the Client ID one Spotify knows? (0.2.25, his find: a made-up ID opened a bare "client_id: Invalid" page in the browser.)
+ * The token address answers a made-up code with "invalid_client" for an unknown app and "invalid_grant" for a real one
+ * (checked by hand 2026-12-05); no login, nothing of the account. No answer: the browser decides, as before.
+ */
+async function appKnown(id) {
+  try {
+    const res = await fetch('https://accounts.spotify.com/api/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code: 'tk-check', redirect_uri: REDIRECT, client_id: id, code_verifier: 'tk'.repeat(22) }).toString(),
+      signal: AbortSignal.timeout(8000),
+    });
+    const j = await res.json().catch(() => null);
+    return !(j && j.error === 'invalid_client');
+  } catch (e) { return true; }
+}
+/** The Client ID a login would use: { use } or { error } (also the panel's check before it shows the login as waiting). */
+async function idCheck(id) {
   loadAuth();
-  if (id && /^[0-9a-f]{32}$/i.test(id.trim())) auth.clientId = id.trim();
+  const want = typeof id === 'string' ? id.trim() : null;
+  if (want !== null && !/^[0-9a-f]{32}$/i.test(want)) return { error: want ? 'That isn’t a Client ID: 32 letters and digits, from your app’s Settings.' : 'Paste your Spotify app’s Client ID first.' };
+  const use = want !== null ? want : auth.clientId;
+  if (!use) return { error: 'Paste your Spotify app’s Client ID first.' };
+  if (!(await appKnown(use))) return { error: 'Spotify doesn’t know this Client ID. Copy it again from your app’s Settings (Basic Information).' };
+  return { use };
+}
+async function login(id) {
+  const chk = await idCheck(id);
+  if (chk.error) return chk;
+  const use = chk.use;
   const verifier = b64url(crypto.randomBytes(64));
   const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
   const state = b64url(crypto.randomBytes(16));
@@ -111,8 +148,9 @@ function login(id) {
     // (closes its own server only: a new login within the 0.5 s had its server closed by the old one's timer, found by the
     // tests 0.2.19)
     let mine = null;
-    const finish = (r) => { if (done) return; done = true; clearTimeout(timer); setTimeout(() => { if (server === mine) stopServer(); }, 500); resolve(r); };
+    const finish = (r) => { if (done) return; done = true; cancelLogin = null; clearTimeout(timer); setTimeout(() => { if (server === mine) stopServer(); }, 500); resolve(r); };
     const timer = setTimeout(() => finish({ error: 'The login took too long. Try again.' }), 5 * 60 * 1000);
+    cancelLogin = () => finish({ cancelled: true });
     server = http.createServer(async (req, res) => {
       const url = new URL(req.url, REDIRECT);
       if (url.pathname !== '/callback') { res.writeHead(404); res.end(); return; }
@@ -124,7 +162,9 @@ function login(id) {
         finish({ error: err === 'access_denied' ? 'Login cancelled.' : `Login failed (${err || 'no code'}).` });
         return;
       }
+      const prev = auth.clientId;
       try {
+        auth.clientId = use; // (kept by the token's save only when it works)
         await tokenRequest({ grant_type: 'authorization_code', code, redirect_uri: REDIRECT, code_verifier: verifier });
         ctxNames.clear(); // (names a login without the playlists permission couldn't read)
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -133,6 +173,7 @@ function login(id) {
       } catch (e) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(page('Not logged in', 'Spotify refused the login. Close this tab and try again from the game.'));
+        auth.clientId = prev;
         log('spotify: token exchange failed:', e.message);
         finish({ error: `Spotify refused the login: ${e.message}` });
       }
@@ -140,7 +181,7 @@ function login(id) {
     mine = server;
     server.on('error', (e) => finish({ error: `Port ${PORT} is busy (${e.code}). Close what uses it and try again.` }));
     server.listen(PORT, '127.0.0.1', () => {
-      const q = new URLSearchParams({ client_id: clientId(), response_type: 'code', redirect_uri: REDIRECT, scope: SCOPES,
+      const q = new URLSearchParams({ client_id: use, response_type: 'code', redirect_uri: REDIRECT, scope: SCOPES,
         code_challenge_method: 'S256', code_challenge: challenge, state });
       shell.openExternal(`https://accounts.spotify.com/authorize?${q}`);
     });
@@ -168,7 +209,8 @@ function refreshToken() {
 /* -------------------------------------------------------------- player */
 async function api(method, p, retry = true, body = null) {
   loadAuth();
-  if (!auth.refresh) return { loggedOut: true };
+  // (a login made with the client's former built-in app (no Client ID saved): logged out, the panel asks for your own)
+  if (!auth.refresh || !auth.clientId) return { loggedOut: true };
   if (!auth.access || Date.now() > (auth.expires || 0) - 60000) {
     try { await refreshToken(); } catch (e) {
       if (e.code === 'invalid_grant') { log('spotify: the login was refused (invalid_grant): logged out'); logout(); return { loggedOut: true }; }
@@ -206,8 +248,15 @@ async function api(method, p, retry = true, body = null) {
 
 async function playerState() {
   const r = await api('GET', '/me/player?additional_types=episode');
-  // (only an own Client ID: the field for it stays empty with the built-in one, 0.2.24)
   if (r.loggedOut) return { loggedIn: false, clientId: loadAuth().clientId || '' };
+  // (Spotify refuses accounts an app's owner didn't add (and, since Feb 2026, apps of owners without Premium): logged out
+  // again with a note, so the panel offers the login and the Client ID field, 0.2.25)
+  if (r.status === 403 && !/premium/i.test(r.error || '')) {
+    log('spotify: account refused by the app (403):', r.error);
+    logout();
+    return { loggedIn: false, clientId: auth.clientId || '',
+      refused: 'Spotify refused this account for this app. Log in with the account that made the app (it needs Premium), or add this one under User Management in the app’s settings.' };
+  }
   if (r.error) return { loggedIn: true, error: r.error, retryAfter: r.retryAfter };
   const d = r.data;
   if (!d || !d.item) return { loggedIn: true, active: !!(d && d.device), device: d && d.device ? d.device.name : null };
@@ -282,6 +331,7 @@ async function contextOf(c, it) {
  * Your playlists (yours and the ones you follow), up to 200: [{ uri, name, count, cover, owner }]; { needLogin } when the
  * login lacks the permission (from before 0.2.17).
  */
+let lastListLog = '';
 async function playlists() {
   loadAuth();
   if (!auth.refresh) return { error: NOT_IN };
@@ -290,7 +340,10 @@ async function playlists() {
   if (!auth.scope) { try { await refreshToken(); } catch (e) { /* asked below */ } }
   if (!auth.scope || !auth.scope.split(' ').includes('playlist-read-private')) return { needLogin: true };
   const out = [];
-  for (let off = 0; off < 200; off += 50) {
+  let total = null;
+  // (every page, as many as there are (it stopped at 200 before, 0.2.25: a friend's list missed some); 100 000 = Spotify's own
+  // highest offset, only a guard against a page that never ends)
+  for (let off = 0; off < 100000; off += 50) {
     const r = await api('GET', `/me/playlists?limit=50&offset=${off}`);
     if (r.loggedOut) return { error: NOT_IN };
     if (r.status === 403 || r.status === 401) return { needLogin: true };
@@ -303,8 +356,11 @@ async function playlists() {
       out.push({ uri: p.uri, name: p.name || '', count: p.tracks && p.tracks.total != null ? p.tracks.total : (p.items && p.items.total != null ? p.items.total : null),
         cover: img ? img.url : null, owner: p.owner ? p.owner.display_name || p.owner.id || '' : '' });
     }
+    total = r.data && typeof r.data.total === 'number' ? r.data.total : total;
     if (items.length < 50) break;
   }
+  // (for the log: what Spotify says it has vs what came; a friend missed her own playlists, 0.2.25)
+  if (lastListLog !== `${out.length}/${total}`) { lastListLog = `${out.length}/${total}`; log(`spotify: playlists ${out.length} shown of ${total == null ? '?' : total}`); }
   return { ok: true, list: out };
 }
 /** A playlist (or album / artist) played from its start; no active device: this PC's Spotify first, as with the keys. */
@@ -433,6 +489,8 @@ const ACTIONS = {
   volume: (v) => api('PUT', `/me/player/volume?volume_percent=${Math.max(0, Math.min(100, Math.round(+v || 0)))}`),
   seek: (v) => api('PUT', `/me/player/seek?position_ms=${Math.max(0, Math.round(+v || 0))}`),
   login: (v) => login(v),
+  check: async (v) => { const r = await idCheck(v); return r.error ? r : { ok: true }; },
+  cancel: () => { if (cancelLogin) cancelLogin(); stopServer(); return { ok: true }; },
   logout: () => { logout(); return { ok: true }; },
   // the cover as a data: URL (when the page can't load Spotify's picture itself)
   cover: async (url) => {
@@ -583,4 +641,4 @@ function register(ipcMain, logger, fromGame = () => false) {
   });
 }
 
-module.exports = { register, hotkey, watch, DEFAULT_CLIENT_ID };
+module.exports = { register, hotkey, watch };

@@ -35,10 +35,9 @@ test('switcher: saving, the main account, one pass per account, nothing in plain
     // a pass belongs to one account: the same pass saved for another clears the first one's
     await s.invoke('tk:acc-save', pg, { key: 'c3', name: 'Charlie', hash: 'PASS-BRAVO-456' });
     assert.equal(await s.invoke('tk:acc-get', pg, 'b2'), null);
-    // known by key or name (any case), counted
+    // known by key or name (any case)
     assert.equal(s.send('tk:acc-known', pg, { name: 'alpha' }), true);
     assert.equal(s.send('tk:acc-known', pg, { key: 'b2' }), false, 'no pass any more');
-    assert.equal(s.send('tk:acc-count', pg), 2);
     // star: move it, take it off
     await s.invoke('tk:acc-main', pg, 'c3');
     list = await s.invoke('tk:acc-list', pg);

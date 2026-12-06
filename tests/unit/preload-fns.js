@@ -9,7 +9,9 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'preload.js'), 'utf8').split(/\r?\n/);
+// (the page script's parts, src/page/, joined: src/preload.js is generated from them)
+const page = require('../../scripts/build-preload.js');
+const SRC = page.code().split(/\r?\n/);
 
 function cut(name) {
   const fnAt = SRC.findIndex((l) => l.startsWith(`function ${name}(`) || l.startsWith(`async function ${name}(`));
@@ -23,7 +25,7 @@ function cut(name) {
   let depth = 0;
   for (let i = cAt; i < SRC.length; i++) {
     for (const ch of SRC[i]) { if ('([{'.includes(ch)) depth++; else if (')]}'.includes(ch)) depth--; }
-    if (depth <= 0 && /;\s*$/.test(SRC[i])) return SRC.slice(cAt, i + 1).join('\n').replace(/^const /, 'var ');
+    if (depth <= 0 && /;\s*(\/\/.*)?$/.test(SRC[i])) return SRC.slice(cAt, i + 1).join('\n').replace(/^const /, 'var ');
   }
   throw new Error(`${name}: no end`);
 }
@@ -35,4 +37,14 @@ function preloadFns(names, globals = {}) {
   return Object.fromEntries(names.map((n) => [n, ctx[n]]));
 }
 
-module.exports = { preloadFns, PRELOAD_LINES: SRC };
+/** The text of the one statement with `inside` in it: from the line that starts with `start` before it to the next line that is `end`. */
+function block(start, inside, end) {
+  const at = SRC.findIndex((l) => l.includes(inside));
+  let from = at;
+  while (from >= 0 && !SRC[from].startsWith(start)) from--;
+  const to = SRC.findIndex((l, i) => i >= at && l === end);
+  if (at < 0 || from < 0 || to < 0) throw new Error(`no statement "${start}" with "${inside}"`);
+  return SRC.slice(from, to + 1).join('\n');
+}
+
+module.exports = { preloadFns, block, PRELOAD_LINES: SRC, whereCode: page.whereCode };

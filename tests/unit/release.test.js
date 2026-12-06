@@ -13,9 +13,9 @@ const opts = { skip: ON ? false : 'release checks: npm run test:release' };
 
 test('no DIAG logging left', opts, () => {
   const hits = [];
-  for (const f of fs.readdirSync(path.join(ROOT, 'src')).filter((x) => x.endsWith('.js'))) {
-    fs.readFileSync(path.join(ROOT, 'src', f), 'utf8').split('\n').forEach((line, i) => {
-      if (/[`'"]DIAG /.test(line)) hits.push(`src/${f}:${i + 1}`);
+  for (const f of require('../../scripts/build-preload.js').sources()) {
+    fs.readFileSync(path.join(ROOT, f), 'utf8').split('\n').forEach((line, i) => {
+      if (/[`'"]DIAG /.test(line)) hits.push(`${f}:${i + 1}`);
     });
   }
   assert.deepStrictEqual(hits, []);

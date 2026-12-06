@@ -269,6 +269,8 @@ module.exports = async function profiles(client) {
       // and the F8 menu's Battle HUD page shows it: switched on, the test preset picked, every preset listed, the wheel's marked
       await client.press('F8');
       const ui = page.locator('#tk-hud-ui');
+      // (only open in a battle: a stand-in for its HUD)
+      await page.evaluate(() => { const d = document.createElement('div'); d.className = 'BattleHudComponentStyle-hudContainer'; d.setAttribute('data-test-hud', ''); document.body.append(d); });
       await ui.locator('.tile', { hasText: 'Battle HUD' }).first().click();
       await expect(ui.locator('.ppick .pname')).toHaveText(`TKTEST ${id} HUD`);
       await ui.locator('.ppick').click();
@@ -278,6 +280,7 @@ module.exports = async function profiles(client) {
         .toEqual(Object.keys(set.presets).map((k) => (want.hudWheel.includes(k) ? 1 : 0)));
       // (Esc closes the list first, then the menu)
       await poll(async () => { if (await ui.locator('.panel').isVisible()) await client.press('Escape'); return ui.locator('.panel').isVisible(); }).toBe(false);
+      await page.evaluate(() => document.querySelectorAll('[data-test-hud]').forEach((e) => e.remove()));
     });
 
     await check('back to yours by a click on its row: the page starts again with your settings and your game settings exactly as they were', async () => {

@@ -1,4 +1,6 @@
 // Main menu: number keys, battle link field, top bar clock, match history, the account switcher's order, Esc on news.
+const fs = require('fs');
+const path = require('path');
 const { expect, poll, check, home, screen } = require('../client.js');
 
 const free = (page) => page.evaluate(() => window.__tkTest.menuFree());
@@ -127,6 +129,70 @@ module.exports = async function menu(client) {
     await poll(async () => { if (await box.isVisible()) await client.press('Escape'); return box.isVisible(); }, { timeout: 5000 }).toBe(false);
   });
 
+  // (src/crash.js; a test run's crash logs have a folder of their own; the folder itself isn't opened)
+  await check('F8 feedback: the crash logs\' button only with crash logs there', async () => {
+    await home(client);
+    const ui = page.locator('#tk-hud-ui'), dir = path.join(await client.app.evaluate(({ app }) => app.getPath('userData')), 'crash-logs-test');
+    const open = async () => { await client.press('F8'); await ui.locator('.fbbtn').click(); await expect(ui.locator('.fb .send')).toBeVisible(); await page.waitForTimeout(300); };
+    fs.rmSync(dir, { recursive: true, force: true });
+    try {
+      await open();
+      await expect(ui.locator('.fb .logs')).toHaveCount(0);
+      await client.press('F8');
+      fs.mkdirSync(dir, { recursive: true });
+      for (const f of ['crash-2026-01-01_10-00-00.txt', 'freeze-2026-01-02_10-00-00.txt', 'other.txt']) fs.writeFileSync(path.join(dir, f), 'test');
+      await open();
+      await expect(ui.locator('.fb .logs')).toHaveText('Open crash logs (2)');
+      await page.screenshot({ path: path.join(__dirname, '..', '..', '..', 'test-results', 'crash logs button.png') });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+      if (await ui.locator('.panel').isVisible()) await client.press('F8');
+    }
+  });
+
+  // (the Battle HUD page needs the game's battle HUD; a stand-in element for it, taken away again = the battle left)
+  await check('F8 menu: Battle HUD greyed with a tip outside a battle, on with a HUD there; its page and the editor close when it goes', async () => {
+    await home(client);
+    const ui = page.locator('#tk-hud-ui'), edit = ui.locator('.foot button', { hasText: 'Edit layout' });
+    const custom = await page.evaluate(() => window.__tkTest.settings().custom);
+    const fake = (on) => page.evaluate((x) => {
+      document.querySelectorAll('[data-test-hud]').forEach((e) => e.remove());
+      if (x) { const d = document.createElement('div'); d.className = 'BattleHudComponentStyle-hudContainer'; d.setAttribute('data-test-hud', ''); document.body.append(d); }
+    }, on);
+    try {
+      await page.evaluate(() => window.__tkTest.setSome({ custom: true }));
+      await client.press('F8');
+      const hudTile = ui.locator('.tile', { hasText: 'Battle HUD' }).first();
+      await expect(hudTile).toBeDisabled();
+      const tip = () => ui.locator('.tiles .tipwrap').evaluate((e) => getComputedStyle(e, '::after').content);
+      const b = await hudTile.boundingBox(), next = await ui.locator('.tiles > .tile').first().boundingBox();
+      expect([Math.round(b.width), Math.round(b.height)], 'as big as its neighbour').toEqual([Math.round(next.width), Math.round(next.height)]);
+      await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+      await poll(tip).toBe('"Join a battle first"');
+      await page.screenshot({ path: path.join(__dirname, '..', '..', '..', 'test-results', 'battle hud greyed.png') });
+      await fake(true);
+      await expect(hudTile).toBeEnabled();
+      expect(await tip()).toBe('none');
+      await hudTile.click();
+      await expect(edit).toBeEnabled();
+      expect(await ui.locator('.row .tag', { hasText: 'next battle' }).count()).toBe(0);
+      // the battle goes: back on the first page, greyed again
+      await fake(false);
+      await expect(hudTile).toBeDisabled({ timeout: 4000 });
+      await fake(true);
+      await expect(hudTile).toBeEnabled();
+      await hudTile.click();
+      await edit.click();
+      await expect(ui.locator('.edit .toolbar')).toBeVisible();
+      await fake(false);
+      await expect(ui.locator('.edit')).toHaveCount(0, { timeout: 4000 });
+    } finally {
+      await fake(false);
+      await page.evaluate((c) => window.__tkTest.setSome({ custom: c }), custom);
+      if (await ui.locator('.panel').isVisible()) await client.press('F8');
+    }
+  });
+
   // (every F8 page: what a game update broke shows as "unavailable" there; one switch on and off again)
   await check('F8 menu: every page without an unavailable feature; a switch saves and works (Darker background, put back)', async () => {
     await home(client);
@@ -136,6 +202,7 @@ module.exports = async function menu(client) {
     const tiles = await ui.locator('.tile b').allInnerTexts();
     expect(tiles.length, 'the home page\'s tiles').toBeGreaterThanOrEqual(4);
     for (const t of tiles) {
+      if (t === 'Battle HUD') continue; // (only in a battle: the battle tests open it)
       await ui.locator('.tile', { hasText: t }).first().click();
       await expect(ui.locator('.panel .x.back')).toBeVisible();
       await expect(ui.locator('.row').first(), `${t}: its switches`).toBeAttached();

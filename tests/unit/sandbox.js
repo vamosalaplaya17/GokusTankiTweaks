@@ -28,11 +28,13 @@ function fakeElectron(dir, opts) {
   const paths = { appData: path.join(dir, 'appData'), userData: path.join(dir, 'userData'), temp: path.join(dir, 'temp') };
   for (const d of Object.values(paths)) fs.mkdirSync(d, { recursive: true });
   const on = {}, handle = {};
+  const appOn = {}; // (app.on: name -> listeners, run by s.app(name, ...args))
   let clip = '';
   const sent = []; // (wc.send calls: [wc id, channel, data])
   return {
     sent,
     ipc: { on, handle },
+    appOn,
     clipboard: () => clip,
     electron: new Proxy({
       app: new Proxy({
@@ -42,7 +44,7 @@ function fakeElectron(dir, opts) {
         isPackaged: !!opts.packaged,
         whenReady: () => new Promise(() => {}), // (never: no windows)
         requestSingleInstanceLock: () => true,
-        on() {}, once() {}, quit() {}, exit() {}, setAppUserModelId() {},
+        on: (n, f) => { (appOn[n] = appOn[n] || []).push(f); }, once() {}, quit() {}, exit() {}, setAppUserModelId() {},
         commandLine: { appendSwitch() {}, hasSwitch: () => false, getSwitchValue: () => '' },
       }, { get: (t, k) => (k in t ? t[k] : noop()) }),
       BrowserWindow: { getAllWindows: () => [], fromWebContents: () => null, getFocusedWindow: () => null },
@@ -127,6 +129,8 @@ function load(file, opts = {}) {
         once: (n, f) => { listeners[n] = f; }, on: (n, f) => { listeners[n] = f; }, destroy: () => listeners.destroyed && listeners.destroyed() };
       return { sender, senderFrame: { url }, returnValue: undefined };
     },
+    /** An event of Electron's app (browser-window-focus ...). */
+    app(name, ...args) { for (const f of fake.appOn[name] || []) f(...args); },
     /** ipcMain.on (sync): the returnValue. */
     send(ch, event, ...args) {
       const f = fake.ipc.on[ch];

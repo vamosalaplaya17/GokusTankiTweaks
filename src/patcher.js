@@ -1100,6 +1100,14 @@ function garageApi(code, { N, esc, all, one, keyNear, iter, hasNext, next, enumN
   if (need.some((k) => !f[k])) return '';
   const goKey = keyNear(go[1]);
   if (!goKey) return '';
+  // (the plain "go to a screen", which remembers the screen you leave for back: GoToGarageAndSelectItem doesn't)
+  const gt = one(`\\((${N})\\)\\.toString=function\\(\\)\\{return"GoTo\\(screen=`);
+  const gtKey = gt && keyNear(gt[1]);
+  if (!gtKey) return '';
+  // (the menu items' own "load, then go": the game's loading screen meanwhile, however long it takes)
+  const gl = one(`\\((${N})\\)\\.toString=function\\(\\)\\{return"GoToWithLoader\\(onLoaded=`);
+  const glKey = gl && keyNear(gl[1]);
+  if (!glKey) return '';
   const en = (v) => `(${v}?${v}.${enumName}:null)`;
   // A protection's type ("Mine resistance"), as its garage screen reads it: GarageItem.upgradeableParams
   // (UpgradableItemParams) -> its properties -> each one's key -> itemPropertyParams.get(key)
@@ -1130,7 +1138,7 @@ function garageApi(code, { N, esc, all, one, keyNear, iter, hasNext, next, enumN
   // itemsByBase: base -> a GarageItem or a list of them (modifications)
   return `garageItems:function(s){var G=s.bas_1.${slot},S=G&&G.${g[3]},M=S&&S.${gs[1]};if(!M)return null;var out=[],add=function(x){if(x&&x.${f.id}!==undefined)out.push(${item})};`
     + `for(var it=M.${entries}().${iter}();it.${hasNext}();){var v=it.${next}().${value}(),l=v&&v.${grp[1]};if(l&&typeof l.${iter}==="function"){for(var j=l.${iter}();j.${hasNext}();)add(j.${next}())}else add(v)}return out},`
-    + `garageGo:function(it){return new X.${goKey}(it.${f.viewCategory},it.${f.id})},`
+    + `garageGo:function(it){return new X.${goKey}(it.${f.viewCategory},it.${f.id})},goTo:function(screen){return new X.${gtKey}(screen,!0)},goLoad:function(go,load,loaded){return new X.${glKey}(go,load,loaded)},`
     + `garageDebug:function(s){var G=s.bas_1.${slot},S=G&&G.${g[3]};return{g:G,items:S,map:S&&S.${gs[1]}}},`;
 }
 
@@ -1854,6 +1862,39 @@ const FRIEND_MENU_PATCHES = [{
     // (return a, b: the field names first, then the list call with the array as its one argument, as before)
     const text = `return window.__tkFooterF=${fields},${ret[1]}(window.__tkFooter=`;
     return { matches: 1, code: code.slice(0, at) + text + code.slice(at + ret[0].length) };
+  },
+}, {
+  /*
+   * The main menu's GARAGE item for the battle list (0.2.25, his wish: a garage button in the strip, G): built as
+   * new MenuItem(key, canShow, onClick, enabled, loadData, isLoaded, ..., itemStyle = itemLiGarage, ...). Its four
+   * functions (found by that style) as window.__tkGarage { show, go, load, loaded }, and icon() = its picture's address
+   * (the style's mask url). They're plain functions of the module: set where it's loaded, the main menu needn't be drawn.
+   */
+  id: 'listGarage',
+  label: 'Garage button in the battle list',
+  apply(code) {
+    const N = '[\\w$]+';
+    const esc = (s) => s.replace(/\$/g, '\\$');
+    if (code.includes('window.__tkGarage=')) return { matches: 0 };
+    const get = [...code.matchAll(new RegExp(`\\.(${N})=function\\(\\)\\{var t=${N};return this\\.${N}\\.dk\\(this,${N}\\("itemLiGarage",1,t,`, 'g'))];
+    if (get.length !== 1) return { matches: get.length };
+    const item = [...code.matchAll(new RegExp(`,(${N})=${N}\\(\\)\\.${esc(get[0][1])}\\(\\),${N}=new ${N}\\(${N},(${N}),(${N}),${N},(${N}),(${N}),${N},${N},\\1[,)]`, 'g'))];
+    if (item.length !== 1) return { matches: 0 };
+    const [, , show, go, load, loaded] = item[0];
+    // (each is what it should be: go = GoTo(new <Garage>), load = one action, loaded = a flag in the state)
+    const near = (f) => code.lastIndexOf(`function ${f}(){`, item[0].index);
+    const is = (f, re) => near(f) >= 0 && re.test(code.slice(near(f) + `function ${f}(){`.length, near(f) + 200));
+    if (near(show) < 0 || !is(go, new RegExp(`^return ${N}\\(\\)\\.${N}\\(\\)\\.cas\\(new ${N}\\(new ${N}\\)\\)`))
+      || !is(load, new RegExp(`^return ${N}\\(\\)\\.${N}\\(\\)\\.cas\\(`)) || !is(loaded, new RegExp(`^return ${N}\\(\\)\\.${N}\\(\\)\\.bas_1\\.`))) return { matches: 0 };
+    // its picture: the style's builder function, "url("+<picture>+")"
+    const st = [...code.matchAll(new RegExp(`(${N})=this\\.${N}\\(${N},(${N})\\),${N}=${N};this\\.${N}=\\1\\.${N}\\(this,${N}\\("itemLiGarage",1,`, 'g'))];
+    if (st.length !== 1) return { matches: 0 };
+    const b = code.lastIndexOf(`function ${st[0][2]}(t){`, st[0].index);
+    const pic = b >= 0 && new RegExp(`^[^{}]*\\{[^{}]*?"url\\("\\+(${N})\\+"\\)"`).exec(code.slice(b, b + 400));
+    if (!pic) return { matches: 0 };
+    const at = near(go);
+    const text = `window.__tkGarage={show:${show},go:${go},load:${load},loaded:${loaded},icon:function(){return ${pic[1]}}};`;
+    return { matches: 1, code: code.slice(0, at) + text + code.slice(at) };
   },
 }, {
   /*
@@ -2677,6 +2718,48 @@ const FRIEND_MENU_PATCHES = [{
     return { matches: 1, code: code.slice(0, at) + `(${test}||!!(window.__tkHud&&window.__tkHud.keepHangar&&window.__tkHud.keepHangar(${t})))` + code.slice(at + test.length) };
   },
 }, {
+  /*
+   * The end screen's table in one body per team (0.2.25, his wish: each team scrolls on its own): the game's TableComponent draws
+   * head, then body: "... lastRow ...; table.add(body.create())". The body made there goes through __tkHud.endBodies: an
+   * array = those bodies instead (the client splits it at the game's empty row between the teams), else the game's own. Every
+   * table of the game runs through it; only the end screen's has that row.
+   */
+  id: 'endTeams',
+  label: 'End screen: each team scrolls on its own',
+  apply(code) {
+    if (code.includes('__tkHud.endBodies')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const m = [...code.matchAll(new RegExp(`(?<pre>var (?<l>${N})=${N}\\.props\\.lastRow;null==\\k<l>\\|\\|\\k<l>\\((?<b>${N})\\)),(?<add>(?<t>${N})\\.${N})\\((?<make>\\k<b>\\.${N}\\(\\))\\)(?=\\}\\(this,${N}\\))`, 'g'))];
+    if (m.length !== 1) return { matches: m.length };
+    const { pre, add, make } = m[0].groups;
+    const text = `${pre};var tkB=${make},tkL=window.__tkHud&&window.__tkHud.endBodies?window.__tkHud.endBodies(tkB):null;if(tkL)for(var tkI=0;tkI<tkL.length;tkI++)${add}(tkL[tkI]);else ${add}(tkB)`;
+    return { matches: 1, code: code.slice(0, m[0].index) + text + code.slice(m[0].index + m[0][0].length) };
+  },
+}, {
+  /*
+   * Protection slots by key (0.2.25, his roadmap). The protection screen (module 82347) equips a module into its current
+   * slot only if that one is free, else into the first free one, else it asks for a slot (needSelectSlotToMount). Here:
+   * a slot picked in the client (__tkHud.protTake(), null = none) comes first, through the game's own "mount into slot i"
+   * (takes out what's there, then mounts: what its slot question does); and the slots are drawn with the picked one as
+   * the active one (__tkHud.protOn(component, i, the game's own answer)).
+   */
+  id: 'protSlots',
+  label: 'Garage: pick a protection slot by key',
+  apply(code) {
+    if (code.includes('__tkHud.protTake')) return { matches: 0 };
+    const N = '[\\w$]+';
+    const eq = [...code.matchAll(new RegExp(`=function\\((?<t>${N})\\)\\{if\\(!${N}\\(this,\\k<t>\\)\\)return (?<u>${N});(?=var (?<n>${N})=this\\.state\\.currentProtectionSlot;if\\(null!=\\k<n>&&this\\.${N}\\.${N}\\.${N}\\(\\k<n>\\)\\)return (?<mount>${N})\\(this,\\k<t>,\\k<n>\\),\\k<u>;)`, 'g'))];
+    const act = [...code.matchAll(new RegExp(`\\.isActive=(?<own>(?<c>${N})\\.state\\.currentProtectionSlot===(?<i>${N}))(?=,)`, 'g'))];
+    if (eq.length !== 1 || act.length !== 1) return { matches: eq.length === 1 ? act.length : eq.length };
+    const { t, u, mount } = eq[0].groups, { own, c, i } = act[0].groups;
+    const edits = [
+      [eq[0].index + eq[0][0].length, 0, `var tkS=window.__tkHud&&window.__tkHud.protTake?window.__tkHud.protTake():null;if(null!=tkS)return ${mount}(this,${t},tkS),${u};`],
+      [act[0].index + '.isActive='.length, own.length, `(window.__tkHud&&window.__tkHud.protOn?window.__tkHud.protOn(${c},${i},${own}):${own})`],
+    ].sort((a, b) => b[0] - a[0]);
+    for (const [at, len, text] of edits) code = code.slice(0, at) + text + code.slice(at + len);
+    return { matches: 1, code };
+  },
+}, {
   id: 'darkBg',
   label: 'Darker background',
   // (the second one, #203040 -> #03080D, is the lobby's full-screen layer over the first: the one you actually see behind
@@ -3003,6 +3086,10 @@ const FRIEND_MENU_PATCHES = [{
     // module 82347, end screen: a team's score header colour, the rows' team classes
     const head = once('end header', new RegExp(`(function ${N}\\(t,n,i,r\\)\\{var e;switch\\()i(\\.k3_1\\)\\{case 0:e=${N}\\(\\)\\.${N};break;case 1:e=${N}\\(\\)\\.${N};break;default:${N}\\(\\)\\}var u=${N}\\(i\\))`, 'g'));
     const rows = once('end rows', new RegExp(`(switch\\()this\\.props\\.itemKey\\.(${N})(\\.k3_1\\)\\{case 0:${N}\\(${N}\\.${N}\\(\\),"blueCommand"\\))`, 'g'));
+    // (0.2.25, his wish) its rows: ALFA's always on top: the sort puts your team first (is it an enemy's row: no before yes,
+    // in both directions): in BRAVO the other way round
+    const rk = rows ? e(rows[2]) : '\\b$';
+    const endOrder = once('end order', new RegExp(`(function ${N}\\(t\\)\\{return t\\.${rk}\\.equals\\(${N}\\(\\)\\))(\\}function ${N}\\(t,n\\)\\{var i=t\\.${rk}\\.equals\\(${N}\\(\\)\\))(,r=n\\.${rk}\\.equals\\(${N}\\(\\)\\))(;return ${N}\\(i,r\\)\\})`, 'g'));
     // module 21300, the chat input's look in team chat: a player gets the "Allies" style (blue outline, toggle, icon), a
     // spectator's other mode the "Enemies" one (red, battleChatToggleTeamEnemies.svg): that one instead
     const inLook = once('input look', new RegExp(`(case 1:i=t\\.state\\.isSpectator\\?new (?<Os>${N})\\(${N}\\(\\)\\.${N}\\(\\),${N}\\(\\)\\.${N}\\(\\),${N}\\):)`
@@ -3111,6 +3198,7 @@ const FRIEND_MENU_PATCHES = [{
       ...input.map((m) => ({ m, to: `${TC(`${m[1]}(t.state.userTeam)`)}` })),
       { m: head, to: `${head[1]}${TC('i')}${head[2]}` },
       { m: rows, to: `${rows[1]}${TC(`this.props.itemKey.${rows[2]}`)}${rows[3]}` },
+      { m: endOrder, to: `${endOrder[1]}!==!!${SW}${endOrder[2]}!==!!${SW}${endOrder[3]}!==!!${SW}${endOrder[4]}` },
       { m: inLook, to: `${inLook[1]}(${FL}?${inLook.groups.en}:${inLook.groups.al})${inLook.groups.mid}${inLook.groups.en}${inLook[inLook.length - 1]}` },
       { m: ownU, to: `${ownU[1]}(${FL}?${ownK[2]}(16737894):${ownU[2]})${ownU[3]}` },
       { m: msg, to: `${msg[1]}${FL}&&t.k3_1<2?1-t.k3_1:t.k3_1${msg[2]}` },
@@ -3145,9 +3233,16 @@ const FRIEND_MENU_PATCHES = [{
  * [{ id, label, ok: true|false, matches: 1 }].
  */
 /** skip: patch ids left out (testing: which patch causes something; main.js reads TK_SKIP_PATCHES). */
-function applyPatches(code, skip = []) {
+function applyPatches(code, skip = [], pageUses = null) {
   const report = [];
   const off = new Set(skip);
+  // (the page's game names checked on the game's own script first: main.js hands them in, pageNames)
+  if (pageUses) {
+    let r;
+    try { r = checkNames(code, pageUses); } catch (err) { r = { checked: 0, gone: [], error: String(err) }; }
+    const res = applyPatches(code, skip);
+    return { ...res, names: r };
+  }
   // (testing: "all" leaves every patch out, the game as it comes; 0.2.19, the stutter hunt)
   if (off.has('all')) { const every = { has: () => true }; return applyPatchesOff(code, every); }
   // (the game's core names as the patches know them, renamed back if an update renamed them: toDialect)
@@ -3187,6 +3282,81 @@ function applyPatches(code, skip = []) {
   return { code, report, dialect: { renamed: dialect.renamed, unsure: dialect.unsure } };
 }
 
+/*
+ * The game's names the page script relies on besides the patches (2026-12-05, hardening against game updates): its
+ * style classes ("<Component>Style-<property>": the component's name and each property are strings in the game script,
+ * the property in a getter of the component's class, styleIndex), its screen ids ("Lobby.Battles.List") and the
+ * toString texts the page finds the game's objects by ("Screen(current="). A game update that renames one leaves the
+ * client's part quietly doing nothing: checkNames() finds them when the script is patched (main.js logs them, F8 shows
+ * them), in npm test and in npm run game-check.
+ */
+/** Names in the page script (src/preload.js's text) -> { classes, screens, texts }: { name: [page parts using it] }. */
+function pageNames(text) {
+  const out = { classes: {}, screens: {}, texts: {} };
+  let part = 'page';
+  const add = (kind, name) => { const l = out[kind][name] || (out[kind][name] = []); if (!l.includes(part)) l.push(part); };
+  for (const line of String(text).split('\n')) {
+    const mark = /^\/\/ ==== src\/page\/\d+-([\w-]+)\.js ====$/.exec(line);
+    if (mark) { part = mark[1]; continue; }
+    // (in a [class*="..."] / [class^="..."] selector the name is a start: "Comp-prop*")
+    for (const m of line.matchAll(/\b([A-Z][A-Za-z0-9]*Style)-([A-Za-z0-9_]*)/g)) {
+      const pre = /class[*^]=\s*\\?["']$/.test(line.slice(Math.max(0, m.index - 12), m.index));
+      add('classes', `${m[1]}-${m[2]}${pre && m[2] ? '*' : ''}`);
+    }
+    for (const m of line.matchAll(/'((?:Lobby|Entrance|Garage|Battle)(?:\.[A-Z][A-Za-z0-9]*)*)'/g)) add('screens', m[1]);
+    for (const m of line.matchAll(/'([A-Z][A-Za-z0-9]*\([a-zA-Z0-9]+=)'/g)) add('texts', m[1]);
+  }
+  return out;
+}
+
+/*
+ * The game's style classes by component: a component's class is registered with its name ((<Cls>,"<Comp>"), its
+ * properties are getters on that class ((<Cls>).<m>=function(){ ... ("<prop>",<n>, ...)). -> { comps: Map comp -> Set of
+ * classes, props: Map class -> Set of properties } (two passes over the script).
+ */
+function styleIndex(game) {
+  const comps = new Map(), props = new Map();
+  for (const m of game.matchAll(/\(([\w$]+),"([A-Z][A-Za-z0-9]*Style)"/g)) {
+    if (!comps.has(m[2])) comps.set(m[2], new Set());
+    comps.get(m[2]).add(m[1]);
+  }
+  for (const m of game.matchAll(/\(([\w$]+)\)\.[\w$]+=function\(\)\{[^{}]{0,200}?\("([A-Za-z0-9_]+)",\d,/g)) {
+    if (!props.has(m[1])) props.set(m[1], new Set());
+    props.get(m[1]).add(m[2]);
+  }
+  return { comps, props };
+}
+/** A component's style properties (sorted; [] = no such component). */
+function propsOf(index, comp) {
+  const out = new Set();
+  for (const cls of index.comps.get(comp) || []) for (const p of index.props.get(cls) || []) out.add(p);
+  return [...out].sort();
+}
+
+/** The page's names (pageNames) checked in the game script -> { checked, gone: [{ kind, name, parts }] }. */
+function checkNames(game, names) {
+  const gone = [];
+  let checked = 0;
+  const index = styleIndex(game);
+  for (const [name, parts] of Object.entries(names.classes || {})) {
+    checked++;
+    // ("Comp-prop" exact; "Comp-prop*" from a [class*=...] selector: a property starting so)
+    const pre = name.endsWith('*');
+    const bare = pre ? name.slice(0, -1) : name;
+    const i = bare.indexOf('-');
+    const comp = bare.slice(0, i), prop = bare.slice(i + 1);
+    const have = index.comps.has(comp) ? propsOf(index, comp) : null;
+    const ok = !!have && (!prop || (pre ? have.some((p) => p.startsWith(prop)) : have.includes(prop)));
+    if (!ok) gone.push({ kind: 'class', name, parts });
+  }
+  for (const [name, parts] of Object.entries(names.screens || {})) { checked++; if (!game.includes(`"${name}"`)) gone.push({ kind: 'screen', name, parts }); }
+  for (const [name, parts] of Object.entries(names.texts || {})) { checked++; if (!game.includes(`"${name}`)) gone.push({ kind: 'text', name, parts }); }
+  return { checked, gone };
+}
+
+/** A component's style properties in a game script (game-check: what a gone property may be called now). */
+function componentProps(game, comp) { return propsOf(styleIndex(game), comp); }
+
 /** Every patch left out (TK_SKIP_PATCHES=all): the original code, each reported as skipped. */
 function applyPatchesOff(code) {
   const report = [];
@@ -3194,4 +3364,4 @@ function applyPatchesOff(code) {
   return { code, report };
 }
 
-module.exports = { applyPatches, PATCHES, findCore, toDialect, CORE, ALL_PATCHES: () => [...PATCHES, ...VISIBILITY_PATCHES, ...FRIEND_MENU_PATCHES, ...SCORE_PATCHES] };
+module.exports = { applyPatches, pageNames, checkNames, componentProps, PATCHES, findCore, toDialect, CORE, ALL_PATCHES: () => [...PATCHES, ...VISIBILITY_PATCHES, ...FRIEND_MENU_PATCHES, ...SCORE_PATCHES] };

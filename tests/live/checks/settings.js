@@ -109,3 +109,4 @@ module.exports = async function settings(client) {
 
   await home(client).catch(() => {});
 };
+module.exports.tab = tab; // (battle.js: the settings over a battle)

@@ -251,9 +251,13 @@ module.exports = async function presets(client) {
       await expect(ed.locator('.tkp-map')).toContainText(pick);
       // players: too many = the map's most; minutes and score both empty = refused
       const [, players, minutes, score] = await ed.locator('input').all();
-      await players.fill('999');
+      // (while typing already: 999 never stands there)
+      await players.fill('');
+      await players.pressSequentially('999');
+      const typed = await players.inputValue();
       await players.blur();
       const most = parseInt(await players.inputValue(), 10);
+      expect(typed, 'too many players: the most at once').toBe(String(most));
       expect(most).toBeGreaterThan(0);
       expect(most).toBeLessThan(999);
       await minutes.fill('');
@@ -331,6 +335,10 @@ module.exports = async function presets(client) {
       await toList(client);
       await openPanel(client);
       await expect(panel(page).locator('.tkp-card')).toHaveCount(1);
+      // (the card shows what the battle would get, not the saved 999)
+      const stats = panel(page).locator('.tkp-card .tkp-stat');
+      await expect(stats.nth(0)).toHaveText(new RegExp(`^${p.lim.maxPlayers}(v${p.lim.maxPlayers})?$`));
+      await expect(stats.nth(1)).toHaveText(String(p.lim.maxTime));
       await panel(page).locator('.tkp-card').first().click();
       await expect(panel(page)).toHaveCount(0);
       let made = await page.evaluate(() => window.__tkTest.creates());

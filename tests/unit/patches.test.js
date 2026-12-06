@@ -11,7 +11,7 @@ const vm = require('vm');
 const { applyPatches } = require('../../src/patcher.js');
 const { gameScript } = require('./game-script.js');
 
-const PRELOAD = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'preload.js'), 'utf8');
+const PRELOAD = require('../../scripts/build-preload.js').code(); // (the page script's parts, src/page/)
 const REAPPLY = ['fund', 'uiScale']; // (these two match their own output again on purpose)
 // (names called on a variable "nav" in the preload that are DOM elements, not __tkNav)
 const DOM = new Set(['querySelector', 'querySelectorAll', 'getBoundingClientRect', 'append', 'appendChild', 'prepend', 'remove',
@@ -53,6 +53,68 @@ test('patches on the current game script', async (t) => {
 
   await t.test('the patched script still compiles', () => {
     assert.doesNotThrow(() => new vm.Script(first.code, { filename: name }));
+  });
+
+  // (the patched equip function itself, run with stand-ins: slots 0-2 full, slot 3 free)
+  await t.test('protSlots: a picked slot takes the module, else the game\'s own rule', () => {
+    const at = first.code.indexOf('var tkS=window.__tkHud');
+    const from = first.code.lastIndexOf('=function(', at) + 1;
+    let d = 0, end = from;
+    for (let j = first.code.indexOf('{', from); j < first.code.length; j++) {
+      if (first.code[j] === '{') d++; else if (first.code[j] === '}' && --d === 0) { end = j + 1; break; }
+    }
+    const src = first.code.slice(from, end);
+    const m = src.match(/if\(!([\w$]+)\(this,(\w+)\)\)return ([\w$]+);var tkS=[^;]+;if\(null!=tkS\)return ([\w$]+)\(this,\2,tkS\)/);
+    assert.ok(m, src);
+    const [, can, , unit, mount] = m;
+    const props = src.match(/null!=\w+&&this\.([\w$]+)\.([\w$]+)\.([\w$]+)\(/);
+    const firstFree = src.match(/var \w+=([\w$]+)\(this\.[\w$]+\.[\w$]+\);/);
+    assert.ok(props && firstFree, src);
+    const run = (pick, current, allowed = true) => {
+      const got = [];
+      const ctx = { window: { __tkHud: { protTake: () => pick } }, [can]: () => allowed, [unit]: undefined, [mount]: (c, item, i) => got.push(i), [firstFree[1]]: () => 3 };
+      const fn = vm.runInNewContext(`(${src})`, ctx);
+      fn.call({ state: { currentProtectionSlot: current }, [props[1]]: { [props[2]]: { [props[3]]: (i) => i === 3 } } }, {});
+      return got;
+    };
+    assert.deepStrictEqual(run(1, 3), [1], 'slot 2 picked, slot 4 free: into slot 2');
+    assert.deepStrictEqual(run(0, null), [0], 'slot 1 picked (0 is a pick too)');
+    assert.deepStrictEqual(run(null, 3), [3], 'no pick: the current free slot');
+    assert.deepStrictEqual(run(null, 1), [3], 'no pick, the current one full: the first free slot');
+    assert.deepStrictEqual(run(1, 3, false), [], 'a module that can\'t be equipped: nothing, the pick stays');
+  });
+
+  // (the patched spot run with stand-ins)
+  await t.test('endTeams: the table gets the bodies the client made of the game\'s one, else that one', () => {
+    const m = first.code.match(/var tkB=([\w$]+)\.([\w$]+)\(\),tkL=[^;]*;if\(tkL\)for\([^)]*;tkI\+\+\)([\w$]+)\.([\w$]+)\(tkL\[tkI\]\);else \3\.\4\(tkB\)/);
+    assert.ok(m, 'the spot');
+    const run = (endBodies) => {
+      const got = [];
+      vm.runInNewContext(`(function(){${m[0]}})()`, { window: { __tkHud: { endBodies } }, [m[1]]: { [m[2]]: () => 'body' }, [m[3]]: { [m[4]]: (x) => got.push(x) } });
+      return got;
+    };
+    assert.deepStrictEqual(run(() => ['a', 'b', 'c']), ['a', 'b', 'c']);
+    assert.deepStrictEqual(run(() => null), ['body']);
+    assert.deepStrictEqual(run(undefined), ['body']);
+  });
+
+  // (the patched spot run with stand-ins: the main menu's own functions, the picture is the lobby's garage icon)
+  await t.test('listGarage: the main menu\'s garage item and its picture', () => {
+    const at = first.code.indexOf('window.__tkGarage=');
+    const src = first.code.slice(at, first.code.indexOf('}};', at) + 3);
+    const m = src.match(/^window\.__tkGarage=\{show:([\w$]+),go:([\w$]+),load:([\w$]+),loaded:([\w$]+),icon:function\(\)\{return ([\w$]+)\}\};$/);
+    assert.ok(m, src);
+    assert.equal(first.code[at - 1], '}', 'between two functions');
+    assert.ok(first.code.startsWith(`function ${m[2]}(){`, at + src.length), 'in front of the click function');
+    // (the picture's variable is the module's parameter for the module of iconLobbyMenuGarage)
+    const pic = first.code.match(/[,{](\d+):\([\w$,]+\)=>\{"use strict";[\w$]+\.exports=[\w$]+\.p\+"static\/images\/iconLobbyMenuGarage\./);
+    assert.ok(pic, 'the icon\'s module');
+    const open = [...first.code.slice(0, at).matchAll(/[,{]\d+:\([\w$,]+\)=>\{!function\(([\w$,]+)\)\{/g)].pop();
+    const idx = open[1].split(',').indexOf(m[5]);
+    const ref = first.code.indexOf(`(${pic[1]})`, at);
+    const call = first.code.lastIndexOf('}(', ref) + 2;
+    const args = first.code.slice(call, ref + pic[1].length + 2).split(',');
+    assert.equal(args.length - 1, idx, 'the garage icon is that parameter');
   });
 
   await t.test('__tkNav has every member the client calls, none empty', () => {

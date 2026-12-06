@@ -102,7 +102,6 @@ function register(ipcMain, logger, fromGame = () => false, openWindow = null, pa
     });
   };
   // (how many accounts have a saved login: the game's Log out asks first with more than one, 0.2.15)
-  ipcMain.on('tk:acc-count', (e) => { e.returnValue = fromGame(e) ? load().filter((a) => a.hash).length : 0; });
   // (is this account saved with a login, by its key or its name (any case)? Log out / Remember me ask by it, 0.2.15)
   ipcMain.on('tk:acc-known', (e, q) => {
     if (!fromGame(e) || !q || typeof q !== 'object') { e.returnValue = false; return; }
@@ -264,4 +263,7 @@ function keyOfName(name) {
   const a = n ? load().find((x) => String(x.name).toLowerCase() === n) : null;
   return a ? a.key : null;
 }
-module.exports = { register, keyOfHash, nameOf, keyOfName, mainKey };
+/** Every saved account's name (crash logs leave them out). */
+const allNames = () => load().map((a) => a.name).filter(Boolean);
+
+module.exports = { register, keyOfHash, nameOf, keyOfName, mainKey, allNames };

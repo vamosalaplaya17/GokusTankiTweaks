@@ -1,0 +1,571 @@
+/*
+ * In a battle (his wish 2026-12-06; only with npm run test:battle): a PRIVATE battle of 1 player per team, 1 minute, no
+ * supplies, made through a preset card of the client. Only you are ever in it: before every check the battle must be the
+ * test's own ("TKTEST <id>") with you as its only player, else the rest is skipped and the battle left. The tank isn't driven:
+ * a touch of W now and then (the game pauses you after 1 minute without moving and kicks after 2). Nothing is bought,
+ * equipped or used up. Alfa first (Tab, Legacy Team Colors, V, chat: a stay of 10 s+, shorter ones aren't in the match history), out with the client's leave button, back in as
+ * Bravo: everything else (Tab, F8, editor, pause menu, the battle list over the battle) while the round runs, then its
+ * end (end screen, screenshot, match history). A new check that works in either team belongs into Bravo: that minute runs anyway.
+ * Put back at the end: your presets, settings, match history, clipboard.
+ */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { expect, poll, check, home, screen, clip } = require('../client.js');
+const { tab: settingsTab } = require('./settings.js');
+const { install: fakeInstall } = require('../../../scripts/fake-players.js');
+
+const HUD = '.BattleHudComponentStyle-hudContainer';
+const TAB = 'BattleTabStatisticComponentStyle-';
+const KILLS = '.BattleKillBoardComponentStyle-tableContainer';
+const ROUND_MIN = 1; // (the shortest; most checks run while it does)
+
+module.exports = async function battle(client) {
+  const { page, app } = client;
+  const NAME = `TKTEST ${Date.now().toString(36)}`;
+  const ui = page.locator('#tk-hud-ui');
+  const search = ui.getByPlaceholder('Search', { exact: true });
+  const T = (fn, arg) => page.evaluate(fn, arg);
+  /** Made-up players in Tab / on the end screen: your team's and the other's size, you included (scripts/fake-players.js). */
+  const players = async (mine, other) => { await page.evaluate(`(${fakeInstall})(1, 1)`); return T(([m, o]) => window.__tkFake.set(m, o), [mine, other]); };
+  const state = () => T(() => window.__tkTest.battle());
+  const snap = () => T(() => window.__tkTest.snap());
+  const inBattle = () => T(() => window.__tkTest.inBattle());
+  const blur = () => T(() => { if (document.activeElement) document.activeElement.blur(); });
+  const card = page.locator('.BattleInfoComponentStyle-blockCard').filter({ hasText: NAME }).first();
+  let stop = '', moved = 0, joined = 0;
+  const only = process.env.TK_CHECK ? new RegExp(process.env.TK_CHECK, 'i') : null; // (while writing one: the battle, then only the checks named so)
+
+  /** Still the test's own battle with nobody else in it? */
+  async function alone() {
+    const s = await snap();
+    if (!s) return 'not in a battle';
+    if (s.mm || String(s.custom) !== NAME) return `another battle (${s.custom || s.map})`;
+    const others = (s.players || []).filter((p) => !p.me).map((p) => p.name);
+    return others.length ? `somebody else is in the battle (${others.length})` : '';
+  }
+  /** A touch of W when the last one is a while ago (only with the battle itself in front). */
+  async function alive(max = 30000) {
+    if (Date.now() - moved < max) return;
+    const s = await state();
+    if (s.pause || s.list || s.edit) return;
+    await blur();
+    await page.keyboard.down('w');
+    await page.waitForTimeout(40);
+    await page.keyboard.up('w');
+    moved = Date.now();
+  }
+  /** One check inside the battle. */
+  const wanted = (name) => !only || only.test(name);
+  const inside = async (name, fn) => wanted(name) && check(name, async () => {
+    if (stop) throw new Error(`skipped: ${stop}`);
+    stop = await alone();
+    if (stop) throw new Error(stop);
+    await alive();
+    try { await fn(); } finally { await toFront(); }
+  });
+  /** Back to the battle itself, whatever a check left open (never on the end screen: Esc leaves the battle there). */
+  async function toFront() {
+    for (let i = 0; i < 6; i++) {
+      const at = await screen(page);
+      if (!(await inBattle()) || /^BattleResult/.test(at)) return;
+      const beside = page.locator('.ChatComponentStyle-closeArea');
+      if (await beside.count()) await beside.first().click({ position: { x: 900, y: 400 } }).catch(() => {});
+      const s = await state();
+      const open = await ui.locator('.panel').isVisible() || await page.locator('[data-tk-acc]').count() > 0;
+      if (!s.edit && !s.list && !s.pause && !open && at === 'Battle') return;
+      if (s.pause && !s.list && !open) await client.press('p');
+      else if (!s.list && !open && !s.edit && at !== 'Battle') await T(() => window.__tkTest.store().cas(window.__tkNav.toBattle()));
+      else await client.press('Escape');
+      await page.waitForTimeout(500);
+    }
+  }
+  async function pauseMenu() {
+    await blur();
+    if (!(await state()).pause) await client.press('p');
+    await poll(async () => (await state()).pause, { message: 'the pause menu' }).toBe(true);
+  }
+  /** tabs: Tab pressed over and over from the click on (his freeze, 2026-12-06: Tab while spawning). */
+  async function join(team, tabs = 0) {
+    await expect(card).toBeVisible({ timeout: 15000 });
+    // (what the game really asks the server for, for the message when the team is another one)
+    await T(() => { const st = window.__tkTest.store(); window.__tkFights = []; if (st.__tkFightLog) return; st.__tkFightLog = true; const was = st.cas; st.cas = function (a) { const t = String(a); if (t.startsWith('Fight(')) window.__tkFights.push(t); return was.apply(this, arguments); }; });
+    await page.getByText(new RegExp(`^join team ${team}$`, 'i')).first().click();
+    for (let i = 0, up = 0; i < tabs && up < 8; i++) { if (await page.locator(HUD).count()) up++; await page.keyboard.down('Tab'); await page.waitForTimeout(120); await page.keyboard.up('Tab'); await page.waitForTimeout(80); }
+    await poll(inBattle, { timeout: 40000 }).toBe(true);
+    await expect(page.locator(HUD).first()).toBeVisible({ timeout: 60000 });
+    await poll(async () => ((await snap()) || {}).custom, { timeout: 15000 }).toBe(NAME);
+    await poll(async () => ((await snap()).players || []).filter((p) => p.me).map((p) => p.team), { timeout: 15000, message: `the team; asked for: ${await T(() => window.__tkFights.join(' | '))}` }).toEqual([team === 'alfa' ? 'TEAM_A' : 'TEAM_B']);
+    moved = 0;
+    joined = Date.now();
+    await page.waitForTimeout(1500); // (the tank appears)
+  }
+  const tabDown = async () => { await blur(); await page.keyboard.down('Tab'); await expect(page.locator(`td.${TAB}nicknameCell`).first()).toBeVisible(); await page.waitForTimeout(400); };
+  const tabUp = async () => { await page.keyboard.up('Tab'); await expect(page.locator(`td.${TAB}nicknameCell`)).toHaveCount(0); };
+
+  /** Tab with Legacy Team Colors: made-up players added to the game's own tables, only in this page. */
+  async function legacyTab(team) {
+    await T(() => window.__tkTest.setSome({ legacyTeams: true }));
+    try {
+      await tabDown();
+      // (a long battle name: cut off before the options; only the text on this page)
+      if (team === 'bravo') await T((c) => { document.querySelector(`.${c}header pre > span`).firstChild.nodeValue = 'A very long battle name, longer than the whole strip of the narrow Tab CTF'; }, TAB);
+      for (const [mates, foes] of [[3, 8], [5, 6], [19, 20]]) {
+        const many = mates > 10;
+        expect(await players(mates + 1, foes)).toBe('');
+        const look = () => T((c) => {
+          const box = document.querySelector(`.${c}containerInsideTeams`), p = box.getBoundingClientRect(), scroll = box.querySelector(`.${c}commonBlockScroll`);
+          const block = (k) => { const body = box.querySelector(`.${c}${k}TeamTableContainer tbody`), rows = [...body.rows], r = body.getBoundingClientRect();
+            return { rows, n: rows.length, top: r.top, end: r.bottom, more: body.scrollHeight > body.clientHeight + 1, shown: Math.round(r.height / (rows[0].offsetHeight * 1.125)), me: rows.filter((r) => r.classList.contains(`${c}selectedRowBackGround`)).length,
+              hue: [...new Set(rows.map((r) => { const m = /rgba?\((\d+), (\d+), (\d+)/.exec(getComputedStyle(r).backgroundColor); return +m[1] > +m[3] ? 'red' : 'blue'; }))].join() }; };
+          const [up, low] = [block('blue'), block('red')].sort((a, b) => a.top - b.top);
+          const mid = (r) => [...r.cells].filter((x) => x.getBoundingClientRect().width > 0).map((x) => { const b = x.getBoundingClientRect(); return b.left + b.width / 2; });
+          const heads = [...box.querySelectorAll('thead tr')].filter((x) => getComputedStyle(x).visibility === 'visible');
+          const off = heads.length ? mid(heads[0]).map((x, i) => Math.abs(x - mid(up.rows[0])[i])) : [99];
+          const name = box.querySelector(`.${c}header pre > span`).getBoundingClientRect(), timer = document.getElementById('tk-battletimer').getBoundingClientRect(), icons = box.querySelector(`.${c}commonContainerIconOptions`).getBoundingClientRect();
+          return { n: [up.n, low.n], me: up.me ? 'top' : low.me ? 'bottom' : '', hues: `${up.hue}/${low.hue}`, below: low.top > up.end, heads: heads.length, lined: off.every((x) => x <= 3),
+            teamScroll: [up.more, low.more], even: Math.abs(up.shown - low.shown) <= 1 || !up.more, row: (() => { const e = parseFloat(getComputedStyle(box).fontSize), a = up.rows[0].getBoundingClientRect(), b = up.rows[1].getBoundingClientRect(); return [(b.height / e).toFixed(1), ((b.top - a.bottom) / e).toFixed(1), getComputedStyle(up.rows[0].querySelector(`.${c}scoreCell`)).borderLeftStyle]; })(),
+            inWindow: p.top >= 0 && p.bottom <= innerHeight && up.rows[0].getBoundingClientRect().right <= p.right, scrolls: scroll.scrollHeight > scroll.clientHeight + 1, strip: name.right <= icons.left && icons.right <= timer.left && timer.left - icons.right < 40 && timer.right <= p.right && timer.top >= p.top && timer.bottom < up.top,
+            gs: new Set([...box.querySelectorAll(`.${c}gsCell > span`)].map((x) => getComputedStyle(x).color)).size > 1 };
+        }, TAB);
+        await poll(look).toEqual({ n: team === 'alfa' ? [mates + 1, foes] : [foes, mates + 1], me: team === 'alfa' ? 'top' : 'bottom', hues: 'red/blue', below: true, heads: 1, lined: true,
+          teamScroll: many ? [true, true] : [false, false], even: true, row: ['2.5', '0.3', 'solid'], inWindow: true, scrolls: false, strip: true, gs: true }); // (gs: the game's colours)
+        await page.screenshot({ path: path.join(shots, `legacy tab ${team} ${mates + 1} v ${foes}.png`) });
+        if (!many) continue;
+        // the wheel over a team scrolls that one to its last player, the other stays
+        for (const c of ['blue', 'red']) {
+          const body = page.locator(`.${TAB}${c}TeamTableContainer tbody`);
+          const left = () => body.evaluate((b) => Math.round(b.scrollHeight - b.clientHeight - b.scrollTop));
+          const far = await left();
+          await body.hover();
+          await page.mouse.wheel(0, 2000);
+          await poll(left, { message: `the ${c} table scrolled to its end (from ${far})` }).toBeLessThanOrEqual(1);
+          if (c === 'blue') expect(await page.locator(`.${TAB}redTeamTableContainer tbody`).evaluate((b) => b.scrollTop), 'the other team stays').toBe(0);
+        }
+        await page.screenshot({ path: path.join(shots, `legacy tab ${team} scrolled.png`) });
+        // opened anew: both at the top again
+        await tabUp();
+        await tabDown();
+        await page.waitForTimeout(500); // (a tick or two of the client's)
+        expect(await T((c) => [...document.querySelectorAll(`.${c}containerInsideTeams tbody`)].map((b) => [b.scrollTop, b.scrollHeight > b.clientHeight + 1].join()), TAB)).toEqual(['0,true', '0,true']);
+      }
+    } finally { await tabUp(); await T(() => { if (window.__tkFake) window.__tkFake.off(); window.__tkTest.setSome({ legacyTeams: false }); }); }
+  }
+
+  // ---------------------------------------------------------------- the run's settings, what's put back
+  const keep = await T(() => { const s = window.__tkTest.settings(); return { set: s, hist: null }; });
+  keep.hist = await T(() => window.__tkTest.history());
+  const mine = (keep.set.battlePresets || []).filter((p) => !/^TKTEST /.test(String(p.label || '')));
+  const RUN = { custom: true, battleTimer: true, tabHide: {}, tabSides: true, legacyTeams: false, battleList: true, endScreen: true, endShot: true, matchHistory: true, copyButtons: true, numberKeys: true };
+  const hadClip = await clip.read(client);
+  const shots = path.join(__dirname, '..', '..', '..', 'test-results'); // (looked at by hand)
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-battle-'));
+  const pictures = await app.evaluate(({ app: a }, d) => { const was = a.getPath('pictures'); a.setPath('pictures', d); return was; }, tmp);
+  await T((o) => window.__tkTest.setSome(o), RUN);
+
+  try {
+    await check('a preset card creates the private battle, Join team Alfa', async () => {
+      await home(client);
+      await T(() => window.__tkTest.store().cas(window.__tkNav.list()));
+      await poll(() => screen(page)).toBe('Lobby.Battles.List');
+      await T(() => { const s = window.__tkTest.store(); if (!window.__tkNav.loaded(s)) window.__tkNav.request(s); });
+      await poll(() => T(() => { const s = window.__tkTest.store(); return window.__tkNav.loaded(s) ? window.__tkNav.allBattles(s).length : -1; }), { timeout: 30000 }).toBeGreaterThan(0);
+      const preset = await T(({ name, min }) => {
+        const s = window.__tkTest.store(), api = window.__tkCreateApi();
+        const maps = api.maps(s, 'CTF') || [];
+        const m = maps.find((x) => /^Sandbox/.test(x.name) && x.theme === 'SUMMER_DAY') || maps[0];
+        const p = { format: 'NO_FORMAT', mode: 'CTF', map: m.map, theme: m.theme, mapName: m.name };
+        const r = api.ranks(s, p);
+        return { ...p, label: name, name, maxPlayers: '1', timeLimit: String(min), scoreLimit: '0', minRank: r.defMin, maxRank: r.defMax, options: ['Private', 'ReArmor'] };
+      }, { name: NAME, min: ROUND_MIN });
+      // (what the game would be sent, looked at before anything is: private, 1 per team, no supplies)
+      const built = await T((p) => { const b = window.__tkCreateApi().build(window.__tkTest.store(), p); return typeof b === 'string' ? b : String(b.create); }, preset);
+      expect(built).toMatch(/maxPeople=1,/);
+      expect(built).toMatch(/selectedOptions=\[[^\]]*Private[^\]]*\]\)\)$/);
+      expect(built.slice(built.lastIndexOf('selectedOptions='))).not.toContain('Supplies');
+      await T((l) => window.__tkTest.setPresets(l), [...mine, preset]);
+      await client.press('c', ['alt']);
+      const panel = page.locator('body > [data-tk-presets]');
+      await panel.locator('.tkp-search input').fill(NAME);
+      await panel.locator('.tkp-card').first().click();
+      await expect(panel).toHaveCount(0);
+      await join('alfa');
+    }).catch((e) => { stop = String(e.message); });
+    if (!(await inBattle())) throw new Error('not in the test battle');
+
+    await inside('the battle: built by the patched script, the client\'s number keys stay out of it', async () => {
+      expect(client.log().some((l) => /battle HUD built by patched game script/.test(l))).toBe(true);
+      const s = await snap();
+      expect({ mode: s.mode, mm: s.mm, done: s.done }).toEqual({ mode: 'CTF', mm: false, done: false });
+      expect(await T(() => window.__tkTest.numKeys()), '1-5 are the supplies here').toEqual([]);
+      // nothing of the lobby's client parts over the battle
+      expect(await T(() => [...document.querySelectorAll('[data-tk-playrow], [data-tk-menulink], [data-tk-presetbtn], [data-tk-lfstrip], [data-tk-gbar]')].filter((x) => x.getClientRects().length && getComputedStyle(x).visibility !== 'hidden').length)).toBe(0);
+    });
+
+    await inside('Tab: the timer counts up, the K/D column (also the empty team\'s title), the titles over their columns', async () => {
+      await tabDown();
+      try {
+        const timer = page.locator('#tk-battletimer');
+        await expect(timer).toHaveClass(/\bon\b/);
+        const secs = async () => { const m = /(\d+):(\d\d)/.exec(await timer.innerText()); return m ? m[1] * 60 + +m[2] : -1; };
+        const a = await secs();
+        expect(a).toBeGreaterThanOrEqual(0);
+        await poll(secs, { timeout: 3000 }).toBeGreaterThan(a);
+        await expect(page.locator('td[data-tk-kdr]').first()).toHaveText(/^\d+[.,]\d\d$/);
+        const cols = await T((c) => {
+          const td = document.querySelector(`td.${c}nicknameCell`), table = td.closest('table');
+          const head = [...table.rows].find((r) => r.querySelector('th'));
+          const mid = (r) => [...r.cells].filter((x) => x.getBoundingClientRect().width > 0).map((x) => { const b = x.getBoundingClientRect(); return Math.round(b.left + b.width / 2); });
+          // (every table's titles, from its own left edge: the other team has no players, its K/D title is there too)
+          const all = [...document.querySelectorAll(`[class*="${c}"][class*="TableContainer"] table`)].map((t) => {
+            const h = [...t.rows].find((r) => r.querySelector('th'));
+            const l = h ? h.getBoundingClientRect().left : 0;
+            return { kd: h ? h.querySelectorAll('th[data-tk-kdr]').length : 0, last: !!h && h.lastElementChild.textContent, cols: h ? mid(h).map((x) => Math.round(x - l)) : [] };
+          });
+          return { head: mid(head), row: mid(td.parentElement), all };
+        }, TAB);
+        expect(cols.all.length, 'both teams\' tables').toBe(2);
+        for (const t of cols.all) expect({ kd: t.kd, last: t.last }, JSON.stringify(cols.all)).toEqual({ kd: 1, last: 'K/D' });
+        cols.all[0].cols.forEach((x, i) => expect(Math.abs(x - cols.all[1].cols[i]), `both tables' column ${i + 1}: ${JSON.stringify(cols.all)}`).toBeLessThanOrEqual(10));
+        expect(cols.head.length).toBe(cols.row.length);
+        cols.head.forEach((x, i) => expect(Math.abs(x - cols.row[i]), `column ${i + 1}: ${cols.head} / ${cols.row}`).toBeLessThanOrEqual(3));
+      } finally { await tabUp(); }
+    });
+
+    await inside('Tab with Legacy Team Colors in Alfa: your red block on top, the blue one below', () => legacyTab('alfa'));
+
+    await inside('Legacy Team Colors in Alfa: on and off from F8, at once (no supplies: no question)', async () => {
+      const flip = async () => (await state()).flip;
+      expect(await flip()).toBe(false);
+      await client.press('F8');
+      await search.fill('legacy team');
+      const box = ui.locator('.found .row', { hasText: 'Legacy Team Colors' }).first().locator('input[type=checkbox]');
+      await box.click();
+      await poll(flip).toBe(true);
+      await poll(() => T(() => document.documentElement.getAttribute('data-tk-legacytab'))).toBe('red');
+      await box.click();
+      await poll(flip).toBe(false);
+      await poll(() => T(() => document.documentElement.getAttribute('data-tk-legacytab'))).toBe(null);
+      await client.press('F8');
+    });
+
+    await inside('V hides the whole HUD and shows it again', async () => {
+      const seen = () => T((q) => { const e = document.querySelector(`${q} .UserInfoContainerStyle-userTitleContainer, ${q} .BattleHudFpsComponentStyle-container, ${q} .BattleHudComponentStyle-buttonsContainer`); return !!e && e.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && e.getClientRects().length > 0; }, HUD);
+      const before = await seen();
+      await blur();
+      await client.press('v');
+      await poll(async () => (await state()).hidden).toBe(true);
+      await poll(seen).toBe(false);
+      await client.press('v');
+      await poll(async () => (await state()).hidden).toBe(false);
+      await poll(seen).toBe(before);
+    });
+
+    await inside('chat: typing never sets off the client\'s keys, the message in the chat log, its copy button', async () => {
+      const text = `vmfg ${NAME}`.toLowerCase(); // (the game turns a message in capitals into small letters)
+      const input = page.locator(`${HUD} .BattleChatComponentStyle-rootDesktop input`);
+      await blur();
+      await client.press('Enter');
+      await expect(input).toBeVisible();
+      await page.keyboard.type(text, { delay: 15 });
+      await expect(input).toHaveValue(text);
+      const s = await state();
+      expect({ hidden: s.hidden, pause: s.pause, list: s.list }).toEqual({ hidden: false, pause: false, list: false });
+      await client.press('Enter');
+      // the chat log: its button next to the open input
+      await page.waitForTimeout(300);
+      if (!(await input.count())) await client.press('Enter');
+      await expect(input).toBeVisible();
+      await page.locator(`${HUD} .BattleChatComponentStyle-rootDesktop .-flexStartAlignEnd > .-flexCenterAlignCenter`).first().click();
+      const row = page.locator('.ChatComponentStyle-messageRow').filter({ hasText: text }).first();
+      await expect(row).toBeVisible();
+      await row.hover();
+      await ui.locator('.copylayer .copy.near').first().click();
+      await poll(() => clip.read(client)).toBe(text);
+      await page.locator('.ChatComponentStyle-closeArea').click({ position: { x: 900, y: 400 } }); // (the game's own way: a click beside it)
+      await expect(row).toBeHidden();
+    });
+
+    await inside('out with the battle list\'s leave button: the lobby\'s list on that battle; back in as Bravo', async () => {
+      await pauseMenu();
+      await client.press('b');
+      await expect(ui.locator('.tk-blbar')).toBeVisible({ timeout: 15000 });
+      await page.waitForTimeout(Math.max(0, 12000 - (Date.now() - joined))); // (under 10 s: not in the match history)
+      await ui.locator('.tk-blbar .tk-leave').click();
+      await poll(inBattle, { timeout: 15000 }).toBe(false);
+      await poll(() => screen(page), { timeout: 10000 }).toBe('Lobby.Battles.List');
+      await expect(ui.locator('.tk-blbar')).toHaveCount(0);
+      // (with the columns hidden and Legacy Team Colors on, Tab pressed all the way in)
+      await T(() => window.__tkTest.setSome({ legacyTeams: true, tabHide: { device: true, defence: true } }));
+      await join('bravo', 45);
+      await T((o) => window.__tkTest.setSome(o), { legacyTeams: false, tabHide: {} });
+    });
+
+    await inside('Tab in Bravo with "Bravo on the right": your table on the right', async () => {
+      await tabDown();
+      try {
+        const x = await T((c) => { const r = document.querySelector(`td.${c}nicknameCell`).getBoundingClientRect(); return (r.left + r.width / 2) / innerWidth; }, TAB);
+        expect(x).toBeGreaterThan(0.5);
+      } finally { await tabUp(); }
+    });
+
+    await inside('Tab with Legacy Team Colors in Bravo: the red block on top, your blue one below', () => legacyTab('bravo'));
+
+    await inside('F8 over the battle: nothing unavailable, W in its search doesn\'t reach the tank', async () => {
+      await client.press('F8');
+      await expect(ui.locator('.panel')).toBeVisible();
+      // (landed and rolled out: the tank may only just have appeared, or had its touch of W)
+      await page.waitForTimeout(Math.max(0, 9000 - (Date.now() - joined)));
+      let last = -1;
+      await poll(async () => { const d = (await state()).dist, still = d === last; last = d; return still; }, { intervals: [800] }).toBe(true);
+      const d0 = (await state()).dist;
+      await search.focus();
+      await page.keyboard.down('w'); await page.waitForTimeout(300); await page.keyboard.up('w');
+      await expect(search).toHaveValue(/w/);
+      await page.waitForTimeout(400);
+      expect((await state()).dist - d0, 'the tank stood still').toBeLessThan(5);
+      await search.fill('battle');
+      expect(await ui.locator('.found .tag', { hasText: 'unavailable' }).count()).toBe(0);
+      await client.press('F8');
+      await expect(ui.locator('.panel')).toBeHidden();
+    });
+
+    await inside('HUD editor: a box on every part that shows, a dragged one moves its part (put back)', async () => {
+      const presets = await T(() => JSON.parse(JSON.stringify(window.__tkTest.settings().presets)));
+      await client.press('F8');
+      await ui.locator('.tile', { hasText: 'Battle HUD' }).first().click();
+      await ui.getByText('Edit layout', { exact: true }).click();
+      await poll(async () => (await state()).edit).toBe(true);
+      try {
+        await poll(async () => (await state()).boxes.length).toBeGreaterThan(3);
+        const ids = (await state()).boxes;
+        const part = [['fps', 'FPS & ping', `${HUD} .BattleHudFpsComponentStyle-container`], ['playerInfo', 'Player info', `${HUD} .UserInfoContainerStyle-userTitleContainer`]].find((x) => ids.includes(x[0]));
+        expect(part, `a part to drag (${ids})`).toBeTruthy();
+        const at = () => T((q) => { const r = document.querySelector(q).getBoundingClientRect(); return { x: r.left, y: r.top }; }, part[2]);
+        const a = await at();
+        const b = await ui.locator('.edit .box').filter({ has: page.locator('.name', { hasText: part[1] }) }).first().boundingBox();
+        const dx = part[0] === 'fps' ? -160 : 160, x = b.x + b.width / 2, y = b.y + b.height / 2;
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.keyboard.down('Shift');
+        await page.mouse.move(x + dx, y + 90, { steps: 6 });
+        await page.mouse.up();
+        await page.keyboard.up('Shift');
+        await poll(async () => { const c = await at(); return [Math.abs(c.x - a.x - dx) < 4, Math.abs(c.y - a.y - 90) < 4].join(); }, { message: `${part[1]} moved with its box` }).toBe('true,true');
+        await T((p) => window.__tkTest.setSome({ presets: p }), presets);
+        await poll(async () => { const c = await at(); return Math.hypot(c.x - a.x, c.y - a.y) < 2; }, { message: 'back where it was' }).toBe(true);
+      } finally {
+        await T((p) => window.__tkTest.setSome({ presets: p }), presets);
+        await client.press('Escape');
+      }
+      await poll(async () => (await state()).edit).toBe(false);
+    });
+
+    await inside('pause menu: its keys; the battle list over the battle on your battle, its bar, Esc back', async () => {
+      await pauseMenu();
+      const keys = await page.locator('.BattlePauseMenuComponentStyle-hotKey').allInnerTexts();
+      for (const k of ['F', 'B', 'F2']) expect(keys, 'the keys on the pause menu').toContain(k);
+      await client.press('b');
+      await poll(async () => (await state()).list, { timeout: 15000 }).toBe(true);
+      const bar = ui.locator('.tk-blbar');
+      await expect(bar).toBeVisible({ timeout: 15000 });
+      await expect(card, 'your battle selected').toBeVisible({ timeout: 10000 });
+      const left = async () => { const m = /(\d+):(\d\d)/.exec(await bar.locator('.tk-afk').innerText()); return m ? m[1] * 60 + +m[2] : -1; };
+      const a = await left();
+      expect(a).toBeGreaterThan(30);
+      await poll(left, { timeout: 4000, message: 'the AFK time runs' }).toBeLessThan(a);
+      await blur();
+      await client.press('Escape');
+      await poll(async () => (await state()).list, { message: 'Esc: back to the battle' }).toBe(false);
+      await expect(bar).toHaveCount(0);
+      expect(await inBattle()).toBe(true);
+    });
+
+    await inside('pause menu: the account switcher (F2) opens and closes, you stay in the battle', async () => {
+      await pauseMenu();
+      await client.press('F2');
+      await expect(page.locator('[data-tk-acc]')).toBeVisible();
+      await client.press('Escape');
+      await expect(page.locator('[data-tk-acc]')).toHaveCount(0);
+      expect(await inBattle()).toBe(true);
+    });
+
+    const pauseItem = (re) => page.locator('.BattlePauseMenuComponentStyle-menuButton').filter({ hasText: re }).first().click();
+    await inside('pause menu: Invite friends (F) as a panel over the battle, Esc back', async () => {
+      await pauseMenu();
+      await client.press('f');
+      await expect(page.locator('[data-tk-panel]').first()).toBeVisible({ timeout: 10000 });
+      expect(await inBattle()).toBe(true);
+      await blur();
+      await client.press('Escape');
+      await poll(() => page.locator('[data-tk-panel]').count(), { message: 'the panel closes' }).toBe(0);
+      await poll(() => screen(page)).toBe('Battle');
+    });
+
+    await inside('pause menu: the settings as a panel over the battle, with the client\'s profiles', async () => {
+      await pauseMenu();
+      await pauseItem(/^options$/i);
+      await expect(page.locator('.SettingsComponentStyle-blockContentOptions')).toBeVisible({ timeout: 10000 });
+      await settingsTab(page, /^game$/);
+      await expect(page.locator('[data-tk-profiles]')).toBeVisible();
+      expect(await inBattle()).toBe(true);
+      await client.press('Escape');
+      await expect(page.locator('.SettingsComponentStyle-blockContentOptions')).toHaveCount(0);
+    });
+
+    await inside('pause menu: the garage during a battle, its number keys there and gone again in the battle', async () => {
+      await pauseMenu();
+      await client.press('i');
+      await poll(() => screen(page), { timeout: 20000 }).toMatch(/^Garage/);
+      await poll(() => T(() => window.__tkTest.numKeys()), { timeout: 10000 }).toEqual([1, 2, 3, 4, 5, 6]);
+      await T(() => window.__tkTest.store().cas(window.__tkNav.toBattle()));
+      await poll(() => screen(page), { timeout: 10000 }).toBe('Battle');
+      expect(await T(() => window.__tkTest.numKeys())).toEqual([]);
+    });
+
+    await inside('the round ends: end screen with the battle, the result, your stats, see-through', async () => {
+      const until = Date.now() + (ROUND_MIN * 60 + 30) * 1000;
+      for (;;) {
+        const s = await snap();
+        if (!s) throw new Error('out of the battle before the round ended');
+        if (s.done) break;
+        if (Date.now() > until) throw new Error('the round didn\'t end');
+        await alive();
+        await page.waitForTimeout(500);
+      }
+      await expect(page.locator(KILLS)).toBeVisible({ timeout: 15000 });
+      const bar = page.locator('[data-tk-endbar]');
+      await expect(bar).toContainText(NAME);
+      await expect(bar).toContainText('DRAW');
+      await expect(bar).toContainText(/Duration\s*\d:\d\d/i);
+      await expect(page.locator('[data-tk-mystats]')).toContainText(/Distance/i);
+      await poll(() => T(() => document.documentElement.hasAttribute('data-tk-endsee'))).toBe(true);
+      // the strip and the footer sit on the panel
+      const fit = await T((k) => { const r = (q) => document.querySelector(q).getBoundingClientRect(); const p = r(k), b = r('[data-tk-endbar]'), f = r('[data-tk-mystats]');
+        return { bar: b.left >= p.left && b.right <= p.right && b.top >= p.top, foot: Math.abs(f.left - p.left) < 2 && Math.abs(f.width - p.width) < 2 && Math.abs(f.top - p.bottom) < 2 }; }, KILLS);
+      expect(fit).toEqual({ bar: true, foot: true });
+    });
+
+    // (Legacy Team Colors' results: made-up players added to the game's own table, only in this page; really in Bravo, and as
+    // if in Alfa: your team as the patch reads it)
+    for (const team of ['bravo', 'alfa']) {
+      if (wanted('end screen')) await check(`end screen with Legacy Team Colors, in ${team}: Alfa red on top, Bravo blue below, white GS`, async () => {
+        if (stop) throw new Error(`skipped: ${stop}`);
+        await T((alfa) => {
+          window.__tkTest.setSome({ legacyTeams: true });
+          const side = window.__tkSideReal = window.__tkSideReal || window.__tkTeamSide;
+          window.__tkTeamSide = (on) => (side(on) < 0 ? -1 : alfa ? 0 : 1);
+        }, team === 'alfa');
+        expect(await players(3, 3)).toBe('');
+        const want = team === 'alfa' ? { n: [3, 3], me: 'top' } : { n: [3, 3], me: 'bottom' };
+        const look = () => T((k) => {
+          const rows = [...document.querySelectorAll(`${k} tbody > tr`)], gap = rows.findIndex((r) => r.id === 'teamRowSpace');
+          const data = (l) => l.filter((r) => r.id !== 'rowSpace' && r.id !== 'teamRowSpace');
+          const top = data(rows.slice(0, gap)), low = data(rows.slice(gap));
+          const hue = (e) => { const c = getComputedStyle(e), m = /rgba?\((\d+), (\d+), (\d+)/.exec(c.backgroundImage !== 'none' ? c.backgroundImage : c.backgroundColor); return +m[1] > +m[3] ? 'red' : 'blue'; };
+          const h2 = document.querySelector(`${k} [data-tk-head2]`), th = document.querySelector(`${k} thead tr`);
+          const mid = (e) => [...e.children].map((x) => { const b = x.getBoundingClientRect(); return Math.round(b.left + b.width / 2); });
+          return { n: [top.length, low.length], me: top.some((r) => r.id === 'selfUserBg') ? 'top' : low.some((r) => r.id === 'selfUserBg') ? 'bottom' : '',
+            rows: [...new Set(top.map(hue))].join() + '/' + [...new Set(low.map(hue))].join(), bars: h2 ? `${hue(th)}/${hue(h2)}` : 'no second bar', heads: document.querySelectorAll('[data-tk-head2]').length,
+            lined: !!h2 && mid(h2).every((x, i) => Math.abs(x - mid(th)[i]) <= 1),
+            gs: [...new Set([...document.querySelectorAll(`${k} tbody td:nth-child(2) > span`)].map((x) => getComputedStyle(x).color))].join() };
+        }, KILLS);
+        const good = { ...want, rows: 'red/blue', bars: 'red/blue', heads: 1, lined: true, gs: 'rgb(255, 255, 255)' };
+        await poll(look).toEqual(good);
+        // (the footer right under the panel)
+        expect(await T((k) => Math.abs(document.querySelector('[data-tk-mystats]').getBoundingClientRect().top - document.querySelector(k).getBoundingClientRect().bottom), KILLS)).toBeLessThan(2);
+        // a title of the second bar sorts like the game's own; the teams stay where they are
+        const order = () => T((k) => [...document.querySelectorAll(`${k} tbody td:nth-child(3)`)].map((x) => x.textContent).join(), KILLS);
+        const was = await order();
+        await page.locator(`${KILLS} [data-tk-head2] > div`).nth(2).click();
+        await poll(order).not.toBe(was);
+        expect(await look()).toEqual(good);
+        await page.locator(`${KILLS} [data-tk-head2] > div`).nth(2).click();
+        await poll(order).toBe(was);
+      });
+    }
+    // (each team scrolls on its own: the wheel over one moves only that one; titles, strip and your stats stay)
+    for (const legacy of [true, false]) {
+      if (wanted('end screen')) await check(`end screen, 20 v 20${legacy ? ' with' : ' without'} Legacy Team Colors: each team scrolls on its own`, async () => {
+        if (stop) throw new Error(`skipped: ${stop}`);
+        if (!legacy) {
+          await T(() => { if (window.__tkSideReal) window.__tkTeamSide = window.__tkSideReal; window.__tkTest.setSome({ legacyTeams: false }); });
+          await poll(() => T(() => document.querySelectorAll('[data-tk-head2]').length + document.documentElement.hasAttribute('data-tk-legacyend'))).toBe(0);
+        }
+        const look = () => T((k) => {
+          const box = document.querySelector(k), p = box.getBoundingClientRect(), f = document.querySelector('[data-tk-mystats]').getBoundingClientRect();
+          const all = [...box.querySelectorAll('tbody')], teams = all.filter((b) => b.querySelector('td'));
+          return { bodies: all.length, between: all[1] && [...all[1].rows].map((r) => r.id).join(), n: teams.map((b) => [...b.rows].filter((r) => r.cells.length).length), more: teams.map((b) => b.scrollHeight > b.clientHeight + 1),
+            even: new Set(teams.map((b) => b.clientHeight)).size === 1, panel: box.scrollHeight <= box.clientHeight + 1, foot: Math.abs(f.top - p.bottom) < 2 && f.bottom <= innerHeight };
+        }, KILLS);
+        expect(await players(6, 6)).toBe('');
+        await poll(look).toEqual({ bodies: 3, between: 'teamRowSpace', n: [6, 6], more: [false, false], even: true, panel: true, foot: true });
+        expect(await players(20, 20)).toBe('');
+        await poll(look).toEqual({ bodies: 3, between: 'teamRowSpace', n: [20, 20], more: [true, true], even: true, panel: true, foot: true });
+        // (both start at the top)
+        if (legacy) expect(await T((k) => [...document.querySelectorAll(`${k} tbody`)].map((b) => b.scrollTop), KILLS)).toEqual([0, 0, 0]);
+        await T((k) => document.querySelectorAll(`${k} tbody`).forEach((b) => { b.scrollTop = 0; }), KILLS);
+        await page.screenshot({ path: path.join(shots, `end screen 20 v 20${legacy ? ' legacy' : ''}.png`) });
+        const heads = () => T((k) => [...document.querySelectorAll(`${k} thead, ${k} [data-tk-head2]`)].map((h) => Math.round(h.getBoundingClientRect().top)).join(), KILLS);
+        const was = await heads();
+        for (const i of [0, 2]) {
+          const body = page.locator(`${KILLS} tbody`).nth(i);
+          await body.hover();
+          await page.mouse.wheel(0, 3000);
+          await poll(() => body.evaluate((b) => Math.round(b.scrollHeight - b.clientHeight - b.scrollTop)), { message: `team ${i ? 2 : 1} scrolled to its end` }).toBeLessThanOrEqual(1);
+          if (!i) expect(await page.locator(`${KILLS} tbody`).nth(2).evaluate((b) => b.scrollTop), 'the other team stays').toBe(0);
+        }
+        expect(await heads(), 'the titles stay').toBe(was);
+        await page.screenshot({ path: path.join(shots, `end screen scrolled${legacy ? ' legacy' : ''}.png`) });
+      });
+    }
+
+    if (wanted('end screen')) await check('end screen: the screenshot button saves the window', async () => {
+      if (stop) throw new Error(`skipped: ${stop}`);
+      await page.locator('body > [data-tk-endshot]').click();
+      await expect(page.locator('[data-tk-shotnote]')).toHaveText(/Saved/);
+      const dir = path.join(tmp, 'Goku\'s Tanki Tweaks');
+      const files = fs.readdirSync(dir);
+      expect(files.length).toBe(1);
+      expect(files[0]).toMatch(/^Tanki Sandbox.* CTF \d{4}-\d\d-\d\d \d\d-\d\d-\d\d\.png$/);
+      expect(fs.statSync(path.join(dir, files[0])).size).toBeGreaterThan(100000);
+    });
+
+    if (!only) await check('after the battle: nothing left of it, the match history has both, the perf line is in the log', async () => {
+      if (stop) throw new Error(`skipped: ${stop}`);
+      await blur();
+      await client.press('Escape'); // (the end screen's own: to the lobby)
+      await poll(inBattle, { timeout: 20000 }).toBe(false);
+      await poll(() => screen(page), { timeout: 10000 }).toMatch(/^Lobby\./);
+      await poll(() => T(() => document.querySelectorAll('[data-tk-endbar], [data-tk-mystats], [data-tk-endshot], #tk-battletimer.on, .tk-flagtimer.on').length), { message: 'the client\'s battle parts' }).toBe(0);
+      const had = new Set(keep.hist.map((x) => x.key));
+      const fresh = async () => (await T(() => window.__tkTest.history())).filter((x) => !had.has(x.key));
+      await poll(async () => (await fresh()).map((x) => x.result).sort(), { timeout: 10000 }).toEqual(['draw', 'left']);
+      await poll(() => client.log().filter((l) => /perf battle/.test(l)).length, { timeout: 10000 }).toBeGreaterThan(0);
+      const perf = client.log().filter((l) => /perf battle/.test(l)).pop();
+      const share = parseFloat((/client ([\d.]+) %/.exec(perf) || [])[1]);
+      console.log(`  (${perf.slice(perf.indexOf('perf battle'))})`);
+      expect(share, 'the client\'s share of the time').toBeLessThan(6);
+    });
+  } finally {
+    if (await inBattle()) { await T(() => window.__tkTest.leave()); await poll(inBattle, { timeout: 15000 }).toBe(false).catch(() => {}); }
+    await T((l) => window.__tkTest.setPresets(l), mine);
+    const back = Object.fromEntries(Object.keys(RUN).map((k) => [k, keep.set[k]]));
+    await T((o) => window.__tkTest.setSome(o), { ...back, presets: keep.set.presets });
+    await page.waitForTimeout(1500); // (the last battle's entry is in)
+    await T((l) => window.__tkTest.historySet(l), keep.hist);
+    await clip.write(client, hadClip);
+    await app.evaluate(({ app: a }, d) => a.setPath('pictures', d), pictures);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  await check('nothing froze in the battle, no endless loop', async () => {
+    expect(client.log().filter((l) => /frozen|endless loop|stood still|crash log written/.test(l))).toEqual([]);
+  });
+  await check('your presets, settings and match history as they were', async () => {
+    const now = await T(() => window.__tkTest.settings());
+    for (const k of Object.keys(RUN)) expect(now[k], k).toEqual(keep.set[k]);
+    expect(now.presets).toEqual(keep.set.presets);
+    expect((now.battlePresets || []).length).toBe(mine.length);
+    await poll(async () => (await T(() => window.__tkTest.history())).map((x) => x.key)).toEqual(keep.hist.map((x) => x.key));
+  });
+};

@@ -5,15 +5,17 @@
  * patches the game script as it loads, and stores your HUD settings.
  */
 
-const { app, BrowserWindow, ipcMain, Menu, net, clipboard, shell, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, net, clipboard, shell, nativeImage, dialog, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const zlib = require('zlib');
-const { applyPatches } = require('./patcher');
+const { applyPatches, pageNames } = require('./patcher');
 const { Worker } = require('worker_threads');
 const spotify = require('./spotify');
 const accounts = require('./accounts');
 const updater = require('./updater');
+const freeze = require('./freeze');
+const crash = require('./crash');
 
 // Same address the official client loads (EU servers).
 // (The TK_* environment variables only exist for the automated test.)
@@ -74,8 +76,8 @@ const DEFAULT_SETTINGS = {
   settingsIndex: null,   // learnt: each settings tab's labels, for the settings search (0.2.19)
   clockFormat: '24',     // its time: '24' (21:06) or '12' (9:06 PM)
   clockZones: true,      // a click on it shows the world clock (big cities)
-  numberKeys: true,      // 1-5 in the main menu, 1-n on the Pro battles screen and the Modes page (with labels)
-  listFooter: true,      // the main menu's news / chat / friends / clan buttons on the battle list too
+  numberKeys: true,      // 1-5 in the main menu, 1-n on Pro battles, Modes, battle creation, the garage (with labels)
+  listFooter: true,      // match history / garage / friends / clan buttons on the battle list (next to the create button)
   tankSpin: true,        // the hangar tank spins much faster and longer after a flick (patch tankSpin)
   escCancel: true,       // Esc ends a battle search (main menu; also in fullscreen)
   selfMenu: true,        // your own name: the players' menu in Tab / end screen, top bar name opens your profile
@@ -95,6 +97,8 @@ const DEFAULT_SETTINGS = {
   hudWheelKey: { code: 'KeyH', alt: true },         // HUD wheel: tapped = next HUD of the wheel, held = the wheel
   hudHideKey: { code: 'KeyV' },                     // in a battle: hides / shows the whole HUD
   friendsKey: { code: 'KeyF' },                     // lobby (main menu, battle list): opens the friends list
+  historyKey: { code: 'KeyM' },                     // lobby (main menu, battle list): opens / closes the match history
+  garageKey: { code: 'KeyG' },                      // lobby (main menu, battle list): opens the garage
   accountsKey: { code: 'F2' },                      // opens / closes the account switcher (0.2.18)
   copyLinkKey: { code: 'KeyC', ctrl: true },         // battle list: the selected battle's Copy link
   hudWheel: [],           // HUD presets (ids) in the HUD wheel, in its order
@@ -113,6 +117,10 @@ const DEFAULT_SETTINGS = {
   battleTimer: true,      // how long you've been in this battle (round), top right; movable in Edit layout
   endScreen: true,        // see-through end screen with your damage dealt / distance under the table
   endCamera: true,        // end screen: Alt + click turns the camera around your tank while Alt is held
+  endShot: true,          // end screen: screenshot button next to the results (saves to Pictures\Goku's Tanki Tweaks)
+  flashAway: true,        // taskbar button flashes when a battle starts / an invitation comes while the client is in the background
+  muteAway: false,        // game sound off while the game window isn't in front
+  bgDim: '0.3',           // own background picture (userData/background.jpg): how much darker it's drawn ('0' | '0.3' | '0.55')
   menuKeys: [{ code: 'F8' }, null, null], // keys that open the client menu (game's Controls settings)
   odFormat: 'pct',        // overdrive text: 'pct' | 'mmss' | 'sec'
   menuUi: null,           // F8 menu: folded sections / unfolded groups
@@ -313,7 +321,7 @@ function freshProfile(key, name, from, game) {
 const SHARE_PARTS = [
   { id: 'hud', label: 'HUD layouts', keys: ['custom', 'preset', 'presets', 'odFormat', 'toolbar', 'hudWheel'] },
   { id: 'features', label: 'Tanki Tweaks switches', game: /^display_battles_as_cards$/ },
-  { id: 'keys', label: 'Tanki Tweaks keys', keys: ['menuKeys', 'spotifyKey', 'spotifyPrevKey', 'spotifyToggleKey', 'spotifyNextKey', 'searchKey', 'presetsKey', 'hudWheelKey', 'hudHideKey', 'friendsKey', 'copyLinkKey', 'accountsKey'] },
+  { id: 'keys', label: 'Tanki Tweaks keys', keys: ['menuKeys', 'spotifyKey', 'spotifyPrevKey', 'spotifyToggleKey', 'spotifyNextKey', 'searchKey', 'presetsKey', 'hudWheelKey', 'hudHideKey', 'friendsKey', 'garageKey', 'historyKey', 'copyLinkKey', 'accountsKey'] },
   { id: 'battlePresets', label: 'Battle presets', keys: ['battlePresets'] },
   { id: 'gBattle', label: 'Game: battle', game: /^settings\.battle\./ },
   { id: 'gControl', label: 'Game: controls', game: /^(settings\.control\.|keys\.)/ },
@@ -474,6 +482,7 @@ function dataDir() {
   }
 }
 app.setPath('userData', dataDir());
+crash.early(); // (crash logs: src/crash.js)
 // (Windows: an app id of its own, so its taskbar button is its own and shows its window icon, not electron.exe's:
 // without one the windows were grouped under Electron and the taskbar kept Electron's icon, 0.2.1)
 if (process.platform === 'win32') app.setAppUserModelId('GokusTankiTweaks.Client');
@@ -531,6 +540,16 @@ const patchReports = new Map();
  */
 const patchJobs = new Map(); // key -> Promise<{ report, body }>
 let patcherSrc = null;
+/*
+ * The game's names the page script relies on (style classes, screen ids, toString texts: patcher pageNames), read once
+ * from preload.js; checked on every new game script with the patches (checkNames): gone ones are logged, F8 shows them.
+ */
+let pageNamesKept = null;
+function pageNamesNow() {
+  if (pageNamesKept) return pageNamesKept;
+  try { pageNamesKept = pageNames(fs.readFileSync(path.join(__dirname, 'preload.js'), 'utf8')); } catch (err) { log('page names:', String(err)); }
+  return pageNamesKept;
+}
 function patchInWorker(original, skip) {
   if (patcherSrc == null) patcherSrc = fs.readFileSync(path.join(__dirname, 'patcher.js'), 'utf8');
   return new Promise((resolve, reject) => {
@@ -538,8 +557,8 @@ function patchInWorker(original, skip) {
       'const { parentPort, workerData } = require("worker_threads");'
       + 'const m = { exports: {} };'
       + 'new Function("module", "exports", "require", workerData.src)(m, m.exports, require);'
-      + 'parentPort.postMessage(m.exports.applyPatches(workerData.original, workerData.skip));',
-      { eval: true, workerData: { src: patcherSrc, original, skip } },
+      + 'parentPort.postMessage(m.exports.applyPatches(workerData.original, workerData.skip, workerData.names));',
+      { eval: true, workerData: { src: patcherSrc, original, skip, names: pageNamesNow() } },
     );
     let done = false;
     w.once('message', (r) => { done = true; resolve(r); w.terminate().catch(() => {}); });
@@ -557,14 +576,24 @@ function patchedScript(url, skip, fetchOriginal) {
     const t0 = Date.now();
     try { r = await patchInWorker(original, skip); } catch (err) {
       log('patch worker failed, patching on the main thread:', String(err && err.message || err));
-      r = applyPatches(original, skip);
+      r = applyPatches(original, skip, pageNamesNow());
     }
     log(`patching took ${Date.now() - t0} ms (worker)`);
     // (a game update renamed core names: renamed back before patching (patcher toDialect); the ones not found for sure)
     const d = r.dialect;
     if (d && d.renamed && d.renamed.length) log('game update: core names renamed back:', d.renamed.map(([k, n]) => `${n} -> ${k}`).join(', '));
     if (d && d.unsure && d.unsure.length) log('game update: core names not found for sure:', d.unsure.join(', '));
-    return { report: r.report, body: Buffer.from(r.code, 'utf8').toString('base64') };
+    // (the page's game names: an entry of its own in the report (names: true), F8 shows the gone ones apart from the patches)
+    const report = [...r.report];
+    const nm = r.names;
+    if (nm) {
+      const gone = nm.gone || [];
+      if (gone.length) log(`game update: ${gone.length} of the ${nm.checked} game names the client looks for are gone:`, gone.map((g) => `${g.kind} ${g.name} (used by: ${g.parts.join(', ')})`).join('; '));
+      if (nm.error) log('game names check failed:', nm.error);
+      report.push({ id: 'gameNames', label: 'Game parts found by name', ok: !gone.length, names: true, checked: nm.checked,
+        parts: [...new Set(gone.flatMap((g) => g.parts))] });
+    }
+    return { report, body: Buffer.from(r.code, 'utf8').toString('base64') };
   })();
   patchJobs.set(key, job);
   job.catch(() => patchJobs.delete(key)); // (failed: tried again next time)
@@ -580,6 +609,7 @@ async function interceptGameScript(contents) {
     logStarted = true;
     try { if (fs.statSync(logFile()).size > 0) fs.renameSync(logFile(), logFile().replace(/\.txt$/, '-previous.txt')); } catch {}
     try { fs.writeFileSync(logFile(), ''); } catch {}
+    log(`client: ${crash.clientLine()}`);
   }
   try {
     // (at most 5 s: the start must never hang on it)
@@ -786,7 +816,17 @@ ipcMain.on('tk:open-profile', (event, url) => {
   log(`profile window: ${new URL(url).hostname}`);
 });
 
+/*
+ * From source: the page script (preload.js) is joined from src/page/ (scripts/build-preload.js) before every page load,
+ * so F5 picks up a changed part. An installed client has it built in.
+ */
+function pageBuild() {
+  if (app.isPackaged) return;
+  try { if (require('../scripts/build-preload.js').build()) log('page script built from src/page'); } catch (err) { log('page script build failed:', String(err)); }
+}
+
 function createWindow(acc = null) {
+  pageBuild();
   const win = new BrowserWindow({
     width: 1280,
     height: 800,
@@ -810,6 +850,8 @@ function createWindow(acc = null) {
   const contents = win.webContents;
   partOfWc.set(contents.id, acc ? `tkacc-${acc.key}` : 'default');
   try { watchAssets(contents.session); } catch (err) { log('assets watch:', String(err)); }
+  // (freezes: what the page was doing, into the log; freeze.js)
+  try { freeze.stackHeader(contents.session); freeze.watch(contents, { log, win, on: freezeLog }); } catch (err) { log('freeze watch:', String(err)); }
   if (acc) {
     bootFor.set(contents.id, { hash: acc.hash, twofa: acc.twofa || null });
     accWin.set(contents.id, acc.key);
@@ -838,6 +880,7 @@ function createWindow(acc = null) {
   contents.on('render-process-gone', (_e, d) => {
     log(`page process gone: ${d.reason} (exit code ${d.exitCode})`);
     if (d.reason === 'clean-exit' || win.isDestroyed()) return;
+    crash.gone('page', d, contents.id);
     const now = Date.now();
     while (gone.length && now - gone[0] > 60000) gone.shift();
     gone.push(now);
@@ -854,7 +897,7 @@ function createWindow(acc = null) {
   // Before 0.2.5 every reload left fullscreen.
   let navAt = 0, keepFs = false;
   // (navAt: a reload starting; F5 marks it itself before reloading, so the order of Electron's events doesn't matter)
-  contents.on('did-start-navigation', (d) => { if (d.isMainFrame && !d.isSameDocument) navAt = Date.now(); });
+  contents.on('did-start-navigation', (d) => { if (d.isMainFrame && !d.isSameDocument) { navAt = Date.now(); pageBuild(); } });
   contents.on('render-process-gone', () => { navAt = Date.now(); });
   win.on('enter-html-full-screen', () => win.setFullScreen(true));
   win.on('leave-html-full-screen', () => {
@@ -867,6 +910,14 @@ function createWindow(acc = null) {
     }
     win.setFullScreen(false);
   });
+  // (npm run players [-- 12v8], source only: made-up players in Tab and on the end screen of a battle you're alone in)
+  if (!app.isPackaged && process.argv.includes('--players')) {
+    contents.on('dom-ready', () => {
+      if (!isTankiSite(contents.getURL())) return;
+      contents.executeJavaScript(require('../scripts/fake-players.js').code(process.argv.slice(1))).catch((err) => log('made-up players:', String(err)));
+    });
+    log(`made-up players: ${require('../scripts/fake-players.js').sizes(process.argv.slice(1)).join(' v ')}`);
+  }
   contents.on('did-finish-load', () => {
     if (!keepFs) return;
     keepFs = false;
@@ -930,7 +981,9 @@ function createWindow(acc = null) {
     } else if (input.key === 'F5' || (input.control && key === 'r' && !input.shift)) {
       event.preventDefault();
       navAt = Date.now(); // (a reload: fullscreen stays, see leave-html-full-screen)
-      contents.reload();
+      // (a frozen page: a reload waits for it, so F5 did nothing (his report, 0.2.25): its process is ended, then it's
+      // loaded again like after a crash (render-process-gone above))
+      if (freeze.frozen(contents.id)) { log('F5 on a frozen page: its process ended, loading again'); crash.f5(contents.id); contents.forcefullyCrashRenderer(); } else contents.reload();
     } else if (input.key === 'F12' || (input.control && input.shift && key === 'i')) {
       event.preventDefault();
       contents.toggleDevTools();
@@ -1147,6 +1200,7 @@ ipcMain.on('tk:settings-set', (event, next) => {
     if (w.isDestroyed() || w.webContents.id === event.sender.id || w === profileWin) continue;
     if (keyOfWin(w.webContents) === key || (!p && !profileOf(keyOfWin(w.webContents)))) w.webContents.send('tk:settings', after);
   }
+  if (changed.includes('muteAway')) awaySoon();
 });
 
 /*
@@ -1357,6 +1411,7 @@ ipcMain.handle('tk:prof-from-main', (e, game, into) => {
 // and none is caught while a key slot is waiting for a new key.
 let typing = false;
 let keyListening = false;
+ipcMain.on('tk:pong', (e, m) => { if (fromGame(e)) freeze.pong(e.sender.id, m); });
 ipcMain.on('tk:typing', (_e, v) => { typing = !!v; });
 ipcMain.on('tk:keys-listening', (_e, v) => { keyListening = !!v; });
 // (set here at once for the hotkeys, and saved here too: the page's settings-set that follows then sees no change and
@@ -1621,6 +1676,122 @@ ipcMain.handle('tk:snap', async (e) => {
     return img.resize({ width: Math.max(1, Math.round(width / 2)), quality: 'good' }).toJPEG(80);
   } catch { return null; }
 });
+// The end screen's screenshot button (0.2.25, his wish): the window as it is now, as a PNG in Pictures\Goku's Tanki Tweaks
+// (the page names it: battle and time; anything a file name can't hold taken out). Answer { file } or null.
+const shotDir = () => path.join(app.getPath('pictures'), "Goku's Tanki Tweaks");
+ipcMain.handle('tk:shot', async (e, name) => {
+  if (!fromGame(e)) return null;
+  try {
+    const img = await e.sender.capturePage();
+    if (!img.getSize().width) return null;
+    const base = String(name || '').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100) || 'Tanki';
+    fs.mkdirSync(shotDir(), { recursive: true });
+    let file = path.join(shotDir(), `${base}.png`);
+    for (let i = 2; fs.existsSync(file) && i < 100; i++) file = path.join(shotDir(), `${base} (${i}).png`);
+    fs.writeFileSync(file, img.toPNG());
+    log(`screenshot saved: ${path.basename(file)}`);
+    return { file };
+  } catch (err) { log('screenshot failed:', String(err)); return null; }
+});
+// (the saved picture shown in its folder)
+ipcMain.on('tk:shot-show', (e, file) => {
+  if (!fromGame(e) || typeof file !== 'string' || path.dirname(file) !== shotDir() || !fs.existsSync(file)) return;
+  shell.showItemInFolder(file);
+});
+// While the window is in the background (another program in front, minimized): a battle starting (matchmaking found one)
+// or a player's notification (invitation) lets the taskbar button flash until the window is in front again (0.2.25, his
+// wish; flashAway, on by default). The page tells what happened.
+ipcMain.on('tk:attention', (e, what) => {
+  if (!fromGame(e)) return;
+  const w = BrowserWindow.fromWebContents(e.sender);
+  if (!w || w.isDestroyed() || w.isFocused() || settingsFor(e.sender).flashAway === false) return;
+  w.flashFrame(true);
+  log(`taskbar flash: ${String(what).slice(0, 40)}`);
+});
+/*
+ * Game sound off in the background (0.2.25, his wish; muteAway, off by default): a game window is muted while it isn't the
+ * one in front: another program in front, minimized, or another account's window in front. The profile window in front
+ * counts as the game window it was opened from (the last one in front).
+ */
+let frontGame = null;
+function awayMute() {
+  const focused = BrowserWindow.getFocusedWindow();
+  const isGame = (w) => !!w && !w.isDestroyed() && partOfWc.has(w.webContents.id);
+  if (isGame(focused)) frontGame = focused;
+  const front = isGame(focused) ? focused : focused ? frontGame : null;
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (!isGame(w)) continue;
+    const mute = settingsFor(w.webContents).muteAway === true && w !== front;
+    if (w.webContents.isAudioMuted() !== mute) { w.webContents.setAudioMuted(mute); log(`sound ${mute ? 'muted' : 'on'}${w.__tkAcc ? ` (${w.__tkAcc})` : ''}`); }
+  }
+}
+// (a moment later: changing from one window to another blurs the first before the second has the focus)
+let awayTimer = null;
+const awaySoon = () => { clearTimeout(awayTimer); awayTimer = setTimeout(awayMute, 80); };
+app.on('browser-window-focus', (_e, w) => { if (w && !w.isDestroyed()) w.flashFrame(false); awaySoon(); });
+app.on('browser-window-blur', awaySoon);
+/*
+ * Own background picture (0.2.25, his roadmap: instead of the game's blue / the dark grey): one picture for the whole client
+ * (all accounts), picked in F8 > General. tk:bg-pick hands the chosen file to the page, which reads it (the browser knows
+ * WEBP, AVIF ... and turns phone photos the right way up; nativeImage does neither), makes it small enough and gives it back
+ * as a JPEG (tk:bg-save): userData/background.jpg, with the part shown in background.json ({ x, y, z }: 030 bgRect). The page
+ * gets it as a data: URL (the game page's rules allow that for pictures; a file URL they don't). Every game window takes a
+ * new one, or another part, at once.
+ */
+const bgFile = () => path.join(app.getPath('userData'), 'background.jpg');
+const bgPosFile = () => path.join(app.getPath('userData'), 'background.json');
+const bgTell = (ch = 'tk:bg', arg, but = 0) => {
+  for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && partOfWc.has(w.webContents.id) && w.webContents.id !== but) w.webContents.send(ch, arg);
+};
+/** The part shown: x / y = 0 (left / top) .. 1 of what sticks out of the window, z = how far zoomed in (1 = just fills it). */
+const bgPosOk = (p) => {
+  const n = (v, lo, hi, d) => (typeof v === 'number' && isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
+  return { x: n(p && p.x, 0, 1, 0.5), y: n(p && p.y, 0, 1, 0.5), z: n(p && p.z, 1, 3, 1) };
+};
+const bgPosNow = () => { try { return bgPosOk(JSON.parse(fs.readFileSync(bgPosFile(), 'utf8'))); } catch { return bgPosOk(null); } };
+const isPicture = (b) => {
+  const t = b.toString('latin1', 0, 16);
+  return t.startsWith('\xff\xd8\xff') || t.startsWith('\x89PNG') || t.startsWith('GIF8') || t.startsWith('BM') || /^RIFF[^]{4}WEBP/.test(t) || /^[^]{4}ftyp(avif|avis|mif1)/.test(t);
+};
+const BG_NOT = 'The client can’t read that file. JPG, PNG, WEBP, AVIF, GIF and BMP work.';
+ipcMain.handle('tk:bg-get', (e) => {
+  if (!fromGame(e)) return null;
+  try { return { url: `data:image/jpeg;base64,${fs.readFileSync(bgFile()).toString('base64')}`, pos: bgPosNow() }; } catch { return null; }
+});
+ipcMain.handle('tk:bg-pick', async (e) => {
+  if (!fromGame(e)) return null;
+  const w = BrowserWindow.fromWebContents(e.sender);
+  const r = await dialog.showOpenDialog(w, { title: 'Background picture', properties: ['openFile'],
+    filters: [{ name: 'Pictures', extensions: ['jpg', 'jpeg', 'jfif', 'png', 'webp', 'avif', 'gif', 'bmp'] }] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  try {
+    if (fs.statSync(r.filePaths[0]).size > 80e6) return { error: 'That file is too big (80 MB at most).' };
+    const bytes = fs.readFileSync(r.filePaths[0]);
+    return isPicture(bytes) ? { bytes } : { error: BG_NOT };
+  } catch (err) { log('background picture: not read:', String(err)); return { error: BG_NOT }; }
+});
+ipcMain.handle('tk:bg-save', (e, bytes) => {
+  if (!fromGame(e) || !(bytes instanceof Uint8Array) || bytes.length > 40e6) return null;
+  const b = Buffer.from(bytes);
+  if (b.toString('latin1', 0, 3) !== '\xff\xd8\xff') return null;
+  try { fs.writeFileSync(bgFile(), b); fs.rmSync(bgPosFile(), { force: true }); } catch (err) { log('background picture: not saved:', String(err)); return { error: 'Couldn’t save it (hud-log.txt says why).' }; }
+  log(`background picture: ${Math.round(b.length / 1024)} KB`);
+  bgTell();
+  return { ok: true };
+});
+ipcMain.on('tk:bg-pos', (e, p) => {
+  if (!fromGame(e) || !fs.existsSync(bgFile())) return;
+  const pos = bgPosOk(p);
+  try { fs.writeFileSync(bgPosFile(), JSON.stringify(pos)); } catch (err) { log('background picture: its part not saved:', String(err)); }
+  bgTell('tk:bg-pos', pos, e.sender.id);
+});
+ipcMain.handle('tk:bg-remove', (e) => {
+  if (!fromGame(e)) return false;
+  try { fs.rmSync(bgFile(), { force: true }); fs.rmSync(bgPosFile(), { force: true }); } catch { return false; }
+  log('background picture: removed');
+  bgTell();
+  return true;
+});
 ipcMain.on('tk:copy', (event, text) => { if (fromGame(event) && typeof text === 'string') clipboard.writeText(text.slice(0, 20000)); });
 // (readText isn't a plain string in this Electron: wait for it if it's a promise, then text either way)
 ipcMain.handle('tk:paste', async (e) => (fromGame(e) ? String((await clipboard.readText()) ?? '').slice(0, 50000) : ''));
@@ -1718,6 +1889,23 @@ async function refreshIcon() {
   }
 }
 
+// ------------------------------------------------------------ crash logs
+
+/** What's switched differently than a new client's, for a crash log: on / off switches only, no texts. */
+function crashSettings(id) {
+  const w = BrowserWindow.getAllWindows().find((x) => !x.isDestroyed() && x.webContents.id === id);
+  const s = settingsFor(w ? w.webContents : null) || settings;
+  return Object.keys(DEFAULT_SETTINGS).filter((k) => typeof DEFAULT_SETTINGS[k] === 'boolean' && typeof s[k] === 'boolean' && s[k] !== DEFAULT_SETTINGS[k]).map((k) => `${k} ${s[k] ? 'on' : 'off'}`);
+}
+/** freeze.js's news into a crash log. A picture standing still while nobody is there = the display is off, the PC locked. */
+function freezeLog(id, what, ev, d) {
+  if (what === 'picture' && ev === 'start' && powerMonitor.getSystemIdleState(60) !== 'active') return;
+  crash.freeze(id, what, ev, d);
+}
+// F8 › Send feedback: how many there are, and their folder
+ipcMain.handle('tk:crash-logs', (e) => (fromGame(e) ? crash.list().length : 0));
+ipcMain.on('tk:crash-open', (e) => { if (fromGame(e) && crash.list().length) shell.openPath(crash.dir()); });
+
 // --------------------------------------------------------------- lifecycle
 
 /*
@@ -1738,6 +1926,13 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
+    try {
+      crash.start({ log, logFile,
+        // (names that are never in a crash log: every account known here)
+        names: () => [...accounts.allNames(), ...Object.values(loadProfiles().accounts).map((a) => a.name), ...Object.keys(loadProfiles().accounts)],
+        game: (id) => { const rep = patchReports.get(id) || [...patchReports.values()].pop() || []; return { ...freeze.info(id), script: (rep.find((p) => p.script) || {}).script || '', patches: rep.filter((p) => !p.names || !p.ok) }; },
+        settings: crashSettings });
+    } catch (err) { log('crash logs:', String(err && err.message || err)); }
     createWindow();
     refreshIcon();
     updater.start(); // (installed version: checks GitHub for a newer release; updater.js)
@@ -1751,6 +1946,7 @@ app.on('window-all-closed', () => app.quit());
 // (the graphics process and the other helpers ending: into the log as well; a graphics crash can take the page along)
 app.on('child-process-gone', (_e, d) => {
   if (d.reason !== 'clean-exit') log(`${d.type} process gone: ${d.reason} (exit code ${d.exitCode})${d.name ? ` [${d.name}]` : ''}`);
+  crash.gone(d.type, d);
 });
 // (a battle recorded right before closing: written now, not after the timer)
 app.on('will-quit', () => {

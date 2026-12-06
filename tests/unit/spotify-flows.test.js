@@ -28,6 +28,7 @@ class FakeSpotify {
     this.running = o.running !== false; // (Spotify.exe running on this PC)
     this.appearAfter = o.appearAfter ?? 2; // (a started app shows in the devices after this many polls)
     this.never = !!o.never; // (a started app never shows up)
+    this.refuse = !!o.refuse; // (an account the app's owner didn't add: 403 on everything)
     this.launches = [];
     this.calls = [];
     this.tokenBodies = [];
@@ -48,6 +49,7 @@ class FakeSpotify {
     if (u.hostname === 'accounts.spotify.com') {
       const b = new URLSearchParams(init.body);
       this.tokenBodies.push(b);
+      if (b.get('client_id') === UNKNOWN_APP) return this.res(400, { error: 'invalid_client', error_description: 'Failed to get client' });
       if (b.get('grant_type') === 'authorization_code' && b.get('code') !== 'GOODCODE') return this.res(400, { error: 'invalid_grant' });
       return this.res(200, { access_token: `A${this.tokenBodies.length}`, expires_in: 3600, refresh_token: `R${this.tokenBodies.length}`, scope: this.scope });
     }
@@ -59,6 +61,7 @@ class FakeSpotify {
       if (this.pending != null && !this.never) { this.pending -= 1; if (this.pending < 0) { this.pending = null; this.devices.push({ id: 'pc', name: HOST, type: 'Computer', is_active: false }); } }
       return this.res(200, { devices: this.devices.map((d) => ({ ...d, is_active: d.id === this.activeId })) });
     }
+    if (this.refuse && u.hostname === 'api.spotify.com') return this.res(403, { error: { status: 403, message: 'Check settings on developer.spotify.com/dashboard, the user may not be registered.' } });
     if (method === 'GET' && p === '/me/player') {
       if (!dev()) return this.res(204);
       return this.res(200, { device: { ...dev(), volume_percent: 50 }, is_playing: this.playing, progress_ms: 1000, item: song(this.idx), shuffle_state: false, repeat_state: 'off', context: this.context });
@@ -104,7 +107,9 @@ class FakeSpotify {
   }
 }
 
-/** spotify.js with the fake: logged in (a saved refresh token) unless loggedIn false. */
+const APP_ID = 'fedcba9876543210fedcba9876543210'; // (the user's own Spotify app)
+const UNKNOWN_APP = 'a'.repeat(32); // (a Client ID Spotify doesn't know)
+/** spotify.js with the fake: logged in (a saved refresh token + your app's Client ID) unless loggedIn false. */
 function spotify(sp, { loggedIn = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-unit-'));
   fs.mkdirSync(path.join(dir, 'userData'), { recursive: true });
@@ -112,7 +117,7 @@ function spotify(sp, { loggedIn = true } = {}) {
   fs.mkdirSync(appData, { recursive: true });
   if (loggedIn) {
     const enc = Buffer.from('ENC1' + Buffer.from('R0').toString('hex')).toString('base64');
-    fs.writeFileSync(path.join(dir, 'userData', 'spotify-auth.json'), JSON.stringify({ clientId: null, enc: true, refresh: enc, scope: sp.scope }));
+    fs.writeFileSync(path.join(dir, 'userData', 'spotify-auth.json'), JSON.stringify({ clientId: APP_ID, enc: true, refresh: enc, scope: sp.scope }));
   }
   const opened = [];
   const shell = { openExternal: async (url) => { opened.push(url); if (url === 'spotify:') sp.launch('link'); } };
@@ -223,13 +228,13 @@ test('panel state: song, device, playlist name of the context', async () => {
 });
 
 test('playlists: every page; an old login without the permission is asked to log in again', async () => {
-  const lists = Array.from({ length: 73 }, (_, i) => ({ uri: `spotify:playlist:list${String(i).padStart(8, '0')}`, name: `L${i}`, tracks: { total: i }, images: [], owner: { display_name: 'me' } }));
+  const lists = Array.from({ length: 263 }, (_, i) => ({ uri: `spotify:playlist:list${String(i).padStart(8, '0')}`, name: `L${i}`, tracks: { total: i }, images: [], owner: { display_name: 'me' } }));
   let t = spotify(new FakeSpotify({ devices: [PC], activeId: 'pc', playlists: lists }));
   try {
     const r = await t.call('playlists');
     assert.equal(r.ok, true);
-    assert.equal(r.list.length, 73);
-    assert.equal(r.list[72].name, 'L72');
+    assert.equal(r.list.length, 263);
+    assert.equal(r.list[262].name, 'L262');
   } finally { t.s.cleanup(); }
   t = spotify(new FakeSpotify({ devices: [PC], activeId: 'pc', playlists: lists, scope: 'user-read-playback-state user-modify-playback-state' }));
   try {
@@ -326,7 +331,7 @@ test('login (PKCE): the browser page, the answer, the login kept encrypted; a wr
   const sp = new FakeSpotify();
   const t = spotify(sp, { loggedIn: false });
   try {
-    const p = t.call('login');
+    const p = t.call('login', APP_ID);
     for (let i = 0; i < 50 && !t.opened.length; i++) await new Promise((r) => setTimeout(r, 20));
     if (!t.opened.length) {
       const r = await p;
@@ -342,7 +347,7 @@ test('login (PKCE): the browser page, the answer, the login kept encrypted; a wr
     const r1 = await p;
     assert.match(r1.error, /Login failed/);
     // (again, the right way)
-    const p2 = t.call('login');
+    const p2 = t.call('login', APP_ID); // (not saved by the failed try)
     for (let i = 0; i < 50 && t.opened.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
     const q2 = new URL(t.opened[1]).searchParams;
     await fetch(`http://127.0.0.1:43821/callback?code=GOODCODE&state=${encodeURIComponent(q2.get('state'))}`);
@@ -365,6 +370,77 @@ test('login (PKCE): the browser page, the answer, the login kept encrypted; a wr
     await new Promise((r) => setTimeout(r, 80));
     t.s.cleanup();
   }
+});
+
+test('login: your own app\'s Client ID (saved once a login worked; empty, a typo or an unknown app refused), Cancel ends the wait', async (tt) => {
+  const t = spotify(new FakeSpotify(), { loggedIn: false });
+  const OWN = '0123456789abcdef0123456789abcdef';
+  const waitOpened = async (n) => { for (let i = 0; i < 50 && t.opened.length < n; i++) await new Promise((r) => setTimeout(r, 20)); };
+  try {
+    assert.equal((await t.call('state')).clientId, '');
+    const bad = await t.call('login', 'not an id');
+    assert.match(bad.error, /isn.t a Client ID/);
+    assert.match((await t.call('login', '')).error, /Client ID first/);
+    assert.match((await t.call('login')).error, /Client ID first/, 'none saved: no app to log in with');
+    assert.match((await t.call('login', UNKNOWN_APP)).error, /doesn.t know this Client ID/, 'checked before the browser opens');
+    assert.match((await t.call('check', UNKNOWN_APP)).error, /doesn.t know this Client ID/, 'the panel\'s check');
+    assert.deepEqual(await t.call('check', OWN), { ok: true });
+    assert.equal(t.opened.length, 0, 'no browser without a Client ID');
+    // (own ID: kept on disk before the login ends; the browser page asks with it)
+    const p = t.call('login', ` ${OWN} `);
+    await waitOpened(1);
+    if (!t.opened.length) {
+      const r = await p;
+      if (/busy/.test(r.error || '')) { tt.skip('port 43821 is busy (a client running?)'); return; }
+      assert.fail(`no login page opened: ${JSON.stringify(r)}`);
+    }
+    assert.equal(new URL(t.opened[0]).searchParams.get('client_id'), OWN);
+    assert.deepEqual(await t.call('cancel'), { ok: true });
+    assert.deepEqual(await p, { cancelled: true });
+    assert.equal((await t.call('state')).clientId, '', 'not saved: the login never worked (the setup steps stay)');
+    // (the right way: saved with the login)
+    const p2 = t.call('login', OWN);
+    await waitOpened(2);
+    const q2 = new URL(t.opened[1]).searchParams;
+    assert.equal(q2.get('client_id'), OWN);
+    await fetch(`http://127.0.0.1:43821/callback?code=GOODCODE&state=${encodeURIComponent(q2.get('state'))}`);
+    assert.deepEqual(await p2, { ok: true });
+    assert.equal(t.sp.tokenBodies.at(-1).get('client_id'), OWN, 'the code exchanged with the new app');
+    const disk = JSON.parse(fs.readFileSync(path.join(t.s.paths.userData, 'spotify-auth.json'), 'utf8'));
+    assert.equal(disk.clientId, OWN);
+    assert.equal(disk.used, true);
+    // (logged out: the ID stays for the next login)
+    await t.call('logout');
+    assert.equal((await t.call('state')).clientId, OWN);
+  } finally {
+    await new Promise((r) => setTimeout(r, 80));
+    t.s.cleanup();
+  }
+});
+
+test('an account the app refuses (403, not added by its owner): logged out with a note, not stuck', async () => {
+  const t = spotify(new FakeSpotify({ devices: [PC], activeId: 'pc', refuse: true }));
+  try {
+    const st = await t.call('state');
+    assert.equal(st.loggedIn, false);
+    assert.match(st.refused, /refused this account/);
+    assert.equal(st.clientId, APP_ID, 'the app stays in the field');
+    assert.equal((await t.call('state')).refused, undefined, 'logged out: no more asking');
+  } finally { t.s.cleanup(); }
+});
+
+test('a login made with the former built-in app (no Client ID saved): logged out, asks for your own', async () => {
+  const sp = new FakeSpotify({ devices: [PC], activeId: 'pc' });
+  const t = spotify(sp);
+  try {
+    const file = path.join(t.s.paths.userData, 'spotify-auth.json');
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    fs.writeFileSync(file, JSON.stringify({ ...j, clientId: null }));
+    const st = await t.call('state');
+    assert.equal(st.loggedIn, false);
+    assert.equal(st.clientId, '');
+    assert.equal(sp.calls.length, 0, 'nothing sent to Spotify without an app');
+  } finally { t.s.cleanup(); }
 });
 
 test('only the game\'s own page gets answers', async () => {

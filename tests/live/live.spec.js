@@ -14,13 +14,17 @@ const GROUPS = {
   settings: require('./checks/settings.js'),
   profiles: require('./checks/profiles.js'),
   panels: require('./checks/panels.js'),
+  look: require('./checks/look.js'),
   friends: require('./checks/friends.js'), // (last: ~2 minutes)
+  battle: require('./checks/battle.js'), // (only when asked for: makes a private battle, npm run test:battle)
+  freeze: require('./checks/freeze.js'), // (the very last: hangs the page and ends its process)
 };
+const ASKED = ['battle'];
 
 test('live checks', async ({ client }) => {
   const only = String(process.env.TK_ONLY || '').split(',').map((x) => x.trim()).filter(Boolean);
   for (const [name, run] of Object.entries(GROUPS)) {
-    if (only.length && !only.includes(name)) continue;
+    if (only.length ? !only.includes(name) : ASKED.includes(name)) continue;
     await test.step(name, () => run(client));
   }
   // (last: nothing of the client failed meanwhile)

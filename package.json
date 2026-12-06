@@ -1,7 +1,7 @@
 {
   "name": "gokus-tanki-tweaks",
   "productName": "Goku's Tanki Tweaks",
-  "version": "0.2.24",
+  "version": "0.2.25",
   "description": "Goku's Tanki Tweaks: a Tanki Online desktop client with a customisable battle HUD and quality-of-life tweaks.",
   "main": "src/main.js",
   "private": true,
@@ -12,13 +12,23 @@
     "url": "https://github.com/vamosalaplaya17/GokusTankiTweaks.git"
   },
   "scripts": {
+    "prestart": "node scripts/build-preload.js",
     "start": "electron .",
+    "preplayers": "node scripts/build-preload.js",
+    "players": "electron . --players",
+    "pretest": "node scripts/build-preload.js",
     "test": "node --test --test-reporter=spec tests/unit/",
+    "pretest:release": "node scripts/build-preload.js",
     "test:release": "node --test --test-reporter=spec tests/unit/",
+    "pretest:live": "node scripts/build-preload.js",
     "test:live": "playwright test -c tests/live",
+    "pretest:battle": "node scripts/build-preload.js",
+    "test:battle": "playwright test -c tests/live/battle.config.js",
     "icon": "electron scripts/make-icon.js",
+    "predist": "node scripts/build-preload.js",
     "dist": "npm run icon && electron-builder --win --publish never && node scripts/checksums.js",
-    "game-check": "node scripts/game-check.js"
+    "game-check": "node scripts/game-check.js",
+    "page": "node scripts/build-preload.js"
   },
   "build": {
     "appId": "GokusTankiTweaks.Client",
@@ -37,6 +47,7 @@
     },
     "files": [
       "src/**/*",
+      "!src/page/**",
       "package.json",
       "LICENSE"
     ],

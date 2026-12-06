@@ -121,7 +121,7 @@ const test = base.extend({
 async function check(name, fn) {
   await test.step(name, async () => {
     try { await fn(); } catch (e) {
-      expect.soft(String(e.message || e).split('\n').slice(0, 12).join('\n'), name).toBe('ok');
+      expect.soft(String(e.message || e).split('\n').slice(0, 40).join('\n'), name).toBe('ok');
       const pages = current ? await current.gamePages() : [];
       // (also as files: test-results/shots/<check> <n>.png)
       const dir = path.join(ROOT, 'test-results', 'shots');

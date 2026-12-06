@@ -114,6 +114,32 @@ async function sumRight(page, where) {
 module.exports = async function garage(client) {
   const { page } = client;
 
+  await check('garage overview: the paint box comes in with its card (as see-through, every frame)', async () => {
+    await home(client);
+    await page.evaluate(() => {
+      const got = window.__tkFades = [];
+      const t0 = performance.now();
+      const step = () => {
+        const pb = document.querySelector('[data-tk-paintbox]');
+        const card = [...document.querySelectorAll('.MountedItemsStyle-commonBlockForTurretsHulls')].pop();
+        if (pb && card) {
+          let o = 1;
+          for (let x = card; x && x !== document.documentElement; x = x.parentElement) o *= parseFloat(getComputedStyle(x).opacity);
+          got.push([o, parseFloat(getComputedStyle(pb).opacity)]);
+        }
+        if (performance.now() - t0 < 15000 && got.length < 120) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    });
+    await page.locator('.MainScreenComponentStyle-blockMainMenu').getByText(/^garage$/i).first().click();
+    await poll(() => page.evaluate(() => window.__tkFades.length), { timeout: 20000 }).toBeGreaterThanOrEqual(120);
+    const got = await page.evaluate(() => window.__tkFades);
+    // (the test's look and the client's can be a frame apart)
+    expect(got.filter(([c, b], i) => Math.abs(c - b) > 0.02 && !(got[i - 1] && Math.abs(got[i - 1][0] - b) < 0.02))).toEqual([]);
+    expect(got[got.length - 1]).toEqual([1, 1]);
+    if (process.env.TK_SHOW) console.log('FADES', JSON.stringify(got.slice(0, 40)));
+  });
+
   await check('garage overview: your paint in the Hulls card, a click opens the paints', async () => {
     await toGarage(client);
     await expect(page.locator('.MountedItemsStyle-containerBlockGarage').first()).toBeVisible({ timeout: 15000 });
@@ -209,6 +235,21 @@ module.exports = async function garage(client) {
       await expect(field(page)).toHaveValue('');
       await poll(() => cardInView(page, hull.name, 'ARMOR'), { timeout: 5000 }).toBe('in view');
     }
+    // the same pick, then away at once: it stays there (the pick's wait for the card pulled back to the hulls, up to 2.5 s later)
+    if (hull) {
+      await barTab(page, 'WEAPON');
+      await field(page).fill(hull.name);
+      await expect(rowOf(page, hull.name).first()).toBeVisible();
+      await page.evaluate(async ({ name, hulls, away }) => {
+        const tabs = () => [...document.querySelectorAll('.GarageMenuComponentStyle-garageMenuContainer .MenuComponentStyle-mainMenuItem')];
+        [...document.querySelectorAll('[data-tk-gsuggest] > div')].find((x) => x.textContent.includes(name)).click();
+        for (let i = 0; i < 200 && !tabs()[hulls].classList.contains('-activeMenu'); i++) await new Promise((r) => { setTimeout(r, 5); });
+        tabs()[away].click();
+      }, { name: hull.name, hulls: TABS.ARMOR, away: TABS.RESISTANCE_MODULE });
+      await poll(() => tabNow(page)).toBe(TABS.RESISTANCE_MODULE);
+      await page.waitForTimeout(2800);
+      expect(await tabNow(page), 'still on the tab you went to').toBe(TABS.RESISTANCE_MODULE);
+    }
     const paint = await itemOf(page, 'PAINT');
     if (paint) {
       await barTab(page, 'PAINT');
@@ -276,5 +317,85 @@ module.exports = async function garage(client) {
     await poll(() => screen(page), { timeout: 10000 }).toBe('Garage.HullAlterations');
     await sumRight(page, 'hull augments');
     await home(client);
+  });
+
+  await check('garage: number keys on the overview, a protection slot picked and dropped (nothing equipped)', async () => {
+    await toGarage(client);
+    const keys = () => page.evaluate(() => window.__tkTest.numKeys());
+    await poll(keys, { timeout: 10000 }).toEqual([1, 2, 3, 4, 5, 6]);
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    // the paints (6), and back: to the overview, not the lobby
+    await client.press('6');
+    await poll(() => tabNow(page), { timeout: 10000 }).toBe(TABS.PAINT);
+    await page.evaluate(() => window.__tkTest.store().cas(window.__tkNav.back()));
+    await poll(() => screen(page), { timeout: 10000 }).toBe('Garage');
+    await poll(keys, { timeout: 10000 }).toEqual([1, 2, 3, 4, 5, 6]);
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    await client.press('5');
+    await poll(() => tabNow(page), { timeout: 10000 }).toBe(TABS.RESISTANCE_MODULE);
+    await poll(async () => (await keys()).length, { timeout: 10000 }).toBeGreaterThan(0);
+    // the active slot as the game draws it (its own "active" classes), by place
+    const active = () => page.evaluate(() => [...document.querySelectorAll('.GarageProtectionsComponentStyle-equipmentResistance')]
+      .map((x, i) => (x.matches('.GarageProtectionsComponentStyle-mountedResistActive, .GarageProtectionsComponentStyle-freeSlotActive') ? i + 1 : 0)).filter(Boolean));
+    const mounted = () => page.evaluate(() => (window.__tkNav.garageItems(window.__tkTest.store()) || []).filter((i) => i.category === 'RESISTANCE_MODULE' && i.mounted).map((i) => String(i.name)).sort());
+    const before = await active(), had = await mounted();
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    for (const n of await keys()) {
+      await client.press(String(n));
+      await poll(active, { message: `slot ${n} picked` }).toEqual([n]);
+    }
+    await client.press(String((await keys()).length));
+    await poll(active, { message: 'the same key again: the game\'s own slot' }).toEqual(before);
+    expect(await mounted(), 'the modules as they were').toEqual(had);
+    await home(client);
+  });
+
+  /*
+   * What equipping WOULD do with a slot picked: every store's dispatch keeps actions about (un)mounting to itself
+   * (written down, never sent on) before anything is pressed, checked with one of them first.
+   */
+  await check('garage: a module for a picked slot replaces the one in it, by key and by click (held back, nothing equipped)', async () => {
+    await toGarage(client);
+    await toTab(client, 'RESISTANCE_MODULE');
+    const mounted = () => page.evaluate(() => (window.__tkNav.garageItems(window.__tkTest.store()) || []).filter((i) => i.category === 'RESISTANCE_MODULE' && i.mounted).map((i) => String(i.name)).sort());
+    const had = await mounted();
+    const held = await page.evaluate(() => {
+      const s = window.__tkTest.store();
+      let p = s;
+      while (p && !Object.prototype.hasOwnProperty.call(p, 'cas')) p = Object.getPrototypeOf(p);
+      if (!p) return false;
+      const orig = p.cas;
+      window.__tkHeld = [];
+      window.__tkUnhold = () => { p.cas = orig; };
+      p.cas = function (a) { const t = String(a); if (/mount/i.test(t.slice(0, 60))) { window.__tkHeld.push(t.slice(0, 60)); return undefined; } return orig.apply(this, arguments); };
+      s.cas({ toString: () => 'TestMount(' });
+      return window.__tkHeld.length === 1;
+    });
+    expect(held, 'equip actions are held back').toBe(true);
+    try {
+      const slots = page.locator('.GarageProtectionsComponentStyle-equipmentResistance');
+      const full = await page.evaluate(() => [...document.querySelectorAll('.GarageProtectionsComponentStyle-equipmentResistance')]
+        .findIndex((x) => x.matches('.GarageProtectionsComponentStyle-mountedResist, .GarageProtectionsComponentStyle-mountedResistActive')));
+      expect(full, 'a slot with a module in it').toBeGreaterThanOrEqual(0);
+      for (const how of ['key', 'click']) {
+        if (how === 'key') { await page.evaluate(() => document.activeElement && document.activeElement.blur()); await client.press(String(full + 1)); } else await slots.nth(full).click({ position: { x: 8, y: 8 } });
+        // (one you have and don't wear, through the game's own "go to item")
+        await page.evaluate(() => {
+          const s = window.__tkTest.store();
+          const it = window.__tkNav.garageItems(s).find((i) => i.category === 'RESISTANCE_MODULE' && i.owned && !i.mounted && i.item);
+          s.cas(window.__tkNav.garageGo(it.item));
+          window.__tkHeld.length = 0;
+        });
+        await page.waitForTimeout(600);
+        await page.evaluate(() => document.activeElement && document.activeElement.blur());
+        await client.press('Space');
+        await poll(() => page.evaluate(() => window.__tkHeld.map((t) => t.replace(/\(.*$/s, ''))), { message: `picked by ${how}: out with the old one, in with the new one` })
+          .toEqual(['GarageResistanceUnMount', 'GarageResistanceMount']);
+      }
+      expect(await mounted(), 'the modules as they were').toEqual(had);
+    } finally {
+      await home(client);
+      await page.evaluate(() => window.__tkUnhold());
+    }
   });
 };

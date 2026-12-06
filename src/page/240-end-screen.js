@@ -1,0 +1,649 @@
+/**
+ * The end screen: see-through (the battlefield stays visible; the table on a dark glass panel) and your
+ * stats under the table. CSS by the game's own names (BattleKillBoardComponentStyle-tableContainer in the
+ * battle's canvas container); setting endScreen (F8 > Extras).
+ */
+function myStatsPanel() {
+  const on = settings.endScreen !== false;
+  let css = document.getElementById('tk-endscreen-css');
+  if (on && !css) {
+    css = document.createElement('style');
+    css.id = 'tk-endscreen-css';
+    // (the battle behind it stops being drawn when the results come; when the countdown runs out the game
+    // clears it (white). So from the countdown's last second on (html[data-tk-endsolid]) the game's own results
+    // screen as it is (his choice, after a copied picture of the battle didn't match). The game waits for
+    // Continue there. Matchmaking's results have no countdown (the game shows Continue without one) and the battle
+    // behind them goes white at some point too: there the game's own background stays, html[data-tk-endsee] = see-through
+    // only while a countdown runs, 0.2.14)
+    const root = 'html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer > div:has(.BattleKillBoardComponentStyle-tableContainer)';
+    const see = 'html[data-tk-endsee]:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer > div:has(.BattleKillBoardComponentStyle-tableContainer)';
+    // (the table's box: as tall as its rows, not the game's fixed height: neither the box nor the table itself
+    // stretched (both had it); with many the teams' rows scroll: endFit)
+    css.textContent = `${see}, ${see} > div { background-color: transparent !important; background-image: none !important; }
+${root} .BattleKillBoardComponentStyle-tableContainer { height: auto !important; min-height: 0 !important; max-height: none !important; overflow: visible !important;
+  align-self: flex-start !important; flex: 0 0 auto !important;
+  background: rgba(3,14,22,.8) !important; border-radius: .6em !important; padding: 4.6em .8em .6em !important; box-shadow: 0 .6em 2em rgba(0,0,0,.45) !important; }
+${root} .BattleKillBoardComponentStyle-tableContainer table, ${root} .BattleKillBoardComponentStyle-tableContainer thead { height: auto !important; min-height: 0 !important; max-height: none !important; overflow: visible !important; }
+/* (the table over the panel's full width: the game kept room on the right for its scroll bar, so the rows
+   sat off-centre) */
+${root} .BattleKillBoardComponentStyle-tableContainer table, ${root} .BattleKillBoardComponentStyle-tableContainer tbody,
+${root} .BattleKillBoardComponentStyle-tableContainer thead { width: 100% !important; margin-left: 0 !important; margin-right: 0 !important;
+  padding-right: 0 !important; scrollbar-gutter: auto !important; box-sizing: border-box !important; }
+/* (the titles in the flow: the game's float (fixed) with room left above the rows; made relative only while scrolled, all
+   rows jumped down by a title's height on the first bit of scrolling and the last one ended out of view, 0.2.25) */
+${root} .BattleKillBoardComponentStyle-tableContainer table thead { position: relative !important; }
+${root} .BattleKillBoardComponentStyle-tableContainer table thead + tbody { margin-top: .45em !important; }
+/* (the teams' rows: so many at once (--tk-endshow: endFit), the bar in the panel's edge next to them. Also in the last second's own
+   look of the game: its one body has a least height, three of them would push each other out) */
+.BattleKillBoardComponentStyle-tableContainer table tbody { display: block !important; flex: 0 0 auto !important; height: auto !important; min-height: 0 !important;
+  max-height: calc(${END_ROW}em * var(--tk-endshow, 12) - .3125em + 1px) !important; overflow: hidden auto !important; overscroll-behavior: contain; scrollbar-width: auto !important; scrollbar-color: auto !important; }
+.BattleKillBoardComponentStyle-tableContainer table tbody ~ tbody { margin-top: 0 !important; }
+${root} .BattleKillBoardComponentStyle-tableContainer table tbody { width: calc(100% + .6em) !important; margin-right: -.6em !important; }
+${root} .BattleKillBoardComponentStyle-tableContainer table tbody tr { width: 71.25em !important; }
+.BattleKillBoardComponentStyle-tableContainer table tbody::-webkit-scrollbar { width: .35em; }
+.BattleKillBoardComponentStyle-tableContainer table tbody::-webkit-scrollbar-track { background: rgba(255,255,255,.12); border: 0; border-radius: .2em; }
+.BattleKillBoardComponentStyle-tableContainer table tbody::-webkit-scrollbar-thumb { background: rgb(188,188,188); border-radius: .2em; }
+/* the game's VICTORY header at the top: its result and score are in the client's strip above the columns */
+${root} .BattleResultHeaderComponentStyle-accountTeams { visibility: hidden !important; }
+/* the ESC / SPACE buttons: the panel's dark glass behind them (a layer under the game's own look) */
+${root} [class*="BattleResultNavigationComponentStyle-button"] { position: relative; isolation: isolate; }
+${root} [class*="BattleResultNavigationComponentStyle-button"]::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  border-radius: inherit; background: rgba(3,14,22,.8); box-shadow: 0 .6em 2em rgba(0,0,0,.45); }
+/* (Continue while it can be pressed: green, as the game's own; once pressed the game makes it
+   disabledButtonWithTimer: that dims, so the difference shows on the dark glass too) */
+${root} .BattleResultNavigationComponentStyle-buttonNextWithTimer::before { background: linear-gradient(rgba(118,255,51,.24), rgba(118,255,51,.1)), rgba(3,14,22,.85);
+  box-shadow: inset 0 0 0 1px rgba(118,255,51,.6), 0 .6em 2em rgba(0,0,0,.45); animation: tkEndGlow 2.2s ease-in-out infinite; }
+/* (a slow, soft green glow that comes and goes: Continue waits for you) */
+@keyframes tkEndGlow {
+  0%, 100% { box-shadow: inset 0 0 0 1px rgba(118,255,51,.5), 0 0 0 0 rgba(118,255,51,0), 0 .6em 2em rgba(0,0,0,.45); }
+  50% { box-shadow: inset 0 0 0 2px rgba(118,255,51,.95), 0 0 1.6em .3em rgba(118,255,51,.6), 0 .6em 2em rgba(0,0,0,.45); }
+}
+${root} .BattleResultNavigationComponentStyle-disabledButtonWithTimer { opacity: .5; }
+/* the battle HUD under the results (patch endChat): only its chat and chat log show (your layout); above the
+   results, but its hidden parts take no clicks. In the last second (the game's own look) none of it. */
+.BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer, [class*="BattleResultNavigationComponentStyle-"]) .BattleHudComponentStyle-hudContainer,
+.BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer, [class*="BattleResultNavigationComponentStyle-"]) .BattleHudComponentStyle-hudContainer * { visibility: hidden !important; }
+html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer, [class*="BattleResultNavigationComponentStyle-"]) .BattleHudComponentStyle-hudContainer [class*="ChatComponentStyle-"],
+html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer, [class*="BattleResultNavigationComponentStyle-"]) .BattleHudComponentStyle-hudContainer [class*="ChatComponentStyle-"] * { visibility: visible !important; }
+.BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer, [class*="BattleResultNavigationComponentStyle-"]) .BattleHudComponentStyle-hudContainer { z-index: 5 !important; }
+/* (the HUD's VICTORY / DEFEAT banner with its dark layer sits outside its container: not over the results) */
+.BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer, [class*="BattleResultNavigationComponentStyle-"]) [class*="BattleFinishStyle-"] { display: none !important; }
+/* (the client's own end screen parts go in the same frame as the game's results table: the timer that removes them
+   came up to a tick later, e.g. leaving before the next round) */
+body:not(:has(.BattleKillBoardComponentStyle-tableContainer)) :is([data-tk-mystats], [data-tk-endbar], [data-tk-camreset], [data-tk-endshot], [data-tk-shotnote]) { display: none !important; }
+/* (GS: digits of one width where the font has them; the numbers' right edges are lined up by gsAlign()) */
+.BattleKillBoardComponentStyle-col2 > span[class*="GearScoreStyle-"] { font-variant-numeric: tabular-nums; }`;
+    (document.head || document.documentElement).append(css);
+  } else if (!on && css) css.remove();
+  // the countdown on the "next" button: from its last second on the game's own look
+  const cd = document.querySelector('.BattleResultNavigationComponentStyle-buttonWithTimer');
+  const secs = cd ? parseInt(cd.textContent.replace(/\D+/g, ''), 10) : NaN;
+  const solid = on && !Number.isNaN(secs) && secs <= 1;
+  const docEl = document.documentElement;
+  if (solid !== docEl.hasAttribute('data-tk-endsolid')) docEl.toggleAttribute('data-tk-endsolid', solid);
+  const see = on && !Number.isNaN(secs) && secs > 1;
+  if (see !== docEl.hasAttribute('data-tk-endsee')) docEl.toggleAttribute('data-tk-endsee', see);
+  // (the game's own results look from here on: the hidden HUD (its key) comes back, all of it, for the next round)
+  if (solid && hud._allHidden) hudToggleAll(false);
+  let box = document.querySelector('[data-tk-mystats]');
+  const table = on && !solid && document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
+  // the HUD's canvas parts (radar, scoreboard, supplies ...) away while the results are up (hidNow); the radar,
+  // scoreboard and fund are only laid out when the HUD is built: one rebuild as the results come
+  const endHide = on && !!document.querySelector(RESULTS_SEL);
+  if (endHide !== !!hud._endHide) {
+    hud._endHide = endHide;
+    try { hud.applyVisibility('ownBars'); } catch (e) { /* not there */ }
+    // (and again when they go: the next round may keep this HUD, its radar / scoreboard laid out hidden)
+    try { hud.requestRebuild(); } catch (e) { hud.warn('end screen rebuild', e); }
+  }
+  try { endBar(on && !solid); } catch (e) { hud.warn('end screen bar', e); }
+  try { if (on) gsAlign(); } catch (e) { hud.warn('end screen GS', e); }
+  try { legacyEndTick(); } catch (e) { hud.warn('legacy end screen', e); }
+  try { endFit(table || null); } catch (e) { hud.warn('end screen rows', e); }
+  const s = hud._my;
+  const r = table && table.getBoundingClientRect();
+  const docEl2 = document.documentElement;
+  if (!table || !s || !r.width) { if (box) box.remove(); docEl2.removeAttribute('data-tk-mystatson'); endBoxCorners(null); return; }
+  if (!box) {
+    box = document.createElement('div');
+    box.setAttribute('data-tk-mystats', '');
+    // (the results panel's footer: right under it, as wide, the same glass, a thin line between; the panel's bottom
+    // corners square while it's there: html[data-tk-mystatson])
+    box.style.cssText = 'position:fixed;z-index:2147480000;display:flex;align-items:center;justify-content:center;gap:2.2em;box-sizing:border-box;padding:.75em 1.6em;'
+      + 'border-radius:0 0 .6em .6em;background:rgba(3,14,22,.8);border-top:1px solid rgba(191,213,255,.14);box-shadow:0 .9em 2em rgba(0,0,0,.45);color:#fff;pointer-events:none;'
+      + 'font-family:BaseFontMedium,FallbackFontMedium,RubikRegular,sans-serif;white-space:nowrap';
+    document.body.append(box);
+  }
+  // the results box (the table container itself, rounded 0.6em all round) squares its bottom corners while the stats sit
+  // under it: set on the element (inline, important; a stylesheet rule didn't win, 0.2.8), taken off with the stats
+  if (hud._sqEl !== table) { endBoxCorners(null); hud._sqEl = table; }
+  for (const c of ['border-bottom-left-radius', 'border-bottom-right-radius']) {
+    if (table.style.getPropertyValue(c) !== '0px' || table.style.getPropertyPriority(c) !== 'important') table.style.setProperty(c, '0px', 'important');
+  }
+  if (!docEl2.hasAttribute('data-tk-mystatson')) docEl2.setAttribute('data-tk-mystatson', '');
+  const html = myStatsHtml(s);
+  if (box._html !== html) { box._html = html; box.innerHTML = html; }
+  // right under the panel, as wide as it, in the table's text size
+  const fs = `${parseFloat(getComputedStyle(table).fontSize) || 16}px`;
+  const want = { fontSize: fs, left: `${Math.round(r.left)}px`, top: `${Math.round(r.bottom)}px`, width: `${Math.round(r.width)}px` };
+  // (the game draws the battle chat log over its results: the footer goes under it the same way, the part under the
+  // chat log cut away (his find: the footer lay over the chat log). The footer sits on top of the page, so: clipped)
+  for (const k in want) if (box.style[k] !== want[k]) box.style[k] = want[k];
+  // (the chat log cut-out and the panel's look every frame while it's up: on the 250 ms tick it lay over the chat log
+  // sliding in for a moment, and kept its colour while the game faded / dimmed the results, his find)
+  box._table = table;
+  if (!box._follow) {
+    const step = () => {
+      if (!box.isConnected) { box._follow = 0; return; }
+      try { endFooterFollow(box); } catch (e) { /* next frame */ }
+      box._follow = requestAnimationFrame(step);
+    };
+    box._follow = requestAnimationFrame(step);
+  }
+  endFooterFollow(box);
+}
+/** The end screen footer's per-frame part: the chat log's cut-out (endUnderChat) and the results panel's opacity /
+ * filter (what the game puts on it or its parents) copied. */
+function endFooterFollow(box) {
+  const table = box._table;
+  if (!table || !table.isConnected) return;
+  const r = table.getBoundingClientRect();
+  const clip = endUnderChat({ left: r.left, right: r.right, width: r.width, top: r.bottom, bottom: r.bottom + box.offsetHeight });
+  let op = 1, filter = '';
+  for (let n = table; n && n !== document.body && n.nodeType === 1; n = n.parentElement) {
+    const cs = getComputedStyle(n);
+    op *= parseFloat(cs.opacity) || (cs.opacity === '0' ? 0 : 1);
+    if (!filter && cs.filter && cs.filter !== 'none') filter = cs.filter;
+  }
+  const o = op >= 0.999 ? '' : String(Math.round(op * 1000) / 1000);
+  // (and its place: the table's height can change between two ticks)
+  const top = `${Math.round(r.bottom)}px`;
+  if (r.width && box.style.top !== top) box.style.top = top;
+  if (box.style.clipPath !== clip) box.style.clipPath = clip;
+  if (box.style.opacity !== o) box.style.opacity = o;
+  if (box.style.filter !== filter) box.style.filter = filter;
+}
+/** clip-path for a client part of the end screen so the battle chat log (a game window drawn over the results) stays on
+ * top of it: the side the chat log covers cut away; '' = nothing over it. */
+function endUnderChat(b) {
+  if (!b || !b.width) return '';
+  let cut = '';
+  for (const w of document.querySelectorAll('.ChatComponentStyle-chatWindow')) {
+    const c = w.getBoundingClientRect();
+    if (!c.width || !c.height || c.left >= b.right || c.right <= b.left || c.top >= b.bottom || c.bottom <= b.top) continue;
+    const st = getComputedStyle(w);
+    if (st.visibility === 'hidden' || +st.opacity === 0) continue;
+    // (from the side it comes in from: a chat log on the right cuts the right end, on the left the left)
+    cut = c.left + c.width / 2 >= b.left + b.width / 2
+      ? `inset(-3em ${Math.max(0, Math.round(b.right - c.left))}px -3em -3em)`
+      : `inset(-3em -3em -3em ${Math.max(0, Math.round(c.right - b.left))}px)`;
+  }
+  return cut;
+}
+// the stats' icons (line drawings in currentColor, the size of the text)
+const END_ICON = {
+  dealt: '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>',
+  taken: '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.6-3.3 7.8-8 9-4.7-1.2-8-4.4-8-9V6z"/></svg>',
+  healed: '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v9M7.5 12h9"/></svg>',
+  dist: '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="18" r="2.2"/><path d="M8 17.2c4-1 2-5.2 6-6.4s3.6-4 3.6-4"/><path d="M15.2 4.6 18 3.8l.6 2.9"/></svg>',
+};
+/** Your stats of a round as a strip (the end screen's footer, the match history): stats with icons | supplies used. */
+/*
+ * A hit of yours on an enemy (multi-hits): damage, not a heal (the indicator's type: DAMAGE / HEAL / DEBUG_INFO), and the
+ * target not a teammate: its player id (a Kotlin Long somewhere in the target object; looked for by value among the
+ * battle's players) on another team than yours, or no teams (DM). Not found: counted (an enemy, as far as can be told).
+ */
+let myHitPl = null, myHitPlAt = 0;
+function myHitEnemy(d, f) {
+  if (f.type && d[f.type] != null && String(d[f.type]) !== 'DAMAGE') return false;
+  let t = null;
+  try { t = f.target && typeof d[f.target] === 'function' ? d[f.target]() : null; } catch (e) { t = null; }
+  if (!t) return true;
+  const now = Date.now();
+  if (!myHitPl || now - myHitPlAt > 1000) {
+    myHitPlAt = now;
+    myHitPl = null;
+    try {
+      const nav = window.__tkNav, store = hud._store || lobbyStore();
+      const snap = nav && nav.matchSnap && store ? nav.matchSnap(store) : null;
+      if (snap && snap.players) {
+        const byId = new Map(snap.players.map((p) => [longHex(p.id), p]));
+        const meObj = nav.me ? nav.me(store) : null;
+        const me = meObj ? byId.get(longHex(meObj.id)) : null;
+        myHitPl = { byId, team: me ? String(me.team) : null };
+      }
+    } catch (e) { myHitPl = null; }
+  }
+  if (!myHitPl) return true;
+  // the target's player: the first value in it (own fields, one level down) that is a player's id
+  let p = null;
+  const look = (o, deep) => {
+    if (!o || typeof o !== 'object') return;
+    for (const v of Object.values(o)) {
+      if (p) return;
+      const h = longHex(v);
+      if (h && myHitPl.byId.has(h)) { p = myHitPl.byId.get(h); return; }
+      if (deep && v && typeof v === 'object' && !Array.isArray(v)) look(v, false);
+    }
+  };
+  look(t, true);
+  // (checked 2026-11-28 in a Railgun CTF battle: the target's player is found by its id, team against yours)
+  if (!p) return true;
+  const team = String(p.team);
+  return !myHitPl.team || !/^TEAM_[AB]$/.test(myHitPl.team) || team !== myHitPl.team;
+}
+const MULTI_NAME = { 2: 'Double', 3: 'Triple', 4: 'Quadruple', 5: 'Quintuple' };
+function myStatsHtml(s) {
+  // a stat: its small title, under it an icon (the supplies' style) and the number; a 0 dimmed (it says nothing)
+  const DIM = 'rgba(255,255,255,.4)';
+  const item = (label, icon, value, zero, sub) => `<span style="display:flex;flex-direction:column;align-items:center;gap:.25em">`
+    + `<span style="font-size:.68em;letter-spacing:.08em;color:rgba(191,213,255,.75)">${label}</span>`
+    + `<span style="display:flex;align-items:center;gap:.4em"><span style="display:flex;width:1.05em;height:1.05em;color:${zero ? 'rgba(191,213,255,.35)' : 'rgba(191,213,255,.85)'}">${icon}</span>`
+    + `<span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.15em;${zero ? `color:${DIM}` : ''}">${value}</span>`
+    + `${sub ? `<small style="font-size:.7em;color:rgba(255,255,255,.55)">${sub}</small>` : ''}</span></span>`;
+  // (health restored only once you got some back; the supplies once one was used: then all five, 0s too, and gold
+  // box, nuclear energy, grenade if they were used)
+  const dealt = Math.round(s.dealt || 0), taken = Math.round(s.taken || 0), healed = Math.round(s.healed || 0);
+  const stats = item('DAMAGE DEALT', END_ICON.dealt, fmtNum(dealt), !dealt, s.hits ? `${s.hits} hits${s.crits ? ` · ${s.crits} crits` : ''}` : '')
+    + item('DAMAGE TAKEN', END_ICON.taken, fmtNum(taken), !taken)
+    + (healed > 0 ? item('HEALTH RESTORED', END_ICON.healed, fmtNum(healed), false) : '')
+    // (multi-hits, once there are any: how many shots hit several enemies, under it how many of each)
+    + (() => {
+      const m = s.multi || {};
+      const ks = Object.keys(m).map(Number).filter((k) => k >= 2 && m[k] > 0).sort((a, b) => a - b);
+      if (!ks.length) return '';
+      const total = ks.reduce((n, k) => n + m[k], 0);
+      // (names up to 5 (double ... quintuple), from 6 on the number ("1 7-hit", "2 12-hits"); at most 4 kinds in the
+      // line: with more, the first three and the biggest one ("best 39-hit"), 0.2.15, his wish: up to 39 enemies a shot)
+      const one = (k) => `${m[k]} ${MULTI_NAME[k] ? MULTI_NAME[k].toLowerCase() : `${k}-hit`}${m[k] > 1 ? 's' : ''}`;
+      const big = ks[ks.length - 1];
+      const sub = ks.length <= 4 ? ks.map(one).join(' · ') : `${ks.slice(0, 3).map(one).join(' · ')} · best ${MULTI_NAME[big] ? MULTI_NAME[big].toLowerCase() : `${big}-hit`}`;
+      return item('MULTI-HITS', END_ICON.dealt, fmtNum(total), false, sub);
+    })()
+    + item('DISTANCE', END_ICON.dist, fmtDist(s.dist), Math.round((s.dist || 0) / UNITS_PER_M) === 0);
+  const sup = s.sup || {};
+  let supGroup = '';
+  if (Object.values(sup).some((n) => n > 0)) {
+    const pics = supplyPics();
+    const one = (t) => {
+      const n = sup[t] || 0;
+      const pic = pics[t] ? `<span style="width:1.55em;height:1.55em;background:url(&quot;${pics[t]}&quot;) center/contain no-repeat;${n ? '' : 'opacity:.4'}"></span>`
+        : `<span style="font-size:.7em;letter-spacing:.06em;color:rgba(191,213,255,.75)">${SUP_LABEL[t].toUpperCase()}</span>`;
+      return `<span style="display:flex;align-items:center;gap:.35em">${pic}`
+        + `<span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.1em;${n ? '' : `color:${DIM}`}">${n}</span></span>`;
+    };
+    // (a thin upright line between the stats and the supplies)
+    supGroup = '<span style="align-self:stretch;width:1px;background:rgba(191,213,255,.16)"></span>'
+      + `<span style="display:flex;flex-direction:column;align-items:center;gap:.3em"><span style="font-size:.68em;letter-spacing:.08em;color:rgba(191,213,255,.75)">SUPPLIES USED</span>`
+      + `<span style="display:flex;gap:1.1em;align-items:center">${[...SUP_TYPES, ...SUP_EXTRA.filter((t) => sup[t] > 0)].map(one).join('')}</span></span>`;
+  }
+  return `<span style="display:flex;gap:1.8em;align-items:center">${stats}</span>${supGroup}`;
+}
+/*
+ * The battle chat on the end screen (patch endChat): when its input opens, the game adds a window click
+ * listener that closes it for any click outside the input, during the very click that opened it (so it
+ * closed right away). Clicks and presses in that chat stop before the window. (Outside it they close it, as
+ * in the game.)
+ */
+// (the end screen: the results table is up; the chat there is the HUD's own, under the results)
+const endScreenUp = () => !!document.querySelector(RESULTS_SEL);
+const isEndChat = (t) => {
+  const c = t && t.closest && t.closest('.BattleChatComponentStyle-rootDesktop');
+  return !!c && endScreenUp();
+};
+for (const type of ['click', 'pointerdown', 'mousedown']) document.addEventListener(type, (e) => { if (isEndChat(e.target)) e.stopPropagation(); });
+// (Enter opens the chat on its keydown and moves the focus into the chat's input; without a cancelled default
+// the browser then sends that Enter's keypress into the input. In a battle the battle's controls cancel it;
+// on the end screen they're off: cancelled here, only for an Enter not typed into a text field.)
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.defaultPrevented || settings.endScreen === false) return;
+  const t = e.target;
+  if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+  if (document.querySelector('.BattleChatComponentStyle-rootDesktop') && endScreenUp()) e.preventDefault();
+}, true);
+/** The results box's bottom corners back to the game's (round) when the stats footer goes. */
+function endBoxCorners(el) {
+  const t = hud._sqEl;
+  if (t && t !== el) { t.style.removeProperty('border-bottom-left-radius'); t.style.removeProperty('border-bottom-right-radius'); }
+  hud._sqEl = el;
+}
+/*
+ * Look around on the end screen (setting endCamera, patch endCamera): Alt + click on the battlefield turns the camera
+ * around your tank with the mouse (wheel: closer / further) while Alt is held. Letting go of Alt only stops the turning:
+ * the view stays, and a "Reset camera" button (bottom centre) hands the camera back to the game (it snaps back to its
+ * own view); Alt + click again turns on from where it is. Gone by itself with the end screen. The game's camera keeps
+ * running underneath: every frame, after it wrote its position / rotation, orbitFrame overwrites them (Euler x = pitch,
+ * z = yaw, as the engine's own look-at helper writes them). The orbit starts exactly at the game's view: its centre is
+ * the point on the view line nearest your tank. Mouse events are kept from the game while turning (the turret stays as
+ * it is). The pointer is locked while turning (endless turning, no screen edge): the game's input only resets its own
+ * mouse state on a pointer lock change (onPointerLockChange: buttons released, mouse look 0; nothing opens) and its
+ * mouse listeners sit on the canvas, behind the window capture here. Without the lock (refused) plain movement works.
+ */
+const ORBIT_SPEED = 0.005; // radians per mouse pixel
+function orbitAllowed() {
+  return settings.endCamera !== false && settings.endScreen !== false && Array.isArray(window.__tkVec) && endScreenUp()
+    && !document.documentElement.hasAttribute('data-tk-endsolid');
+}
+/** Turning starts (Alt + click): a new orbit, or the kept one turns on. */
+function orbitStart() {
+  if (!hud._orbit) hud._orbit = { init: false, da: 0, de: 0, zoom: 1, n: 0 };
+  hud._orbit.on = true;
+  document.documentElement.setAttribute('data-tk-orbit', '');
+  orbitButton(false);
+  try {
+    const p = document.body.requestPointerLock();
+    if (p && p.catch) p.catch(() => {});
+  } catch (e) { /* plain movement then */ }
+}
+/** Turning stops (Alt let go): the view stays, the reset button shows. */
+function orbitPause() {
+  const o = hud._orbit;
+  if (!o || !o.on) return;
+  o.on = false;
+  document.documentElement.removeAttribute('data-tk-orbit');
+  if (document.pointerLockElement === document.body) document.exitPointerLock();
+  orbitButton(true);
+}
+/** Camera back to the game (reset button, end screen gone, switched off). */
+function orbitStop() {
+  if (!hud._orbit) return;
+  orbitPause();
+  hud._orbit = null;
+  orbitButton(false);
+}
+function orbitButton(show) {
+  let b = document.querySelector('[data-tk-camreset]');
+  if (!show) { if (b) { clearInterval(b._tkCheck); b.remove(); } return; }
+  if (b) return;
+  // (a div, not a button: a focused button would take the Space key, which is the end screen's Continue)
+  b = document.createElement('div');
+  b.setAttribute('data-tk-camreset', '');
+  b.textContent = 'Reset camera';
+  b.style.cssText = 'position:fixed;left:50%;bottom:4%;transform:translateX(-50%);z-index:2147483000;padding:.55em 1.3em;'
+    + 'font:14px RubikRegular,sans-serif;color:#fff;background:rgba(14,24,34,.78);border:1px solid rgba(255,255,255,.18);'
+    + 'border-radius:6px;cursor:pointer;user-select:none;transition:background .15s,border-color .15s';
+  b.addEventListener('mouseenter', () => { b.style.background = 'rgba(30,52,70,.9)'; b.style.borderColor = 'rgba(118,255,51,.7)'; });
+  b.addEventListener('mouseleave', () => { b.style.background = 'rgba(14,24,34,.78)'; b.style.borderColor = 'rgba(255,255,255,.18)'; });
+  for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click']) b.addEventListener(type, (e) => e.stopPropagation());
+  b.addEventListener('click', () => orbitStop());
+  // (gone with the end screen even when the game stops drawing frames, e.g. once the countdown ends)
+  b._tkCheck = setInterval(() => { if (!orbitAllowed()) orbitStop(); }, 500);
+  document.body.append(b);
+}
+function orbitFrame(pos, rot) {
+  const o = hud._orbit;
+  const [X, Y, Z] = window.__tkVec || [];
+  if (!X || ((o.n++ % 30) === 0 && !orbitAllowed())) { orbitStop(); return; }
+  if (!o.init) {
+    const pitch = rot[X], yaw = rot[Z];
+    const d = [-Math.sin(yaw) * Math.cos(pitch), Math.cos(yaw) * Math.cos(pitch), Math.sin(pitch)];
+    const p0 = [pos[X], pos[Y], pos[Z]];
+    if (![...p0, pitch, yaw].every(Number.isFinite)) { orbitStop(); return; }
+    let tank = null;
+    try { tank = typeof window.__tkPos === 'function' ? myVec(window.__tkPos()) : null; } catch (e) { tank = null; }
+    let dist = 600;
+    if (tank) {
+      const along = (tank[0] - p0[0]) * d[0] + (tank[1] - p0[1]) * d[1] + (tank[2] - p0[2]) * d[2];
+      if (along > 150 && along < 5000) dist = along;
+    }
+    Object.assign(o, { pivot: p0.map((v, i) => v + d[i] * dist), r: dist, e: -pitch, a: Math.PI - yaw, init: true });
+  }
+  o.a += o.da;
+  o.e = Math.min(1.45, Math.max(-0.15, o.e + o.de));
+  o.r = Math.min(5000, Math.max(150, o.r * o.zoom));
+  o.da = 0; o.de = 0; o.zoom = 1;
+  const ce = Math.cos(o.e);
+  pos[X] = o.pivot[0] + o.r * ce * Math.sin(o.a);
+  pos[Y] = o.pivot[1] + o.r * ce * Math.cos(o.a);
+  pos[Z] = o.pivot[2] + o.r * Math.sin(o.e);
+  rot[X] = -o.e;
+  rot[Y] = 0;
+  rot[Z] = Math.PI - o.a;
+}
+const orbitTurning = () => !!(hud._orbit && hud._orbit.on);
+const orbitSwallow = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
+window.addEventListener('pointerdown', (e) => {
+  if (orbitTurning()) { orbitSwallow(e); return; }
+  if (!e.altKey || e.button !== 0 || !orbitAllowed()) return;
+  const t = e.target;
+  if (t && t.closest && t.closest('.BattleKillBoardComponentStyle-tableContainer, [data-tk-mystats], [data-tk-camreset], [class*="ChatComponentStyle-"], button, input, textarea, a, #tk-hud-ui')) return;
+  if (t && t.nodeType === 1 && getComputedStyle(t).cursor === 'pointer') return;
+  orbitSwallow(e);
+  orbitStart();
+}, true);
+for (const type of ['mousedown', 'mouseup', 'pointerup', 'click', 'dblclick', 'contextmenu', 'pointermove']) {
+  window.addEventListener(type, (e) => { if (orbitTurning()) orbitSwallow(e); }, true);
+}
+window.addEventListener('mousemove', (e) => {
+  if (!orbitTurning()) return;
+  if (!e.altKey) { orbitPause(); return; } // (Alt let go while another window had the focus)
+  orbitSwallow(e);
+  hud._orbit.da -= e.movementX * ORBIT_SPEED;
+  hud._orbit.de += e.movementY * ORBIT_SPEED;
+}, true);
+window.addEventListener('wheel', (e) => {
+  if (!orbitTurning()) return;
+  orbitSwallow(e);
+  hud._orbit.zoom *= Math.pow(1.0015, e.deltaY);
+}, { capture: true, passive: false });
+window.addEventListener('keyup', (e) => { if (e.key === 'Alt' && orbitTurning()) { orbitSwallow(e); orbitPause(); } }, true);
+window.addEventListener('blur', orbitPause);
+// (diagnostic, for hud-log.txt: errors of the page around the end of a battle (the next round didn't show
+// in 0.1.173): the first 25 of a session, with where they happened)
+let pageErrors = 0;
+const logPageError = (what, err, where) => {
+  if (pageErrors >= 25) return;
+  pageErrors++;
+  const stack = err && err.stack ? String(err.stack).split('\n').slice(0, 4).join(' | ') : '';
+  ipcRenderer.send('tk:log', `page error (${what}): ${String((err && err.message) || err).slice(0, 200)}${where ? ` @ ${where}` : ''}${stack ? ` :: ${stack.slice(0, 500)}` : ''}`);
+};
+window.addEventListener('error', (e) => logPageError('error', e.error || e.message, e.filename ? `${String(e.filename).split('/').pop()}:${e.lineno}:${e.colno}` : ''));
+window.addEventListener('unhandledrejection', (e) => logPageError('promise', e.reason, ''));
+/*
+ * The end screen's info strip, in the empty space at the top of the results panel (above the column titles):
+ * left the map with its mode and under it the battle's type (Railgun Master, Matchmaking ...), in the middle the result with
+ * the score (instead of the game's VICTORY header, hidden), right the battle's duration (the battle timer:
+ * from when you joined to the round's end).
+ */
+/*
+ * End screen GS column (0.2.17, his find: still off with 0.2.16's CSS width): the numbers' right edges lined up. Measured,
+ * not guessed: from 9 999 on the game draws the number in another style (bestGS: gradient text, its own font class) plus
+ * a blurred copy as its glow (a second span), and a fixed width didn't fit that. Each cell's number (and its glow) is
+ * moved with `translate` so its right edge sits where the widest number's would, centred in the column: the table's own
+ * layout is untouched. Layout values only (offsetLeft / offsetWidth: a translate doesn't change them).
+ */
+function gsAlign() {
+  const cells = document.querySelectorAll('.BattleKillBoardComponentStyle-tableContainer td.BattleKillBoardComponentStyle-col2');
+  if (!cells.length) return;
+  const rows = [];
+  let widest = 0;
+  for (const td of cells) {
+    const spans = [...td.children].filter((x) => x.tagName === 'SPAN' && /GearScoreStyle-/.test(x.className));
+    const main = spans.find((x) => !/bestGsLight/.test(x.className)) || spans[0];
+    if (!main || !main.offsetWidth) continue;
+    const w = main.getBoundingClientRect().width;
+    rows.push({ td, main, spans });
+    if (w > widest) widest = w;
+  }
+  for (const { td, main, spans } of rows) {
+    // (where the right edge goes: the widest number centred in the cell; on screen, minus the shift it has already)
+    const tr = td.getBoundingClientRect(), mr = main.getBoundingClientRect();
+    const had = parseFloat(main.style.translate) || 0;
+    const want = tr.left + (tr.width + widest) / 2;
+    const dx = Math.round((want - (mr.right - had)) * 10) / 10;
+    const v = Math.abs(dx) < 0.3 ? '' : `${dx}px`;
+    for (const s of spans) if (s.style.translate !== v) s.style.translate = v;
+  }
+}
+function endBar(show) {
+  let bar = document.querySelector('[data-tk-endbar]');
+  const table = show && document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
+  const thead = table && table.querySelector('thead');
+  const nav = window.__tkNav, store = lobbyStore();
+  let s = null;
+  try { if (thead && nav && nav.matchSnap && store) s = nav.matchSnap(store); } catch (e) { s = null; }
+  if (!thead || !s) { if (bar) bar.remove(); return; }
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.setAttribute('data-tk-endbar', '');
+    bar.style.cssText = 'position:fixed;z-index:2147480000;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;box-sizing:border-box;'
+      + 'pointer-events:none;color:#fff;font-family:BaseFontMedium,FallbackFontMedium,RubikRegular,sans-serif;white-space:nowrap';
+    document.body.append(bar);
+  }
+  // the battle: its name (the map's if it has none), under it mode / format / the map when the name isn't it
+  // (top: the map with its mode, "Island CTF"; under it the battle's type: "Railgun Master", Matchmaking ...
+  // A battle its creator named himself (a name not starting with the map's): that name on top, the map with
+  // its mode and the type under it. Default names start with the map's name: not shown twice)
+  const map = String(s.mapShort || s.map || '').trim();
+  const mapMode = [map || 'Battle', modeShort(s.mode)].filter(Boolean).join(' ');
+  const type = s.mm ? 'Matchmaking' : s.formatName && s.formatId !== 'NO_FORMAT' ? String(s.formatName) : '';
+  const custom = String(s.custom || '').trim();
+  const own = custom && map && !custom.toLowerCase().startsWith(map.toLowerCase()) ? custom : '';
+  const name = own || mapMode;
+  const sub = own ? [mapMode, type].filter(Boolean).join(' · ') : type;
+  // the result: teams by score (yours white), without teams your place
+  const me = (s.players || []).find((p) => p.me);
+  const ts = s.teams || {};
+  // (by the players' teams, as the match history: DM has team score fields too, 0 : 0 (it showed "DRAW 0 : 0"), 0.2.14)
+  const teamMode = (s.players || []).some((p) => p.team != null && /^TEAM_[AB]$/.test(String(p.team)));
+  let res = '', col = '#fff', score = '';
+  if (me && teamMode) {
+    const a = +ts.TEAM_A || 0, b = +ts.TEAM_B || 0;
+    const mine = me.team === 'TEAM_A' ? a : b, other = me.team === 'TEAM_A' ? b : a;
+    res = mine > other ? 'VICTORY' : mine < other ? 'DEFEAT' : 'DRAW';
+    col = mine > other ? 'rgb(118,255,51)' : mine < other ? 'rgb(255,102,102)' : '#fff';
+    // (your team's number blue, the other's red, as the game's table draws the teams (yours always blue), 0.2.17, his
+    // wish; ALFA / BRAVO colours before. Yours bright, the other's dimmed)
+    // (Legacy Team Colors: ALFA red, BRAVO blue, 0.2.22, his wish; only here: the match history keeps yours blue)
+    let legacy = false;
+    try { legacy = !!(window.__tkTeamLegacy && window.__tkTeamLegacy()); } catch (e) { legacy = false; }
+    const blue = (tm) => (legacy ? tm === 'TEAM_B' : me.team === tm);
+    const n = (v, tm) => `<span style="color:${blue(tm) ? 'rgb(96,164,255)' : 'rgb(255,112,92)'};opacity:${me.team === tm ? 1 : 0.55}">${v}</span>`;
+    score = `${n(a, 'TEAM_A')}<span style="color:rgba(255,255,255,.35);padding:0 .3em">:</span>${n(b, 'TEAM_B')}`;
+  } else if (me) {
+    const place = 1 + (s.players || []).filter((p) => !p.me && p.score > me.score).length;
+    res = `#${place}`;
+    col = place === 1 ? 'rgb(255,204,0)' : '#fff';
+  }
+  const t = hud._bt;
+  const dur = t ? fmtDur((t.done ? t.end : Date.now()) - t.start) : '–';
+  const small = 'font-size:.72em;letter-spacing:.08em;color:rgba(191,213,255,.75);text-transform:uppercase';
+  const html = `<span style="display:flex;flex-direction:column;gap:.15em;min-width:0"><span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.15em;overflow:hidden;text-overflow:ellipsis">${histEsc(name)}</span>`
+    + `<span style="${small}">${histEsc(sub)}</span></span>`
+    + `<span style="display:flex;flex-direction:column;align-items:center;gap:.1em"><span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.6em;line-height:1.1;letter-spacing:.06em;color:${col}">${res}</span>`
+    + `${score ? `<span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.9em;line-height:1.1;font-variant-numeric:tabular-nums">${score}</span>` : ''}</span>`
+    + `<span style="display:flex;flex-direction:column;align-items:flex-end;gap:.15em"><span style="${small}">Duration</span>`
+    + `<span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.15em;font-variant-numeric:tabular-nums">${dur}</span></span>`;
+  if (bar._html !== html) { bar._html = html; bar.innerHTML = html; }
+  // in the panel's empty top (from its top edge to the column titles), with the table's side padding
+  const r = table.getBoundingClientRect(), hr = thead.getBoundingClientRect();
+  const fs = parseFloat(getComputedStyle(table).fontSize) || 16;
+  const want = { left: `${Math.round(r.left + 1.2 * fs)}px`, width: `${Math.round(r.width - 2.4 * fs)}px`, top: `${Math.round(r.top + 0.8 * fs)}px`,
+    height: `${Math.max(Math.round(2.6 * fs), Math.round(hr.top - r.top - 1.8 * fs))}px`, fontSize: `${fs}px` };
+  for (const k in want) if (bar.style[k] !== want[k]) bar.style[k] = want[k];
+  // (a part with something of the game over it, e.g. a friend's invitation box, goes unseen until it's gone: the strip
+  // sits above the whole page, its duration stood on the invitation, 0.2.16, his find)
+  const panel = table.closest('.BattleComponentStyle-canvasContainer > div') || table;
+  for (const part of bar.children) {
+    const pr = part.getBoundingClientRect();
+    const pts = [[0.5, 0.5], [0.05, 0.1], [0.95, 0.1], [0.05, 0.9], [0.95, 0.9]];
+    const hid = !!pr.width && pts.some(([x, y]) => !freeAt(panel, { left: pr.left + pr.width * x, top: pr.top + pr.height * y, width: 0, height: 0 }));
+    const v = hid ? 'hidden' : '';
+    if (part.style.visibility !== v) part.style.visibility = v;
+  }
+}
+/*
+ * Screenshot button (0.2.25, his wish; setting endShot): a square of the panel's glass with a camera, right of the
+ * results panel at its top. A click saves the window as it is (without the button) to Pictures\Goku's Tanki Tweaks
+ * (main.js tk:shot), named after the battle and the time; a note under it says so, a click on the note shows the file.
+ * A div, not a button: a focused button would take Space, the end screen's Continue.
+ */
+const SHOT_ICON = '<svg viewBox="0 0 24 24" width="1.25em" height="1.25em" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+  + '<path d="M4 8h3l1.6-2.4h6.8L17 8h3v11H4z"/><circle cx="12" cy="13.2" r="3.4"/></svg>';
+function endShotButton() {
+  let b = document.querySelector('[data-tk-endshot]');
+  const table = settings.endShot !== false && document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
+  const r = table && table.getBoundingClientRect();
+  if (!r || !r.width) { if (b && !b._busy) b.remove(); return; }
+  const fs = parseFloat(getComputedStyle(table).fontSize) || 16;
+  if (!b) {
+    b = document.createElement('div');
+    b.setAttribute('data-tk-endshot', '');
+    b.innerHTML = SHOT_ICON;
+    b.style.cssText = 'position:fixed;z-index:2147480000;display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:2.6em;height:2.6em;'
+      + 'border-radius:.6em;background:rgba(3,14,22,.8);border:1px solid rgba(191,213,255,.16);box-shadow:0 .6em 2em rgba(0,0,0,.45);color:rgba(220,232,255,.85);'
+      + 'cursor:pointer;user-select:none;transition:border-color .15s,color .15s,background .15s';
+    b.addEventListener('mouseenter', () => { b.style.borderColor = 'rgba(118,255,51,.7)'; b.style.color = '#fff'; b.style.background = 'rgba(20,40,54,.9)'; });
+    b.addEventListener('mouseleave', () => { b.style.borderColor = 'rgba(191,213,255,.16)'; b.style.color = 'rgba(220,232,255,.85)'; b.style.background = 'rgba(3,14,22,.8)'; });
+    for (const type of ['pointerdown', 'mousedown', 'mouseup']) b.addEventListener(type, (e) => e.stopPropagation());
+    b.addEventListener('click', (e) => { e.stopPropagation(); endShotTake(b); });
+    document.body.append(b);
+  }
+  const want = { fontSize: `${fs}px`, left: `${Math.round(r.right + 0.6 * fs)}px`, top: `${Math.round(r.top)}px` };
+  for (const k in want) if (b.style[k] !== want[k]) b.style[k] = want[k];
+}
+/** The picture's name: "Tanki Island CTF 2026-12-06 21-14-05". */
+function endShotName() {
+  let s = null;
+  try { const nav = window.__tkNav, store = lobbyStore(); if (nav && nav.matchSnap && store) s = nav.matchSnap(store); } catch (e) { s = null; }
+  const map = s ? String(s.mapShort || s.map || '').trim() : '';
+  const d = new Date(), p = (n) => String(n).padStart(2, '0');
+  const when = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
+  return ['Tanki', map, s ? modeShort(s.mode) : '', when].filter(Boolean).join(' ');
+}
+async function endShotTake(b) {
+  if (b._busy) return;
+  b._busy = true;
+  document.querySelectorAll('[data-tk-shotnote]').forEach((x) => x.remove());
+  // (the button out of the picture: hidden, two frames drawn without it)
+  b.style.visibility = 'hidden';
+  await new Promise((ok) => window.requestAnimationFrame(() => window.requestAnimationFrame(ok)));
+  let res = null;
+  try { res = await ipcRenderer.invoke('tk:shot', endShotName()); } catch (e) { res = null; }
+  b.style.visibility = '';
+  b._busy = false;
+  if (!b.isConnected) return;
+  const r = b.getBoundingClientRect();
+  const n = document.createElement('div');
+  n.setAttribute('data-tk-shotnote', '');
+  n.textContent = res ? 'Saved · Show' : 'Not saved (hud-log.txt says why)';
+  n.style.cssText = `position:fixed;z-index:2147480000;left:${Math.round(r.left)}px;top:${Math.round(r.bottom + 6)}px;padding:.45em .8em;border-radius:.45em;white-space:nowrap;`
+    + `background:rgba(3,14,22,.9);border:1px solid ${res ? 'rgba(118,255,51,.55)' : 'rgba(255,102,102,.6)'};color:#fff;font:13px RubikRegular,sans-serif;`
+    + `transition:opacity .3s;cursor:${res ? 'pointer' : 'default'}`;
+  for (const type of ['pointerdown', 'mousedown', 'mouseup']) n.addEventListener(type, (e) => e.stopPropagation());
+  n.addEventListener('click', (e) => { e.stopPropagation(); if (res) ipcRenderer.send('tk:shot-show', res.file); n.remove(); });
+  document.body.append(n);
+  setTimeout(() => { n.style.opacity = '0'; }, 3500);
+  setTimeout(() => n.remove(), 3800);
+}
+/*
+ * Many players: each team scrolls on its own like in Tab (0.2.25, his wish; with and without Legacy Team Colors; a deathmatch's one list too), titles,
+ * strip and footer stay. The game draws one table body for everybody; patch endTeams hands it to __tkHud.endBodies before it's drawn:
+ * made into three: the first team's rows, the empty row between (Legacy Team Colors' second title bar sits in it), the
+ * other team's. Without the patch: one body that scrolls as a whole.
+ * Rows shown: Tab's share of the window's height (LEGACY_TAB_ROWS, legacyTabShare: 6 and 6 at 16:9, a smaller team lends its room).
+ */
+const END_ROW = 2.8125; // (em: a row with the gap under it)
+/** The game's table body (a React element) as the bodies to draw; null: as it is. Every table of the game comes here. */
+hud.endBodies = (el) => {
+  const rows = el && el.props && el.props.children;
+  if (settings.endScreen === false || !Array.isArray(rows)) return null;
+  const at = rows.findIndex((r) => r && r.props && r.props.id === 'teamRowSpace');
+  if (at < 1 || at === rows.length - 1) return null;
+  const part = (from, to, key) => ({ ...el, key, props: { ...el.props, children: rows.slice(from, to) } });
+  return [part(0, at, 'tk-team1'), part(at, at + 1, 'tk-between'), part(at + 1, rows.length, 'tk-team2')];
+};
+/** Before the first frame (Tab's watcher) and on the battle's tick. */
+function endFit(box) {
+  const bodies = box ? [...box.querySelectorAll('tbody')].map((el) => ({ el, n: [...el.rows].filter((r) => !/^(rowSpace|teamRowSpace)$/.test(r.id)).length })).filter((b) => b.n) : [];
+  if (!bodies.length) return;
+  const em = parseFloat(getComputedStyle(box).fontSize) || 16;
+  // (the panel from its top without the rows: strip, titles, the space between the teams; 5.5em: your stats under it)
+  const rest = box.getBoundingClientRect().top + box.offsetHeight - bodies.reduce((h, b) => h + b.el.offsetHeight, 0);
+  const room = Math.max(4, Math.floor(Math.min(innerHeight * LEGACY_TAB_ROWS, innerHeight - rest - 5.5 * em) / (END_ROW * em)));
+  const show = bodies.length === 2 ? legacyTabShare(bodies[0].n, bodies[1].n, room) : [room];
+  bodies.forEach((b, k) => { const v = String(show[k]); if (b.el.style.getPropertyValue('--tk-endshow') !== v) b.el.style.setProperty('--tk-endshow', v); });
+}
+setInterval(() => { try { battleTimer(); } catch (e) { hud.warn('battle timer', e); } }, 250);
+setInterval(() => { try { chatBtnMeasure(); } catch (e) { /* next tick */ } }, 500);
+

@@ -1,0 +1,160 @@
+/*
+ * Invitations and the friends list as a panel like the settings (0.2.19, his wish; same switch): the screen's block a
+ * card ([data-tk-panel]), the layers from it up to its screen marked ([data-tk-panelov]: their backgrounds see-through,
+ * the outermost one blurs what's behind). Behind it the battle keeps running (keepBattle; brought to the front once when it
+ * appears), in the lobby the hangar (keepHangar) with the copy of the main menu. A click beside it = back.
+ */
+/*
+ * The client's battle extras (CTF blink box, flag countdowns, battle timer) hang on the page itself, above everything (his
+ * find: they stayed sharp over a panel's blur). While a panel or the settings are open over a battle they move into the
+ * battle's own layer, right before the panel's layer, without their high stacking order: they're then part of what's
+ * behind the panel, blurred by it and covered by its card as the battle itself. Closed: back on the page as before.
+ */
+const BATTLE_EXTRAS = '.tk-ctf-blink, .tk-flagtimer, #tk-battletimer';
+function battleExtrasPlace() {
+  const els = document.querySelectorAll(BATTLE_EXTRAS);
+  if (!els.length) return;
+  let layer = null;
+  if (settings.settingsOverlay !== false) {
+    const cont = document.querySelector('.BattleComponentStyle-canvasContainer');
+    const panel = cont && (cont.querySelector('[data-tk-panel]') || cont.querySelector(SET_BLOCK));
+    layer = panel ? panel.closest('[data-tk-panelov="root"]') || panel.closest('.BattleComponentStyle-canvasContainer > div') : null;
+  }
+  // (and the pause menu, his wish: its dark layer hid the blink entirely (they hid themselves under anything of the
+  // game's). It isn't in the battle's layer but in the game's box layer (#modal-root, z-index 60, probed in his battle):
+  // the extras stay on the page, only without their high stacking order: under it, darkened like the score box)
+  const pause = !layer && [...document.querySelectorAll('#modal-root [class*="BattlePauseMenuComponentStyle-"]')].some((x) => x.getClientRects().length);
+  for (const el of els) {
+    if (pause) {
+      if (!el.hasAttribute('data-tk-behind')) el.setAttribute('data-tk-behind', '');
+      if (el.style.zIndex !== 'auto') el.style.zIndex = 'auto';
+    } else if (layer) {
+      // (moved only when not already in that layer before the panel: a move is a page change, the observer calls this
+      // again; with several extras each one is "before the panel", not each one right before it)
+      const placed = el.parentElement === layer.parentElement && !!(el.compareDocumentPosition(layer) & Node.DOCUMENT_POSITION_FOLLOWING);
+      if (!placed) layer.parentElement.insertBefore(el, layer);
+      if (!el.hasAttribute('data-tk-behind')) el.setAttribute('data-tk-behind', '');
+      if (el.style.zIndex !== 'auto') el.style.zIndex = 'auto';
+    } else if (el.hasAttribute('data-tk-behind')) {
+      el.removeAttribute('data-tk-behind');
+      el.style.zIndex = '';
+      document.body.append(el);
+    }
+  }
+}
+setInterval(() => { try { battleExtrasPlace(); } catch (e) { /* next tick */ } }, 150);
+/** The panels' cards: around their contents (+ room), at most to just above the window's bottom. */
+function panelMeasure() {
+  for (const block of document.querySelectorAll('[data-tk-panel]')) panelMeasureOne(block);
+}
+function panelMeasureOne(block) {
+  const friends = block.getAttribute('data-tk-panel') === 'friends';
+  const pos = getComputedStyle(block).position;
+  if (pos === 'static') block.style.position = 'relative';
+  // (the friends list shifted down a little, clear of the tab line: relative, the game's layout stays as it is)
+  if (friends && (pos === 'static' || pos === 'relative') && block.style.top !== '1.1em') block.style.top = '1.1em';
+  const b = block.getBoundingClientRect();
+  let l = Infinity, t = Infinity, r = -Infinity, bo = -Infinity;
+  for (const c of block.children) {
+    const x = c.getBoundingClientRect();
+    if (!x.width || !x.height) continue;
+    l = Math.min(l, x.left); t = Math.min(t, x.top); r = Math.max(r, x.right); bo = Math.max(bo, x.bottom);
+  }
+  if (l === Infinity) return;
+  // (left / right: the friends list's header row (search / Decline all), the same on both tabs: REQUEST's table reaches a
+  // bit further out and its card came out wider, his find)
+  // (Invitations the same by its header (search) row: its list reaches further right for the scrollbar, the gap on the
+  // right came out bigger, his find)
+  const head = block.querySelector(':scope > [class*="FriendRequestComponentStyle-blockInformationCommunity"], :scope > [class*="InvitationWindowsComponentStyle-header"]');
+  const hr = head && head.getBoundingClientRect();
+  if (hr && hr.width) { l = hr.left; r = hr.right; }
+  // (REQUEST: its title with the number of requests, left of DECLINE ALL; the table lined up with that row (it sat 9 px
+  // to the right))
+  if (friends && head && /NoSearch/.test(head.className)) {
+    let title = head.querySelector(':scope > [data-tk-reqtitle]');
+    if (!title) { title = document.createElement('div'); title.setAttribute('data-tk-reqtitle', ''); title.innerHTML = 'Friend requests<b></b>'; head.prepend(title); }
+    const n = String(block.querySelectorAll('.TableComponentStyle-tBody > tr').length);
+    if (title.lastChild.textContent !== n) title.lastChild.textContent = n;
+    const table = block.querySelector(':scope > .TableComponentStyle-table');
+    if (table && hr.width) {
+      const cur = parseFloat(table.dataset.tkShift || '0');
+      const d = Math.round(hr.left - (table.getBoundingClientRect().left - cur));
+      if (d !== cur) { table.style.transform = d ? `translateX(${d}px)` : ''; table.dataset.tkShift = String(d); }
+    }
+  }
+  const em = parseFloat(getComputedStyle(block).fontSize) || 16;
+  const px = 1.6 * em, py = 1.4 * em;
+  // (the lowest the card goes. The friends tab: always down to there (his find: it grew a second after opening: the list
+  // shows the online friends first, then all of them). REQUEST: the table as tall as its requests, up to the same bottom,
+  // then it scrolls (his wish; the game's table body was always that tall))
+  const maxBottom = innerHeight - (friends ? 2.2 : 0.8) * em;
+  const tb = friends && block.querySelector('.TableComponentStyle-tBody');
+  if (tb) {
+    const table = tb.closest('.TableComponentStyle-table');
+    const below = table ? Math.max(0, table.getBoundingClientRect().bottom - tb.getBoundingClientRect().bottom) : 0;
+    const mh = `${Math.max(80, Math.round(maxBottom - py - tb.getBoundingClientRect().top - below))}px`;
+    if (block.style.getPropertyValue('--tk-tbmax') !== mh) {
+      block.style.setProperty('--tk-tbmax', mh);
+      // (measured again with the table at its new height)
+      bo = -Infinity;
+      for (const c of block.children) { const x = c.getBoundingClientRect(); if (x.width && x.height) bo = Math.max(bo, x.bottom); }
+    }
+  }
+  // (Invitations: the game sizes it for the full window, its buttons sat at the very bottom and the card's gap under
+  // them came out smaller than at the sides (his find). The buttons go up to the side gap above the card's lowest
+  // bottom, the player list shorter by as much (it would run under them). Measured each time from the game's own layout
+  // (styles cleared and set again in one go: nothing drawn in between; the page watcher only reacts to added / removed
+  // elements). A shorter list alone didn't move them (1st try): the buttons are moved themselves, after the list)
+  const btns = !friends && block.querySelector('.InvitationWindowsComponentStyle-buttonsContainer');
+  if (btns) {
+    const users = block.querySelector('.InvitationWindowsComponentStyle-usersScroll');
+    // (the drawn buttons' bottom, not their container's: it may have room below them)
+    const low = () => {
+      let y = -Infinity;
+      for (const x of btns.querySelectorAll('.InvitationWindowsComponentStyle-backButton, .InvitationWindowsComponentStyle-inviteButton')) { const q = x.getBoundingClientRect(); if (q.height) y = Math.max(y, q.bottom); }
+      return y === -Infinity ? btns.getBoundingClientRect().bottom : y;
+    };
+    btns.style.transform = '';
+    if (users) users.style.maxHeight = '';
+    const target = maxBottom - px;
+    const d = Math.round(low() - target);
+    if (d > 0) {
+      if (users) users.style.maxHeight = `${Math.max(80, Math.round(users.getBoundingClientRect().height - d))}px`;
+      const d2 = Math.round(low() - target);
+      if (d2 > 0) btns.style.transform = `translateY(-${d2}px)`;
+    }
+    // (the card ends the side gap below the buttons, whatever of the game's reaches lower)
+    bo = low();
+  }
+  bo = friends && block.querySelector('.FriendListComponentStyle-scrollCommunity') ? maxBottom : Math.min(bo + (btns ? px : py), maxBottom);
+  // (the top: clear of the top bar)
+  const cell = accFullscreenCell();
+  const bar = cell && topBarOf(cell);
+  const minTop = bar ? bar.getBoundingClientRect().bottom + 0.8 * em : 0;
+  const top = Math.max(t - py, minTop);
+  const v = { '--tk-pl': l - px - b.left, '--tk-pt': top - b.top, '--tk-pw': r - l + 2 * px, '--tk-ph': bo - top };
+  for (const [k, n] of Object.entries(v)) { const val = `${Math.round(n)}px`; if (block.style.getPropertyValue(k) !== val) block.style.setProperty(k, val); }
+}
+function panelOverlay() {
+  if (settings.settingsOverlay === false) return;
+  try { panelMeasure(); } catch (err) { /* next change */ }
+  for (const p of PANELS) {
+    const block = document.querySelector(p.card);
+    if (!block || block.getAttribute('data-tk-panel') === p.id) continue;
+    block.setAttribute('data-tk-panel', p.id);
+    const chain = [];
+    let root = null;
+    for (let x = block.parentElement; x && x !== document.body && x.id !== 'app-root' && x.id !== 'root'; x = x.parentElement) {
+      chain.push(x);
+      const up = x.parentElement;
+      if (up && (up.id === 'app-root' || up.classList.contains('BattleComponentStyle-canvasContainer'))) { root = x; break; }
+    }
+    for (const x of chain) x.setAttribute('data-tk-panelov', x === root ? 'root' : '');
+    if (!root && chain.length) chain[chain.length - 1].setAttribute('data-tk-panelov', 'root');
+    const overBattle = accInBattle();
+    if (overBattle) { try { if (window.__tkBattleFront) window.__tkBattleFront(); if (window.__tkBattleShow) window.__tkBattleShow(); } catch (err) { /* stays */ } }
+    else menuCopyShow('menu');
+  }
+  try { panelMeasure(); } catch (err) { /* next change */ }
+}
+

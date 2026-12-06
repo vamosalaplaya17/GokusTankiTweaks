@@ -17,7 +17,7 @@ function spotify(server) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-unit-'));
   fs.mkdirSync(path.join(dir, 'userData'), { recursive: true });
   const enc = Buffer.from('ENC1' + Buffer.from('REFRESH-1').toString('hex')).toString('base64');
-  fs.writeFileSync(path.join(dir, 'userData', 'spotify-auth.json'), JSON.stringify({ clientId: null, enc: true, refresh: enc, scope: 'user-read-playback-state' }));
+  fs.writeFileSync(path.join(dir, 'userData', 'spotify-auth.json'), JSON.stringify({ clientId: 'fedcba9876543210fedcba9876543210', enc: true, refresh: enc, scope: 'user-read-playback-state' }));
   const calls = [];
   const fetch = async (url, init = {}) => {
     calls.push(String(url));

@@ -8,6 +8,16 @@ module.exports = async function lobby(client) {
     const report = await page.evaluate(() => window.__tkTest.patchReport());
     expect(report.length).toBeGreaterThan(50);
     expect(report.filter((r) => !r.ok).map((r) => `${r.id}:${r.matches}`)).toEqual([]);
+    // (the page's game names (classes, screens, toString texts) checked on the served script too)
+    const names = report.find((r) => r.id === 'gameNames');
+    expect(names && names.checked).toBeGreaterThan(100);
+  });
+
+  await check('the client times its own work (015-perf): timers labelled, a small share', async () => {
+    const r = await page.evaluate(() => window.__tkTest.perf());
+    expect(r.top.length).toBeGreaterThan(3);
+    expect(r.top.some((i) => i.kind === 'timer' && ['listTick', 'battleExtrasPlace', 'battleTimer'].includes(i.label))).toBe(true);
+    expect(r.share).toBeLessThan(5);
   });
 
   await check('F8 opens the menu with all patches active, Esc closes it', async () => {
@@ -38,6 +48,48 @@ module.exports = async function lobby(client) {
     const before = await sel();
     await client.press('Down');
     await poll(sel).not.toBe(before);
+  });
+
+  await check('battle list strip: match history, garage, friends, clan; M the match history, G opens the garage, back = the battle list', async () => {
+    const strip = page.locator('[data-tk-lfstrip]').first();
+    const shown = () => page.evaluate(() => [...document.querySelectorAll('[data-tk-lfstrip] > ul > li')].filter((l) => !l.hasAttribute('data-tk-lfhide'))
+      .map((l) => (l.getAttribute('data-tk-lfown') || (/(news|chat|friend|clan)Button/.exec(l.outerHTML) || [])[1])));
+    await poll(async () => (await shown()).slice(0, 3)).toEqual(['history', 'garage', 'friend']);
+    expect((await shown()).filter((x) => x === 'news' || x === 'chat')).toEqual([]);
+    await expect(strip.locator('[data-tk-lfown="garage"] [data-tk-fkey]')).toHaveText('G');
+    const mask = await page.evaluate(() => [...document.querySelectorAll('[data-tk-lfown="garage"] *')].map((x) => getComputedStyle(x).maskImage).find((m) => m && m !== 'none'));
+    expect(mask).toContain('iconLobbyMenuGarage');
+    const back = async () => {
+      await page.evaluate(() => window.__tkTest.store().cas(window.__tkNav.back()));
+      await poll(() => screen(page)).toBe('Lobby.Battles.List');
+      await page.waitForTimeout(1200); // (the game can step on to the main menu: the list comes back)
+      await poll(() => screen(page)).toBe('Lobby.Battles.List');
+    };
+    await strip.locator('[data-tk-lftab]').click();
+    await page.waitForTimeout(400);
+    // the match history: its button, M closes and opens it, Esc
+    const hist = page.locator('[data-tk-hist]:not([data-closing])');
+    await expect(strip.locator('[data-tk-lfown="history"] [data-tk-fkey]')).toHaveText('M');
+    await strip.locator('[data-tk-lfown="history"]').click();
+    await expect(hist).toBeVisible();
+    await client.press('m');
+    await expect(hist).toHaveCount(0);
+    await client.press('m');
+    await expect(hist).toBeVisible();
+    await client.press('Escape');
+    await expect(hist).toHaveCount(0);
+    expect(await screen(page)).toBe('Lobby.Battles.List');
+    // (pressed as long as a hand does)
+    await strip.locator('[data-tk-lfown="garage"]').hover();
+    await strip.locator('[data-tk-lfown="garage"]').click({ delay: 250 });
+    await poll(() => screen(page), { timeout: 30000 }).toBe('Garage');
+    await back();
+    await expect(page.locator('[data-tk-lfstrip][data-ok] [data-tk-lfown="garage"]').first()).toBeAttached();
+    for (let i = 0; i < 6; i++) { // (more than once: the game's two steps back fell into one frame only now and then)
+      await client.press('g');
+      await poll(() => screen(page)).toBe('Garage');
+      await back();
+    }
   });
 
   // (the game data the client reads through __tkNav: after a game update these returned empty while their patch said ok)
@@ -79,6 +131,15 @@ module.exports = async function lobby(client) {
     await expect(box.locator('.tka-row')).toHaveCount(accounts.length);
     await client.press('Escape');
     await expect(box).toBeHidden();
+  });
+
+  await check('main menu: G opens the garage, back = the main menu', async () => {
+    await home(client);
+    await poll(() => page.evaluate(() => window.__tkTest.menuFree())).toBe('ok');
+    await client.press('g');
+    await poll(() => screen(page), { timeout: 30000 }).toBe('Garage');
+    await page.evaluate(() => window.__tkTest.store().cas(window.__tkNav.back()));
+    await poll(() => screen(page)).toBe('Lobby.Home');
   });
 
   await check('friends list: F opens it, rows show and are remembered (friendsLive), Esc closes it', async () => {

@@ -7,7 +7,8 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { preloadFns, PRELOAD_LINES } = require('./preload-fns.js');
+const vm = require('vm');
+const { preloadFns, block, PRELOAD_LINES, whereCode } = require('./preload-fns.js');
 
 test('histEsc: the four HTML characters, nothing else; null and undefined = empty', () => {
   const { histEsc } = preloadFns(['histEsc']);
@@ -91,6 +92,32 @@ test('modes and preset texts: short mode names, sentence-case options, type and 
   assert.equal(f.presetLimit('15'), '15');
 });
 
+test('battle presets: the numbers always in the game\'s ranges (999 players)', () => {
+  const { presetFit } = preloadFns(['presetFit']);
+  const api = (lim) => ({ limits: () => lim });
+  const L = { minPlayers: 1, maxPlayers: 10, maxTime: 60, maxScore: 100 };
+  const fit = (p, a = api(L)) => { const q = presetFit(a, {}, p); return [q.maxPlayers, q.timeLimit, q.scoreLimit]; };
+  assert.deepEqual(fit({ maxPlayers: '999', timeLimit: '9999', scoreLimit: '∞' }), ['10', '60', '∞']);
+  assert.deepEqual(fit({ maxPlayers: '4', timeLimit: '15', scoreLimit: '7' }), ['4', '15', '7'], 'fitting ones stay');
+  assert.deepEqual(fit({ maxPlayers: '', timeLimit: '∞', scoreLimit: '500' }), ['1', '∞', '100']);
+  assert.deepEqual(fit({ maxPlayers: '-3', timeLimit: '', scoreLimit: '1' }), ['1', '', '1']);
+  // (the map or the limits unknown: two digits like the game's own field)
+  assert.equal(fit({ maxPlayers: '999' }, api({ ...L, maxPlayers: null }))[0], '99');
+  assert.equal(fit({ maxPlayers: '999' }, api(null))[0], '99');
+  assert.equal(fit({ maxPlayers: '999' }, null)[0], '99');
+  assert.equal(fit({ maxPlayers: '999' }, { limits: () => { throw new Error('x'); } })[0], '99');
+});
+
+test('Legacy Team Colors in Tab: the rows each team shows when there is no room for all', () => {
+  const { legacyTabShare: f } = preloadFns(['legacyTabShare']);
+  assert.deepEqual([...f(4, 8, 24)], [4, 8], 'all fit');
+  assert.deepEqual([...f(20, 20, 24)], [12, 12]);
+  assert.deepEqual([...f(4, 30, 24)], [4, 20], 'the smaller team whole');
+  assert.deepEqual([...f(30, 4, 24)], [20, 4]);
+  assert.deepEqual([...f(15, 30, 25)], [12, 13]);
+  assert.deepEqual([...f(0, 30, 24)], [0, 24]);
+});
+
 test('preset ranks: the game\'s rule (lowest up to your rank, highest from your rank), the map\'s default when unset', () => {
   const { presetRanks } = preloadFns(['presetRanks']);
   const api = (r) => ({ ranks: () => r });
@@ -105,11 +132,11 @@ test('preset ranks: the game\'s rule (lowest up to your rank, highest from your 
 });
 
 test('no regex in the sources lost its backslashes ("(d+)" meant as "\\(\\d+\\)")', () => {
-  const src = path.join(__dirname, '..', '..', 'src');
+  const root = path.join(__dirname, '..', '..');
   const hits = [];
-  for (const f of fs.readdirSync(src).filter((x) => x.endsWith('.js'))) {
-    fs.readFileSync(path.join(src, f), 'utf8').split('\n').forEach((l, i) => {
-      if (/(?<!\\)\((?:d|s|w|S|D|W)[+*?]\)/.test(l)) hits.push(`src/${f}:${i + 1}: ${l.trim().slice(0, 100)}`);
+  for (const f of require('../../scripts/build-preload.js').sources()) {
+    fs.readFileSync(path.join(root, f), 'utf8').split('\n').forEach((l, i) => {
+      if (/(?<!\\)\((?:d|s|w|S|D|W)[+*?]\)/.test(l)) hits.push(`${f}:${i + 1}: ${l.trim().slice(0, 100)}`);
     });
   }
   assert.deepEqual(hits, []);
@@ -117,6 +144,323 @@ test('no regex in the sources lost its backslashes ("(d+)" meant as "\\(\\d+\\)"
 
 test('histEsc text never inside a single-quoted HTML attribute (it doesn\'t escape \')', () => {
   const hits = [];
-  PRELOAD_LINES.forEach((l, i) => { if (/=\s*'[^'\n]*\$\{\s*histEsc\(/.test(l) || /=\s*'\s*\+\s*histEsc\(/.test(l)) hits.push(`src/preload.js:${i + 1}`); });
+  PRELOAD_LINES.forEach((l, i) => { if (/=\s*'[^'\n]*\$\{\s*histEsc\(/.test(l) || /=\s*'\s*\+\s*histEsc\(/.test(l)) hits.push(whereCode(i)); });
   assert.deepEqual(hits, []);
+});
+
+test('perf (015-perf): labels, timed wraps and hooks, the report', () => {
+  const f = preloadFns(['PERF', 'perfItem', 'perfAdd', 'perfLabels', 'perfSrcLabels', 'perfLabel', 'perfWrap', 'perfHooks', 'perfHook',
+    'perfReset', 'perfReport'], { performance });
+  assert.equal(f.perfLabel(function listTick() {}), 'listTick');
+  assert.equal(f.perfLabel(() => { try { battleTimer(); } catch (e) { /* x */ } }), 'battleTimer'); // eslint-disable-line no-undef
+  assert.equal(f.perfLabel(() => { if (a) awayTick(); }), 'awayTick'); // eslint-disable-line no-undef
+  assert.equal(f.perfLabel(() => el.remove()), 'remove'); // eslint-disable-line no-undef
+  assert.equal(f.perfLabel(() => 1), 'anonymous');
+  const w = f.perfWrap(function job(x) { return x * 2; }, 'timer');
+  assert.equal(w(21), 42);
+  assert.throws(() => f.perfWrap(() => { throw new Error('x'); }, 'timer')(), /x/);
+  const self = { n: 5 };
+  const h = f.perfHook('scalingHook', function (k) { return this.n + k; });
+  assert.equal(h.call(self, 1), 6);
+  assert.equal(f.perfHook('scalingHook', h === null ? null : f.perfHooks.get('scalingHook').fn), h, 'one wrapper per hook');
+  const r = f.perfReport();
+  const by = Object.fromEntries(r.top.map((i) => [`${i.kind} ${i.label}`, i.runs]));
+  assert.deepEqual(by, { 'timer job': 1, 'timer anonymous': 1, 'hook scalingHook': 1 });
+  f.perfReset();
+  assert.deepEqual(f.perfReport().top, []);
+});
+
+test('taskbar flash (410-background): once per invitation and battle start, nothing for what was there at the page\'s start', () => {
+  const sent = [], window = { __tkInviteBattle: { at: 5 }, __tkInvite: { at: 1 } }, settings = {};
+  let inBattle = true;
+  const { flashTick } = preloadFns(['flashSeen', 'flashTick'], { window, settings, accInBattle: () => inBattle, ipcRenderer: { send: (ch, what) => sent.push(what) } });
+  flashTick();
+  assert.deepEqual(sent, [], 'the first look');
+  // (the box's own time runs on every second while it's up)
+  window.__tkInviteBattle = { at: 9 };
+  for (let i = 2; i < 12; i++) { window.__tkInvite = { at: i }; flashTick(); }
+  assert.deepEqual(sent, ['invitation']);
+  inBattle = false; flashTick(); inBattle = true; flashTick(); flashTick();
+  assert.deepEqual(sent, ['invitation', 'battle starting']);
+  settings.flashAway = false; window.__tkInviteBattle = { at: 20 }; flashTick();
+  settings.flashAway = true; flashTick();
+  assert.equal(sent.length, 2, 'off: nothing, also not once it\'s on again');
+});
+
+test('garage from the battle list (310 openGarage): the game\'s "load, then go" once; not locked or in a battle', () => {
+  const run = (o = {}) => {
+    const got = [], G = { show: () => !o.locked, go: () => {}, load: () => {}, loaded: () => false };
+    const window = { __tkGarage: G, __tkNav: { goLoad: (...a) => a } };
+    const f = preloadFns(['garageReady', 'openGarage'], { window, hud: { warn: (w, e) => { throw e; } }, accInBattle: () => !!o.battle, lobbyStore: () => ({ cas: (a) => got.push(a) }) });
+    f.openGarage(); f.openGarage();
+    return { got, G };
+  };
+  const { got, G } = run();
+  assert.deepEqual(got, [[G.go, G.load, G.loaded]], 'a second press right after does nothing');
+  for (const o of [{ locked: true }, { battle: true }]) assert.deepEqual(run(o).got, []);
+});
+
+test('back to the battle list (310 screenSee / hookScreens): the game\'s second step back seen inside one action, your own way home left alone', () => {
+  const run = (o = {}) => {
+    const hud = { _scrKey: 'scr' };
+    const f = preloadFns(['screenWatch', 'screenSee', 'hookScreens'], { hud, performance: { now: () => 1000 }, accInBattle: () => !!o.battle, clanWatch: () => {}, gameScreen: (s) => s.bas_1.scr.name });
+    // (an action = the screens it goes through; every next one is an action inside the one before, as the game's list does)
+    const store = { bas_1: { scr: { name: 'Garage' } }, cas(names) { if (!names.length) return; this.bas_1 = { scr: { name: names[0] } }; if (names.length > 1) this.cas(names.slice(1)); } };
+    f.hookScreens(store); f.hookScreens(store);
+    f.screenSee('Garage');
+    f.screenWatch.input = o.input || 900;
+    store.cas(o.way || ['Lobby.Battles.List', 'Lobby.Home']);
+    return f.screenWatch;
+  };
+  assert.equal(run().reopen, true);
+  assert.equal(run({ way: ['Lobby.Home'] }).reopen, false, 'straight home (the home button)');
+  assert.equal(run({ way: ['Lobby.Battles.List'] }).reopen, false, 'the list stays');
+  assert.equal(run({ input: 1000 }).reopen, false, 'a key / click of yours in between');
+  assert.equal(run({ battle: true }).reopen, false);
+});
+
+test('protection slots (205-garage-keys): a key picks, the same key drops, the game\'s slot question gets its click', () => {
+  let drawn = 0;
+  const clicked = [];
+  const comp = { state: {}, forceUpdate: () => { drawn++; } };
+  const full = [true, true, true, false];
+  const hud = {};
+  const f = preloadFns(['prot', 'PROT_FULL', 'protDraw', 'protCheck', 'protKey'], { hud, numKeyTick: () => {}, requestAnimationFrame: () => {},
+    protSlots: () => [0, 1, 2, 3].map((i) => ({ click: () => clicked.push(i), matches: () => full[i] })) });
+  f.prot.comp = comp;
+  f.protKey(1);
+  assert.equal(f.prot.pick, 1);
+  f.protKey(3);
+  assert.equal(f.prot.pick, 3, 'another key: that slot');
+  f.protKey(3);
+  assert.equal(f.prot.pick, null, 'the same key: dropped');
+  assert.equal(drawn, 3, 'the slots drawn anew each time');
+  // (picked empty, filled by the slot's own "+": not replaced by the next module; a full one picked stays picked)
+  f.protKey(3); f.protCheck();
+  assert.equal(f.prot.pick, 3);
+  full[3] = true; f.protCheck();
+  assert.equal(f.prot.pick, null, 'filled: the pick is used up');
+  f.protKey(0); f.protCheck();
+  assert.equal(f.prot.pick, 0);
+  f.protKey(0);
+  comp.state.needSelectSlotToMount = true;
+  f.protKey(2);
+  assert.deepEqual(clicked, [2]);
+  assert.equal(f.prot.pick, null);
+});
+
+test('no top-level function declared twice (the parts share one scope: the later one silently replaces the earlier)', () => {
+  const at = new Map();
+  PRELOAD_LINES.forEach((l, i) => { const m = /^(?:async )?function\*? ?([\w$]+)\(/.exec(l); if (m) at.set(m[1], [...(at.get(m[1]) || []), whereCode(i)]); });
+  assert.ok(at.size > 300, 'functions found');
+  assert.deepEqual([...at].filter(([, w]) => w.length > 1).map(([n, w]) => `${n}: ${w.join(', ')}`), []);
+});
+
+// ---- 0.2.25: page logic with stand-in elements
+
+/** An element with a place, a background and classes; parent / children as far as the tested code looks at them. */
+const fakeEl = (r, bg = 'none', attrs = {}) => {
+  const a = new Map(Object.entries(attrs));
+  return { a, getBoundingClientRect: () => ({ left: r[0], top: r[1], width: r[2], height: r[3], right: r[0] + r[2], bottom: r[1] + r[3] }), getClientRects: () => (r[2] ? [1] : []),
+    bg, style: {}, closest: () => null, hasAttribute: (n) => a.has(n), setAttribute: (n, v) => a.set(n, v), removeAttribute: (n) => a.delete(n) };
+};
+
+test('own background (030): drawn once as "cover" + darker, under the battle list only, anew for another size / setting, gone without a picture', () => {
+  const G = 'radial-gradient(rgb(32, 48, 64), rgb(3, 8, 13))';
+  const body = {}, drawn = [];
+  // (the list in a box, in the full-screen layer with the gradient)
+  const layer = Object.assign(fakeEl([0, 0, 1920, 1080], G), { parentElement: body, there: true, querySelector: () => (layer.there ? list : null), append: (c) => { c.parentElement = layer; c.isConnected = true; } });
+  const small = Object.assign(fakeEl([0, 100, 1400, 900], G), { parentElement: layer });
+  const list = Object.assign(fakeEl([0, 100, 1400, 900]), { parentElement: small });
+  const canvas = () => { const c = { style: {}, isConnected: false, parentElement: null, setAttribute: () => {}, remove: () => { c.isConnected = false; c.parentElement = null; },
+    getContext: () => ({ drawImage: (_i, ...a) => drawn.push(a), fillRect: (...a) => drawn.push(['dark', ...a]) }) }; return c; };
+  const settings = { bgDim: '0.3' }, screenWatch = { prev: 'Lobby.Home' };
+  const g = { window: { devicePixelRatio: 1 }, innerWidth: 1920, innerHeight: 1080, settings, screenWatch, getComputedStyle: (x) => ({ backgroundImage: x.bg }),
+    document: { body, createElement: canvas, querySelector: () => list } };
+  const f = preloadFns(['bgPic', 'BG_LIST', 'bgRect', 'bgPicDraw', 'bgPicPlace'], g);
+  f.bgPicDraw(); f.bgPicPlace();
+  assert.equal(f.bgPic.canvas, null, 'no picture');
+  f.bgPic.img = { naturalWidth: 2560, naturalHeight: 1920 };
+  f.bgPicDraw(); f.bgPicDraw();
+  assert.deepEqual(drawn, [[0, -180, 1920, 1440], ['dark', 0, 0, 1920, 1080]], 'once, filling the window, centred');
+  const c = f.bgPic.canvas;
+  f.bgPicPlace();
+  assert.equal(c.isConnected, false, 'not on the main menu');
+  screenWatch.prev = 'Lobby.Battles.List';
+  f.bgPicPlace(); f.bgPicPlace();
+  assert.equal(c.parentElement, layer, 'the full-screen layer, not the smaller box');
+  assert.equal(layer.style.isolation, 'isolate');
+  for (const other of ['Garage', 'Lobby.Battles.List.InviteToBattle']) {
+    screenWatch.prev = other; f.bgPicPlace();
+    assert.equal(c.isConnected, true, 'the list is still drawn: it stays');
+    layer.there = false; f.bgPicPlace();
+    assert.equal(c.isConnected, false, other);
+    layer.there = true;
+    assert.equal(layer.style.isolation, '');
+    screenWatch.prev = 'Lobby.Battles.List'; f.bgPicPlace();
+    assert.equal(c.isConnected, true);
+  }
+  settings.bgDim = '0'; drawn.length = 0; const ver = f.bgPic.ver;
+  f.bgPicDraw();
+  assert.deepEqual(drawn, [[0, -180, 1920, 1440]], '"No" darker');
+  assert.ok(f.bgPic.ver > ver, 'the strip draws its piece anew');
+  f.bgPic.pos = { x: 0.5, y: 0, z: 1 }; drawn.length = 0;
+  f.bgPicDraw(); f.bgPicDraw();
+  assert.deepEqual(drawn, [[0, 0, 1920, 1440]], 'another part of it: drawn anew, once');
+  f.bgPic.img = null; f.bgPicDraw();
+  assert.equal(f.bgPic.canvas, null);
+  assert.equal(c.isConnected, false, 'removed');
+});
+
+test('own background (030): fills the window whatever its shape, part and zoom; a picked one stays sharp enough for 4K', () => {
+  const { bgRect, bgShrink } = preloadFns(['bgRect', 'bgShrink']);
+  for (const [iw, ih] of [[1920, 1080], [4000, 3000], [5120, 1440], [1080, 2400], [300, 300], [8000, 500]]) {
+    for (const [W, H] of [[1920, 1080], [3440, 1440], [1280, 1024]]) {
+      for (const pos of [{ x: 0.5, y: 0.5, z: 1 }, { x: 0, y: 1, z: 1 }, { x: 1, y: 0, z: 2.4 }]) {
+        const [x, y, w, h] = bgRect(iw, ih, W, H, pos), e = 1e-6;
+        assert.ok(x <= e && y <= e && x + w >= W - e && y + h >= H - e, `${iw}x${ih} in ${W}x${H}`);
+        assert.ok(Math.abs(w / h - iw / ih) < 1e-6, 'never stretched');
+      }
+    }
+  }
+  assert.equal(bgRect(1080, 2400, 1920, 1080, { x: 0.5, y: 0, z: 1 })[1] + 0, 0, 'top of a phone picture');
+  const size = (w, h) => { const k = bgShrink(w, h); return [Math.round(w * k), Math.round(h * k)]; };
+  assert.deepEqual(size(1920, 1080), [1920, 1080], 'never bigger');
+  assert.deepEqual(size(5120, 1440), [5120, 1440], 'a very wide one keeps its height');
+  assert.deepEqual(size(7680, 4320), [3840, 2160]);
+  const [w, h] = size(6000, 8000);
+  assert.ok(w * h <= 16.1e6 && w > 3000, `${w} x ${h}`);
+});
+
+test('the strip\'s piece of the own background (320 bgStrip): the part that lies there, none without the picture', () => {
+  const drawn = [];
+  const c = { style: {}, setAttribute: () => {}, remove: () => { strip.c = null; }, getContext: () => ({ drawImage: (_s, ...a) => drawn.push(a) }) };
+  const strip = { style: {}, c: null, querySelector: () => strip.c, append: (x) => { strip.c = x; } };
+  const bgPic = { canvas: { width: 2400, isConnected: true } };
+  const { bgStrip } = preloadFns(['bgStrip'], { bgPic, innerWidth: 1920, document: { createElement: () => c } });
+  bgStrip(strip, 94, 964, 388, 92);
+  assert.deepEqual(drawn, [[117.5, 1205, 485, 115, 0, 0, 485, 115]], 'at 125 % Windows scaling');
+  bgPic.canvas.isConnected = false;
+  bgStrip(strip, 94, 964, 388, 92);
+  assert.equal(strip.c, null);
+});
+
+test('main menu parts under a game layer (170 coverLook): darkened as much as the layer, hidden under a window, back to normal', () => {
+  const { coverLook } = preloadFns(['coverLook'], { coverDim: 0.6 });
+  const part = { style: { visibility: '', opacity: '', filter: '', pointerEvents: '' } };
+  coverLook(part, 'dim');
+  assert.deepEqual(part.style, { visibility: '', opacity: '', filter: 'brightness(0.40)', pointerEvents: 'none' });
+  coverLook(part, 'hidden');
+  assert.equal(part.style.visibility, 'hidden');
+  coverLook(part, 'free');
+  assert.deepEqual(part.style, { visibility: '', opacity: '', filter: '', pointerEvents: '' });
+});
+
+test('screenshot name (240 endShotName): battle, mode and time, also without a battle', () => {
+  class FixedDate extends Date { constructor() { super(2026, 11, 6, 9, 4, 5); } }
+  const name = (snap) => preloadFns(['endShotName'], { Date: FixedDate, window: { __tkNav: { matchSnap: () => snap } }, lobbyStore: () => ({}), modeShort: (m) => ({ CTF: 'CTF' }[m] || '') }).endShotName();
+  assert.equal(name({ map: 'Island CTF', mapShort: 'Island', mode: 'CTF' }), 'Tanki Island CTF 2026-12-06 09-04-05');
+  assert.equal(name(null), 'Tanki 2026-12-06 09-04-05');
+});
+
+test('number keys in battle creation (300 numKeyTargets): the cards in reading order, not under a window, in a battle or switched off', () => {
+  const at = (x, y) => fakeEl([x, y, 200, 100]);
+  // (as the page holds them; a row's cards can be a few px apart in height)
+  const c = { b2: at(300, 305), a1: at(100, 100), b1: at(100, 300), a2: at(300, 104), hidden: fakeEl([0, 0, 0, 0]) };
+  const run = (o = {}) => {
+    const f = preloadFns(['CREATE_CARDS', 'numKeyTargets'], { settings: { numberKeys: !o.off }, garageKeyTargets: () => null, accInBattle: () => !!o.battle, innerWidth: 1920, innerHeight: o.low ? 50 : 1080,
+      coverAt: () => (o.covered ? 'hidden' : 'free'), document: { querySelectorAll: (q) => (q === f0.CREATE_CARDS[o.modes ? 1 : 0] ? Object.values(c) : []), querySelector: () => null } });
+    const t = f.numKeyTargets();
+    return t && t.map((x) => [x.n, Object.keys(c).find((k) => c[k] === x.el)]);
+  };
+  const f0 = preloadFns(['CREATE_CARDS']);
+  const want = [[1, 'a1'], [2, 'a2'], [3, 'b1'], [4, 'b2']];
+  assert.deepEqual(run(), want);
+  assert.deepEqual(run({ modes: true }), want, 'the game mode cards too');
+  for (const o of [{ off: true }, { battle: true }, { covered: true }, { low: true }]) assert.equal(run(o), null, JSON.stringify(o));
+});
+
+test('battle list strip (320 ownCopies): match history and garage in front of friends, one alone right before friends', () => {
+  const run = (own) => {
+    const li = (cls) => {
+      const a = new Map(), icon = { style: {}, mask: 'url(old)' };
+      const l = { cls, icon, a, dot: true, setAttribute: (n, v) => a.set(n, v), closest: () => l,
+        querySelectorAll: (q) => (q === 'img' ? (l.dot ? [{ remove: () => { l.dot = false; } }] : []) : [icon]) };
+      return l;
+    };
+    const row = ['newsButton', 'chatButton'].map(li);
+    const { ownCopies } = preloadFns(['ownCopies'], { getComputedStyle: (x) => ({ maskImage: x.mask }) });
+    ownCopies({ querySelector: (q) => row.find((l) => q.endsWith(l.cls)) }, own);
+    return row.map((l) => [l.a.get('data-tk-lfown') || null, l.icon.style.maskImage || null, l.dot]);
+  };
+  const H = { id: 'history', pic: () => 'h.svg', size: '100%' }, G = { id: 'garage', pic: () => 'g.svg', size: '145%' };
+  assert.deepEqual(run([H, G]), [['history', 'url("h.svg")', false], ['garage', 'url("g.svg")', false]]);
+  assert.deepEqual(run([G]), [[null, null, true], ['garage', 'url("g.svg")', false]]);
+  assert.deepEqual(run([H]), [[null, null, true], ['history', 'url("h.svg")', false]], 'no gap where the garage was');
+  assert.deepEqual(run([]).map((x) => x[0]), [null, null]);
+  assert.deepEqual(run([{ ...G, pic: () => { throw new Error('no patch'); } }]).map((x) => x[0]), [null, null], 'no picture: the button stays out');
+});
+
+test('end screen (240 endBodies): the game\'s one table body as team, gap, team; a deathmatch, other tables and the switch off as they are', () => {
+  const hud = {}, settings = {};
+  vm.runInNewContext(block('hud.endBodies =', 'hud.endBodies =', '};'), { hud, settings });
+  const row = (id) => ({ props: { id } }), gap = row('teamRowSpace');
+  const body = (rows) => ({ type: 'tbody', key: null, props: { className: 'x', children: rows } });
+  const ids = (b) => b.props.children.map((r) => r.props.id);
+  const el = body([row('a1'), row('a2'), gap, row('b1')]), out = hud.endBodies(el);
+  assert.deepStrictEqual([...out].map(ids).map((x) => [...x]), [['a1', 'a2'], ['teamRowSpace'], ['b1']]);
+  assert.ok([...out].every((b) => b.type === 'tbody' && b.props.className === 'x'), 'the body\'s own look stays');
+  assert.strictEqual(new Set([...out].map((b) => b.key)).size, 3, 'own keys');
+  assert.strictEqual(el.props.children.length, 4, 'the game\'s own element untouched');
+  for (const rows of [[row('a'), row('b')], [gap, row('b')], [row('a'), gap], [], undefined, row('a')]) assert.strictEqual(hud.endBodies(body(rows)), null);
+  assert.strictEqual(hud.endBodies(null), null);
+  settings.endScreen = false;
+  assert.strictEqual(hud.endBodies(el), null);
+});
+
+test('end screen (240 endFit): the rows each team shows, a smaller one lends its room, never fewer than 4 in all', () => {
+  const END_ROW = 2.8125, em = 16;
+  const fit = (innerHeight, ...teams) => {
+    const { endFit } = preloadFns(['LEGACY_TAB_ROWS', 'legacyTabShare', 'END_ROW', 'endFit'], { innerHeight, getComputedStyle: () => ({ fontSize: em + 'px' }) });
+    const bodies = teams.map((n) => {
+      const v = {};
+      return { v, rows: [...Array(n).fill({ id: '' }), { id: 'rowSpace' }], offsetHeight: n * END_ROW * em, style: { getPropertyValue: (k) => v[k] || '', setProperty: (k, x) => { v[k] = x; } } };
+    });
+    const rows = bodies.reduce((h, b) => h + b.offsetHeight, 0);
+    endFit({ querySelectorAll: () => bodies, offsetHeight: 150 + rows, getBoundingClientRect: () => ({ top: 80 }) });
+    return bodies.map((b) => b.v['--tk-endshow'] && Number(b.v['--tk-endshow']));
+  };
+  const room = Math.floor((1080 * 0.52) / (END_ROW * em)); // (12 at 1080)
+  assert.strictEqual(room, 12);
+  assert.deepStrictEqual(fit(1080, 20, 20), [6, 6]);
+  const [a, b] = fit(1080, 3, 20);
+  assert.ok(a >= 3 && b > 6 && a + b <= room, `3 v 20: ${a} and ${b}`);
+  assert.deepStrictEqual(fit(1080, 30), [room], 'a deathmatch: one list');
+  assert.strictEqual(fit(300, 20, 20).reduce((x, y) => x + y), 4, 'a tiny window');
+  assert.deepStrictEqual(fit(1080, 0, 5).map((x) => !!x), [false, true], 'a team without players');
+  preloadFns(['LEGACY_TAB_ROWS', 'END_ROW', 'endFit']).endFit(null); // (no end screen: nothing)
+});
+
+test('I on the battle list (330): Invite friends clicked only when the game didn\'t take the key', () => {
+  const play = ({ after = 'Lobby.Battles.List', screen = 'Lobby.Battles.List', key = {}, focus = null, usable = true, panel = null } = {}) => {
+    let on = null, now = screen, clicks = 0, wait = null;
+    const log = [];
+    vm.runInNewContext(block('window.addEventListener(', "e.code !== 'KeyI'", '}, true);'), {
+      window: { addEventListener: (_, f) => { on = f; } }, document: { activeElement: focus }, keyWait: null, panel, editLayer: null,
+      inviteTarget: () => ({ el: { click: () => { clicks++; } } }), copyLinkUsable: () => usable, hud: { warn: (w, e) => { throw e; } },
+      lobbyStore: () => ({}), gameScreen: () => now, ipcRenderer: { send: (ch, t) => log.push(t) }, setTimeout: (f) => { wait = f; },
+    });
+    on({ code: 'KeyI', ...key });
+    now = after;
+    if (wait) wait();
+    return [clicks, log.length];
+  };
+  assert.deepStrictEqual(play(), [1, 1], 'the game missed it');
+  assert.deepStrictEqual(play({ after: 'Lobby.Other' }), [0, 0], 'the game took it');
+  assert.deepStrictEqual(play({ screen: 'Lobby.Home', after: 'Lobby.Home' }), [0, 0], 'another screen');
+  assert.deepStrictEqual(play({ key: { ctrlKey: true } }), [0, 0], 'Ctrl+I');
+  assert.deepStrictEqual(play({ key: { repeat: true } }), [0, 0], 'held');
+  assert.deepStrictEqual(play({ focus: { tagName: 'INPUT' } }), [0, 0], 'typing');
+  assert.deepStrictEqual(play({ panel: {} }), [0, 0], 'F8 open');
+  assert.deepStrictEqual(play({ usable: false }), [0, 0], 'the button greyed or covered');
 });

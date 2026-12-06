@@ -8,7 +8,8 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { applyPatches, ALL_PATCHES, CORE } = require('../src/patcher.js');
+const { applyPatches, ALL_PATCHES, CORE, pageNames, checkNames, componentProps } = require('../src/patcher.js');
+const page = require('./build-preload.js');
 const { gameScript, CACHE } = require('../tests/unit/game-script.js');
 
 const LAST_GOOD = path.join(CACHE, 'last-good.txt');
@@ -21,6 +22,32 @@ function literalNames(src) {
   return [...out];
 }
 
+/*
+ * The game names the page code relies on besides the patches (style classes, screen ids, toString texts; patcher
+ * checkNames): the gone ones with the page parts using them; for a gone style property, what its component has now
+ * that it didn't have in the last good script (the likely new name).
+ */
+function namesCheck(code, name) {
+  const r = checkNames(code, pageNames(page.joined()));
+  if (!r.gone.length) { console.log(`game names: all ${r.checked} the page uses are there`); return 0; }
+  process.exitCode = 1;
+  console.log(`game names: ${r.gone.length} of ${r.checked} GONE (those page parts quietly do nothing):`);
+  const good = fs.existsSync(LAST_GOOD) ? fs.readFileSync(LAST_GOOD, 'utf8').trim() : '';
+  const old = good && good !== name && fs.existsSync(path.join(CACHE, good)) ? fs.readFileSync(path.join(CACHE, good), 'utf8') : null;
+  for (const g of r.gone) {
+    let hint = '';
+    if (g.kind === 'class') {
+      const comp = g.name.slice(0, g.name.indexOf('-'));
+      const now = componentProps(code, comp);
+      if (!now.length) hint = 'component gone';
+      else if (old) { const was = new Set(componentProps(old, comp)); const added = now.filter((p) => !was.has(p)); hint = added.length ? `new on it: ${added.join(', ')}` : 'nothing new on it'; }
+      else hint = `it has: ${now.join(', ')}`;
+    }
+    console.log(`  ${g.kind} ${g.name} (${g.parts.join(', ')})${hint ? `: ${hint}` : ''}`);
+  }
+  return r.gone.length;
+}
+
 (async () => {
   const { name, code, offline } = await gameScript();
   console.log(`game script: ${name}${offline ? ' (offline: the newest cached one)' : ''}`);
@@ -30,11 +57,13 @@ function literalNames(src) {
   const d = r.dialect || { renamed: [], unsure: [] };
   if (d.renamed.length) console.log(`core names renamed back: ${d.renamed.map(([k, n]) => `${n} -> ${k}`).join(', ')}`);
   if (d.unsure.length) console.log(`core names NOT found for sure: ${d.unsure.join(', ')} (patches using them may fail)`);
+  const namesGone = namesCheck(code, name);
   const failed = r.report.filter((x) => !x.ok && !x.skipped);
   console.log(`patches: ${r.report.length - failed.length}/${r.report.length} match`);
   if (!failed.length) {
-    // (only the game's real current script; a file picked by hand (TK_GAME_SCRIPT) is a test)
-    if (!process.env.TK_GAME_SCRIPT && !offline) { fs.writeFileSync(LAST_GOOD, name); console.log(`all good: ${name} is now the last good script`); } else console.log('all good');
+    // (only the game's real current script, with every game name there too; a file picked by hand (TK_GAME_SCRIPT) is a test)
+    if (namesGone) console.log('patches all good; NOT the last good script while game names are gone');
+    else if (!process.env.TK_GAME_SCRIPT && !offline) { fs.writeFileSync(LAST_GOOD, name); console.log(`all good: ${name} is now the last good script`); } else console.log('all good');
     return;
   }
   for (const f of failed) console.log(`  FAILED ${f.id} (${f.matches} matches): ${f.label}`);

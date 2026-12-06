@@ -21,3 +21,9 @@ build/
 tests/private-words.txt
 test-results/
 playwright-report/
+
+# the page script, joined from src/page/ by scripts/build-preload.js (edit the parts)
+src/preload.js
+
+# notes for Claude Code (with CLAUDE.md: kept locally, not published)
+notes/
