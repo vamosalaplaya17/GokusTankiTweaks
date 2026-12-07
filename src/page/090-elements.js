@@ -157,6 +157,11 @@ const MENU_AREAS = [
       { feature: 'tabSides', label: 'Bravo on the right', hint: 'in team Bravo your table on the right, Alfa’s on the left', patches: ['battleList'] },
       ...TAB_COLS.map((c) => ({ tab: c.id, label: c.label, hint: c.hint })),
     ] },
+    { title: 'Replays', icon: 'extras', items: [
+      { feature: 'replays', label: 'Record battles', hint: 'from the next battle you join; needs the match history', patches: ['replayRec'] },
+      { choice: 'replayMax', label: 'Replays: keep at most', options: [['100', '100 MB'], ['300', '300 MB'], ['1000', '1 GB']] },
+      { replayInfo: true, label: 'Saved replays' },
+    ] },
     { title: 'Pause menu', icon: 'battle', items: [
       { feature: 'battleList', label: 'Battle list in the pause menu', hint: 'browse & join battles during a battle', patches: ['battleList'] },
     ] },

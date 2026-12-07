@@ -1702,8 +1702,9 @@ const FRIEND_MENU_PATCHES = [{
    * Camera hook (end screen: Alt + click turns the camera around your tank while Alt is held). Every frame the 3D engine
    * asks the active camera controller (world.<controller>, e.g. the follow camera) to write position / rotation into a
    * params object, then copies those into the camera: function(t){var n=t.<ctl>;if(null==n)return ..;n.<write>(t.<params>),
-   * t.<camera>.<pos>.<copy>(t.<params>.<pos>),t.<camera>.<rot>.<copy>(t.<params>.<rot>),...}. The hook comes right after
-   * the controller wrote: window.__tkHud.cam(position, rotation) may change both (rotation = Euler x pitch, y 0, z yaw).
+   * t.<camera>.<pos>.<copy>(t.<params>.<pos>),t.<camera>.<rot>.<copy>(t.<params>.<rot>),t.<camera>.<set>(t.<params>.<fov>),...}. The
+   * hook comes right after the controller wrote: window.__tkHud.cam(position, rotation, params, its field of view's name) may change
+   * them (rotation = Euler x pitch, y 0, z yaw; field of view = up and down, in rad: a zoomed sniping turret's is smaller).
    * Vector field names (x, y, z) from the engine's look-at helper: r.<x>=Math.atan2(i,e),this.<v>.<y>=0,this.<v>.<z>=
    * -Math.atan2(t,n) -> window.__tkVec = [x, y, z].
    */
@@ -1712,19 +1713,109 @@ const FRIEND_MENU_PATCHES = [{
   apply(code) {
     const N = '[\\w$]+';
     if (code.includes('window.__tkHud.cam(')) return { matches: 0 };
-    const step = [...code.matchAll(new RegExp(`function\\(t\\)\\{var n=t\\.(${N});if\\(null==n\\)return ${N};(n\\.${N}\\(t\\.(${N})\\),)t\\.(${N})\\.(${N})\\.(${N})\\(t\\.\\3\\.(${N})\\),t\\.\\4\\.(${N})\\.\\6\\(t\\.\\3\\.(${N})\\),`, 'g'))];
+    const step = [...code.matchAll(new RegExp(`function\\(t\\)\\{var n=t\\.(${N});if\\(null==n\\)return ${N};(n\\.${N}\\(t\\.(${N})\\),)t\\.(${N})\\.(${N})\\.(${N})\\(t\\.\\3\\.(${N})\\),t\\.\\4\\.(${N})\\.\\6\\(t\\.\\3\\.(${N})\\),t\\.\\4\\.${N}\\(t\\.\\3\\.(${N})\\),`, 'g'))];
     if (step.length !== 1) return { matches: step.length };
     const [m] = step;
-    const params = m[3], pos = m[7], rot = m[9];
+    const params = m[3], pos = m[7], rot = m[9], fov = m[10];
     const look = [...code.matchAll(new RegExp(`(${N})\\.(${N})=Math\\.atan2\\(i,e\\),this\\.(${N})\\.(${N})=0,this\\.\\3\\.(${N})=-Math\\.atan2\\(t,n\\)`, 'g'))];
     // (the helper is in the script twice, two copies of the engine: they must agree)
     const vecs = new Set(look.map((x) => `${x[2]},${x[4]},${x[5]}`));
     if (!look.length || vecs.size !== 1) return { matches: 0 };
     const vec = [look[0][2], look[0][4], look[0][5]];
     const at = m.index + m[0].indexOf(m[2]) + m[2].length;
-    const hook = `window.__tkHud&&window.__tkHud.cam&&window.__tkHud.cam(t.${params}.${pos},t.${params}.${rot}),`;
+    const hook = `window.__tkHud&&window.__tkHud.cam&&window.__tkHud.cam(t.${params}.${pos},t.${params}.${rot},t.${params},"${fov}"),`;
     const out = `${code.slice(0, at)}${hook}${code.slice(at)}\n;window.__tkVec=${JSON.stringify(vec)};`;
     return { matches: 1, code: out };
+  },
+}, {
+  /*
+   * The replay recorder's reading points (0.3.1, 185-replay-record.js, notes/replay.md): every decoded packet before the game reads it, every one
+   * it sends before it's scrambled, every command before its model gets it. They only hand the game's objects to the page: nothing is changed.
+   * window.__tkRec = the field names the recorder reads (found by the classes' toString / error texts) + the battlefield model's id (battle: 8 bytes;
+   * the model whose constructor data is "BattlefieldCC [").
+   */
+  id: 'replayRec',
+  label: 'Recording battles (replays)',
+  apply(code) {
+    const W = '[\\w$]+';
+    if (code.includes('window.__tkRec=')) return { matches: 0 };
+    const esc = (s) => s.replace(/\$/g, '\\$');
+    const hook = (name, args) => `window.__tkHud&&window.__tkHud.${name}&&window.__tkHud.${name}(${args})`;
+    const res = {
+      inn: `for\\(var (?<v>${W})=${W}\\(\\)\\.${W}\\(${W}\\(\\)\\);${W}\\((?<t>${W})\\)\\.${W}\\(${W},\\k<v>\\);\\)\\{(?=${W}:for\\(;\\k<v>\\.(?<data>${W})\\.${W}\\(\\);\\)try\\{var (?<u>${W})=\\k<t>\\.${W}\\.${W}\\(\\k<v>\\);if\\(null==\\k<u>\\)throw ${W}\\("Decoded command is null"\\);var ${W}=\\k<u>;\\k<t>\\.(?<h>${W})\\.)`,
+      out: `(?<e>${W})=${W}\\(\\)\\.${W}\\(${W}\\(\\)\\);(?<t>${W})\\.${W}\\.${W}\\(\\k<e>,${W}\\),\\k<e>\\.${W}\\(\\);(?=var (?<u>${W})=${W}\\(\\)\\.${W}\\(${W}\\(\\)\\);${W}\\(\\k<t>\\)\\.${W}\\(\\k<u>,\\k<e>\\))`,
+      cmd: `throw ${W}\\("Model not found for methodId = "\\+(?<n>${W})\\.toString\\(\\)\\+", modelId = "\\+${W}\\(${W}\\)\\);${W}\\(\\)\\.${W}\\((?<t>${W})\\);try\\{(?=${W}\\.${W}\\(\\k<n>,(?<i>${W})\\)\\}finally)`,
+      map: `"readPosition: "\\+this\\.(?<at>${W})\\+" size: "\\+this\\.(?<bits>${W})\\+" mask:"`,
+      pb: `"\\\\n=== Optional Map ===\\\\n",\\(t\\+=this\\.(?<map>${W})\\.toString\\(\\)\\)\\+${W}\\(this\\.(?<data>${W})\\)`,
+      buf: `${W}\\.call\\(this\\),this\\.(?<buffer>${W})=t,this\\.(?<offset>${W})=n,this\\.${W}=1,!\\(this\\.\\k<offset>>=0\\)\\)throw ${W}\\(${W}\\("Byte offset is negative\\."\\)\\)`,
+      long: `\\(this,8\\);var t,n=this\\.(?<pos>${W});if\\(this\\.${W}\\)\\{var i=this\\.${W}\\.getInt32\\(n,!0\\)`,
+      obj: `\\((?<c>${W})\\)\\.(?<id>${W})=function\\(\\)\\{return this\\.${W}\\},${W}\\(\\k<c>\\)\\.(?<space>${W})=function\\(\\)\\{return this\\.${W}\\},${W}\\(\\k<c>\\)\\.${W}=function\\(\\)\\{return this\\.${W}\\},${W}\\(\\k<c>\\)\\.${W}=function\\(t\\)\\{var n=${W}\\(this\\)\\.${W}\\.get\\(t\\)`,
+      cc: `\\((?<c>${W})\\)\\.toString=function\\(\\)\\{var t="BattlefieldCC \\[\"`,
+    };
+    let bad = null;
+    const one = (re) => { const l = [...code.matchAll(new RegExp(re, 'g'))]; if (l.length !== 1 && bad == null) bad = l.length; return l.length === 1 ? l[0] : { groups: {} }; };
+    const f = Object.fromEntries(Object.entries(res).map(([k, re]) => [k, one(re)]));
+    if (bad != null) return { matches: bad };
+    const G = (k) => f[k].groups;
+    if (G('pb').data !== G('inn').data) return { matches: 0 };
+    const mask = one(`function\\(t,n\\)\\{this\\.(?<mask>${W})=n,this\\.${esc(G('map').bits)}=t,this\\.${esc(G('map').at)}=0\\}`);
+    const limit = one(`return this\\.${esc(G('long').pos)}=0,this\\.(?<limit>${W})=this\\.${W},this\\.${W}=-1,this\\}`);
+    const reg = one(`\\.${W}\\(this\\.(?<id>${W}),${W}\\(this\\)\\.${W}\\(new ${W}\\(${W}\\(${esc(G('cc').c)}\\),!1\\)\\)\\),`);
+    if (bad != null) return { matches: bad };
+    const id = one(`this\\.${esc(reg.groups.id)}=new ${W}\\((?<lo>-?[\\de]+),(?<hi>-?[\\de]+)\\)`);
+    if (bad != null) return { matches: bad };
+    const bytes = [id.groups.hi, id.groups.lo].flatMap((x) => [24, 16, 8, 0].map((s) => (Number(x) >> s) & 255));
+    const F = { data: G('pb').data, map: G('pb').map, bits: G('map').bits, mask: mask.groups.mask, buffer: G('buf').buffer, offset: G('buf').offset, pos: G('long').pos, limit: limit.groups.limit,
+      id: G('obj').id, space: G('obj').space, battle: bytes };
+    const edits = [
+      [f.inn, `${hook('recPacket', `0,${G('inn').t}.${G('inn').h},${G('inn').v}`)};`],
+      [f.out, `${hook('recPacket', `1,${G('out').t}.${G('inn').h},${G('out').e}`)};`],
+      [f.cmd, `${hook('recCommand', `${G('cmd').t},${G('cmd').n},${G('cmd').i}`)};`],
+    ].map(([m, s]) => [m.index + m[0].length, s]).sort((a, b) => b[0] - a[0]);
+    let out = code;
+    for (const [at, s] of edits) out = out.slice(0, at) + s + out.slice(at);
+    return { matches: 1, code: `${out}\n;window.__tkRec=${JSON.stringify(F)};` };
+  },
+}, {
+  /*
+   * Your own tank as it's drawn, for the replay (0.3.1): what your game sends to the others is only its place 3 times a second. Every frame, once hull
+   * and turret are where they're drawn: window.__tkHud.recTank(hull, turret), only reading. window.__tkTank = their field names (tankSpots).
+   */
+  id: 'recTank',
+  label: 'Your tank\'s movement in replays',
+  apply(code) {
+    if (code.includes('window.__tkTank=')) return { matches: 0 };
+    const s = tankSpots(code);
+    if (!s.f) return { matches: s.matches };
+    const hook = `window.__tkHud&&window.__tkHud.recTank&&${s.tagged('this', 'LocalTank')}&&window.__tkHud.recTank(${s.hull}(this),this),`;
+    return { matches: 1, code: `${code.slice(0, s.turretAt)}${hook}${code.slice(s.turretAt)}\n;window.__tkTank=${JSON.stringify(s.f)};` };
+  },
+}, {
+  /*
+   * Your reload bar, for the replay (0.3.1): how full it is is worked out by your game alone. Every frame, as it's handed to the HUD:
+   * window.__tkHud.recReload(0 .. 1), only reading.
+   */
+  id: 'recReload',
+  label: 'Your reload bar in replays',
+  apply(code) {
+    if (code.includes('window.__tkHud.recReload')) return { matches: 0 };
+    const s = reloadSpot(code);
+    if (!s.cls) return { matches: s.matches };
+    const at = s.each + s.value.length;
+    return { matches: 1, code: `${code.slice(0, s.each)}(window.__tkHud&&window.__tkHud.recReload&&window.__tkHud.recReload(${s.value}),${s.value})${code.slice(at)}` };
+  },
+}, {
+  /*
+   * Replays: Shaft's outer reticle shows where the barrel points, beside the middle while the turret still follows the mouse. Only your own game knows how far
+   * (and whether the turret moves: the scope's motor sound): window.__tkHud.recAim(side, up, moving) every frame the reticle is there, only reading. (aimSpot)
+   */
+  id: 'recAim',
+  label: 'Shaft\'s reticle in replays',
+  apply(code) {
+    if (code.includes('window.__tkHud.recAim')) return { matches: 0 };
+    const s = aimSpot(code);
+    if (!s.side) return { matches: s.matches };
+    return { matches: 1, code: `${code.slice(0, s.at)}(window.__tkHud&&window.__tkHud.recAim&&window.__tkHud.recAim(${s.side},${s.up},${s.moving}),${s.side})${code.slice(s.at + s.side.length)}` };
   },
 }, {
   /*
@@ -3367,6 +3458,463 @@ function checkNames(game, names) {
 /** A component's style properties in a game script (game-check: what a gone property may be called now). */
 function componentProps(game, comp) { return propsOf(styleIndex(game), comp); }
 
+/**
+ * The part of the own tank that hands the reload bar to the HUD (recReload, replayParts) -> { matches } or:
+ * { cls, entity (this.<its tank>()), status: [at, length] (where it looks for the turret's status), get (the status' "how full"), each, value (the call in its every frame's) }
+ * <cls>.<start>=function(){this.<a>=<hud>(this.<world>()),this.<status>=this.<tank>().<find>(<kind>);var t,n,i,r=this.<status>;if(null==r);else{<hud>(this).<send>(<Event>.<set>(r.<get>()))
+ */
+function reloadSpot(code) {
+  const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
+  const start = [...code.matchAll(new RegExp(`${W}\\((?<cls>${W})\\)\\.${W}=function\\(\\)\\{this\\.${W}=${W}\\(this\\.${W}\\(\\)\\),this\\.(?<st>${W})=(?<find>(?<entity>this\\.${W}\\(\\))\\.${W}\\(${W}\\(${W}\\)\\));`
+    + `var t,n,i,r=this\\.\\k<st>;if\\(null==r\\);else\\{(?<hud>${W})\\(this\\)\\.(?<send>${W})\\(${W}\\.${W}\\(r\\.(?<get>${W})\\(\\)\\)\\)`, 'g'))];
+  if (start.length !== 1) return { matches: start.length };
+  const g = start[0].groups;
+  const each = [...code.matchAll(new RegExp(`${W}\\(${esc(g.cls)}\\)\\.${W}=function\\(t,n\\)\\{var i=this\\.${esc(g.st)};null==i\\|\\|${esc(g.hud)}\\(this\\)\\.${esc(g.send)}\\(${W}\\.${W}\\((?=i\\.${esc(g.get)}\\(\\)\\)\\)\\})`, 'g'))];
+  if (each.length !== 1) return { matches: each.length };
+  return { cls: g.cls, entity: g.entity, get: g.get, status: [start[0].index + start[0][0].indexOf(g.find), g.find.length], each: each[0].index + each[0][0].length, value: `i.${g.get}()` };
+}
+
+/**
+ * Where Shaft's outer reticle is placed (recAim, replayScope) -> { matches } or { side, up: what's worked out there (radians beside the middle), at, upAt: where,
+ * moving: "the turret moves" read there }. <x>=<side>*<a>,<h>=<b>/n.<c>,<left>=<w>/2+<x>,<top>=<b>/2+<up>*<h>, right after "shaftAimingController" and "weaponMount"
+ */
+function aimSpot(code) {
+  const W = '[\\w$]+';
+  const l = [...code.matchAll(new RegExp(`(?<=[,\\s])(?<x>${W})=(?<side>(?<diff>${W})\\(${W},${W}\\))\\*${W},(?<h>${W})=${W}\\/n\\.${W},${W}=${W}\\/2\\+\\k<x>,${W}=${W}\\/2\\+(?<up>\\k<diff>\\(${W},${W}\\))\\*\\k<h>,`, 'g'))];
+  if (l.length !== 1) return { matches: l.length };
+  const g = l[0].groups, at = l[0].index + g.x.length + 1, before = code.slice(Math.max(0, at - 600), at);
+  const ctrl = [...before.matchAll(new RegExp(`var n=t\\.(${W});if\\(null!=n\\)return n;${W}\\("shaftAimingController"\\)`, 'g'))];
+  // (the sounds' part asks it every frame: <motor>(this,function(t){.."shaftAimingController")}(this).<moving>)})
+  const moves = [...code.matchAll(new RegExp(`(?<==function\\(t,n\\)\\{${W}\\(this,function\\(t\\)\\{var n=t\\.${W};if\\(null!=n\\)return n;${W}\\("shaftAimingController"\\)\\}\\(this\\)\\.)${W}(?=\\)\\})`, 'g'))];
+  if (ctrl.length !== 1 || moves.length !== 1) return { matches: 0 };
+  return { side: g.side, up: g.up, at, upAt: l[0].index + l[0][0].lastIndexOf(g.up), moving: `t.${ctrl[0][1]}.${moves[0][0]}`, moves: moves[0][0] };
+}
+
+/**
+ * Where a tank gets its drawn place every frame (recTank, replayTank) -> { matches } or:
+ * - hullAt: in the hull's function, place and rotation are worked out between two physics steps, the matrix made of them comes next:
+ *   t.<pos>.<mix>(i.<p>,r.<p>,n),t.<rot>.<mix>(i.<q>,r.<q>,n), | t.<matrix>.<set>(t.<rot>,t.<pos>)}
+ * - turretAt: the same for the turret, right after its hull: this.<turn>=<norm>(i);..this.<up>=r+(..)*t, | this.<matrix>.<set>(<axis>,this.<turn>),..
+ * - hull: the function from a turret to its hull (throws "tankHull" when there's none); tagged(x, tag): is x a part of the tank with this tag;
+ *   f: the field names, { pos, rot, quat: [w, x, y, z], turn, up } (the quaternion's from the engine's slerp)
+ */
+function tankSpots(code) {
+  const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
+  let bad = null;
+  const one = (re) => { const l = [...code.matchAll(new RegExp(re, 'g'))]; if (l.length !== 1 && bad == null) bad = l.length; return l.length === 1 ? l[0] : { groups: {} }; };
+  const hull = one(`t\\.(?<pos>${W})\\.${W}\\(i\\.(?<p>${W}),r\\.\\k<p>,n\\),t\\.(?<rot>${W})\\.(?<mix>${W})\\(i\\.(?<q>${W}),r\\.\\k<q>,n\\),(?=t\\.${W}\\.${W}\\(t\\.\\k<rot>,t\\.\\k<pos>\\)\\})`);
+  const turret = one(`=function\\(t\\)\\{var n=${W}\\(this\\.${W},this\\.(?<h>${W})\\),i=this\\.\\k<h>\\+t\\*n\\+this\\.${W};this\\.(?<turn>${W})=${W}\\(i\\);var r=this\\.${W};this\\.(?<up>${W})=r\\+\\(this\\.${W}-r\\)\\*t,(?=this\\.(?<m>${W})\\.${W}\\(${W}\\(\\)\\.${W},this\\.\\k<turn>\\),this\\.\\k<m>\\.${W}\\((?<hull>${W})\\(this\\)\\.)`);
+  if (bad != null) return { matches: bad };
+  const tag = one(`function ${W}\\(t\\)\\{return t\\.(?<tags>${W})\\.(?<has>${W})\\("LocalTank"\\)\\}`);
+  const slerp = one(`\\.${esc(hull.groups.mix)}=function\\(t,n,i\\)\\{var r=1,e=t\\.(?<w>${W})\\*n\\.\\k<w>\\+t\\.(?<x>${W})\\*n\\.\\k<x>\\+t\\.(?<y>${W})\\*n\\.\\k<y>\\+t\\.(?<z>${W})\\*n\\.\\k<z>;`);
+  // (the turret's own hull: a function of this name is in several modules, the one before it in its module)
+  const mine = [...code.slice(0, turret.index).matchAll(new RegExp(`function ${esc(turret.groups.hull || '')}\\(t\\)\\{var n=t\\.(${W});if\\(null!=n\\)return n;${W}\\("tankHull"\\)\\}`, 'g'))];
+  if (bad != null || mine.length !== 1) return { matches: bad != null ? bad : mine.length };
+  const part = one(`this\\.${esc(mine[0][1])}=this\\.(?<of>${W})\\(\\)\\.${W}\\(`);
+  if (bad != null) return { matches: bad };
+  const { w, x, y, z } = slerp.groups, { tags, has } = tag.groups;
+  return {
+    hullAt: hull.index + hull[0].length, turretAt: turret.index + turret[0].length, hull: turret.groups.hull,
+    tagged: (o, name) => `${o}.${part.groups.of}().${tags}.${has}("${name}")`,
+    f: { pos: hull.groups.pos, rot: hull.groups.rot, quat: [w, x, y, z], turn: turret.groups.turn, up: turret.groups.up },
+  };
+}
+
+/*
+ * The replay window's script (0.3.1, src/replay-window.js, notes/replay.md): what makes the game play a recorded battle without a login. ONLY for that
+ * window, never part of applyPatches: in a real battle they'd be a spectator's camera. All of them are needed, with endCamera (the recorded camera).
+ */
+const REPLAY_PATCHES = [{
+  /*
+   * The battlefield's data say whether this player only watches (BattlefieldCC.spectator), a tank's whether it's the own one (TankCC.local). While they're
+   * read off the packet: always a spectator, never an own tank (the recorder's one is drawn like everybody's). StatisticsModelCC.spectator stays as
+   * recorded: the texts, Tab and the results are a player's, the recorder's (replayMe).
+   * Fields from the classes' toString texts, read in as <x>.<field>=null!=<v>&&"boolean"==typeof <v>?<v>:<throw>().
+   */
+  id: 'replayWatch',
+  apply(code) {
+    const W = '[\\w$]+';
+    for (const [cls, name, value] of [['BattlefieldCC', 'spectator', '!0'], ['TankCC', 'local', '!1']]) {
+      const text = [...code.matchAll(new RegExp(`var t="${cls} \\[";return[^;}]*?"${name} = "\\+this\\.(${W})\\+`, 'g'))];
+      if (text.length !== 1) return { matches: text.length };
+      const read = [...code.matchAll(new RegExp(`(?<=[;,{ ](?<o>${W})\\.${text[0][1].replace(/\$/g, '\\$')}=)null!=(?<v>${W})&&"boolean"==typeof \\k<v>\\?\\k<v>:${W}\\(\\)`, 'g'))];
+      if (read.length !== 1) return { matches: read.length };
+      const { o, v } = read[0].groups;
+      code = code.slice(0, read[0].index) + (cls === 'TankCC' ? `(${o}.tkOwn=!0===${v},${value})` : value) + code.slice(read[0].index + read[0][0].length);
+    }
+    return { matches: 1, code };
+  },
+}, {
+  /*
+   * The recorder's own tank goes where it was drawn for him (window.__tkHud.tank / .turret, replay-page.js), the others stay the game's. After
+   * replayWatch: TankCC.local reads false, what it was in the recording is kept beside it (<cc>.tkOwn) and becomes a tag of the tank:
+   * _=<cc>.<local>; .. _?<set>(["Tank","LocalTank"]):<one>("Tank")
+   */
+  id: 'replayTank',
+  apply(code) {
+    const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
+    const text = [...code.matchAll(new RegExp(`var t="TankCC \\[";return[^;}]*?"local = "\\+this\\.(${W})\\+`, 'g'))];
+    if (text.length !== 1) return { matches: text.length };
+    const local = esc(text[0][1]);
+    const tags = [...code.matchAll(new RegExp(`[,\\s](?<v>${W})=(?<cc>${W}\\.${W}\\(\\))\\.${local};[^}]{1,900}=\\k<v>\\?(?<set>${W})\\(\\["Tank","LocalTank"\\]\\):(?=${W}\\("Tank"\\))`, 'g'))];
+    if (tags.length !== 1) return { matches: tags.length };
+    const here = tags[0].index + tags[0][0].length;
+    code = `${code.slice(0, here)}${tags[0].groups.cc}.tkOwn?${tags[0].groups.set}(["Tank","ReplayTank"]):${code.slice(here)}`;
+    const s = tankSpots(code);
+    if (!s.f) return { matches: s.matches };
+    const edits = [[s.hullAt, `${s.tagged('t', 'ReplayTank')}&&window.__tkHud.tank(t.${s.f.pos},t.${s.f.rot}),`],
+      [s.turretAt, `${s.tagged('this', 'ReplayTank')}&&window.__tkHud.turret(this),`]];
+    for (const [at, x] of edits.sort((a, b) => b[0] - a[0])) code = code.slice(0, at) + x + code.slice(at);
+    return { matches: 1, code: `${code}\n;window.__tkTank=${JSON.stringify(s.f)};` };
+  },
+}, {
+  /*
+   * The player's own settings (interface size, dot, damage numbers, sound, keys ...): the game reads them from its storage when the server says who logged in (an action
+   * without fields, every settings part of the store listens to it: t instanceof <Load>). Nobody logs in here: sent when the battlefield comes, before it takes anything of them.
+   * <Load>'s only object: <x>=new <Load> at the end of the same module -> window.__tkLoad; the place: the start of the function that also tells the store whether it's a spectator's (replayMe).
+   */
+  id: 'replayPrefs',
+  apply(code) {
+    const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
+    const load = [...code.matchAll(new RegExp(`if\\(t instanceof (${W})\\)\\(function\\(t,n,i\\)\\{var r=i\\.${W}\\("settings\\.game\\.\\.show_damage"`, 'g'))];
+    if (load.length !== 1) return { matches: load.length };
+    const made = new RegExp(`(?<=[,;\\s]${W}=)new ${esc(load[0][1])}(?=[,;])`, 'g');
+    made.lastIndex = load[0].index;
+    const one = made.exec(code);
+    const told = [...code.matchAll(new RegExp(`var (?<g>${W})=t\\.${W}\\(\\)\\.${W};${W}\\(t\\)\\.${W}\\.${W}\\(\\k<g>\\),${W}\\(t\\)\\.${W}\\.${W}\\(t\\.${W}\\(\\)\\.${W}\\),(?<send>${W}\\(t\\)\\.${W}\\()new ${W}\\(\\k<g>\\)\\);`, 'g'))];
+    if (!one || told.length !== 1 || told[0].index < one.index) return { matches: 0, missing: `load ${!!one}, told ${told.length}` };
+    // (a module starts with its number: ,12345:(t,n,i)=>{ )
+    if (/[,{]\d+:(?:\([\w$,]*\)|[\w$]+)=>\{/.test(code.slice(load[0].index, one.index))) return { matches: 0, missing: 'another module' };
+    // function <set up>(t){var n=t.<values>();t.<x>=..
+    const start = [...code.slice(told[0].index - 6000, told[0].index).matchAll(new RegExp(`function ${W}\\(t\\)\\{(?=var n=t\\.${W}\\(\\);t\\.${W}=)`, 'g'))].pop();
+    if (!start) return { matches: 0, missing: 'start' };
+    const at = told[0].index - 6000 + start.index + start[0].length;
+    code = `${code.slice(0, at)}${told[0].groups.send}window.__tkLoad);${code.slice(at)}`;
+    return { matches: 1, code: `${code.slice(0, one.index)}window.__tkLoad=${code.slice(one.index)}` };
+  },
+}, {
+  /*
+   * Who's watching: the recorder. The game's state of the player starts with his id (window.__tkRpMe = [low, high], replay-page.js) instead of 0, which only a
+   * login would change: his team is "yours" in the texts, Tab and the score box. Its constructor: <id>=<id>===<undef>?new <Long>(0,0):<id>, .. this.<id field>=<id>
+   */
+  id: 'replayMe',
+  apply(code) {
+    const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
+    const text = [...code.matchAll(new RegExp(`return"User\\(isUserPropertiesLoaded="\\+this\\.${W}\\+", id="\\+this\\.(${W})\\.toString\\(\\)\\+`, 'g'))];
+    if (text.length !== 1) return { matches: text.length };
+    const at = [...code.matchAll(new RegExp(`(?<=function ${W}\\([^)]*\\)\\{[^{}]{0,60}[,;])(?<id>${W})=\\k<id>===(?<u>${W})\\?new (?<Long>${W})\\(0,0\\):\\k<id>,(?=[^{}]{0,2500}?this\\.${esc(text[0][1])}=\\k<id>,)`, 'g'))];
+    if (at.length !== 1) return { matches: at.length };
+    const { id, u, Long } = at[0].groups;
+    // (the battlefield is a spectator's, replayWatch, and says so to the store too: var g=<cc>.spectator;<world>.set(g),..,<store>.dispatch(new SetSpectator(g)))
+    const told = [...code.matchAll(new RegExp(`(var (?<g>${W})=t\\.${W}\\(\\)\\.${W};${W}\\(t\\)\\.${W}\\.${W}\\(\\k<g>\\),${W}\\(t\\)\\.${W}\\.${W}\\(t\\.${W}\\(\\)\\.${W}\\),${W}\\(t\\)\\.${W}\\(new ${W}\\()\\k<g>(?=\\)\\);)`, 'g'))];
+    if (told.length !== 1 || told[0].index < at[0].index) return { matches: 0, missing: `spectator told ${told.length}` };
+    const t = told[0];
+    code = `${code.slice(0, t.index)}${t[1]}${t.groups.g}&&!window.__tkRpMe${code.slice(t.index + t[0].length)}`;
+    return { matches: 1, code: `${code.slice(0, at[0].index)}${id}=${id}===${u}?window.__tkRpMe?new ${Long}(window.__tkRpMe[0],window.__tkRpMe[1]):new ${Long}(0,0):${id},${code.slice(at[0].index + at[0][0].length)}` };
+  },
+}, {
+  /*
+   * The battlefield itself knows no own tank, and for a spectator team Bravo is "yours" = blue (<spectator>(<world>) ? .. <TEAM_B>()): the recorder's team
+   * instead, window.__tkRpAlfa (replay-page.js). Every place of it: tanks, names, flags, bases, points, radar, score box.
+   */
+  id: 'replayTeam',
+  apply(code) {
+    const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
+    const one = (re) => { const l = [...code.matchAll(new RegExp(re, 'g'))]; return l.length === 1 ? l[0] : null; };
+    const spec = one(`function (${W})\\(t\\)\\{return ${W}\\(t\\)\\.${W}\\(${W}\\(${W}\\)\\)\\}function ${W}\\(t\\)\\{var n=t\\.${W};if\\(null!=n\\)return n;${W}\\("gateway"\\)`);
+    const team = spec && one(`if\\(${esc(spec[1])}\\(t\\.${W}\\(\\)\\)\\)i=${W}\\((${W})\\(\\),n\\);else`);
+    // (the other one: imported right beside it, or the battle's team by number: case 0:<A>();case 1:<B>())
+    const both = team && [...new Set([...code.matchAll(new RegExp(`switch\\(t\\.k3_1\\)\\{case 0:n=(${W})\\(\\);break;case 1:n=${esc(team[1])}\\(\\);break;case 2:n=`, 'g'))].map((m) => m[1]))];
+    if (!both || both.length !== 1) return { matches: 0 };
+    const B = `${team[1]}()`, places = [];
+    for (const m of code.matchAll(new RegExp(`(?<![\\w$])${esc(spec[1])}\\(`, 'g'))) {
+      const i = code.slice(m.index, m.index + 170).indexOf(B);
+      if (i > 0) places.push(m.index + i);
+    }
+    if (places.length !== 15 || new Set(places).size !== 15) return { matches: 0, missing: `places ${places.length}` };
+    for (const i of places.reverse()) code = `${code.slice(0, i)}(window.__tkRpAlfa?${both[0]}():${B})${code.slice(i + B.length)}`;
+    return { matches: 1, code };
+  },
+}, {
+  /*
+   * HP bars over other tanks: a spectator gets one over everybody (its setting, written every frame), but an enemy's health was never sent to the player: the bar stayed
+   * full until it died. So only where the player has one: what the plate was set up with ("configureBars") counts as well.
+   */
+  id: 'replayBars',
+  apply(code) {
+    const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
+    const set = [...code.matchAll(new RegExp(`var (?<e>${W})=t\\.(?<bar>${W});null==\\k<e>\\|\\|\\k<e>\\.(?<show>${W})\\((?<own>n\\.${W}\\.${W})\\);var (?<u>${W})=t\\.(?<other>${W});null==\\k<u>\\|\\|\\k<u>\\.\\k<show>\\(n\\.${W}\\.${W}\\)\\}\\(t,n\\),${W}\\};return n\\.callableName="configureBars"`, 'g'))];
+    if (set.length !== 1) return { matches: set.length };
+    const g = set[0].groups;
+    const each = [...code.matchAll(new RegExp(`(?<head>var (?<o>${W})=t\\.${esc(g.bar)};null==\\k<o>\\|\\|\\k<o>\\.${esc(g.show)}\\()(?<all>t\\.${W}\\.${W})(?=\\);var (?<x>${W})=t\\.${esc(g.other)};null==\\k<x>\\|\\|\\k<x>\\.${esc(g.show)}\\(!1\\))`, 'g'))];
+    if (each.length !== 1) return { matches: each.length };
+    const at = set[0].index + set[0][0].indexOf(g.own);
+    for (const [i, n, x] of [[at, g.own.length, `t.tkBar=${g.own}`], [each[0].index + each[0].groups.head.length, each[0].groups.all.length, `${each[0].groups.all}&&!!t.tkBar`]].sort((a, b) => b[0] - a[0])) code = code.slice(0, i) + x + code.slice(i + n);
+    return { matches: 1, code };
+  },
+}, {
+  /*
+   * The score box: a spectator's battlefield sends its HUD layout to every part ("show yourself"), and the team's half answers with its progress bar shown even at
+   * length 0: a little blue / red bar at 0:0. A player never gets that layout. So here as where the score is set: only with a length (<bar>.<len>>0).
+   */
+  id: 'replayScore',
+  apply(code) {
+    const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
+    const set = [...code.matchAll(new RegExp(`t\\.(?<back>${W})\\.(?<show>${W})\\(t\\.(?<on>${W})&&t\\.(?<seen>${W})\\),t\\.(?<bar>${W})\\.\\k<show>\\(t\\.\\k<on>&&t\\.\\k<seen>&&t\\.\\k<bar>\\.(?<len>${W})>0\\)\\}`, 'g'))];
+    if (set.length !== 1) return { matches: set.length };
+    const g = Object.fromEntries(Object.entries(set[0].groups).map(([k, v]) => [k, esc(v)]));
+    const all = [...code.matchAll(new RegExp(`(?<head>function\\(t\\)\\{this\\.${g.seen}=t,this\\.${g.back}\\.${g.show}\\(t&&this\\.${g.on}\\),[^{}]{20,250}this\\.${g.bar}\\.${g.show}\\(t&&this\\.${g.on})(?=\\)\\})`, 'g'))];
+    if (all.length !== 1) return { matches: all.length };
+    const at = all[0].index + all[0][0].length;
+    return { matches: 1, code: `${code.slice(0, at)}&&this.${set[0].groups.bar}.${set[0].groups.len}>0${code.slice(at)}` };
+  },
+}, {
+  /*
+   * The HUD of the player's own tank (HP bar, radar, effect icons): its parts wait for the tank tagged "LocalTank" and for what that one tells them. The
+   * recorder's tank (tag "ReplayTank", patch replayTank) is found as well, and gets the two parts that tell the HUD (spawned, died, effects) instead of a name over it.
+   */
+  id: 'replayHud',
+  apply(code) {
+    const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
+    const one = (re) => { const l = [...code.matchAll(new RegExp(re, 'g'))]; return l.length === 1 ? l[0] : null; };
+    const before = (at, re) => [...code.slice(Math.max(0, at - 3000), at).matchAll(new RegExp(re, 'g'))].pop() || null;
+    // the world's own tank by its tag; right after it: does a tank have the tag
+    const find = one(`function ${W}\\(t\\)\\{return (?<get>t\\.${W}\\()"LocalTank"\\)(?=\\}function ${W}\\(t\\)\\{return (?<has>t\\.${W}\\.${W}\\()"LocalTank"\\)\\})`);
+    // the part that tells the HUD: "it's yours" (<Here>), "not any more", then its state (copied into one of the HUD's: i=n,r=..)
+    const tell = one(`return (?<hud>${W})\\(t\\)\\.(?<send>${W})\\((?<here>new ${W}\\(t\\.${W}\\(\\)\\))\\),${W}\\}\\}\\(this\\);[^{}]{0,120}\\{return function\\(n\\)\\{return \\k<hud>\\(t\\)\\.\\k<send>\\(new ${W}\\(t\\.${W}\\(\\)\\)\\),${W}\\}\\}\\(this\\);`
+      + `[^{}]{0,120}\\{return function\\(n\\)\\{return (?=\\k<hud>\\(t\\)\\.\\k<send>\\(\\(i=n,)`);
+    const name = one('"configureRemoteUserTitle"');
+    if (!find || !tell || !name) return { matches: 0, missing: `find ${!!find}, tell ${!!tell}, name ${!!name}` };
+    const START = (m) => `${W}\\((?<cls>${W})\\)\\.(?<m>${m})=function\\(\\)\\{this\\.`;
+    const teller = before(tell.index, START(W));
+    // (the effects' one stands before it in the script, both are parts of the own tank only)
+    const effects = teller && before(tell.index - 3000 + teller.index, START(esc(teller.groups.m)));
+    const plate = teller && before(name.index, START(esc(teller.groups.m)));
+    if (!effects || !plate) return { matches: 0, missing: 'classes' };
+    const add = (c) => `(?<add>t\\.${W}\\(${W}\\()${esc(c)}\\),!1,`;
+    const own = [teller, effects].map((x) => one(`${add(x.groups.cls)}null\\)`)), other = one(`${add(plate.groups.cls)}${W}\\)`);
+    if (!own[0] || !own[1] || !other) return { matches: 0, missing: 'their tank' };
+    // the HUD is built again with its parts once the own tank is there (its object kept, "here it is" sent), not for a spectator: <spec>()||<no tank>||<tank's parts>
+    const cc = one(`var t="TankCC \\[";return[^;}]*?"local = "\\+this\\.(?<local>${W})\\+`), L = cc ? esc(cc.groups.local) : '';
+    const here = cc && one(`(?<=function ${W}\\(t\\)\\{)(?<cc>t\\.${W}\\(\\))\\.${L}(?=&&\\()`);
+    const must = cc && one(`(?<=if\\()!(?<cc>this\\.${W}\\(\\))\\.${L}(?=\\)throw)`);
+    const watch = one(`(?<=this\\.${W}\\(\\)&&${W}\\.${W}\\(${W}\\(\\),${W}\\),[^{};]{0,200},)this\\.${W}\\(\\)\\|\\|(?=${W}\\(this\\.${W},new ${W}\\(-1,-1\\)\\)\\|\\|)`);
+    if (!here || !must || !watch) return { matches: 0, missing: `here ${!!here}, must ${!!must}, watch ${!!watch}` };
+    const is = `${find.groups.has}"ReplayTank")`;
+    const tank = tell.groups.here.replace(/^new [\w$]+\(|\)$/g, ''); // (t.<the part's tank>())
+    const edits = [
+      [find.index + find[0].length, 0, `||${find.groups.get}"ReplayTank")`],
+      [tell.index + tell[0].length, 0, `t.tkTold||!${is.replace(/^t\./, `${tank}.`)}||(t.tkTold=!0,${tell.groups.hud}(t).${tell.groups.send}(${tell.groups.here})),`],
+      [other.index, other[0].length, `(${is}?(${own[0][0]},${own[1][0]}):${other[0]})`],
+      [here.index, here[0].length, `(${here[0]}||${here.groups.cc}.tkOwn)`],
+      [must.index, must[0].length, `${must[0]}&&!${must.groups.cc}.tkOwn`],
+      [watch.index, watch[0].length, ''],
+    ];
+    for (const [at, n, x] of edits.sort((x, y) => y[0] - x[0])) code = code.slice(0, at) + x + code.slice(at + n);
+    return { matches: 1, code };
+  },
+}, {
+  /*
+   * More of the HUD for the recorder's tank, after replayHud (same place: instead of a name over it). Supplies and overdrive come from the server, so they're in
+   * every recording: how many there are, the waiting times, the charge. Their parts are only given to the own tank, so is the one that tells the HUD about the
+   * reload bar; that one gets its number from window.__tkHud.reload() (replay-page.js; not recorded: no bar). They can't do anything: no key and no click gets through.
+   */
+  id: 'replayParts',
+  apply(code) {
+    const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
+    let missing = '';
+    const one = (name, re) => { const l = [...code.matchAll(new RegExp(re, 'g'))]; if (l.length !== 1) missing += `${name} ${l.length} `; return l.length === 1 ? l[0] : null; };
+    const R = reloadSpot(code);
+    if (!R.cls) missing += 'reload ';
+    const given = one('given', `t\\.(?<tags>${W}\\.${W})\\("ReplayTank"\\)\\?\\((?<add>t\\.${W}\\((?<kind>${W})\\()${W}\\),!1,null\\),t\\.${W}\\(${W}\\(${W}\\),!1,null\\)(?=\\):)`);
+    // the supplies' part: warns below a quarter of the health; it's told the tank's most (t.<max>, from the battle's values by tank: <all>.<MaxHealth>.<of>(t))
+    const low = one('low', `>0&&${W}\\.${W}<\\.25\\*t\\.${W}&&!`), most = one('most', `this\\.(${W})=new ${W}\\("MaxHealth"\\)`);
+    const sup = low && [...code.slice(Math.max(0, low.index - 30000), low.index).matchAll(new RegExp(`(?<![\\w$.])${W}\\((${W})\\)\\.${W}=function\\(`, 'g'))].pop();
+    if (!sup) missing += 'supplies ';
+    // (the waiting times are a part of their own, which this one and the overdrive look for)
+    const times = [...code.matchAll(new RegExp(`function ${W}\\(t\\)\\{var n=t\\.(${W});if\\(null!=n\\)return n;${W}\\("cooldownComponent"\\)\\}`, 'g'))];
+    const cool = times.length === 1 && one('cool', `this\\.${esc(times[0][1])}=this\\.${W}\\(\\)\\.${W}\\(${W}\\((${W})\\)\\)(?=,this\\.${W}=${W}\\(this\\.${W}\\(\\)\\)\\.${W}\\(${W}\\(${W}\\)\\);)`);
+    if (!cool) missing += `times ${times.length} `;
+    if (missing) return { matches: 0, missing };
+    const put = one('put', `=function\\(t\\)\\{return function\\(n\\)\\{return n\\.(?<set>${W})\\(t\\.${W}\\),(?<unit>${W})\\}\\}\\(this\\);${given.groups.add.replace(/[$.(]/g, '\\$&')}${esc(sup[1])}\\),!1,${W}\\)`);
+    // who makes the parts of a tank that isn't the own one: <Maker>.<make>=function(t){return new <Parts>(this.<all>.<x>.<of>(t),..)}; <Parts>.<add>=function(t){ .. given
+    const parts = [...code.slice(Math.max(0, given.index - 1500), given.index).matchAll(new RegExp(`${W}\\((${W})\\)\\.${W}=function\\(t\\)\\{`, 'g'))].pop();
+    const make = parts && one('make', `(?<==function\\(t\\)\\{return )new ${esc(parts[1])}\\((?<all>this\\.${W})\\.${W}\\.(?<of>${W})\\(t\\),[^{}]{1,200}?\\)(?=\\},${W}\\(${esc(parts[1])}\\)\\.)`);
+    // the counts go to the own tank once it's there (<Supplies>.<there>=function(tank,own,..){own&&(..)}); the waiting times to the world's "LocalTank"
+    const counts = one('counts', `(?<==function\\(t,n,i\\)\\{)n(?=&&\\(this\\.${W}\\(${W}\\(${W}\\),t\\),(?<all>${W})\\(this,t\\)\\)\\},${W}\\(${W}\\)\\.${W}=function\\(t,n,i\\)\\{var r=${W}\\(this\\),e=new ${W}\\(n,i\\);)`);
+    const wait = one('wait', `(?<=function ${W}\\(t\\)\\{return )(?<get>${W}\\(t\\)\\.${W}\\(\\)\\.${W}\\()"LocalTank"\\)(?=\\})`);
+    // the overdrive: its part is asked for while the tank is put together: <o>=new <Tank>,<own>=<cc>.<local>; .. <o>.<ask>(<part>,..)
+    const cc = one('cc', `var t="TankCC \\[";return[^;}]*?"local = "\\+this\\.(${W})\\+`);
+    const build = cc && one('build', `(?<=[,\\s])(?<o>${W})=new ${W},${W}=(?<cc>t\\.${W}\\(\\))\\.${esc(cc[1])};`);
+    const drive = one('drive', `(?<==function\\(t,n\\)\\{if\\(!this\\.${W}\\(\\)\\.${W}\\)return ${W};var i=[^;{}]{1,120};t\\.${W}\\(${W}\\(\\),i\\),t\\.${W}\\(${W}\\(\\),r\\),)n(?=&&t\\.)`);
+    if (missing || !make) return { matches: 0, missing: missing || 'parts' };
+    const is = (t) => `${t}.${given.groups.tags}("ReplayTank")`, { add } = given.groups;
+    const edits = [
+      [given.index + given[0].length, 0, `,${add}${cool[1]}),!1,null),${add}${R.cls}),!1,null),${add}${sup[1]}),!1,(m=>n=>(n.${put.groups.set}(m),${put.groups.unit}))(this.tkMost))`],
+      [make.index, make[0].length, `Object.assign(${make[0]},{tkMost:${make.groups.all}.${most[1]}.${make.groups.of}(t)})`],
+      [counts.index, 1, `(n||${is('t')})`],
+      [wait.index, wait[0].length, `(${wait[0]}||${wait.groups.get}"ReplayTank"))`],
+      [build.index + build[0].length, 0, `${build.groups.o}.tkOwn=${build.groups.cc}.tkOwn;`],
+      [drive.index, 1, '(n||t.tkOwn)'],
+      [R.status[0], R.status[1], `(${is(R.entity)}?window.__tkHud.reload&&{${R.get}:window.__tkHud.reload}:${code.slice(R.status[0], R.status[0] + R.status[1])})`],
+    ];
+    for (const [at, n, x] of edits.sort((a, b) => b[0] - a[0])) code = code.slice(0, at) + x + code.slice(at + n);
+    return { matches: 1, code };
+  },
+}, {
+  /*
+   * The dot in the middle: the part that tells it its size, how much it's seen through and how high it stands is the own tank's only (here it stayed as it's made:
+   * tiny, solid, at the lowest place). The recorder's tank gets it; how high the camera was (0 - 1, the following camera's) comes from window.__tkHud.high().
+   */
+  id: 'replayDot',
+  apply(code) {
+    const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
+    let missing = '';
+    const one = (name, re) => { const l = [...code.matchAll(new RegExp(re, 'g'))]; if (l.length !== 1) missing += `${name} ${l.length} `; return l.length === 1 ? l[0] : null; };
+    const dot = one('dot', `${W}\\((?<cls>${W})\\)\\.${W}=function\\(t,n\\)\\{this\\.${W}\\.${W}=function\\(t\\)\\{var n=t\\.${W};if\\(null!=n\\)return n;${W}\\("dotSmoother"\\)\\}\\(this\\)\\.${W}\\((?<cam>${W})\\(this\\)\\.(?<high>${W}),n\\)`);
+    const cam = dot && one('cam', `function ${esc(dot.groups.cam)}\\(t\\)\\{var n=t\\.(${W});if\\(null!=n\\)return n;${W}\\("followCamera"\\)\\}`);
+    const find = cam && one('find', `(?<=this\\.${esc(cam[1])}=)(?<tank>this\\.${W}\\(\\))\\.${W}\\(${W}\\(${W}\\)\\)`);
+    const given = one('given', `t\\.(?<tags>${W}\\.${W})\\("ReplayTank"\\)\\?\\((?=(?<add>t\\.${W}\\(${W}\\())`);
+    if (missing) return { matches: 0, missing };
+    const edits = [
+      [find.index, find[0].length, `(${find.groups.tank}.${given.groups.tags}("ReplayTank")?{get ${dot.groups.high}(){return window.__tkHud.high()}}:${find[0]})`],
+      [given.index + given[0].length, 0, `${given.groups.add}${dot.groups.cls}),!1,null),`],
+    ];
+    for (const [at, n, x] of edits.sort((a, b) => b[0] - a[0])) code = code.slice(0, at) + x + code.slice(at + n);
+    return { matches: 1, code };
+  },
+}, {
+  /*
+   * Shaft's scope for the recorder's tank: "scope on" / "off" come as for everybody (replay-tape.js SCOPE), but the parts that fade the own tank out, hide the bushes
+   * around it, draw the reticle and make the scope's sounds are only given to the one who plays it. Here they are, the game's own: the view (its camera is overwritten
+   * by the recorded one), the reticle (where it was: window.__tkHud.aim(), a file without it: in the middle) and the sounds. What they look up and isn't there (the weapon's energy, the mouse, the following camera) is made up. What only the player's own
+   * game knows comes from the file: window.__tkScope(0) = it's being opened, (1) = shot through it.
+   */
+  id: 'replayScope',
+  apply(code) {
+    const W = '[\\w$]+', esc = (s) => s.replace(/[$.()]/g, '\\$&');
+    let missing = '';
+    const one = (name, re) => { const l = [...code.matchAll(new RegExp(re, 'g'))]; if (l.length !== 1) missing += `${name} ${l.length} `; return l.length === 1 ? l[0] : null; };
+    const tag = one('tag', `function ${W}\\(t\\)\\{return t\\.(${W}\\.${W})\\("LocalTank"\\)\\}`);
+    // the reticle's start: this.<aim>=<tank>.<find>(<kind>(<Aim>)),this.<view>=<tank>.<find>(<kind>(<View>)),..("shaft reticle")
+    const ret = one('reticle', `${W}\\((?<cls>${W})\\)\\.${W}=function\\(\\)\\{this\\.${W}=(?<aim>(?<tank>this\\.${W}\\(\\))\\.${W}\\((?<kind>${W})\\((?<aimer>${W})\\)\\)),this\\.${W}=\\k<tank>\\.${W}\\(\\k<kind>\\((?<view>${W})\\)\\),[^{}]{1,300}"shaft reticle"\\)`);
+    if (missing) return { matches: 0, missing };
+    const R = ret.groups, is = (t) => `${t}.${tag[1]}("ReplayTank")`;
+    // the view's start: .. <weapon>, <Aim>, <following camera>, <camera>; then "it's being opened"
+    const view = one('view', `(?<start>${W}\\(${esc(R.view)}\\)\\.${W}=function\\(\\)\\{)this\\.${W}=${W}\\(this\\.${W}\\(\\)\\),(?:this\\.${W}=${esc(R.tank)}\\.${W}\\(${W}\\(${W}\\)\\),){4}`
+      + `this\\.(?<wf>${W})=(?<weapon>${esc(R.tank)}\\.${W}\\(${W}\\(${W}\\)\\)),this\\.${W}=(?<aim>${esc(R.aim)}),this\\.(?<ff>${W})=(?<follow>${esc(R.tank)}\\.${W}\\(${W}\\(${W}\\)\\)),`
+      + `this\\.${W}=${esc(R.tank)}\\.${W}\\(${W}\\((?<cam>${W})\\)\\);[^;]{1,10}=${esc(R.tank)},[\\s\\S]{1,700}?"onSniperModeActivation",n\\}\\(this\\);${W}\\.(?<hear>${W})\\(${W}\\((?<Open>${W})\\),`);
+    if (!view) return { matches: 0, missing };
+    const V = view.groups;
+    const shot = one('shot', `return ${W}\\.${W}=!0,${W}\\}\\);${W}\\.${esc(V.hear)}\\(${W}\\((${W})\\),0,!1,${W}\\);(?=var ${W}=${esc(R.tank)},${W}=function\\(t\\)\\{return function\\(n\\)\\{return t\\.${W}\\.equals\\()`);
+    const stay = code.slice(ret.index).match(new RegExp(`return t\\.${W}=!0,${W}\\}\\}\\(this\\);${W}\\.${esc(V.hear)}\\(${W}\\((${W})\\),0,!1,${W}\\),this\\.${W}\\(\\)\\.${W}\\(this\\)\\},${W}\\(${esc(R.cls)}\\)`));
+    // what's read of the made up ones: the aiming (how: 0 = by the turret's own direction, up / down), the energy, where the following camera would be
+    const aim = one('aim', `switch\\((?<get>${W})\\(t\\)\\.(?<how>${W})\\.(?<nr>${W})\\)\\{case 0:r=\\k<get>\\(t\\)\\.(?<up>${W});break`);
+    const energy = one('energy', `(?<=e=${W}\\(${W}\\(i\\)\\.)(?<e>${W}),0,(?<cc>${W})\\(i\\)\\.(?<most>${W}),1,0\\),u=i\\.`);
+    const follow = one('follow', `(?<="followCamera"\\)\\}\\(t\\)\\.)${W}(?=\\()`);
+    // who gives the parts: the reticle's and the view's to the own tank only, with Shaft's values and the inner reticle's picture; here: to every tank with a Shaft
+    const gives = one('gives', `${W}=(?<pic>${W}\\(\\)\\.${W}\\(${W}\\(\\)\\)),${W}=\\(n=this,i=${W},function\\(t\\)\\{return t\\.(?<set>${W})\\(n\\.${W},i\\),(?<unit>${W})\\}\\);(?<add>t\\.${W}\\()${esc(R.kind)}\\(${esc(R.cls)}\\),!1,${W}\\)`);
+    const setView = one('setView', `return n\\.(${W})\\(t\\.${W}\\),${W}\\}\\}\\(this\\);t\\.${W}\\(${esc(R.kind)}\\(${esc(R.view)}\\),!1,${W}\\)`);
+    // (it fades only the tank the game's camera sits on)
+    const fade = one('fade', `(?<=function ${W}\\(t,n\\)\\{var i;)t\\.${W}\\(\\)\\.${W}(?=&&\\(${W}\\(t\\)\\.${W}\\(\\)\\.${W}\\(n\\),function\\(t\\)\\{var n=t\\.${W};if\\(null!=n\\)return n;${W}\\("weaponSkin"\\))`);
+    const S = aimSpot(code);
+    if (!S.side) missing += `spot ${S.matches} `;
+    // the sounds' start: the turret's motor sound, the aiming; its values
+    const snd = one('sounds', `${W}\\((?<cls>${W})\\)\\.${W}=function\\(\\)\\{this\\.${W}=${esc(R.tank)}\\.${W}\\(${W}\\(${W}\\)\\),this\\.${W}=${esc(R.aim)};`);
+    const setSnd = snd && one('setSounds', `return n\\.(${W})\\(t\\.${W}\\),${W}\\}\\}\\(this\\);t\\.${W}\\(${esc(R.kind)}\\(${esc(snd.groups.cls)}\\),!1,${W}\\)`);
+    const cc = one('cc', `this\\.(${W})=new ${W}\\("ShaftCC"\\)`), sfx = one('sfx', `this\\.(${W})=new ${W}\\("ShaftSfxData"\\)`);
+    if (missing || !stay) return { matches: 0, missing: `${missing}${stay ? '' : 'stay'}` };
+    const V1 = `this\\.${W}\\.${W}\\.${W}\\(t\\)`;
+    const parts = one('parts', `return new (${W})\\(${V1},${V1},this\\.${W}\\.${esc(cc[1])}\\.${W}\\(t\\),this\\.${W}\\.${esc(sfx[1])}\\.${W}\\(t\\)\\)\\},${W}\\(\\1\\)\\.${W}=function\\(t\\)\\{`);
+    if (!parts) return { matches: 0, missing };
+    const made = one('made', `function ${esc(parts[1])}\\(t,n,i,r\\)\\{[^{}]*?this\\.(${W})=i,this\\.(${W})=r\\}`);
+    if (missing) return { matches: 0, missing };
+    const G = gives.groups, A = aim.groups, E = energy.groups;
+    const noAim = `{${A.how}:{${A.nr}:0},${A.up}:0}`;
+    const inView = (name) => view.index + view[0].indexOf(V[name], name === 'follow' ? view[0].indexOf(`this.${V.ff}=`) : name === 'weapon' ? view[0].indexOf(`this.${V.wf}=`) : 0);
+    const swap = (name, x) => [inView(name), V[name].length, `(${is(R.tank)}?${x}:${V[name]})`];
+    const part = (cls, set) => `${G.add}${R.kind}(${cls}),!1,${set})`;
+    const mine = is(R.tank.replace(/^this/, 't'));
+    const edits = [
+      [S.at, S.side.length, `(${mine}?window.__tkHud.aim()[0]:${S.side})`],
+      [S.upAt, S.up.length, `(${mine}?window.__tkHud.aim()[1]:${S.up})`],
+      [snd.index + snd[0].lastIndexOf(R.aim), R.aim.length, `(${is(R.tank)}?{get ${S.moves}(){return window.__tkHud.aim()[2]>.5}}:${R.aim})`],
+      [ret.index + ret[0].indexOf(R.aim), R.aim.length, `(${is(R.tank)}?${noAim}:${R.aim})`],
+      [fade.index, fade[0].length, `(${fade[0]}||${is(fade[0].replace(/\.[\w$]+$/, ''))})`],
+      swap('weapon', `(s=>({get ${E.e}(){var f=window.__tkHud.reload;return(f?f():1)*${E.cc}(s).${E.most}}}))(this)`),
+      swap('aim', noAim),
+      swap('follow', `{${follow[0]}(){}}`),
+      [view.index + V.start.length, 0, `${is(R.tank)}&&(window.__tkScope=(e=>n=>{n?(e.SEND(new ${shot[1]}(1)),e.SEND(new ${stay[1]})):e.SEND(new ${V.Open})})(${R.tank}));`],
+      [parts.index + parts[0].length, 0, `if(${is('t')}){var tkC=this.${made[1]},tkS=this.${made[2]};${part(V.cam, 'null')},${part(R.view, `x=>(x.${setView[1]}(tkC),${G.unit})`)},${part(R.cls, `x=>(x.${G.set}(tkC,${G.pic}),${G.unit})`)},${part(snd.groups.cls, `x=>(x.${setSnd[1]}(tkS),${G.unit})`)}}`],
+    ];
+    // (how an event is sent to a tank: the view says "zooming" itself)
+    const send = one('send', `"onStartSniperMode"`) && [...code.slice(view.index, view.index + 2500).matchAll(new RegExp(`,n\\.${W}\\(\\)\\.(${W})\\(${W}\\),n\\.${W}=`, 'g'))];
+    if (!send || send.length !== 1) return { matches: 0, missing: `send ${send ? send.length : ''}` };
+    for (const [at, n, x] of edits.sort((a, b) => b[0] - a[0])) code = code.slice(0, at) + x.replaceAll('e.SEND(', `e.${send[0][1]}(`) + code.slice(at + n);
+    return { matches: 1, code };
+  },
+}, {
+  /*
+   * The game's root component shows a loading picture until the player's own data came (the lobby's, after a login): left out, only its other
+   * condition stays. Fields from its state's toString: "State(isUserPropertiesLoaded=" ... graphicsQualityDetectCompleted=.
+   */
+  id: 'replayNoUser',
+  apply(code) {
+    const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
+    const st = [...code.matchAll(new RegExp(`"State\\(isUserPropertiesLoaded="\\+this\\.(${W})\\+[^;}]*?graphicsQualityDetectCompleted="\\+this\\.(${W})\\+`, 'g'))];
+    if (st.length !== 1) return { matches: st.length };
+    const at = [...code.matchAll(new RegExp(`(?<=if\\(!0!==(${W}\\.${W})\\.${esc(st[0][2])})\\|\\|!\\1\\.${esc(st[0][1])}(?=\\))`, 'g'))];
+    if (at.length !== 1) return { matches: at.length };
+    return { matches: 1, code: code.slice(0, at[0].index) + code.slice(at[0].index + at[0][0].length) };
+  },
+}, {
+  /*
+   * Between two rounds the game goes on only for those who pressed Continue on the results; a replay presses nothing and the next round stayed black. So:
+   * - the results' countdown doesn't leave the battle: <t>.<state>.<isContinueBattle>||<t>.<store>().<dispatch>(new <Leave>), gone from its timer (field from
+   *   "State(roundRestartTime=")
+   * - the new round always goes back to the battle: function(t){return t.<state>.<battle>.<isContinueBattle>&&t.<dispatch>(new <GoTo>(<battle screen>())),..}
+   *   without its condition (field from the battle state's toString: isContinueBattle= right before roundRestartTime=)
+   */
+  id: 'replayStay',
+  apply(code) {
+    const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
+    const one = (re) => { const l = [...code.matchAll(new RegExp(re, 'g'))]; return l.length === 1 ? l[0] : null; };
+    const st = one(`"State\\(roundRestartTime="\\+this\\.${W}[^;}]*?isContinueBattle="\\+this\\.(${W})\\+`);
+    const bs = one(`isContinueBattle="\\+this\\.(${W})\\+", roundRestartTime="\\+`);
+    if (!st || !bs) return { matches: 0 };
+    const leave = one(`(?<=else )(${W})\\.${W}\\.${esc(st[1])}\\|\\|\\1\\.${W}\\(\\)\\.${W}\\(new ${W}\\),(?=\\1\\.)`);
+    const back = one(`(?<=function ${W}\\(t\\)\\{return )t\\.${W}\\.${W}\\.${esc(bs[1])}&&(?=t\\.${W}\\(new ${W}\\(${W}\\(\\)\\)\\),${W}\\})`);
+    if (!leave || !back) return { matches: 0 };
+    for (const m of [leave, back].sort((x, y) => y.index - x.index)) code = code.slice(0, m.index) + code.slice(m.index + m[0].length);
+    return { matches: 1, code };
+  },
+}];
+
+/**
+ * The game's script for the replay window -> { code, failed: [ids], hud } (one failed: it can't play replays). With the client's own patches, so the HUD is the
+ * player's (hud: true); if the replay's don't fit on top of them: without (the game's HUD). Never in it: the recorder's.
+ */
+function replayScript(original) {
+  const build = (skip) => {
+    const r = applyPatches(original, skip), failed = [];
+    let code = r.code;
+    const cam = r.report.find((x) => x.id === 'endCamera');
+    if (!cam || !cam.ok) {
+      const c = ALL_PATCHES().find((x) => x.id === 'endCamera').apply(code);
+      if (c && c.code) code = c.code; else failed.push('endCamera');
+    }
+    for (const p of REPLAY_PATCHES) {
+      let x;
+      try { x = p.apply(code); } catch { x = null; }
+      if (x && x.code) code = x.code; else failed.push(p.id);
+    }
+    if (!failed.length && !compiles(code)) failed.push('script');
+    return { code, failed, hud: !skip.includes('all') };
+  };
+  const full = build(['replayRec', 'recTank', 'recReload', 'recAim']);
+  return full.failed.length ? build(['all']) : full;
+}
+
 /** Every patch left out (TK_SKIP_PATCHES=all): the original code, each reported as skipped. */
 function applyPatchesOff(code) {
   const report = [];
@@ -3374,4 +3922,5 @@ function applyPatchesOff(code) {
   return { code, report };
 }
 
-module.exports = { applyPatches, pageNames, checkNames, componentProps, PATCHES, findCore, toDialect, CORE, ALL_PATCHES: () => [...PATCHES, ...VISIBILITY_PATCHES, ...FRIEND_MENU_PATCHES, ...SCORE_PATCHES] };
+const ALL_PATCHES = () => [...PATCHES, ...VISIBILITY_PATCHES, ...FRIEND_MENU_PATCHES, ...SCORE_PATCHES];
+module.exports = { applyPatches, replayScript, pageNames, checkNames, componentProps, PATCHES, findCore, toDialect, CORE, ALL_PATCHES, REPLAY_PATCHES };

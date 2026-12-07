@@ -429,6 +429,13 @@ async function openMenu(page) {
     return h('div', { class: 'row choice' }, h('span', { class: 'lbl' }, it.label), segs);
   };
 
+  // How many replays there are and how big (main.js counts them as the row is made).
+  const replayInfoRow = (it) => {
+    const val = h('span', { class: 'count' });
+    ipcRenderer.invoke('tk:replay-info').then((r) => { if (r) val.textContent = r.n ? `${r.n} · ${(r.bytes / 1e6).toFixed(1)} MB` : 'none yet'; }).catch(() => {});
+    return h('div', { class: 'row choice' }, h('span', { class: 'lbl' }, it.label), val);
+  };
+
   // A group: one checkbox for all, unfold to pick single ones.
   const group = (g) => {
     const els = g.items.map((id) => byId[id]);
@@ -489,7 +496,7 @@ async function openMenu(page) {
   logo.append(svg('<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 10h4M7 14h7"/>'));
   const base = baseOf();
 
-  const itemRow = (it) => (typeof it === 'string' ? row(byId[it]) : it.note ? h('div', { class: 'areanote' }, it.note) : it.feature ? featureRow(it) : it.tab ? tabRow(it) : it.bgPick ? bgPickRow(it) : it.choice ? choiceRow(it) : it.game ? gameRow(it) : group(it));
+  const itemRow = (it) => (typeof it === 'string' ? row(byId[it]) : it.note ? h('div', { class: 'areanote' }, it.note) : it.feature ? featureRow(it) : it.tab ? tabRow(it) : it.bgPick ? bgPickRow(it) : it.replayInfo ? replayInfoRow(it) : it.choice ? choiceRow(it) : it.game ? gameRow(it) : group(it));
   const section = (sec, key) => {
     const collapsed = !!settings.menuUi.collapsed[key];
     const head = h('h2', {});

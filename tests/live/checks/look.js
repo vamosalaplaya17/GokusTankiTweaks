@@ -257,5 +257,37 @@ module.exports = async function look(client) {
     }
   });
 
+  // (the first battle with a replay, if there's one: played for a moment in its own window)
+  await check('match history: ▶ Replay plays the battle in a window of its own, Esc closes it, the game goes on', async () => {
+    if ((await page.evaluate(() => window.__tkTest.settings().matchHistory)) === false) return;
+    await home(client);
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    await client.press('m');
+    const hist = page.locator('[data-tk-hist]:not([data-closing])'), play = hist.locator('.tkh-play').first();
+    await expect(hist).toBeVisible();
+    await page.waitForTimeout(500);
+    if (!(await play.count())) { console.log('  (no replay of this account: not checked)'); await client.press('m'); return; }
+    const inWin = (js) => client.app.evaluate(async ({ BrowserWindow }, code) => {
+      const w = BrowserWindow.getAllWindows().find((x) => /^Replay/.test(x.getTitle()));
+      return w ? w.webContents.executeJavaScript(code).catch(() => null) : 'closed';
+    }, js);
+    try {
+      await play.click();
+      await poll(async () => { const s = await inWin('window.__tkReplay ? window.__tkReplay() : null'); return !!s && s.playing === true; }, { timeout: 60000, message: 'the replay plays' }).toBe(true);
+      const a = await inWin('window.__tkReplay()');
+      await page.waitForTimeout(2000);
+      const b = await inWin('window.__tkReplay()');
+      expect(b.pos - a.pos).toBeGreaterThan(1500);
+      expect(b.errors).toBe(0);
+      await expect(hist.locator('.tkh-toast.on')).toHaveCount(0);
+    } finally {
+      await client.app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows().find((x) => /^Replay/.test(x.getTitle())); if (w) w.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); });
+    }
+    await poll(() => inWin('1')).toBe('closed');
+    await page.bringToFront();
+    await client.press('m');
+    await expect(hist).toHaveCount(0);
+  });
+
   fs.rmSync(tmp, { recursive: true, force: true });
 };

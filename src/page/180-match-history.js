@@ -296,6 +296,12 @@ button.tkh-chip:hover, button.tkh-chip.on { border-color: rgba(255,255,255,.25);
 .tkh-stat .l { font-size: 10px; letter-spacing: .1em; color: rgba(255,255,255,.4); font-weight: 700; }
 .tkh-stat .v { font-size: 15px; font-weight: 700; white-space: nowrap; }
 .tkh-stat .v small { font-size: 12px; color: rgba(255,255,255,.45); font-weight: 400; }
+.tkh-top { display: flex; align-items: center; gap: 8px; }
+.tkh-top .tkh-map { min-width: 0; }
+.tkh-play { flex: none; padding: 2px 8px; border: 1px solid rgba(191,213,255,.3); border-radius: 6px; background: rgba(191,213,255,.1); color: rgb(191,213,255);
+  font: inherit; font-size: 11px; line-height: 1.2; cursor: pointer; }
+.tkh-play:hover { background: rgba(191,213,255,.25); color: #fff; }
+.tkh-play:disabled { opacity: .5; cursor: default; }
 .tkh-chev { color: rgba(255,255,255,.35); transition: transform .15s; font-size: 12px; }
 .tkh-card.open .tkh-chev { transform: rotate(90deg); }
 .tkh-board { display: flex; gap: 14px; padding: 4px 16px 16px 18px; flex-wrap: wrap; }
@@ -434,7 +440,11 @@ function openHistory() {
   void back.offsetWidth;
   back.classList.add('tkh-in');
   // (the newest from the file)
-  ipcRenderer.invoke('tk:history-get').then((l) => { if (Array.isArray(l)) { hud._hist = l; if (hud._histOpen) renderHistory(); } }).catch(() => {});
+  // (and which of them have a replay: their ▶ Replay button)
+  Promise.all([ipcRenderer.invoke('tk:history-get'), ipcRenderer.invoke('tk:replay-keys').catch(() => [])]).then(([l, keys]) => {
+    hud._histReplays = new Set(keys);
+    if (Array.isArray(l)) { hud._hist = l; if (hud._histOpen) renderHistory(); }
+  }).catch(() => {});
   renderHistory();
 }
 function closeHistory() {
@@ -539,12 +549,12 @@ function histUnpin() {
  * A short message under the history window (deletions): fades in, ~2 s, fades out. At the screen's bottom, outside the
  * window (inside it, it moved up with the window as the list got shorter); in the window's backdrop, so it goes with it.
  */
-function histToast(text) {
+function histToast(text, icon = TRASH_ICON) {
   const back = document.querySelector('[data-tk-hist]:not([data-closing])');
   if (!back) return;
   let t = back.querySelector(':scope > .tkh-toast');
   if (!t) { t = document.createElement('div'); t.className = 'tkh-toast'; back.append(t); }
-  t.innerHTML = `${TRASH_ICON}<span></span>`;
+  t.innerHTML = `${icon}<span></span>`;
   t.lastChild.textContent = text;
   clearTimeout(t._hide);
   void t.offsetWidth;
@@ -647,7 +657,7 @@ function historyRow(e) {
   const row = document.createElement('div');
   row.className = 'tkh-row';
   row.innerHTML = `<div class="tkh-res">${look.text}</div>`
-    + `<div><div class="tkh-map">${histEsc(String(e.map || 'Battle').trim())} <span>${histEsc(modeShort(e.mode))}</span></div>`
+    + `<div><div class="tkh-top"><div class="tkh-map">${histEsc(String(e.map || 'Battle').trim())} <span>${histEsc(modeShort(e.mode))}</span></div>${hud._histReplays && hud._histReplays.has(e.key) ? '<button type="button" class="tkh-play">▶ Replay</button>' : ''}</div>`
     + `<div class="tkh-sub">${histEsc(type ? `${type} · ${when}` : when)}</div></div>`
     + `<div class="tkh-score">${score}</div>`
     // (the five numbers in one group: columns of the row when it's wide, a line of their own when narrow)
@@ -658,6 +668,18 @@ function historyRow(e) {
     + stat('CRYSTALS', me && me.cr != null ? `${CRYSTAL_ICON} ${me.cr.toLocaleString()}` : '–')
     + stat('TIME', fmtDur((e.end || e.start) - e.start))
     + '</div><div class="tkh-chev">▶</div>';
+  // its replay, in a window of its own (main.js tk:replay-play, replay-window.js)
+  const play = row.querySelector('.tkh-play');
+  if (play) {
+    play.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      if (play.disabled) return;
+      play.disabled = true;
+      const why = await ipcRenderer.invoke('tk:replay-play', e.key).catch(() => 'This replay can\'t be played');
+      play.disabled = false;
+      if (why) histToast(why, '');
+    });
+  }
   // (one scoreboard open at a time: opening one closes the other)
   row.addEventListener('click', () => {
     const wasOpen = hud._histExpanded.has(e.key);

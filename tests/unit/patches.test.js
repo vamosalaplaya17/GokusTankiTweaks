@@ -145,7 +145,7 @@ test('patches on the current game script', async (t) => {
     // asked "on?" / "anything?" (no = the game as it is) or no answer taken: undefined is right
     const NONE = ['accountsInPause', 'barOut', 'battleScreen', 'cam', 'chatColorInt', 'chatFont', 'chatStore', 'createInline', 'ctfBlink', 'devicesCentered', 'dmgOut', 'drawn',
       'endBodies', 'endChat', 'engineDir', 'flagFormat', 'flagMs', 'flagText', 'gameStore', 'keepBattle', 'keepHangar', 'laidOut', 'legacyTeams', 'listFooterOn', 'logoutAsk',
-      'menuBattle', 'msgMs', 'myAlive', 'myHp', 'mySpawn', 'odCharge', 'onHudCreate', 'onScale', 'openAccountsMid', 'openBattleList', 'pauseKey', 'protTake', 'rememberOff',
+      'menuBattle', 'msgMs', 'myAlive', 'myHp', 'mySpawn', 'odCharge', 'onHudCreate', 'onScale', 'openAccountsMid', 'openBattleList', 'pauseKey', 'protTake', 'recAim', 'recCommand', 'recPacket', 'recReload', 'recTank', 'rememberOff',
       'selfExtras', 'selfMenu', 'settingsAction', 'subKeep', 'supCount', 'tabAway', 'warn'];
     assert.deepStrictEqual([...called].sort(), [...Object.keys(HOOK_ELSE), ...NONE].sort(), 'a new hook: into HOOK_ELSE (100-hud-runtime.js), or here when undefined is right');
     const boom = (name) => perfHook(name, () => { throw new Error('boom'); });

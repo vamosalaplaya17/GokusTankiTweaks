@@ -418,6 +418,46 @@ test('end screen (240 endBodies): the game\'s one table body as team, gap, team;
   assert.strictEqual(hud.endBodies(el), null);
 });
 
+test('battle list columns (210 fitTexts): cut like before, all rows measured together', () => {
+  // (a made-up browser: 10 px a letter; a width asked for after a text was changed = the list laid out again)
+  let dirty = false, layouts = 0;
+  const ask = (v) => { if (dirty) { layouts++; dirty = false; } return v; };
+  const cell = (full, avail) => {
+    let txt = '';
+    const inner = { get textContent() { return txt; }, set textContent(t) { txt = t; dirty = true; }, get offsetWidth() { return ask(txt.length * 10); } };
+    return { _full: full, parentElement: { get clientWidth() { return ask(avail + 8); } }, firstElementChild: inner };
+  };
+  const { fitTexts } = preloadFns(['fitTexts'], { getComputedStyle: () => ({ paddingLeft: '4px', paddingRight: '4px' }) });
+  const names = ['Sandbox', 'Highland Pass', 'Desert Strike at Night', '', 'Rio'];
+  const rows = Array.from({ length: 60 }, (x, i) => cell(names[i % 5], 100));
+  fitTexts(rows);
+  assert.deepStrictEqual(rows.slice(0, 5).map((r) => r.firstElementChild.textContent), ['Sandbox', 'Highland…', 'Desert St…', '', 'Rio']);
+  assert.deepStrictEqual(rows.slice(0, 5).map((r) => r._fit), ['Sandbox', 'Highland…', 'Desert St…', '', 'Rio']);
+  assert.ok(layouts <= 8, layouts + ' layouts for 60 rows');
+  // (nothing changed: nothing written; a hidden cell keeps the whole name; one that scrolls under the mouse is left alone)
+  layouts = 0; dirty = false;
+  fitTexts(rows);
+  assert.ok(!dirty && !layouts);
+  const hidden = cell('Highland Pass', 0), moving = Object.assign(cell('Highland Pass', 100), { _tick: {} });
+  fitTexts([hidden, moving]);
+  assert.strictEqual(hidden._fit, 'Highland Pass');
+  assert.strictEqual(moving._fit, undefined);
+});
+
+test('perf (015 perfStep): an error stays in its step, the slow ones are named in a battle', () => {
+  let now = 0;
+  const warned = [];
+  const { PERF, perfStep } = preloadFns(['PERF', 'perfStep'], { performance: { now: () => now }, hud: { warn: (w) => warned.push(w) } });
+  perfStep('lobby', () => { now += 30; });
+  assert.strictEqual(PERF.frameSteps.length, 0, 'only in a battle');
+  PERF.battle = {};
+  perfStep('quick', () => { now += 0.4; });
+  perfStep('columns', () => { now += 12; });
+  perfStep('broken', () => { now += 3; throw new Error('x'); });
+  assert.strictEqual(JSON.stringify(PERF.frameSteps), '[["columns",12],["broken",3]]');
+  assert.deepStrictEqual(warned, ['broken']);
+});
+
 test('end screen (240 endFit): the rows each team shows, a smaller one lends its room, never fewer than 4 in all', () => {
   const END_ROW = 2.8125, em = 16;
   let endShot = true;
@@ -425,10 +465,11 @@ test('end screen (240 endFit): the rows each team shows, a smaller one lends its
     const { endFit } = preloadFns(['LEGACY_TAB_ROWS', 'legacyTabShare', 'END_ROW', 'SHOT_SIZE', 'endFit'], { innerHeight, settings: { endShot }, getComputedStyle: () => ({ fontSize: em + 'px' }) });
     const bodies = teams.map((n) => {
       const v = {};
-      return { v, rows: [...Array(n).fill({ id: '' }), { id: 'rowSpace' }], offsetHeight: n * END_ROW * em, style: { getPropertyValue: (k) => v[k] || '', setProperty: (k, x) => { v[k] = x; } } };
+      return { v, n, toggleAttribute(k, on) { v[k] = on; }, rows: [...Array(n).fill({ id: '' }), { id: 'rowSpace' }], offsetHeight: n * END_ROW * em, style: { getPropertyValue: (k) => v[k] || '', setProperty: (k, x) => { v[k] = x; } } };
     });
     const rows = bodies.reduce((h, b) => h + b.offsetHeight, 0);
     endFit({ querySelectorAll: () => bodies, offsetHeight: 150 + rows, getBoundingClientRect: () => ({ top: 80 }) });
+    for (const b of bodies) if (b.n) assert.strictEqual(b.v['data-tk-all'], Number(b.v['--tk-endshow']) >= b.n, 'a bar only when some are out of view');
     return bodies.map((b) => b.v['--tk-endshow'] && Number(b.v['--tk-endshow']));
   };
   const room = Math.floor((1080 * 0.52) / (END_ROW * em)); // (12 at 1080)
@@ -436,6 +477,7 @@ test('end screen (240 endFit): the rows each team shows, a smaller one lends its
   assert.deepStrictEqual(fit(1080, 20, 20), [6, 6]);
   const [a, b] = fit(1080, 3, 20);
   assert.ok(a >= 3 && b > 6 && a + b <= room, `3 v 20: ${a} and ${b}`);
+  assert.deepStrictEqual(fit(1080, 4, 3), [4, 3]);
   assert.deepStrictEqual(fit(1080, 30), [room], 'a deathmatch: one list');
   assert.strictEqual(fit(300, 20, 20).reduce((x, y) => x + y), 4, 'a tiny window');
   assert.deepStrictEqual(fit(1080, 0, 5).map((x) => !!x), [false, true], 'a team without players');

@@ -37,6 +37,8 @@ ${root} .BattleKillBoardComponentStyle-tableContainer table thead + tbody { marg
    look of the game: its one body has a least height, three of them would push each other out) */
 .BattleKillBoardComponentStyle-tableContainer table tbody { display: block !important; flex: 0 0 auto !important; height: auto !important; min-height: 0 !important;
   max-height: calc(${END_ROW}em * var(--tk-endshow, 12) - .3125em + 1px) !important; overflow: hidden auto !important; overscroll-behavior: contain; scrollbar-width: auto !important; scrollbar-color: auto !important; }
+/* (everybody in view: nothing to scroll. The browser counts a pixel more than the rows are tall, enough for a bar, 0.3.1) */
+.BattleKillBoardComponentStyle-tableContainer table tbody[data-tk-all] { max-height: none !important; overflow: hidden !important; }
 .BattleKillBoardComponentStyle-tableContainer table tbody ~ tbody { margin-top: 0 !important; }
 ${root} .BattleKillBoardComponentStyle-tableContainer table tbody { width: calc(100% + .6em) !important; margin-right: -.6em !important; }
 ${root} .BattleKillBoardComponentStyle-tableContainer table tbody tr { width: 71.25em !important; }
@@ -100,7 +102,7 @@ body:not(:has(.BattleKillBoardComponentStyle-tableContainer)) :is([data-tk-mysta
   try { if (on) gsAlign(); } catch (e) { hud.warn('end screen GS', e); }
   try { legacyEndTick(); } catch (e) { hud.warn('legacy end screen', e); }
   try { endFit(table || null); } catch (e) { hud.warn('end screen rows', e); }
-  const s = hud._my;
+  const s = hud._myEnd !== undefined ? hud._myEnd : hud._my; // (_myEnd: the replay window, as counted in the battle)
   const r = table && table.getBoundingClientRect();
   const docEl2 = document.documentElement;
   if (!table || !s || !r.width) { if (box) box.remove(); docEl2.removeAttribute('data-tk-mystatson'); endBoxCorners(null); return; }
@@ -725,7 +727,11 @@ function endFit(box) {
   const rest = box.getBoundingClientRect().top + box.offsetHeight - bodies.reduce((h, b) => h + b.el.offsetHeight, 0);
   const room = Math.max(4, Math.floor(Math.min(innerHeight * LEGACY_TAB_ROWS, innerHeight - rest - under * em) / (END_ROW * em)));
   const show = bodies.length === 2 ? legacyTabShare(bodies[0].n, bodies[1].n, room) : [room];
-  bodies.forEach((b, k) => { const v = String(show[k]); if (b.el.style.getPropertyValue('--tk-endshow') !== v) b.el.style.setProperty('--tk-endshow', v); });
+  bodies.forEach((b, k) => {
+    const v = String(show[k]);
+    if (b.el.style.getPropertyValue('--tk-endshow') !== v) b.el.style.setProperty('--tk-endshow', v);
+    b.el.toggleAttribute('data-tk-all', show[k] >= b.n);
+  });
 }
 setInterval(() => { try { battleTimer(); } catch (e) { hud.warn('battle timer', e); } }, 250);
 setInterval(() => { try { chatBtnMeasure(); } catch (e) { /* next tick */ } }, 500);

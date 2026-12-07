@@ -457,6 +457,7 @@ function friendsTick() {
   // (in the main menu: the start screen's 3 automatic tries are back for the next disconnect)
   if (hud._skipReset && document.querySelector(`.${MS}playButtonContainer`)) hud._skipReset();
   try { matchTick(); } catch (e) { hud.warn('match history', e); }
+  try { recTick(); } catch (e) { hud.warn('replay', e); }
   try { friendLines(); } catch (e) { hud.warn('friend battles', e); }
   // (in a battle with the pause menu up: the battle list already, for its Invite friends screen)
   try { const nav = window.__tkNav, s = lobbyStore(); if (nav && s && nav.inBattle) askListInvite(nav, s); } catch (e) { hud.warn('battle list request (pause)', e); }

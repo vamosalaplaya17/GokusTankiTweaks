@@ -1,0 +1,199 @@
+/* ------------------------------------------------------------------ replays: the recorder (0.3.1, stage 1 of notes/replay.md)
+ * With the setting "replays" on, every battle is recorded: the packets its connection brings, what your own tank sends (the server doesn't
+ * send that back to you), your camera and zoom, your reload bar, and your tank as you saw it. Only reading: nothing is sent, asked for or changed. One file per round = per match history entry,
+ * from joining to leaving, or to 10 s after the results came; main.js writes it (src/replays.js: the file format).
+ *
+ * - Which connection: each one opens with a packet of its own ([3, session hash, id]); a battle's has the battlefield model's id in the first
+ *   thing that comes in. Every other connection (login, lobby, chat) is left alone from then on. The session hash is never kept.
+ * - Of what you send only what the tank, hull and turret objects send is kept, and "loaded" (the replay has to wait there). The rest goes to
+ *   the battle itself: chat, pings, your graphics card and settings: not for a file that can be shared.
+ * - A later round needs what built the battle (players, tanks, flags): everything but movement is kept since you joined (base) and starts its file.
+ */
+const REC = { by: new WeakMap(), cur: null, tank: null, fill: null, aim: null }; // (tank: your hull and turret, drawn in this frame; fill: your reload bar, 0 - 1; aim: Shaft's reticle in the scope)
+// (ids of the game's protocol: the same in every game version so far, a unit test looks for them in the script. Movement: not in base)
+const REC_MOVE = new Set(['513e03aef8d44344', '1b097f994d858f42', '7c8ee3ef8df4715b', '6e9c40477fdfadcc', '0bde1279d5073770', '313e2d3c89ad6cb1', // in (the last one: ping's answer)
+  '44eb92059fda7def', '711e4f0028314036', '7e58df31d0eab62d', '6852c2c4158e67ff', '1e6f085027515223']); // out
+const REC_LOADED = '19368b1c6aca5814';
+const REC_RESULT_MS = 10000, REC_SEND_MS = 5000, REC_MAX = 40e6, REC_BASE_MAX = 16e6;
+
+/* a growing list of records; last = its last record's time (ms since the connection opened), had = its last camera (3), tank (4), zoom (5), reload bar (6), Shaft's reticle (7) */
+function recWriter() { return { buf: new Uint8Array(8192), n: 0, last: 0, had: { 3: [0, 0, 0, 0, 0, 0], 4: [0, 0, 0, 0, 0, 0, 0, 0, 0], 5: [0], 6: [0], 7: [0, 0, 0] } }; }
+function recCopy(w) { return { buf: w.buf.slice(0, Math.max(8192, w.n)), n: w.n, last: w.last, had: { ...w.had } }; }
+function recRoom(w, k) {
+  if (w.n + k <= w.buf.length) return;
+  const b = new Uint8Array(Math.max(w.buf.length * 2, w.n + k));
+  b.set(w.buf.subarray(0, w.n));
+  w.buf = b;
+}
+function recNum(w, v) {
+  recRoom(w, 6);
+  while (v > 127) { w.buf[w.n++] = (v % 128) | 128; v = Math.floor(v / 128); }
+  w.buf[w.n++] = v;
+}
+function recBytes(w, b) { recRoom(w, b.length); w.buf.set(b, w.n); w.n += b.length; }
+function recHead(w, kind, ms) {
+  recRoom(w, 1);
+  w.buf[w.n++] = kind;
+  recNum(w, Math.max(0, ms - w.last));
+  w.last = Math.max(w.last, ms);
+}
+/** A packet with its commands (p: recPacket). */
+function recWrite(w, p) {
+  recHead(w, p.dir, p.ms);
+  recNum(w, p.bits);
+  recNum(w, p.data.length);
+  recBytes(w, p.map);
+  recBytes(w, p.data);
+  for (const c of p.cmds) { recHead(w, 2, p.ms); recBytes(w, c.ids); recNum(w, c.at); }
+}
+const recHex = (b, at) => { let s = ''; for (let i = at; i < at + 8; i++) s += (b[i] < 16 ? '0' : '') + b[i].toString(16); return s; };
+const recOn = () => settings.replays === true && settings.matchHistory !== false;
+const recEach = (c, f) => { f(c.out); if (c.next) f(c.next); };
+const recDrop = (c) => { c.off = true; c.out = c.next = c.base = c.pend = null; if (REC.cur === c) REC.cur = null; };
+/** The packets since the last one that came in, now that its commands are known (what the game sends while it reads one waits behind it). */
+function recCommit(c) {
+  const l = c.pend;
+  if (!l || !l.length) return;
+  c.pend = [];
+  for (const p of l) {
+    recEach(c, (w) => recWrite(w, p));
+    // (movement only: not needed to build the battle. No command seen: kept to be safe)
+    if (p.heavy || !p.seen) { if (c.base.n < REC_BASE_MAX) recWrite(c.base, p); else c.full = true; }
+  }
+  if (c.out.n > REC_MAX) recDrop(c);
+}
+/** Patch replayRec: a packet, decoded, before the game reads it (dir 0) / before it goes out (1). h = its connection, e = its buffer. */
+hud.recPacket = function recPacket(dir, h, e) {
+  const F = window.__tkRec;
+  let c = REC.by.get(h);
+  if ((c && c.off) || !F) return;
+  // (switched off in a battle: recTick ends its file. Switched on later: from the next battle)
+  if (!recOn()) { if (!c) REC.by.set(h, { off: true }); else if (c !== REC.cur) recDrop(c); return; }
+  const d = e[F.data], m = e[F.map], from = d[F.pos];
+  const b = new Uint8Array(d[F.buffer], d[F.offset] + from, d[F.limit] - from);
+  const now = performance.now();
+  if (!c) {
+    if (dir !== 1 || b.length !== 41 || b[0] !== 3) { REC.by.set(h, { off: true }); return; }
+    c = { id: recHex(b, 33), t0: now, at: performance.timeOrigin + now, ins: 0, battle: false, out: recWriter(), next: null, base: recWriter(), pend: [], key: null, sent: 0, resAt: 0, idle: 0, camAt: 0 };
+    c.hex = c.id.replace(/^0+/, ''); // (as the game's own ids are written: longHex)
+    REC.by.set(h, c);
+  }
+  const first = !c.open;
+  c.open = true;
+  if (dir === 1 && !first) {
+    const obj = recHex(b, 0), method = recHex(b, 8);
+    if (b.length < 16 || (obj === c.id && method !== REC_LOADED)) return;
+  }
+  if (dir === 0) recCommit(c);
+  if (c.off) return;
+  const bits = m[F.bits], mask = m[F.mask], ml = (bits + 7) >> 3;
+  const p = { dir, ms: Math.round(now - c.t0), bits, map: new Uint8Array(mask.buffer, mask.byteOffset, ml).slice(), data: b.slice(), cmds: [], seen: false, heavy: false, from };
+  if (first) p.data.fill(0, 1, 33); // (the session's hash)
+  if (dir === 1) { p.seen = true; p.heavy = first || !REC_MOVE.has(recHex(b, 8)); }
+  else if (!c.battle) {
+    if (!recHas(b, F.battle)) { recDrop(c); return; }
+    c.battle = true;
+    if (REC.cur && REC.cur !== c) recFinish(REC.cur, true);
+    REC.cur = c;
+    REC.fill = REC.aim = null;
+  }
+  c.pend.push(p);
+};
+/** Is the model's id (8 bytes) somewhere in b? */
+function recHas(b, id) {
+  for (let i = b.indexOf(id[0]); i >= 0 && i + 8 <= b.length; i = b.indexOf(id[0], i + 1)) {
+    let k = 1;
+    while (k < 8 && b[i + k] === id[k]) k++;
+    if (k === 8) return true;
+  }
+  return false;
+}
+/** Patch replayRec: one command of the packet, before its model reads it. What isn't movement is listed (what happened when, for the timeline). */
+hud.recCommand = function recCommand(object, method, e) {
+  const c = REC.cur, F = window.__tkRec;
+  const p = c && c.pend[0];
+  if (!p || p.dir !== 0 || !F || REC.by.get(object[F.space]()) !== c) return;
+  const ids = new Uint8Array(16), v = new DataView(ids.buffer);
+  const long = (o, at) => { const k = Object.values(o).filter((x) => typeof x === 'number'); v.setInt32(at, k[1]); v.setInt32(at + 4, k[0]); };
+  long(object[F.id](), 0);
+  long(method, 8);
+  p.seen = true;
+  if (REC_MOVE.has(recHex(ids, 8))) return;
+  p.heavy = true;
+  p.cmds.push({ ids, at: e[F.data][F.pos] - p.from });
+};
+/** Patch recTank: your tank as it's drawn in this frame (every frame, before the camera; not called while there is none). */
+hud.recTank = function recTank(hull, turret) { if (REC.cur) REC.tank = [hull, turret]; };
+/** Patch recReload: how full your reload bar is, every frame it's handed to the HUD. */
+hud.recReload = function recReload(v) { if (REC.cur) REC.fill = v; };
+/** Patch recAim: how far Shaft's outer reticle is beside the middle (radians), does the turret move; every frame in the scope. */
+hud.recAim = function recAim(side, up, moving) { if (REC.cur) REC.aim = [side, up, moving ? 1 : 0]; };
+/** Numbers (whole ones) of a kind, as the difference to its last ones; nothing when they're the same. */
+function recNumbers(w, kind, ms, v) {
+  const had = w.had[kind];
+  if (had.every((x, i) => x === v[i])) return;
+  recHead(w, kind, ms);
+  v.forEach((x, i) => { const d = x - had[i]; recNum(w, d < 0 ? -d * 2 - 1 : d * 2); });
+  w.had[kind] = v;
+}
+/** Your camera, its zoom, your reload bar and your tank, 20 times a second, all from the same frame (hud.cam: every frame, after the game and the client's end screen camera wrote it). */
+function recCam(pos, rot, fov) {
+  const c = REC.cur, now = performance.now(), V = window.__tkVec, F = window.__tkTank, own = REC.tank;
+  REC.tank = null;
+  if (!c || !V || now - c.camAt < 49) return;
+  c.camAt = now;
+  const xyz = (o) => [o[V[0]], o[V[1]], o[V[2]]], whole = (l, by) => l.map((x) => Math.round(x * by));
+  const all = [[3, [...whole(xyz(pos), 2), ...whole(xyz(rot), 4000)]], [5, whole([fov], 10000)]];
+  if (REC.fill != null) all.push([6, whole([REC.fill], 1000)]);
+  if (REC.aim) all.push([7, [...whole(REC.aim.slice(0, 2), 20000), REC.aim[2]]]);
+  REC.aim = null;
+  if (own && F) {
+    // (a rotation is the same with every sign turned round: the way that's closer to the last one)
+    const q = whole(F.quat.map((k) => own[0][F.rot][k]), 10000), last = c.quat || q;
+    c.quat = q.reduce((s, x, i) => s + x * last[i], 0) < 0 ? q.map((x) => -x) : q;
+    all.push([4, [...whole(xyz(own[0][F.pos]), 4), ...c.quat, ...whole([own[1][F.turn], own[1][F.up]], 4000)]]);
+  }
+  recCommit(c);
+  if (c.off) return;
+  for (const [kind, v] of all) if (v.every(Number.isFinite)) recEach(c, (w) => recNumbers(w, kind, Math.round(now - c.t0), v));
+}
+
+/** What's new goes to main.js (over: the recording ends with it). */
+function recSend(c, over) {
+  recCommit(c);
+  if (c.off || !c.key) return;
+  const w = c.out;
+  if (!w.n && !c.first && !over) return;
+  ipcRenderer.send('tk:replay-data', { key: c.key, first: c.first, over: !!over, at: c.at, from: c.start, end: c.at + w.last, bytes: w.buf.slice(0, w.n) });
+  c.first = false;
+  w.n = 0;
+  c.sent = performance.now();
+}
+/** This round's recording is over; what comes next waits for the next round's entry (gone: the connection is done with). */
+function recFinish(c, gone) {
+  recSend(c, true);
+  c.key = null;
+  if (gone || c.off || c.full) { recDrop(c); return; }
+  c.out = c.next || recCopy(c.base);
+  c.next = null;
+  c.resAt = 0;
+}
+/** Every second, after matchTick: the match history's entry (hud._match) says which round this is. */
+function recTick() {
+  const c = REC.cur;
+  if (!c) return;
+  if (!recOn()) { recFinish(c, true); return; }
+  const m = hud._match && hud._match.id === c.hex ? hud._match : null, now = performance.now();
+  if (c.key && (!m || m.key !== c.key)) recFinish(c, false);
+  if (c.off) return;
+  // (no entry yet: the battle is still loading. After one: out of the battle)
+  c.idle = m ? 0 : c.idle + 1;
+  if (c.idle > (c.had ? 15 : 300)) { recDrop(c); return; }
+  if (!c.key && m && !m.result) { c.key = m.key; c.start = m.start; c.first = c.had = true; c.sent = 0; }
+  if (!c.key) return;
+  if (m.result && !c.resAt) { recCommit(c); c.resAt = now; c.next = recCopy(c.base); }
+  if (c.resAt && now - c.resAt > REC_RESULT_MS) { recFinish(c, false); return; }
+  if (now - c.sent > REC_SEND_MS) recSend(c, false);
+}
+// (F5 / the window closed: what the last seconds brought)
+window.addEventListener('pagehide', () => { if (REC.cur) recSend(REC.cur, false); });

@@ -71,6 +71,8 @@ function listColumns() {
     }
     return c;
   };
+  // (measured after all rows are written, all at once: one row at a time, the browser laid the whole list out again for each, 0.3.1)
+  const fits = [], colours = [];
   const text = (c, t) => {
     let s = c.querySelector(':scope > .tk-colt');
     if (!s || !s.firstElementChild) {
@@ -82,7 +84,7 @@ function listColumns() {
       c.addEventListener('mouseleave', () => tickerStop(s));
     }
     if (s._full !== t) { tickerStop(s); s._full = t; s._fitKey = null; }
-    fitText(s);
+    fits.push(s);
     if (c.title) c.title = '';
   };
   // header: "MAP" after the name, the crystal over the fund
@@ -129,11 +131,14 @@ function listColumns() {
         s.className = 'tk-colt';
         s.textContent = t;
         const num = [...fund.querySelectorAll('*')].find((e) => !e.children.length && e.textContent.trim());
-        s.style.color = getComputedStyle(num || fund).color;
+        colours.push([s, num || fund]);
         fc.append(i, s);
       }
     }
   }
+  const seen = colours.map(([, from]) => getComputedStyle(from).color);
+  colours.forEach(([s], i) => { s.style.color = seen[i]; });
+  fitTexts(fits);
   if (headRow) {
     const hTime = headRow.querySelector(`:scope > .${PB}cellTime`) || head;
     if (crystal) hud._crystalSrc = crystal.src;
@@ -335,25 +340,28 @@ function clientSortRows(box) {
  * browser's own "…" leaves the rest of a letter empty on the right; this way the text is as wide
  * as it is, and the cell centres it with the same space on both sides).
  */
-function fitText(s) {
-  const cell = s.parentElement, inner = s.firstElementChild;
-  if (!cell || !inner || s._tick) return;
-  const cs = getComputedStyle(cell);
-  const avail = cell.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
-  const full = s._full || '';
-  const key = `${full}|${avail}`;
-  if (s._fitKey === key) return;
-  s._fitKey = key;
-  inner.textContent = full;
-  if (avail <= 0 || inner.offsetWidth <= avail) { s._fit = full; return; }
-  let lo = 0, hi = full.length;
-  while (lo < hi) { // the longest start that fits with "…"
-    const mid = Math.ceil((lo + hi) / 2);
-    inner.textContent = `${full.slice(0, mid).trimEnd()}…`;
-    if (inner.offsetWidth <= avail) lo = mid; else hi = mid - 1;
+function fitTexts(list) {
+  const todo = [];
+  for (const s of list) {
+    const cell = s.parentElement, inner = s.firstElementChild;
+    if (!cell || !inner || s._tick) continue;
+    const cs = getComputedStyle(cell);
+    const avail = cell.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+    const full = s._full || '', key = `${full}|${avail}`;
+    if (s._fitKey === key) continue;
+    s._fitKey = key;
+    todo.push({ s, inner, avail, full, lo: 0, hi: full.length });
   }
-  s._fit = `${full.slice(0, lo).trimEnd()}…`;
-  inner.textContent = s._fit;
+  const cut = (t, n) => `${t.full.slice(0, n).trimEnd()}…`;
+  for (const t of todo) { t.s._fit = t.full; t.inner.textContent = t.full; }
+  const long = todo.filter((t) => t.avail > 0 && t.inner.offsetWidth > t.avail);
+  // the longest start that fits with "…": each round halves what's left, for all of them together
+  for (let open = long.filter((t) => t.lo < t.hi); open.length; open = open.filter((t) => t.lo < t.hi)) {
+    for (const t of open) { t.mid = Math.ceil((t.lo + t.hi) / 2); t.inner.textContent = cut(t, t.mid); }
+    const fit = open.map((t) => t.inner.offsetWidth <= t.avail);
+    open.forEach((t, i) => { if (fit[i]) t.lo = t.mid; else t.hi = t.mid - 1; });
+  }
+  for (const t of long) { t.s._fit = cut(t, t.lo); t.inner.textContent = t.s._fit; }
 }
 function tickerStart(s) {
   tickerStop(s);

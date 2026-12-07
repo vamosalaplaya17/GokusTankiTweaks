@@ -699,7 +699,8 @@ const hud = {
   listFooterOn() { return settings.listFooter !== false; },
   spinDecel(d) { return settings.tankSpin === false ? d : 1; },
   // patch endCamera: every frame, after the game's camera wrote its position / rotation (only acts while Alt orbits)
-  cam(pos, rot) { if (hud._orbit) orbitFrame(pos, rot); },
+  // (and the recorder's, after that: 185-replay-record)
+  cam(pos, rot, all, fov) { if (hud._orbit) orbitFrame(pos, rot); if (REC.cur) recCam(pos, rot, all[fov]); },
   /** Flag messages: text for a flag event (null = off). %s = "[clan] name". */
   flagText(kind, withPlayer) {
     if (settings.flagMessages === false || flagSec(kind) === 0) return null;

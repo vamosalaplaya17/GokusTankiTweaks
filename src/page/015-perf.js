@@ -17,6 +17,7 @@ const PERF = {
   kinds: { hook: 0, timer: 0, frame: 0, observer: 0 },
   since: performance.now(),
   frameClient: 0, frameTop: null, frameTopMs: 0, // (client time since the last frame, for the hitch of that gap)
+  frameSteps: [], // ([what, ms] of 1 ms+ since the last frame: which part of a long chain (listTick) it was)
   battle: null, offTicks: 0,
   keys: [], // [{ t, k }] the last key presses / clicks (hitches: what came just before)
   loaf: [], // the battle's long frames from the browser
@@ -33,6 +34,13 @@ function perfAdd(it, d) {
   PERF.kinds[it.kind] += d;
   PERF.frameClient += d;
   if (d > PERF.frameTopMs) { PERF.frameTopMs = d; PERF.frameTop = it.label; }
+}
+/** One part of a chain (listTick, the list's frame): an error in it stays there; its time goes to the hitch it was in (0.3.1). */
+function perfStep(what, fn) {
+  const t0 = performance.now();
+  try { fn(); } catch (e) { hud.warn(what, e); }
+  const d = performance.now() - t0;
+  if (PERF.battle && d >= 1) PERF.frameSteps.push([what, d]);
 }
 /** A function's label: its name, else the first function it calls ("() => { try { battleTimer(); } ..." -> battleTimer). */
 const perfLabels = new WeakMap();
@@ -125,8 +133,9 @@ function perfFrame(now) {
   window.requestAnimationFrame(perfFrame);
   const gap = b.last ? now - b.last : 0;
   b.last = now;
-  const client = PERF.frameClient, top = PERF.frameTop, topMs = PERF.frameTopMs;
+  const client = PERF.frameClient, top = PERF.frameTop, topMs = PERF.frameTopMs, steps = PERF.frameSteps;
   PERF.frameClient = 0; PERF.frameTop = null; PERF.frameTopMs = 0;
+  if (steps.length) PERF.frameSteps = [];
   if (!gap || gap > 5000 || document.visibilityState !== 'visible' || !document.hasFocus()) return;
   b.frames++;
   const usual = b.usual || gap;
@@ -134,7 +143,7 @@ function perfFrame(now) {
     b.hitches++;
     b.buckets[gap < 50 ? 0 : gap < 100 ? 1 : 2]++;
     const keys = [...new Set(PERF.keys.filter((k) => now - k.t < 400).map((k) => k.k))];
-    const h = { at: now - b.t0, end: now, gap, client, top, topMs, keys };
+    const h = { at: now - b.t0, end: now, gap, client, top, topMs, keys, steps: steps.sort((x, y) => y[1] - x[1]).slice(0, 4) };
     b.worst.push(h);
     b.worst.sort((x, y) => y.gap - x.gap);
     if (b.worst.length > 5) b.worst.length = 5;
@@ -185,7 +194,7 @@ function perfBattleLine(b) {
   const worst = b.worst.map((h) => {
     const lf = PERF.loaf.find((l) => l.start < h.end && l.end > h.end - h.gap);
     const lfText = lf ? `; long frame ${perfMs(lf.dur)} ms: ${lf.scripts.map((s) => `${s.src} ${s.inv} ${perfMs(s.ms)}${s.layout >= 1 ? ` (layout ${perfMs(s.layout)})` : ''}`).join(', ') || 'no script'}${lf.layout >= 1 ? `, style/layout/paint ${perfMs(lf.layout)}` : ''}` : '';
-    return `${perfMs(h.gap)} ms at ${perfTime(h.at)}${h.keys.length ? ` after ${h.keys.join('+')}` : ''} (client ${perfMs(h.client)}${h.top && h.topMs >= 1 ? `, most ${h.top} ${perfMs(h.topMs)}` : ''}${lfText})`;
+    return `${perfMs(h.gap)} ms at ${perfTime(h.at)}${h.keys.length ? ` after ${h.keys.join('+')}` : ''} (client ${perfMs(h.client)}${h.top && h.topMs >= 1 ? `, most ${h.top} ${perfMs(h.topMs)}` : ''}${h.steps && h.steps.length ? `: ${h.steps.map(([w, ms]) => `${w} ${perfMs(ms)}`).join(' + ')}` : ''}${lfText})`;
   }).join('; ');
   return `perf battle ${b.what} ${perfTime(r.secs * 1000)}: client ${r.share.toFixed(2)} % (hooks ${pc(k.hook)}, timers ${pc(k.timer)}, frames ${pc(k.frame)}, observers ${pc(k.observer)}); `
     + `top: ${top}; frames ${b.frames}, hitches ${b.hitches} (25-50 ms ${b.buckets[0]}, 50-100 ${b.buckets[1]}, 100+ ${b.buckets[2]})${worst ? `; worst: ${worst}` : ''}`;
@@ -195,7 +204,7 @@ function perfBattleEnd() {
   PERF.battle = null;
   if (!b) return;
   if (performance.now() - b.t0 >= 60000) { try { ipcRenderer.send('tk:log', perfBattleLine(b)); } catch (e) { /* no log */ } }
-  PERF.loaf = []; PERF.keys = [];
+  PERF.loaf = []; PERF.keys = []; PERF.frameSteps = [];
   perfReset();
 }
 // (in a battle or not, every second: the browser's own timer, not counted)

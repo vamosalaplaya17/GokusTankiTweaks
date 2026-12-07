@@ -1,0 +1,145 @@
+'use strict';
+
+/**
+ * The replay window (0.3.1, stage 2 of notes/replay.md): plays one recorded battle in the game, without a server and without a login.
+ *
+ * Sealed, so nothing of a replay can reach the game's server or an account:
+ * - a storage of its own (STORE), emptied each time, never logged in; its page script is replay-page.js, not the client's (src/page)
+ * - of the network only GETs of the game's page and its static files, without cookies; the server's config is answered here, everything else refused; every
+ *   real WebSocket is refused (the page has a made-up one anyway)
+ * - main.js fromGame() says no to it: none of the client's messages (logins, settings, clipboard ...) work from here. Its own two are heard on this window alone
+ *
+ * It runs the game version the battle was recorded with (meta.script): old scripts stay on the game's static server for a while. Gone there = can't be played.
+ */
+
+const { BrowserWindow, session } = require('electron');
+const path = require('path');
+const replays = require('./replays');
+const { tape } = require('./replay-tape');
+
+const STORE = 'persist:tkreplay'; // (kept on the disk for the game's files alone: each replay would load them again)
+const STATIC = 's.eu.tankionline.com', CONFIG = 'replay.tankionline.com';
+const SCRIPT = /^main\.[0-9a-f]{6,20}\.js$/;
+const URL_ = `https://tankionline.com/play/?server=1&config-template=https://${CONFIG}/config.xml&skipEntranceAnyKey=true&locale=en`;
+const XML = `<?xml version="1.0"?><cfg><status>normal</status><server address="${CONFIG}" wsProtocol="WSS"><webSocketPorts><port>443</port></webSocketPorts></server></cfg>`;
+
+/** What a request of the replay window gets: 'config' (answered here), 'script' (the recorded version's), 'get' (from the game's servers) or null (refused). */
+function allowed(method, url) {
+  let u;
+  try { u = new URL(url); } catch { return null; }
+  if (u.protocol !== 'https:' || method !== 'GET' || u.port || u.username || u.password) return null;
+  if (u.hostname === CONFIG) return u.pathname === '/config.xml' ? 'config' : null;
+  if (u.hostname === STATIC) return /\/static\/js\/main\.[^/]+\.js$/.test(u.pathname) ? 'script' : 'get';
+  return u.hostname === 'tankionline.com' && /^\/play(\/|$)/.test(u.pathname) ? (/\/static\/js\/main\.[^/]+\.js$/.test(u.pathname) ? 'script' : 'get') : null;
+}
+
+let win = null, job = null; // job = { script, tape, game, log, code (promise) }
+let sealed = null;
+const ANY = { 'access-control-allow-origin': '*' };
+
+/** The session with its locks (once). */
+function seal() {
+  if (sealed) return sealed;
+  const ses = session.fromPartition(STORE);
+  const refused = new Set();
+  ses.protocol.handle('https', async (req) => {
+    const what = allowed(req.method, req.url);
+    if (!what || !job) {
+      const k = `${req.method} ${String(req.url).slice(0, 60)}`;
+      if (job && !refused.has(k)) { refused.add(k); job.log('replay window: refused', k); }
+      return new Response('', { status: 403, headers: ANY });
+    }
+    if (what === 'config') return new Response(XML, { headers: { ...ANY, 'content-type': 'text/xml' } });
+    if (what === 'script') {
+      try { return new Response(await job.code, { headers: { ...ANY, 'content-type': 'application/javascript; charset=utf-8' } }); } catch { return new Response('', { status: 404, headers: ANY }); }
+    }
+    const r = await ses.fetch(req.url, { bypassCustomProtocolHandlers: true, credentials: 'omit' });
+    const h = new Headers(r.headers);
+    h.set('access-control-allow-origin', '*');
+    for (const k of ['content-encoding', 'content-length', 'set-cookie']) h.delete(k);
+    return new Response(r.body, { status: r.status, headers: h });
+  });
+  ses.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(https|blob|data|devtools):/.test(d.url) }));
+  // (the screen stays on while a replay plays; fullscreen is the window's own, F11)
+  ses.setPermissionRequestHandler((_wc, p, cb) => cb(p === 'screen-wake-lock'));
+  ses.setPermissionCheckHandler((_wc, p) => p === 'screen-wake-lock');
+  ses.on('will-download', (e) => e.preventDefault());
+  sealed = ses;
+  return ses;
+}
+
+const NOTE = (text) => `data:text/html;charset=utf-8,${encodeURIComponent(`<body style="background:#001926;color:#fff;font:500 16px sans-serif;display:grid;place-items:center;height:100vh;margin:0">${text}</body>`)}`;
+
+/** The client's features that have no place in a replay: it isn't recorded itself, no history, music, accounts, nothing to press on the results. */
+const NOT_HERE = { replays: false, matchHistory: false, spotify: false, accounts: false, battlePresetsOn: false, endCamera: false, endShot: false, muteAway: false, flashAway: false };
+/**
+ * Opens a replay file's bytes. o = { bytes, from (the window it was asked in), icon, game (the game's settings for it), log,
+ * script(name) -> promise of the patched script's text, client (for the player's HUD: { code: the client's page script, settings, version, font(name) }, or
+ * null) }. -> '' or why not (shown to the player).
+ */
+async function open(o) {
+  let r, t;
+  try { r = replays.read(o.bytes); t = tape(replays.records(r.raw, r.cut), r.meta); } catch (err) {
+    o.log('replay window: not a file it can play:', String((err && err.message) || err));
+    return err && err.message === 'another version' ? 'This replay is from another version of the client' : 'This replay file is damaged';
+  }
+  const name = String(r.meta.script || '');
+  if (!SCRIPT.test(name)) return 'This replay can\'t be played';
+  if (win && !win.isDestroyed()) win.destroy();
+  const ses = seal();
+  const code = o.script(name);
+  job = { tape: t, game: o.game || {}, log: o.log, code };
+  const mine = job;
+  code.catch(() => {}); // (heard below)
+  try { await ses.clearStorageData(); } catch { /* as it is */ }
+  if (job !== mine) return ''; // (another one was asked for meanwhile)
+
+  const fb = o.from && !o.from.isDestroyed() ? o.from.getBounds() : { x: 0, y: 0, width: 1280, height: 800 };
+  const w = Math.max(800, Math.round(fb.width * 0.85)), h = Math.max(500, Math.round(fb.height * 0.85));
+  const e = r.meta.entry && typeof r.meta.entry === 'object' ? r.meta.entry : {};
+  win = new BrowserWindow({
+    width: w, height: h, x: Math.round(fb.x + (fb.width - w) / 2), y: Math.round(fb.y + (fb.height - h) / 2),
+    title: `Replay${typeof e.map === 'string' && e.map.trim() ? ` – ${e.map.trim().slice(0, 40)}` : ''}`, backgroundColor: '#001926', autoHideMenuBar: true, ...(o.icon ? { icon: o.icon } : {}),
+    // (no contextIsolation: the page script takes the game's WebSocket and clock over)
+    webPreferences: { preload: path.join(__dirname, 'replay-page.js'), partition: STORE, sandbox: true, contextIsolation: false, nodeIntegration: false, backgroundThrottling: false },
+  });
+  const me = win, wc = win.webContents;
+  let loads = 0;
+  const stop = (text, why) => { o.log('replay window:', why || text); if (!me.isDestroyed()) wc.loadURL(NOTE(text)).catch(() => {}); };
+  wc.setAudioMuted(true); // (until it plays: a later round is run up to first)
+  const cl = o.client;
+  wc.ipc.on('tk:rp-tape', (ev) => { ev.returnValue = { tape: mine.tape, game: mine.game, client: cl ? { code: cl.code, settings: { ...cl.settings, ...NOT_HERE }, version: cl.version } : null }; });
+  wc.ipc.handle('tk:rp-font', (_ev, name) => (cl && cl.font && typeof name === 'string' ? cl.font(name) : null));
+  wc.ipc.on('tk:rp-say', (_ev, what, text) => {
+    if (what === 'playing') wc.setAudioMuted(false);
+    o.log(`replay window: ${String(what).slice(0, 20)} ${String(text).slice(0, 600)}`.trim());
+  });
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.on('will-navigate', (ev) => ev.preventDefault());
+  // (rank and XP at the top left: nobody is logged in here, it would say Recruit 0 / 0)
+  wc.on('dom-ready', () => { wc.insertCSS('.UserInfoContainerStyle-userTitleContainer { display: none !important; }').catch(() => {}); });
+  me.on('page-title-updated', (ev) => ev.preventDefault()); // (the game's would be "Tanki Online": Medal takes that for the game)
+  // (the game loads itself again after an error it can't get over: not in a replay)
+  wc.on('did-start-navigation', (d) => { if (d.isMainFrame && !d.isSameDocument && d.url.startsWith('https:') && ++loads > 1) setImmediate(() => stop('This replay can\'t be played', 'the game wanted to start again')); });
+  wc.on('did-fail-load', (_ev, n, text, _url, main) => { if (main && n !== -3) stop('Can\'t reach Tanki Online', `not loaded: ${text}`); });
+  wc.on('render-process-gone', (_ev, d) => { if (d.reason !== 'clean-exit') stop('The replay stopped', `page process gone: ${d.reason}`); });
+  wc.on('before-input-event', (ev, i) => {
+    if (i.type !== 'keyDown') return;
+    if (i.key === 'Escape') { ev.preventDefault(); if (!i.isAutoRepeat) me.close(); }
+    else if (i.key === 'F11') { ev.preventDefault(); if (!i.isAutoRepeat) me.setFullScreen(!me.isFullScreen()); }
+    else if (i.key === 'F12') { ev.preventDefault(); if (!i.isAutoRepeat) wc.toggleDevTools(); }
+    else if (i.key === 'F5' || (i.control && 'rRwW'.includes(i.key))) ev.preventDefault();
+  });
+  me.on('closed', () => { if (win === me) { win = null; job = null; } });
+  o.log(`replay window: ${name}, ${Math.round(t.end / 1000)} s from ${Math.round(t.from / 1000)} s, ${t.ms.length} steps, ${t.camMs.length} cameras`);
+  wc.loadURL(URL_).catch(() => {}); // (a failed one: did-fail-load)
+  code.catch((err) => stop(err && err.gone ? 'This replay is from an older version of the game' : 'This replay can\'t be played', `game script ${name}: ${String((err && err.message) || err)}`));
+  return '';
+}
+
+module.exports = {
+  open, allowed,
+  /** Is this the replay window (a BrowserWindow / its webContents)? */
+  is: (x) => !!win && !win.isDestroyed() && (x === win || x === win.webContents),
+  close: () => { if (win && !win.isDestroyed()) win.close(); },
+};

@@ -8,7 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { applyPatches, ALL_PATCHES, CORE, pageNames, checkNames, componentProps } = require('../src/patcher.js');
+const { applyPatches, replayScript, ALL_PATCHES, CORE, pageNames, checkNames, componentProps } = require('../src/patcher.js');
 const page = require('./build-preload.js');
 const { gameScript, CACHE } = require('../tests/unit/game-script.js');
 
@@ -48,6 +48,9 @@ function namesCheck(code, name) {
   return r.gone.length;
 }
 
+/** What the replay window's page hides, gone from the script. */
+const checkReplayNames = (code) => checkNames(code, pageNames(fs.readFileSync(path.join(__dirname, '..', 'src', 'replay-page.js'), 'utf8'))).gone.map((g) => g.name);
+
 (async () => {
   const { name, code, offline } = await gameScript();
   console.log(`game script: ${name}${offline ? ' (offline: the newest cached one)' : ''}`);
@@ -60,6 +63,9 @@ function namesCheck(code, name) {
   const namesGone = namesCheck(code, name);
   const failed = r.report.filter((x) => !x.ok && !x.skipped);
   console.log(`patches: ${r.report.length - failed.length}/${r.report.length} match`);
+  // (the replay window's own ones, REPLAY_PATCHES: one missing = battles recorded on this script can't be played)
+  const rep = replayScript(code), ids = checkReplayNames(code);
+  console.log(`replay window: ${rep.failed.length || ids.length ? `FAILED ${[...rep.failed, ...ids].join(', ')}` : 'all match'}`);
   if (!failed.length) {
     // (only the game's real current script, with every game name there too; a file picked by hand (TK_GAME_SCRIPT) is a test)
     if (namesGone) console.log('patches all good; NOT the last good script while game names are gone');

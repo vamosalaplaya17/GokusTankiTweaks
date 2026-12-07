@@ -44,6 +44,8 @@ function savePayload() {
       battleLink: settings.battleLink !== false,
       matchHistory: settings.matchHistory !== false,
       histShowLeft: settings.histShowLeft !== false,
+      replays: settings.replays === true,
+      replayMax: ['100', '1000'].includes(settings.replayMax) ? settings.replayMax : '300',
       accounts: settings.accounts !== false,
       topClock: settings.topClock !== false,
       darkBg: settings.darkBg !== false,

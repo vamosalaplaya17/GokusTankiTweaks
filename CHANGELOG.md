@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+- New: replays. F8 › In battle › Replays › Record battles (off by default). Every battle you join from then on is saved as a small file (roughly 0.5 MB for 10 minutes), from joining until you leave or the results are up. A recorded battle has a ▶ Replay button in the match history: it plays from start to finish in a window of its own, in 3D, through your own camera, in your team's colours and with your HUD and game settings as they're set now (Tab shows the players, F11 fullscreen, Esc closes it). You choose how much space they may take, the oldest go first; deleting a battle in the match history deletes its replay. A replay holds the battle's player names and chat, it stays on your PC. The replay window is never logged in and sends nothing to the game. Not in it yet: pause, speed and jumping to a moment, other cameras, enemies' HP (the game doesn't send it), and your own shots with Hammer, Isida, Tesla, Magnum and some of Striker's, Scorpion's and Gauss' (everybody else's are there).
+- Fixed: scroll bars next to the teams on the end screen although all players were in view (in Tab with Legacy Team Colors they can't appear for that reason either).
+- Battle list: the map and fund columns need less of your PC while the list opens or changes, more so with many battles.
+
 ## 0.3.0
 
 - Safer: if your settings, profiles or match history file gets damaged (power cut, crash), the client takes its backup instead of starting from zero.

@@ -1,58 +1,58 @@
 /** The battle list's own parts (columns, friend counts): every second and right after the list changes. */
 function listTick() {
-  try { darkBg(); } catch (e) { hud.warn('darker background', e); }
-  try { bgPicPlace(); } catch (e) { hud.warn('background picture', e); }
-  try { chatLogCard(); } catch (e) { hud.warn('chat log card', e); }
-  try { chatLookCss(); } catch (e) { hud.warn('chat log text', e); }
-  try { settingsOverlay(); } catch (e) { hud.warn('settings over the main menu', e); }
-  try { linkBox(); } catch (e) { hud.warn('battle link box', e); }
-  try { learnTabs(); } catch (e) { hud.warn('battle list tabs', e); }
-  try { learnModes(); } catch (e) { hud.warn('modes page', e); }
-  try { readPickWindow(); } catch (e) { hud.warn('play window names', e); }
-  try { playQuick(); } catch (e) { hud.warn('play buttons', e); }
-  try { playFavourite(); } catch (e) { hud.warn('favourite button', e); }
+  perfStep('darker background', darkBg);
+  perfStep('background picture', bgPicPlace);
+  perfStep('chat log card', chatLogCard);
+  perfStep('chat log text', chatLookCss);
+  perfStep('settings over the main menu', settingsOverlay);
+  perfStep('battle link box', linkBox);
+  perfStep('battle list tabs', learnTabs);
+  perfStep('modes page', learnModes);
+  perfStep('play window names', readPickWindow);
+  perfStep('play buttons', playQuick);
+  perfStep('favourite button', playFavourite);
   // (after the quick buttons: the link field goes under them, the history button above the news)
-  try { menuLinkBox(); } catch (e) { hud.warn('menu link box', e); }
-  try { historyButton(); } catch (e) { hud.warn('match history button', e); }
-  try { accCapture(); accButton(); } catch (e) { hud.warn('account switcher', e); }
-  try { loginBack(); } catch (e) { hud.warn('2FA back', e); }
-  try { topClock(); } catch (e) { hud.warn('top bar clock', e); }
-  try { tweakedPlank(); } catch (e) { hud.warn('tweaked plank', e); }
-  try { profileName(); } catch (e) { hud.warn('profile name', e); }
-  try { profileManager(); profileManagerAhead(); } catch (e) { hud.warn('profile manager', e); }
-  try { optionsAllLinks(); } catch (e) { hud.warn('battle creation all on/off', e); }
-  try { newsCorners(); } catch (e) { hud.warn('news corners', e); }
-  try { listHoverFix(); } catch (e) { hud.warn('battle list hover', e); }
-  try { presetButton(); } catch (e) { hud.warn('battle presets', e); }
-  try { if (document.querySelector(FR_BOX)) friendLines(); } catch (e) { hud.warn('friend battles', e); }
-  try { preloadList(); } catch (e) { hud.warn('battle list preload', e); }
+  perfStep('menu link box', menuLinkBox);
+  perfStep('match history button', historyButton);
+  perfStep('account switcher', () => { accCapture(); accButton(); });
+  perfStep('2FA back', loginBack);
+  perfStep('top bar clock', topClock);
+  perfStep('tweaked plank', tweakedPlank);
+  perfStep('profile name', profileName);
+  perfStep('profile manager', () => { profileManager(); profileManagerAhead(); });
+  perfStep('battle creation all on/off', optionsAllLinks);
+  perfStep('news corners', newsCorners);
+  perfStep('battle list hover', listHoverFix);
+  perfStep('battle presets', presetButton);
+  perfStep('friend battles', () => { if (document.querySelector(FR_BOX)) friendLines(); });
+  perfStep('battle list preload', preloadList);
   // (a paint picked by the client: the game's rarity restore stays off until the garage is left (patch paintRarity))
   if (window.__tkPaintPick && !document.querySelector('.GarageCommonStyle-garageContainer, .GarageMenuComponentStyle-garageMenuContainer')) window.__tkPaintPick = 0;
-  try { garageBar(); } catch (e) { hud.warn('garage bar', e); }
-  try { paintsCard(); } catch (e) { hud.warn('paints card', e); }
-  try { garageSearch(); } catch (e) { hud.warn('garage search', e); }
-  try { altSearch(); } catch (e) { hud.warn('augment search', e); }
-  try { listColumns(); } catch (e) { hud.warn('battle list columns', e); }
-  try { listFriends(); } catch (e) { hud.warn('battle list friends', e); }
-  try { numKeyTick(); } catch (e) { hud.warn('number keys', e); }
-  try { footerTick(); } catch (e) { hud.warn('footer buttons', e); }
-  try { mmSearchTick(); } catch (e) { hud.warn('Esc ends the search', e); }
-  try { copyLinkBadge(); } catch (e) { hud.warn('copy link key', e); }
+  perfStep('garage bar', garageBar);
+  perfStep('paints card', paintsCard);
+  perfStep('garage search', garageSearch);
+  perfStep('augment search', altSearch);
+  perfStep('battle list columns', listColumns);
+  perfStep('battle list friends', listFriends);
+  perfStep('number keys', numKeyTick);
+  perfStep('footer buttons', footerTick);
+  perfStep('Esc ends the search', mmSearchTick);
+  perfStep('copy link key', copyLinkBadge);
 }
 let listTickQueued = false;
 function watchList() {
   new MutationObserver(() => {
     if (listTickQueued) return;
     listTickQueued = true;
-    requestAnimationFrame(() => {
+    requestAnimationFrame(function listFrame() {
       listTickQueued = false;
       // (the account button as soon as the top bar is there, on any screen)
-      try { accButton(); } catch (e) { hud.warn('account switcher', e); }
-      try { topClock(); } catch (e) { hud.warn('top bar clock', e); }
-      try { profileName(); } catch (e) { hud.warn('profile name', e); }
-      try { mmSearchTick(); } catch (e) { hud.warn('Esc ends the search', e); } // (the search notice: Esc at once)
+      perfStep('account switcher', accButton);
+      perfStep('top bar clock', topClock);
+      perfStep('profile name', profileName);
+      perfStep('Esc ends the search', mmSearchTick); // (the search notice: Esc at once)
       // (the 2FA step's Back: at once, not on the next tick; only while nobody is logged in: no cost in the lobby / battles)
-      try { if (!hud._accMe || document.querySelector('[data-tk-2faback]')) loginBack(); } catch (e) { hud.warn('2FA back', e); }
+      perfStep('2FA back', () => { if (!hud._accMe || document.querySelector('[data-tk-2faback]')) loginBack(); });
       if (document.querySelector(`.${PB}battlesContainer, .${PB}scrollBattlePick, .${ANN}mainContainer, [data-tk-menulink], .${MS}playButtonContainer, [data-tk-playrow], [data-tk-presetbtn], .${BP}modeCards, ${FR_BOX}, ${MODE_CARD}, ${CREATE_CARDS.join()}, .GarageCommonStyle-garageContainer, [data-tk-gbar], [data-tk-paintbox], [data-tk-gsearch], .BattleOptionsComponentStyle-commonBlockCheckBoxCreateBattle, .SettingsComponentStyle-scrollingMenu, [data-tk-profiles], [class*="ScrollingCardsComponentStyle-"]`)) listTick();
     });
   }).observe(document.body, { childList: true, subtree: true });

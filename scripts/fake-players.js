@@ -12,7 +12,7 @@
  */
 function install(alfa, bravo) {
   if (window.__tkFake) return;
-  const F = window.__tkFake = { on: true, alfa, bravo, counts: null, why: 'no table yet' }; // (counts: { mine, other }, for the tests)
+  const F = window.__tkFake = { on: true, alfa, bravo, counts: null, gs: null, why: 'no table yet' }; // (counts: { mine, other }, gs: everybody's GS, for the tests)
   const NAMES = ['Rustbucket', 'IronMole', 'x_Turbo_x', 'QuietStorm', 'Patch.Notes', 'ThirdGear', 'a_very_long_tank_name', 'Bob', 'SideArmor', 'NoBrakes', 'Kettle42', 'MudPuddle',
     'LeftTrackOnly', 'OopsMyBad', 'Paperweight', 'SlowLoris', 'Beeblebrox_7', 'TinCan', 'Lagoon', 'DriftKing_99', 'Marmalade', 'OneShot', 'Zugzwang', 'RoadCone', 'PeaShooter', 'Biscuit',
     'Overheated', 'FlagCarrier', 'NotABot', 'Gravel', 'SpareParts', 'Tumbleweed', 'ThePlumber', 'Pixel', 'Moonwalker', 'RearView', 'CampFire', 'Sprocket', 'Dustbin', 'Waffle'];
@@ -39,7 +39,7 @@ function install(alfa, bravo) {
     put('clanTag', TAGS[rnd(3, TAGS.length)]);
     put('rank', 1 + rnd(4, 31));
     put('hasPremium', rnd(5, 3) === 0);
-    put('gearScore', [9999, 9961, 9001, 8694, 7659, 7034, 5120, 2480][rnd(6, 8)]);
+    put('gearScore', F.gs || [9999, 9961, 9001, 8694, 7659, 7034, 5120, 2480][rnd(6, 8)]);
     put('kills', kills); put('deaths', deaths); put('score', kills * 11 + rnd(7, 60));
     put('kd', deaths ? kills / deaths : kills);
     put('crystals', 20 + rnd(8, 900)); put('stars', 0);

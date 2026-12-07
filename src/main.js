@@ -17,6 +17,8 @@ const updater = require('./updater');
 const freeze = require('./freeze');
 const crash = require('./crash');
 const disk = require('./disk');
+const replayFiles = require('./replays');
+const replayWindow = require('./replay-window');
 
 // Same address the official client loads (EU servers).
 // (The TK_* environment variables only exist for the automated test.)
@@ -69,6 +71,8 @@ const DEFAULT_SETTINGS = {
   inviteBox: true,       // battle invitations: new look, name clickable, "Show in battle list", bar and closing agree (0.2.19)
   matchHistory: true,    // main menu: Match history button; battles are recorded (match-history.json)
   histShowLeft: true,    // match history: battles you left are listed too
+  replays: false,        // every battle is recorded into a replay file (userData/replays; 0.3.1)
+  replayMax: '300',      // all replays together at most so many MB, the oldest go first
   accounts: true,        // account switcher button in the top bar (accounts.json)
   tweakedBanner: true,   // the TWEAKED board on the game's logo (main menu), dropping in after a start / F5
   topClock: true,        // time and date in the top bar, left of the fullscreen cell
@@ -487,7 +491,6 @@ settings = loadSettings();
 // The keyboard's media keys (play / pause, next ...) left to Windows, so Spotify gets them: Chromium otherwise takes
 // them while the client has focus, for media playing in its own pages.
 app.commandLine.appendSwitch('disable-features', 'HardwareMediaKeyHandling');
-app.commandLine.appendSwitch('ignore-gpu-blacklist');
 app.commandLine.appendSwitch('force_high_performance_gpu');
 if (!settings.vsync) app.commandLine.appendSwitch('disable-frame-rate-limit');
 
@@ -565,15 +568,16 @@ function pageNamesNow() {
   try { pageNamesKept = pageNames(fs.readFileSync(path.join(__dirname, 'preload.js'), 'utf8')); } catch (err) { log('page names:', String(err)); }
   return pageNamesKept;
 }
-function patchInWorker(original, skip) {
+// what = 'applyPatches', or 'replayScript': the replay window's few instead (patcher.js)
+function patchInWorker(original, skip, what = 'applyPatches') {
   if (patcherSrc == null) patcherSrc = fs.readFileSync(path.join(__dirname, 'patcher.js'), 'utf8');
   return new Promise((resolve, reject) => {
     const w = new Worker(
       'const { parentPort, workerData } = require("worker_threads");'
       + 'const m = { exports: {} };'
       + 'new Function("module", "exports", "require", workerData.src)(m, m.exports, require);'
-      + 'parentPort.postMessage(m.exports.applyPatches(workerData.original, workerData.skip, workerData.names));',
-      { eval: true, workerData: { src: patcherSrc, original, skip, names: pageNamesNow() } },
+      + 'parentPort.postMessage(m.exports[workerData.what](workerData.original, workerData.skip, workerData.names));',
+      { eval: true, workerData: { src: patcherSrc, original, skip, what, names: what === 'applyPatches' ? pageNamesNow() : null } },
     );
     let done = false;
     const end = (f, v) => { if (done) return; done = true; clearTimeout(late); f(v); };
@@ -750,7 +754,7 @@ setInterval(() => {
     if (slow && !assetsLogged.has(ses)) { assetsLogged.add(ses); log(`assets: downloads taking long (${all} open): "Downloading assets" shown`); }
   }
   for (const w of BrowserWindow.getAllWindows()) {
-    if (w.isDestroyed() || w === profileWin) continue;
+    if (w.isDestroyed() || w === profileWin || replayWindow.is(w)) continue;
     const wc = w.webContents;
     const n = count.get(wc.session) || 0;
     if (assetsSent.get(wc.id) === n) continue;
@@ -887,12 +891,12 @@ function createWindow(acc = null) {
   const showWin = () => { if (!win.isDestroyed() && !win.isVisible()) { win.maximize(); win.show(); } };
   win.once('ready-to-show', showWin);
   setTimeout(showWin, 5000);
-  // (the last game window closed: the profile window goes with it, so the client quits)
+  // (the last game window closed: the profile and the replay window go with it, so the client quits)
   const wcId = contents.id;
   win.on('closed', () => {
     winKey.delete(wcId); accWin.delete(wcId); mmSearch.delete(wcId);
-    const games = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w !== profileWin);
-    if (!games.length && profileWin && !profileWin.isDestroyed()) profileWin.close();
+    const games = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w !== profileWin && !replayWindow.is(w));
+    if (!games.length) { if (profileWin && !profileWin.isDestroyed()) profileWin.close(); replayWindow.close(); }
   });
 
   // The game page's process ending on its own (crash, out of memory ...): the reason into the log, and the page loaded
@@ -1054,7 +1058,8 @@ function isGamePage(url) {
     return u.protocol === 'https:' && /(^|\.)tankionline\.com$/.test(u.hostname);
   } catch { return false; }
 }
-const fromGame = (event) => !!(event && event.senderFrame && isGamePage(event.senderFrame.url));
+// (the replay window shows the game's page too, with a battle out of a file: nothing is answered there)
+const fromGame = (event) => !!(event && event.senderFrame && isGamePage(event.senderFrame.url) && !replayWindow.is(event.sender));
 
 /*
  * A page starts (also on F5 / an account switch): its settings. info = { hash: the game's saved login in its
@@ -1225,7 +1230,7 @@ ipcMain.on('tk:settings-set', (event, next) => {
   // (other windows on the same settings take them over: each keeps a copy and saves it whole, an old copy would
   // undo this change)
   for (const w of BrowserWindow.getAllWindows()) {
-    if (w.isDestroyed() || w.webContents.id === event.sender.id || w === profileWin) continue;
+    if (w.isDestroyed() || w.webContents.id === event.sender.id || w === profileWin || replayWindow.is(w)) continue;
     if (keyOfWin(w.webContents) === key || (!p && !profileOf(keyOfWin(w.webContents)))) w.webContents.send('tk:settings', after);
   }
   if (changed.includes('muteAway')) awaySoon();
@@ -1490,6 +1495,7 @@ function saveNow() {
   if (saveTimer) { clearTimeout(saveTimer); writeSettings(); }
   if (profilesTimer) { clearTimeout(profilesTimer); writeProfiles(); }
   if (historyTimer) { clearTimeout(historyTimer); writeHistory(); }
+  replays.finishAll();
 }
 ipcMain.handle('tk:history-get', (e) => (fromGame(e) ? loadHistory() : []));
 // (the match history's bin: these battles out of the file; -> how many are left)
@@ -1498,6 +1504,7 @@ ipcMain.handle('tk:history-delete', (e, keys) => {
   const drop = new Set(keys.map(String));
   history = loadHistory().filter((x) => !(x && drop.has(String(x.key))));
   saveHistorySoon();
+  replays.remove([...drop]);
   log(`match history: ${drop.size} battle(s) deleted, ${history.length} left`);
   return history.length;
 });
@@ -1507,8 +1514,72 @@ ipcMain.on('tk:history-put', (e, entry) => {
   const i = list.findIndex((x) => x && x.key === entry.key);
   if (i >= 0) list[i] = entry; else list.push(entry);
   list.sort((a, b) => (b.start || 0) - (a.start || 0));
-  if (list.length > HISTORY_MAX) list.length = HISTORY_MAX;
+  if (list.length > HISTORY_MAX) replays.remove(list.splice(HISTORY_MAX).map((x) => x && x.key));
   saveHistorySoon();
+});
+
+// Replays (0.3.1): what the page records of a battle (185-replay-record.js), a file per match history entry in userData/replays; gone with its entry
+const replays = replayFiles.store({
+  dir: () => path.join(app.getPath('userData'), 'replays'),
+  log: (...parts) => log(...parts),
+  entry: (key) => loadHistory().find((x) => x && x.key === key) || null,
+  limit: (id) => replayLimit.get(id) || 300e6,
+});
+const replayLimit = new Map(); // (webContents id -> bytes, its settings' as the recording began)
+ipcMain.on('tk:replay-data', (e, d) => {
+  if (!fromGame(e)) return;
+  const s = settingsFor(e.sender), id = e.sender.id;
+  replayLimit.set(id, ({ 100: 100e6, 300: 300e6, 1000: 1e9 })[s.replayMax] || 300e6);
+  const script = ((patchReports.get(id) || [])[0] || {}).script || null;
+  replays.data(id, d, { client: app.getVersion(), script });
+});
+ipcMain.handle('tk:replay-info', (e) => (fromGame(e) ? replays.info() : null));
+// The match history: which battles have a replay (their keys), and its play button: -> '' or why it can't be played
+ipcMain.handle('tk:replay-keys', (e) => (fromGame(e) ? replays.keys() : []));
+ipcMain.handle('tk:replay-play', async (e, key) => {
+  if (!fromGame(e) || typeof key !== 'string') return 'This replay can\'t be played';
+  const file = replays.fileOf(key);
+  let bytes = null;
+  try { bytes = file && fs.readFileSync(file); } catch (err) { log('replay:', String(err && err.message || err)); }
+  if (!bytes) return 'This replay is gone';
+  return replayWindow.open({ bytes, log, from: BrowserWindow.fromWebContents(e.sender), icon: keptIcon(), game: replayGame(e.sender), script: replayCode, client: replayClient(e.sender) });
+});
+/** The client's page script with this window's settings, for the HUD in a replay (replay-page.js runs it cut off from everything here). */
+function replayClient(wc) {
+  pageBuild();
+  try {
+    return { code: fs.readFileSync(path.join(__dirname, 'preload.js'), 'utf8'), version: app.getVersion(), font: chatFont, settings: settingsFor(wc) };
+  } catch (err) { log('replay: without the custom HUD:',String((err && err.message) || err)); return null; }
+}
+/** The game's settings for a replay: this window's account's graphics, sound and battle ones. Nobody is logged in there: the player's own ones as everybody's. */
+function replayGame(wc) {
+  const p = profileOf(keyOfWin(wc)), out = {};
+  for (const [k, v] of Object.entries(cleanGame(p && p.game))) { const n = k.replace(/^@/, ''); if (/^(settings[.:]|keys\.)/.test(n)) out[n] = v; }
+  // (his keys: for the labels on the supplies; the only one that gets through there is Tab, for the statistics)
+  if (out['keys.mapping']) out['keys.Statistics.0'] = 'Tab,false';
+  // (no first-time Controls box; the game leaves the graphics alone instead of lowering them by itself)
+  return { ...out, control_help_shown_key: 'true', user_changed_graphics_settings: 'true' };
+}
+/** The game's script `name` ("main.<hash>.js", the version a battle was recorded with), patched for the replay window; the last one is kept. */
+let replayJob = null;
+function replayCode(name) {
+  if (replayJob && replayJob.name === name) return replayJob.code;
+  const code = (async () => {
+    let original;
+    try { original = await fetchScript(`https://s.eu.tankionline.com/static/js/${name}`, {}); } catch (err) { throw Object.assign(err, { gone: /^HTTP 40[34]/.test(String(err && err.message)) }); }
+    const r = await patchInWorker(original, [], 'replayScript');
+    if (r.failed.length) throw new Error(`patches failed: ${r.failed.join(', ')}`);
+    return r.code;
+  })();
+  const job = replayJob = { name, code };
+  code.catch(() => { if (replayJob === job) replayJob = null; });
+  return code;
+}
+app.on('web-contents-created', (_e, wc) => {
+  // (F5 or the window closed in a battle: its file ends there)
+  wc.on('did-navigate', () => replays.finish(wc.id));
+  wc.on('render-process-gone', () => replays.finish(wc.id));
+  wc.on('destroyed', () => { replays.finish(wc.id); replayLimit.delete(wc.id); });
 });
 
 // The client's Spotify keys (set in the game's Controls settings, Tanki Tweaks; default Ctrl+F10 previous, Ctrl+F11
@@ -1585,8 +1656,9 @@ async function webFont(name) {
   fs.writeFileSync(idx, JSON.stringify(faces.map(({ range, file }) => ({ range, file }))));
   return faces.map(({ range, data }) => ({ range, data }));
 }
-ipcMain.handle('tk:font', (event, name) => {
-  if (!fromGame(event) || typeof name !== 'string' || !/^[A-Za-z0-9 ]{1,40}$/.test(name)) return null;
+ipcMain.handle('tk:font', (event, name) => (fromGame(event) ? chatFont(name) : null));
+function chatFont(name) {
+  if (typeof name !== 'string' || !/^[A-Za-z0-9 ]{1,40}$/.test(name)) return null;
   if (!fontJobs.has(name)) {
     fontJobs.set(name, webFont(name).catch((err) => {
       fontJobs.delete(name); // (tried again next time)
@@ -1595,7 +1667,7 @@ ipcMain.handle('tk:font', (event, name) => {
     }));
   }
   return fontJobs.get(name);
-});
+}
 
 /*
  * Feedback (0.2.5, his design: built as if the client were public): a player's bug report or idea goes to a channel
@@ -1761,7 +1833,7 @@ function awayMute() {
   const focused = BrowserWindow.getFocusedWindow();
   const isGame = (w) => !!w && !w.isDestroyed() && partOfWc.has(w.webContents.id);
   if (isGame(focused)) frontGame = focused;
-  const front = isGame(focused) ? focused : focused ? frontGame : null;
+  const front = isGame(focused) ? focused : focused && !replayWindow.is(focused) ? frontGame : null; // (a replay has sound of its own)
   for (const w of BrowserWindow.getAllWindows()) {
     if (!isGame(w)) continue;
     const mute = settingsFor(w.webContents).muteAway === true && w !== front;
@@ -1959,7 +2031,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    const w = BrowserWindow.getAllWindows().find((x) => !x.isDestroyed() && x !== profileWin);
+    const w = BrowserWindow.getAllWindows().find((x) => !x.isDestroyed() && x !== profileWin && !replayWindow.is(x));
     if (!w) return;
     if (w.isMinimized()) w.restore();
     w.show();

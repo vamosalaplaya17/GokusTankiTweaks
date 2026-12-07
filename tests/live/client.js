@@ -87,7 +87,7 @@ const test = base.extend({
   client: [async ({}, use) => {
     const env = { ...process.env, TK_TEST: '1' };
     delete env.ELECTRON_RUN_AS_NODE; // (set in a shell, it makes electron a plain node)
-    let app;
+    let app, kept = null;
     try {
       app = await _electron.launch({ args: [ROOT], cwd: ROOT, env, timeout: 60000 });
     } catch (e) {
@@ -108,8 +108,13 @@ const test = base.extend({
     const client = { app, page: main, logFile, logFrom: 0, lobbyReady, gamePages: () => gamePages(app), log: () => logSince(logFile, client.logFrom),
       press: (key, mods, who = null) => (!who && !/^F\d+$/.test(key) ? viaPage(key === 'Down' ? 'ArrowDown' : key === 'Up' ? 'ArrowUp' : key, mods) : press(app, who, key, mods)) };
     current = client;
+    // (client.keepFiles(true) before a group changes your settings, (false) once it has put them back: a run whose window was closed in
+    // between (2026-12-07) left its own settings and preset behind; then the files as they were are written back)
+    const dir = await app.evaluate(({ app: a }) => a.getPath('userData'));
+    client.keepFiles = (on) => { kept = on ? ['profiles.json', 'match-history.json'].map((f) => path.join(dir, f)).filter((f) => fs.existsSync(f)).map((f) => [f, fs.readFileSync(f)]) : null; };
     await use(client);
     await app.close().catch(() => {});
+    if (kept) { for (const [f, data] of kept) fs.writeFileSync(f, data); console.log('  (the run ended before it put your settings back: profiles and match history restored from its copy)'); }
   }, { scope: 'worker', timeout: 180000 }],
 });
 

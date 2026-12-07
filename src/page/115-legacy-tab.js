@@ -29,6 +29,7 @@ ${T} table { display: block !important; margin-top: 0 !important; padding: 0 0 .
 ${blue} ${other} table, ${red} ${mine} table { padding-bottom: 1.2em !important; }
 ${T} table tbody { display: block; width: 38.5em; max-height: calc(2.813em * var(--tk-tabshow, 99)); overflow: hidden auto; overscroll-behavior: contain;
   margin: 0 0 -2px -2px; padding: 0 0 2px 2px; }
+${T} table tbody[data-tk-all] { max-height: none; overflow: hidden; }
 ${T} table tbody::-webkit-scrollbar { width: .35em; }
 ${T} table tbody::-webkit-scrollbar-track { background: rgba(255,255,255,.12); border-radius: .2em; }
 ${T} table tbody::-webkit-scrollbar-thumb { background: rgb(188,188,188); border-radius: .2em; }
@@ -67,7 +68,10 @@ function legacyTabTick() {
     const em = parseFloat(getComputedStyle(box).fontSize) || 16;
     const rest = box.offsetHeight - scroll.clientHeight + scroll.scrollHeight - bodies[0].offsetHeight - bodies[1].offsetHeight;
     const room = Math.max(4, Math.floor(Math.min(innerHeight * LEGACY_TAB_ROWS, innerHeight - LEGACY_TAB_GAP * em - rest - 6) / (2.813 * em)));
-    legacyTabShare(bodies[0].rows.length, bodies[1].rows.length, room).forEach((n, k) => set('--tk-tabshow', String(n), bodies[k]));
+    legacyTabShare(bodies[0].rows.length, bodies[1].rows.length, room).forEach((n, k) => {
+      set('--tk-tabshow', String(n), bodies[k]);
+      bodies[k].toggleAttribute('data-tk-all', n >= bodies[k].rows.length); // (everybody in view: no bar, 240 endFit)
+    });
   }
   // (the battle's name ends before the options: the strip is half as wide as the game's)
   const icons = box.querySelector('.BattleTabStatisticComponentStyle-commonContainerIconOptions');

@@ -116,7 +116,7 @@ module.exports = async function battle(client) {
         const look = () => T((c) => {
           const box = document.querySelector(`.${c}containerInsideTeams`), p = box.getBoundingClientRect(), scroll = box.querySelector(`.${c}commonBlockScroll`);
           const block = (k) => { const body = box.querySelector(`.${c}${k}TeamTableContainer tbody`), rows = [...body.rows], r = body.getBoundingClientRect();
-            return { rows, n: rows.length, top: r.top, end: r.bottom, more: body.scrollHeight > body.clientHeight + 1, shown: Math.round(r.height / (rows[0].offsetHeight * 1.125)), me: rows.filter((r) => r.classList.contains(`${c}selectedRowBackGround`)).length,
+            return { rows, n: rows.length, top: r.top, end: r.bottom, more: body.offsetWidth > body.clientWidth, shown: Math.round(r.height / (rows[0].offsetHeight * 1.125)), me: rows.filter((r) => r.classList.contains(`${c}selectedRowBackGround`)).length,
               hue: [...new Set(rows.map((r) => { const m = /rgba?\((\d+), (\d+), (\d+)/.exec(getComputedStyle(r).backgroundColor); return +m[1] > +m[3] ? 'red' : 'blue'; }))].join() }; };
           const [up, low] = [block('blue'), block('red')].sort((a, b) => a.top - b.top);
           const mid = (r) => [...r.cells].filter((x) => x.getBoundingClientRect().width > 0).map((x) => { const b = x.getBoundingClientRect(); return b.left + b.width / 2; });
@@ -156,11 +156,12 @@ module.exports = async function battle(client) {
   const keep = await T(() => { const s = window.__tkTest.settings(); return { set: s, hist: null }; });
   keep.hist = await T(() => window.__tkTest.history());
   const mine = (keep.set.battlePresets || []).filter((p) => !/^TKTEST /.test(String(p.label || '')));
-  const RUN = { custom: true, battleTimer: true, tabHide: {}, tabSides: true, legacyTeams: false, battleList: true, endScreen: true, endShot: true, matchHistory: true, copyButtons: true, numberKeys: true };
+  const RUN = { custom: true, battleTimer: true, tabHide: {}, tabSides: true, legacyTeams: false, battleList: true, endScreen: true, endShot: true, matchHistory: true, replays: true, copyButtons: true, numberKeys: true };
   const hadClip = await clip.read(client);
   const shots = path.join(__dirname, '..', '..', '..', 'test-results'); // (looked at by hand)
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-battle-'));
   const pictures = await app.evaluate(({ app: a }, d) => { const was = a.getPath('pictures'); a.setPath('pictures', d); return was; }, tmp);
+  client.keepFiles(true);
   await T((o) => window.__tkTest.setSome(o), RUN);
 
   try {
@@ -484,6 +485,33 @@ module.exports = async function battle(client) {
         await poll(order).toBe(was);
       });
     }
+    // (his picture 2026-12-07: bars next to teams of 4 and 3 with everybody in view; a 9 999's glow in the last row, odd window sizes)
+    if (wanted('end screen')) await check('end screen: no scroll bars while everybody fits, at any window size', async () => {
+      if (stop) throw new Error(`skipped: ${stop}`);
+      const win = (size) => app.evaluate(({ BrowserWindow }, s) => {
+        const w = BrowserWindow.getAllWindows().find((x) => x.getTitle() === 'Tanki Online');
+        if (s) { if (w.isMaximized()) w.unmaximize(); w.setContentSize(s[0], s[1]); } else w.maximize();
+      }, size);
+      await T(() => { if (window.__tkSideReal) window.__tkTeamSide = window.__tkSideReal; window.__tkTest.setSome({ legacyTeams: false }); });
+      const bars = () => T((k) => [...document.querySelectorAll(`${k} tbody`)].filter((b) => b.querySelector('td')).map((b) => ({ bar: b.offsetWidth - b.clientWidth, over: b.scrollHeight - b.clientHeight, h: b.getBoundingClientRect().height,
+        em: parseFloat(getComputedStyle(b).fontSize), rows: [...b.rows].map((r) => r.getBoundingClientRect().height).slice(0, 3), show: b.style.getPropertyValue('--tk-endshow') })), KILLS);
+      const bad = [];
+      try {
+        for (const gs of [9999, 7034]) for (const size of [null, [1600, 900], [1366, 768], [1283, 791], [1187, 703], [1111, 667]]) {
+          await win(size);
+          await page.waitForTimeout(500);
+          await T((v) => { if (window.__tkFake) window.__tkFake.gs = v; }, gs);
+          for (const [a, b] of [[4, 3], [2, 4]]) {
+            expect(await players(a, b)).toBe('');
+            await page.waitForTimeout(400); // (a tick of the client's)
+            const now = await bars();
+            expect(now.length).toBe(2);
+            if (now.some((x) => x.bar)) bad.push({ size, gs, teams: [a, b], now });
+          }
+        }
+      } finally { await win(null); await T(() => { if (window.__tkFake) window.__tkFake.gs = null; }); await page.waitForTimeout(500); }
+      expect(bad).toEqual([]);
+    });
     // (each team scrolls on its own: the wheel over one moves only that one; titles, strip and your stats stay)
     for (const legacy of [true, false]) {
       if (wanted('end screen')) await check(`end screen, 20 v 20${legacy ? ' with' : ' without'} Legacy Team Colors: each team scrolls on its own`, async () => {
@@ -495,7 +523,7 @@ module.exports = async function battle(client) {
         const look = () => T((k) => {
           const box = document.querySelector(k), p = box.getBoundingClientRect(), f = document.querySelector('[data-tk-mystats]').getBoundingClientRect();
           const all = [...box.querySelectorAll('tbody')], teams = all.filter((b) => b.querySelector('td'));
-          return { bodies: all.length, between: all[1] && [...all[1].rows].map((r) => r.id).join(), n: teams.map((b) => [...b.rows].filter((r) => r.cells.length).length), more: teams.map((b) => b.scrollHeight > b.clientHeight + 1),
+          return { bodies: all.length, between: all[1] && [...all[1].rows].map((r) => r.id).join(), n: teams.map((b) => [...b.rows].filter((r) => r.cells.length).length), more: teams.map((b) => b.offsetWidth > b.clientWidth),
             even: new Set(teams.map((b) => b.clientHeight)).size === 1, panel: box.scrollHeight <= box.clientHeight + 1, foot: Math.abs(f.top - p.bottom) < 2 && f.bottom <= innerHeight };
         }, KILLS);
         expect(await players(6, 6)).toBe('');
@@ -544,6 +572,23 @@ module.exports = async function battle(client) {
       expect(fs.statSync(path.join(dir, files[0])).size).toBeGreaterThan(100000);
     });
 
+    // (runs after the battle's end; its replays go with their match history entries when that's put back)
+    if (!only) await check('replays: one file per stay, whole, with its match history entry, nothing of the session in it', async () => {
+      if (stop) throw new Error(`skipped: ${stop}`);
+      const R = require('../../../src/replays.js'), where = path.join(await app.evaluate(({ app: a }) => a.getPath('userData')), 'replays');
+      const had = new Set(keep.hist.map((x) => x.key));
+      const mineNow = () => (fs.existsSync(where) ? fs.readdirSync(where) : []).filter((f) => !had.has(f.replace(/(~\d+)?\.tkreplay$/, '')));
+      const read = () => mineNow().map((f) => R.read(fs.readFileSync(path.join(where, f)))).filter((r) => r.meta.entry);
+      await poll(() => read().length, { timeout: 20000, message: 'finished replays (the second one 10 s after the results)' }).toBe(2);
+      for (const r of read()) {
+        const l = R.records(r.raw);
+        expect(r.meta.script).toMatch(/^main\.[0-9a-f]+\.js$/);
+        expect(l[0].data.subarray(1, 33).every((x) => x === 0), 'the session hash').toBe(true);
+        for (const [kind, what] of [[0, 'packets in'], [1, 'packets out'], [2, 'commands'], [3, 'camera']]) expect(l.filter((x) => x.kind === kind).length, what).toBeGreaterThan(3);
+        for (const [kind, what] of [[4, 'the own tank'], [5, 'the zoom']]) expect(l.filter((x) => x.kind === kind).length, what).toBeGreaterThan(0);
+      }
+    });
+
     if (!only) await check('after the battle: nothing left of it, the match history has both, the perf line is in the log', async () => {
       if (stop) throw new Error(`skipped: ${stop}`);
       await blur();
@@ -571,6 +616,7 @@ module.exports = async function battle(client) {
     await T((o) => window.__tkTest.setSome(o), { ...back, presets: keep.set.presets });
     await page.waitForTimeout(1500); // (the last battle's entry is in)
     await T((l) => window.__tkTest.historySet(l), keep.hist);
+    client.keepFiles(false);
     await clip.write(client, hadClip);
     await app.evaluate(({ app: a }, d) => a.setPath('pictures', d), pictures);
     fs.rmSync(tmp, { recursive: true, force: true });
