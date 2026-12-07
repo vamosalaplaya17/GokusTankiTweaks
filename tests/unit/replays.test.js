@@ -172,6 +172,18 @@ test('recorder: the reload bar with the camera, only when it changed; not before
   assert.deepEqual(file(KEY).filter((x) => x.kind === 6).map((x) => x.fill), [1, 0, 0.123, 0.5, 1]);
 });
 
+test('recorder: how high the dot in the middle stands, only when it changed', () => {
+  const { rec, sec, file } = play();
+  const battle = {};
+  rec.hud.recDot(0.5); // (no battle yet)
+  rec.open(battle, ID); rec.packetIn(battle, bytes(BATTLE));
+  rec.hud._match = { key: KEY, id: HEX, start: 1, result: null };
+  sec();
+  [null, 0.33912, 0.33912, 0.33914, null, NaN, 1, 0].forEach((v, i) => { rec.clock.now += 50; if (v != null) rec.hud.recDot(v); rec.recCam({ x: i + 1, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }, 1); });
+  rec.hud._match = null; sec();
+  assert.deepEqual(file(KEY).filter((x) => x.kind === 8).map((x) => x.dot), [0.3391, 1, 0]);
+});
+
 test('recorder: Shaft\'s reticle: only while the scope is there, only when it changed', () => {
   const { rec, sec, file } = play();
   const battle = {};

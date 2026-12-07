@@ -224,22 +224,10 @@ const camAt = track(tape.camMs, tape.cam, 6, (j) => j > 2);
 const zoomAt = track(tape.zoomMs, tape.zoom, 1, undefined, false);
 const fillAt = track(tape.fillMs, tape.fill, 1, undefined, false);
 const aimAt = track(tape.aimMs, tape.aim, 3, undefined, false);
+const dotAt = track(tape.dotMs, tape.dot, 1, undefined, false);
 const tankAt = track(tape.tankMs, tape.tank, 9, (j) => j > 6);
 const now = () => (started == null ? null : frameAt - started);
 let own = null; // (the own tank in this frame)
-/**
- * How high the following camera was (0 - 1), from how far it looked down: the game moves it along this curve (behind the tank, over it) and looks 10 degrees
- * higher than the tank. Nearer than that = something is in its way, it looks elsewhere then: as before.
- */
-const PATH = [[545, 145], [1395, 930], [1565, 2245], [760, 3105]];
-const onPath = (h) => [0, 1].map((j) => (1 - h) ** 3 * PATH[0][j] + 3 * h * (1 - h) ** 2 * PATH[1][j] + 3 * h * h * (1 - h) * PATH[2][j] + h ** 3 * PATH[3][j]);
-let high = 0.175;
-function highAt(c, tank) {
-  let a = 0, b = 1;
-  for (let k = 0; k < 14; k++) { const m = (a + b) / 2, [back, up] = onPath(m); if (Math.atan2(up, back) - Math.PI / 18 < -c[3]) a = m; else b = m; }
-  if (!tank || Math.hypot(c[0] - tank[0], c[1] - tank[1], c[2] - tank[2]) > 0.85 * Math.hypot(...onPath(a))) high = a;
-  return high;
-}
 /**
  * The player's HUD: the client's page script with his settings. It reaches nobody: what it asks is answered from T.client or never, what it sends goes
  * nowhere (its log lines: into ours). Not there or failing: the game's own HUD.
@@ -264,8 +252,8 @@ window.__tkHud = Object.assign(window.__tkHud || {}, {
   reload: tape.fill.length ? () => { const t = now(); return t == null ? 1 : Math.min(1, Math.max(0, fillAt(t)[0])); } : undefined,
   // (patch replayScope: Shaft's outer reticle beside the middle, is the turret moving)
   aim: () => { const t = now(); return (t != null && aimAt(t)) || [0, 0, 0]; },
-  // (patch replayDot: the dot in the middle stands higher, the higher the camera)
-  high: () => { const t = now(), c = t == null ? null : camAt(t); return c ? highAt(c, own) : high; },
+  // (patch replayDot: how high the dot in the middle stands, 0 - 1)
+  dot: () => { const t = now(); return t != null && tape.dot.length ? Math.min(1, Math.max(0, dotAt(t)[0])) : 0.175; },
   // (patch endCamera: every frame, after the game wrote its own)
   cam(p, r, all, fov) {
     const V = window.__tkVec, t = now(), c = V && t != null ? camAt(t) : null;

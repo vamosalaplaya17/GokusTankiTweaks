@@ -142,9 +142,37 @@ function ownWay(list) {
 }
 
 /**
+ * How high the dot in the middle stood, for files without it -> [[ms, 0 - 1]]: it follows the camera's height (0 - 1), which is worked out of how far the camera looked
+ * down: the game moves it along this curve (behind the tank, over it) and looks 10 degrees higher than the tank. The view needs 0.25 s to get there, the dot only 0.2 s.
+ * Left out, with a moment before and after: where the camera isn't as high over the tank as it would be for that (a wall in the way, Shaft's scope, dead).
+ */
+const PATH = [[545, 145], [1395, 930], [1565, 2245], [760, 3105]], AHEAD = 50;
+const onPath = (h) => [0, 1].map((j) => (1 - h) ** 3 * PATH[0][j] + 3 * h * (1 - h) ** 2 * PATH[1][j] + 3 * h * h * (1 - h) * PATH[2][j] + h ** 3 * PATH[3][j]);
+function madeDot(camMs, cam, way) {
+  const all = [];
+  let k = 0;
+  camMs.forEach((ms, i) => {
+    while (k + 1 < way.length && way[k + 1][0] <= ms) k++;
+    if (!way.length || way[k][0] > ms) return;
+    const c = cam.slice(i * 6, i * 6 + 6);
+    let a = 0, b = 1;
+    for (let n = 0; n < 14; n++) { const m = (a + b) / 2, [back, up] = onPath(m); if (Math.atan2(up, back) - Math.PI / 18 < -c[3]) a = m; else b = m; }
+    const [back, up] = onPath(a);
+    all.push({ ms, h: a, off: c[2] - way[k][3] - up, far: Math.abs(Math.hypot(c[0] - way[k][1], c[1] - way[k][2]) - back) });
+  });
+  // (the point the camera circles is a bit over the tank's: the same all the time)
+  const mid = all.map((x) => x.off).sort((a, b) => a - b)[all.length >> 1];
+  let bad = -Infinity;
+  for (const x of all) { x.low = x.off - mid < -40 || x.far > 600; if (x.low) bad = x.ms; x.out = x.low || x.ms - bad < 300; }
+  bad = Infinity;
+  for (const x of [...all].reverse()) { if (x.low) bad = x.ms; if (bad - x.ms < 110) x.out = true; }
+  return all.filter((x) => !x.out).map((x) => [Math.max(0, x.ms - AHEAD), x.h]);
+}
+
+/**
  * -> { space (the battle's id, 8 bytes), ms / kind / at (one per step, at[i] .. at[i + 1] = its bytes; kind 0 = a packet for the game, 1 = wait for its
  * "loaded" with the number in these 4 bytes, 2 = Shaft's scope: 0 = being opened, 1 = shot through it), bytes, camMs, cam (6 per camera: x y z, pitch roll yaw), tankMs, tank (9: x y z, rotation w x y z, turret
- * angle, barrel), zoomMs, zoom (1: field of view), fillMs, fill (1: the reload bar, 0 - 1), aimMs, aim (3: Shaft's reticle), from (ms: where the round begins), end (ms) }.
+ * angle, barrel), zoomMs, zoom (1: field of view), fillMs, fill (1: the reload bar, 0 - 1), aimMs, aim (3: Shaft's reticle), dotMs, dot (1: the dot's height, 0 - 1), from (ms: where the round begins), end (ms) }.
  * list: records(), meta: the file's. Throws when there's no battle in it.
  */
 function tape(list, meta = {}) {
@@ -152,7 +180,7 @@ function tape(list, meta = {}) {
   if (!first || first.data.length !== 41 || first.data[0] !== 3 || ins < 2) throw new Error('no battle in it');
   const move = list.find((x) => x.kind === 1 && x !== first && x.data.length >= 16 && ID(x.data, 8) === MOVE);
   const me = move ? Buffer.from(move.data.subarray(0, 8)) : null;
-  const ms = [], kind = [], parts = [], camMs = [], cam = [], zoomMs = [], zoom = [], fillMs = [], fill = [], aimMs = [], aim = [];
+  const ms = [], kind = [], parts = [], camMs = [], cam = [], zoomMs = [], zoom = [], fillMs = [], fill = [], aimMs = [], aim = [], dotMs = [], dot = [];
   let way = [];
   const add = (t, k, b) => { ms.push(t); kind.push(k); parts.push(b); };
   for (const x of list) {
@@ -162,6 +190,7 @@ function tape(list, meta = {}) {
     else if (x.kind === 5) { zoomMs.push(x.ms); zoom.push(x.fov); }
     else if (x.kind === 6) { fillMs.push(x.ms); fill.push(x.fill); }
     else if (x.kind === 7) { aimMs.push(x.ms); aim.push(...x.aim); }
+    else if (x.kind === 8) { dotMs.push(x.ms); dot.push(x.dot); }
     else if (x.kind === 1 && x !== first) {
       if (x.data.length >= 20 && ID(x.data, 8) === LOADED) { add(x.ms, 1, x.data.subarray(16, 20)); continue; }
       const what = x.data.length >= 16 ? ID(x.data, 8) : '';
@@ -172,6 +201,7 @@ function tape(list, meta = {}) {
     }
   }
   if (!way.length) way = ownWay(list);
+  if (!dot.length) for (const [t, h] of madeDot(camMs, cam, way)) { dotMs.push(t); dot.push(h); }
   const at = new Uint32Array(parts.length + 1);
   parts.forEach((p, i) => { at[i + 1] = at[i] + p.length; });
   const end = list[list.length - 1].ms, cam0 = camMs.length ? camMs[0] : 0;
@@ -181,7 +211,7 @@ function tape(list, meta = {}) {
   return { space: new Uint8Array(first.data.subarray(33, 41)), ms: Float64Array.from(ms), kind: Uint8Array.from(kind), at, bytes: new Uint8Array(Buffer.concat(parts)),
     camMs: Float64Array.from(camMs), cam: Float32Array.from(cam), tankMs: Float64Array.from(way, (x) => x[0]), tank: Float32Array.from(way.flatMap((x) => x.slice(1))),
     zoomMs: Float64Array.from(zoomMs), zoom: Float32Array.from(zoom), fillMs: Float64Array.from(fillMs), fill: Float32Array.from(fill),
-    aimMs: Float64Array.from(aimMs), aim: Float32Array.from(aim), from, end, ...whose(meta) };
+    aimMs: Float64Array.from(aimMs), aim: Float32Array.from(aim), dotMs: Float64Array.from(dotMs), dot: Float32Array.from(dot), from, end, ...whose(meta) };
 }
 /** The recorder's own numbers of the battle (its match history entry), only numbers: they're written into the page. */
 function numbers(my) {

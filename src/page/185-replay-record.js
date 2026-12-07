@@ -9,7 +9,7 @@
  *   the battle itself: chat, pings, your graphics card and settings: not for a file that can be shared.
  * - A later round needs what built the battle (players, tanks, flags): everything but movement is kept since you joined (base) and starts its file.
  */
-const REC = { by: new WeakMap(), cur: null, tank: null, fill: null, aim: null }; // (tank: your hull and turret, drawn in this frame; fill: your reload bar, 0 - 1; aim: Shaft's reticle in the scope)
+const REC = { by: new WeakMap(), cur: null, tank: null, fill: null, aim: null, dot: null }; // (tank: your hull and turret, drawn in this frame; fill: your reload bar, 0 - 1; aim: Shaft's reticle in the scope; dot: how high the one in the middle stands, 0 - 1)
 // (ids of the game's protocol: the same in every game version so far, a unit test looks for them in the script. Movement: not in base)
 const REC_MOVE = new Set(['513e03aef8d44344', '1b097f994d858f42', '7c8ee3ef8df4715b', '6e9c40477fdfadcc', '0bde1279d5073770', '313e2d3c89ad6cb1', // in (the last one: ping's answer)
   '44eb92059fda7def', '711e4f0028314036', '7e58df31d0eab62d', '6852c2c4158e67ff', '1e6f085027515223']); // out
@@ -17,7 +17,7 @@ const REC_LOADED = '19368b1c6aca5814';
 const REC_RESULT_MS = 10000, REC_SEND_MS = 5000, REC_MAX = 40e6, REC_BASE_MAX = 16e6;
 
 /* a growing list of records; last = its last record's time (ms since the connection opened), had = its last camera (3), tank (4), zoom (5), reload bar (6), Shaft's reticle (7) */
-function recWriter() { return { buf: new Uint8Array(8192), n: 0, last: 0, had: { 3: [0, 0, 0, 0, 0, 0], 4: [0, 0, 0, 0, 0, 0, 0, 0, 0], 5: [0], 6: [0], 7: [0, 0, 0] } }; }
+function recWriter() { return { buf: new Uint8Array(8192), n: 0, last: 0, had: { 3: [0, 0, 0, 0, 0, 0], 4: [0, 0, 0, 0, 0, 0, 0, 0, 0], 5: [0], 6: [0], 7: [0, 0, 0], 8: [0] } }; }
 function recCopy(w) { return { buf: w.buf.slice(0, Math.max(8192, w.n)), n: w.n, last: w.last, had: { ...w.had } }; }
 function recRoom(w, k) {
   if (w.n + k <= w.buf.length) return;
@@ -128,6 +128,8 @@ hud.recTank = function recTank(hull, turret) { if (REC.cur) REC.tank = [hull, tu
 hud.recReload = function recReload(v) { if (REC.cur) REC.fill = v; };
 /** Patch recAim: how far Shaft's outer reticle is beside the middle (radians), does the turret move; every frame in the scope. */
 hud.recAim = function recAim(side, up, moving) { if (REC.cur) REC.aim = [side, up, moving ? 1 : 0]; };
+/** Patch recDot: how high the dot in the middle stands, every frame. */
+hud.recDot = function recDot(v) { if (REC.cur) REC.dot = v; };
 /** Numbers (whole ones) of a kind, as the difference to its last ones; nothing when they're the same. */
 function recNumbers(w, kind, ms, v) {
   const had = w.had[kind];
@@ -145,6 +147,7 @@ function recCam(pos, rot, fov) {
   const xyz = (o) => [o[V[0]], o[V[1]], o[V[2]]], whole = (l, by) => l.map((x) => Math.round(x * by));
   const all = [[3, [...whole(xyz(pos), 2), ...whole(xyz(rot), 4000)]], [5, whole([fov], 10000)]];
   if (REC.fill != null) all.push([6, whole([REC.fill], 1000)]);
+  if (REC.dot != null) all.push([8, whole([REC.dot], 10000)]);
   if (REC.aim) all.push([7, [...whole(REC.aim.slice(0, 2), 20000), REC.aim[2]]]);
   REC.aim = null;
   if (own && F) {

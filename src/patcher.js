@@ -1819,6 +1819,19 @@ const FRIEND_MENU_PATCHES = [{
   },
 }, {
   /*
+   * Replays: how high the dot in the middle stands follows your camera's height, which only your own game knows: window.__tkHud.recDot(0 .. 1) every frame, only
+   * reading. (dotSpot)
+   */
+  id: 'recDot',
+  label: 'The dot in the middle in replays',
+  apply(code) {
+    if (code.includes('window.__tkHud.recDot')) return { matches: 0 };
+    const s = dotSpot(code);
+    if (!s.cls) return { matches: s.matches };
+    return { matches: 1, code: `${code.slice(0, s.at)}(v=>(window.__tkHud&&window.__tkHud.recDot&&window.__tkHud.recDot(v),v))(${s.value})${code.slice(s.at + s.value.length)}` };
+  },
+}, {
+  /*
    * The dot in the middle of the screen (game setting "Display a dot in the middle of the screen", HUD element
    * aimHelperDotElement): hooked like the own bars (window.__tkHud.hookVisible(obj, <visible setter>, 'aimDot')), so the
    * HUD's hide key takes it away too. Its component sets it up as this.<f>=(..,new <Dot>(..)),<hud>(this).<add>(<getter>
@@ -3491,6 +3504,21 @@ function aimSpot(code) {
 }
 
 /**
+ * The part of the own tank that says how high the dot in the middle stands (recDot, replayDot) -> { matches } or { cls: the part, at, value: where it's worked out
+ * every frame (the following camera's height, 0 - 1, smoothed), tank: the part's tank there }.
+ */
+function dotSpot(code) {
+  const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
+  const l = [...code.matchAll(new RegExp(`(?<head>${W}\\((?<cls>${W})\\)\\.${W}=function\\(t,n\\)\\{this\\.${W}\\.${W}=)(?<value>function\\(t\\)\\{var n=t\\.${W};if\\(null!=n\\)return n;${W}\\("dotSmoother"\\)\\}\\(this\\)\\.${W}\\((?<cam>${W})\\(this\\)\\.${W},n\\))`, 'g'))];
+  if (l.length !== 1) return { matches: l.length };
+  const { head, cls, value, cam } = l[0].groups;
+  const field = [...code.matchAll(new RegExp(`function ${esc(cam)}\\(t\\)\\{var n=t\\.(${W});if\\(null!=n\\)return n;${W}\\("followCamera"\\)\\}`, 'g'))];
+  const tank = field.length === 1 ? [...code.matchAll(new RegExp(`this\\.${esc(field[0][1])}=(this\\.${W}\\(\\))\\.${W}\\(${W}\\(${W}\\)\\)`, 'g'))] : [];
+  if (tank.length !== 1) return { matches: 0 };
+  return { cls, value, at: l[0].index + head.length, tank: tank[0][1] };
+}
+
+/**
  * Where a tank gets its drawn place every frame (recTank, replayTank) -> { matches } or:
  * - hullAt: in the hull's function, place and rotation are worked out between two physics steps, the matrix made of them comes next:
  *   t.<pos>.<mix>(i.<p>,r.<p>,n),t.<rot>.<mix>(i.<q>,r.<q>,n), | t.<matrix>.<set>(t.<rot>,t.<pos>)}
@@ -3764,21 +3792,20 @@ const REPLAY_PATCHES = [{
 }, {
   /*
    * The dot in the middle: the part that tells it its size, how much it's seen through and how high it stands is the own tank's only (here it stayed as it's made:
-   * tiny, solid, at the lowest place). The recorder's tank gets it; how high the camera was (0 - 1, the following camera's) comes from window.__tkHud.high().
+   * tiny, solid, at the lowest place). The recorder's tank gets it; how high it stood (0 - 1) comes from window.__tkHud.dot() instead of the following camera. (dotSpot)
    */
   id: 'replayDot',
   apply(code) {
     const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
     let missing = '';
     const one = (name, re) => { const l = [...code.matchAll(new RegExp(re, 'g'))]; if (l.length !== 1) missing += `${name} ${l.length} `; return l.length === 1 ? l[0] : null; };
-    const dot = one('dot', `${W}\\((?<cls>${W})\\)\\.${W}=function\\(t,n\\)\\{this\\.${W}\\.${W}=function\\(t\\)\\{var n=t\\.${W};if\\(null!=n\\)return n;${W}\\("dotSmoother"\\)\\}\\(this\\)\\.${W}\\((?<cam>${W})\\(this\\)\\.(?<high>${W}),n\\)`);
-    const cam = dot && one('cam', `function ${esc(dot.groups.cam)}\\(t\\)\\{var n=t\\.(${W});if\\(null!=n\\)return n;${W}\\("followCamera"\\)\\}`);
-    const find = cam && one('find', `(?<=this\\.${esc(cam[1])}=)(?<tank>this\\.${W}\\(\\))\\.${W}\\(${W}\\(${W}\\)\\)`);
+    const S = dotSpot(code);
+    if (!S.cls) return { matches: S.matches };
     const given = one('given', `t\\.(?<tags>${W}\\.${W})\\("ReplayTank"\\)\\?\\((?=(?<add>t\\.${W}\\(${W}\\())`);
     if (missing) return { matches: 0, missing };
     const edits = [
-      [find.index, find[0].length, `(${find.groups.tank}.${given.groups.tags}("ReplayTank")?{get ${dot.groups.high}(){return window.__tkHud.high()}}:${find[0]})`],
-      [given.index + given[0].length, 0, `${given.groups.add}${dot.groups.cls}),!1,null),`],
+      [S.at, S.value.length, `(${S.tank}.${given.groups.tags}("ReplayTank")?window.__tkHud.dot():${S.value})`],
+      [given.index + given[0].length, 0, `${given.groups.add}${S.cls}),!1,null),`],
     ];
     for (const [at, n, x] of edits.sort((a, b) => b[0] - a[0])) code = code.slice(0, at) + x + code.slice(at + n);
     return { matches: 1, code };
@@ -3911,7 +3938,7 @@ function replayScript(original) {
     if (!failed.length && !compiles(code)) failed.push('script');
     return { code, failed, hud: !skip.includes('all') };
   };
-  const full = build(['replayRec', 'recTank', 'recReload', 'recAim']);
+  const full = build(['replayRec', 'recTank', 'recReload', 'recAim', 'recDot']);
   return full.failed.length ? build(['all']) : full;
 }
 

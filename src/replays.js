@@ -17,7 +17,8 @@
  *   kind 5 = the camera's field of view (up and down) in 1/10000 rad, the difference
  *   kind 6 = how full the reload bar is in 1/1000, the difference
  *   kind 7 = Shaft's outer reticle beside the middle (to the side, up / down) in 1/20000 rad, is the turret moving (0 / 1), differences; only in the scope
- *   3 - 7 come 20 times a second, each only when it changed
+ *   kind 8 = how high the dot in the middle of the screen stands (0 = lowest) in 1/10000, the difference
+ *   3 - 8 come 20 times a second, each only when it changed
  * Nothing in here runs or trusts what a file says: read() checks every length (files can come from someone else).
  */
 
@@ -77,7 +78,7 @@ function read(buf) {
 function records(raw, cut = false) {
   const out = [], END = {};
   let at = 0, ms = 0;
-  const had = { 3: [0, 0, 0, 0, 0, 0], 4: [0, 0, 0, 0, 0, 0, 0, 0, 0], 5: [0], 6: [0], 7: [0, 0, 0] };
+  const had = { 3: [0, 0, 0, 0, 0, 0], 4: [0, 0, 0, 0, 0, 0, 0, 0, 0], 5: [0], 6: [0], 7: [0, 0, 0], 8: [0] };
   const differ = (kind) => had[kind] = had[kind].map((x) => { const z = num(); return x + (z % 2 ? -(z + 1) / 2 : z / 2); });
   const take = (n) => { if (at + n > raw.length) throw END; const b = raw.subarray(at, at + n); at += n; return b; };
   const num = () => { let v = 0, k = 1; for (let i = 0; i < 6; i++) { const b = take(1)[0]; v += (b & 127) * k; if (b < 128) return v; k *= 128; } throw new Error('damaged'); };
@@ -91,6 +92,7 @@ function records(raw, cut = false) {
       else if (kind === 5) out.push({ kind, ms, fov: differ(5)[0] / 10000 });
       else if (kind === 6) out.push({ kind, ms, fill: differ(6)[0] / 1000 });
       else if (kind === 7) { const v = differ(7); out.push({ kind, ms, aim: [v[0] / 20000, v[1] / 20000, v[2]] }); }
+      else if (kind === 8) out.push({ kind, ms, dot: differ(8)[0] / 10000 });
       else throw new Error('damaged');
     }
   } catch (e) { if (e !== END) throw e; if (!cut) throw new Error('damaged'); }

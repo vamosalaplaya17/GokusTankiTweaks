@@ -278,20 +278,25 @@ test('replay page: Shaft\'s reticle where it was; in the middle in a file withou
   assert.deepEqual(N.window.__tkHud.aim(), [0, 0, 0]);
 });
 
-test('replay page: the dot in the middle: how high the camera was, from how far it looks down; something in its way: as before', async () => {
-  // (the game's own curve at 0.5: 1273 behind, 1597 up; looks 10 degrees higher)
-  const down = Math.atan2(1596.875, 1273.125) - Math.PI / 18;
-  const look = (ms, back, up, pitch) => ({ ...cam(ms), pos: [0, -back, 200 + up], rot: [-pitch, 0, 0] });
-  const list = [tank(1000, 0), tank(1050, 0), look(1000, 1273, 1597, down), look(1500, 1273, 1597, down), look(1600, 200, 300, 0.1), tank(1600, 0), look(2000, 200, 300, 0.1), tank(2000, 0)];
-  const P = page(tape([...START, ...list, inn(5000, [1])].sort((a, b) => a.ms - b.ms)));
-  assert.equal(P.window.__tkHud.high(), 0.175, 'before it plays: the game\'s own start');
+test('tape: the dot in the middle in a file without it: how high the camera was, from how far it looks down; a wall in the way, the scope: left out', () => {
+  // (the game's own curve: at 0.5 1273 behind, 1597 up, at 0.25 1051 and 819; it looks 10 degrees higher; what it circles is 80 over the tank)
+  const at = (ms, back, up, pitch = Math.atan2(up, back) - Math.PI / 18) => ({ kind: 3, ms, pos: [0, -back, 280 + up], rot: [-pitch, 0, 0] });
+  const list = [tank(1000, 0), at(1000, 1273.1, 1596.9), at(1050, 1050.9, 819.2), at(1800, 1050.9, 819.2), at(1950, 1050.9, 819.2), at(2000, 1050.9 * 0.7, 819.2 * 0.7, 0.45), at(2050, -50, -90, 0), at(2200, 1050.9, 819.2), at(2400, 1050.9, 819.2)];
+  const T = tape([...START.slice(0, 2), ...list, inn(5000, [1])]);
+  assert.deepEqual([...T.dotMs], [950, 1000, 1750, 2350], 'not at 1950 (just before the wall) nor at 2200 (just after it)');
+  [0.5, 0.25, 0.25, 0.25].forEach((h, i) => assert.ok(Math.abs(T.dot[i] - h) < 0.002, `${i}: ${T.dot[i]}`));
+  const real = tape([...START.slice(0, 2), ...list, { kind: 8, ms: 2500, dot: 0.7 }, inn(5000, [1])]);
+  assert.deepEqual([...real.dotMs], [2500], 'recorded: that one');
+});
+
+test('replay page: the dot in the middle as recorded, whatever the camera does', async () => {
+  const dots = [[1000, 0.2], [1050, 0.3], [1100, 0.4], [1900, 0.1]].map(([ms, dot]) => ({ kind: 8, ms, dot }));
+  const P = page(tape([...START, cam(1000), tank(1000, 0), ...dots, inn(5000, [1])].sort((a, b) => a.ms - b.ms)));
   await connect(P); say(P, 1);
   const got = [];
-  P.window.__tkTank = { pos: 'pos', rot: 'rot', quat: ['w', 'x', 'y', 'z'], turn: 'turn', up: 'up' };
-  for (let i = 0; i < 500; i++) { await P.run(2); P.window.__tkHud.tank({}, {}); got.push([P.window.__tkReplay().pos, P.window.__tkHud.high()]); }
+  for (let i = 0; i < 600; i++) { await P.run(2); got.push([P.window.__tkReplay().pos, P.window.__tkHud.dot()]); }
   const at = (t) => got.reduce((a, b) => (Math.abs(b[0] - t) < Math.abs(a[0] - t) ? b : a))[1];
-  assert.ok(Math.abs(at(1300) - 0.5) < 0.001, `${at(1300)}`);
-  assert.ok(Math.abs(at(1800) - at(1590)) < 0.2 && at(1800) > 0.3, `against a wall: ${at(1800)}`);
+  assert.ok(Math.abs(at(1075) - 0.35) < 0.02 && Math.abs(at(1500) - 0.4) < 1e-6 && Math.abs(at(1950) - 0.1) < 1e-6, `${at(1075)} ${at(1500)} ${at(1950)}`);
 });
 
 test('tape: a file without the drawn tank: its way out of what was sent, a curve through places and speeds', async () => {
@@ -371,7 +376,7 @@ test('the replay window\'s patches: each found once in today\'s script, the resu
   assert.ok(!r.code.includes('__tkHud.rec'), 'a replay isn\'t recorded');
   assert.equal(r.code.split('(window.__tkRpAlfa?').length - 1, 15, 'the recorder\'s team in every place of it');
   assert.equal(r.code.split('&&!window.__tkRpMe').length - 1, 1, 'a player to Tab and the kill feed');
-  for (const x of ['recReload', 'recAim']) assert.ok(!r.code.includes(x) && game.includes(`window.__tkHud.${x}(`), x);
+  for (const x of ['recReload', 'recAim', 'recDot']) assert.ok(!r.code.includes(x) && game.includes(`window.__tkHud.${x}(`), x);
   for (const x of ['ReplayTank', '__tkRp', 'tkOwn', 'tkTold', 'tkMost', '__tkHud.reload']) assert.ok(!game.includes(x), `${x} only in a replay`);
   const ids = patcher.ALL_PATCHES().map((p) => p.id);
   assert.deepEqual(ids.filter((id) => /^replay(?!Rec$)/.test(id)), []);
