@@ -13,6 +13,7 @@
  */
 
 const { BrowserWindow, session } = require('electron');
+const os = require('os');
 const path = require('path');
 const replays = require('./replays');
 const { tape, maxPeople } = require('./replay-tape');
@@ -132,7 +133,7 @@ async function open(o) {
   const stop = (text, why) => { o.log('replay window:', why || text); if (!me.isDestroyed()) wc.loadURL(NOTE(text)).catch(() => {}); };
   wc.setAudioMuted(true); // (until it plays: a later round is run up to first)
   const cl = o.client;
-  wc.ipc.on('tk:rp-tape', (ev) => { ev.returnValue = { about, tape: mine.tape, game: mine.game, client: cl ? { code: cl.code, settings: { ...cl.settings, ...NOT_HERE }, version: cl.version } : null }; });
+  wc.ipc.on('tk:rp-tape', (ev) => { ev.returnValue = { about, ram: { all: os.totalmem(), free: os.freemem() }, tape: mine.tape, game: mine.game, client: cl ? { code: cl.code, settings: { ...cl.settings, ...NOT_HERE }, version: cl.version } : null }; });
   wc.ipc.handle('tk:rp-font', (_ev, name) => (cl && cl.font && typeof name === 'string' ? cl.font(name) : null));
   wc.ipc.on('tk:rp-say', (_ev, what, text) => {
     if (what === 'menu') { menu = text === 'on'; return; }

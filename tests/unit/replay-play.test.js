@@ -149,7 +149,7 @@ function page(t, client = null, more = null) {
   const window = { setTimeout: (f, ms) => { P.jobs.push({ at: P.now + (ms || 0), f }); return 1; }, requestAnimationFrame: (f) => { raf = f; return 1; }, addEventListener: (n, f) => { (P.hears[n] = P.hears[n] || []).push(f); }, __tkVec: ['x', 'y', 'z'] };
   const localStorage = { clear: () => { for (const k of Object.keys(store)) delete store[k]; }, setItem: (k, v) => { store[k] = v; } };
   class MutationObserver { observe() {} disconnect() {} takeRecords() { return []; } }
-  const ipcRenderer = { sendSync: (ch) => (ch === 'tk:rp-tape' ? { tape: t, game: { 'settings.graphics.fog': 'false' }, client } : null), send: (ch, ...a) => { P.sent.push(ch); P.said.push(a); }, invoke: async (ch, ...a) => { P.sent.push(ch); return a[0]; } };
+  const ipcRenderer = { sendSync: (ch) => (ch === 'tk:rp-tape' ? { tape: t, ram: P.ram, game: { 'settings.graphics.fog': 'false' }, client } : null), send: (ch, ...a) => { P.sent.push(ch); P.said.push(a); }, invoke: async (ch, ...a) => { P.sent.push(ch); return a[0]; } };
   const navigator = { sendBeacon: () => true, serviceWorker: { register: () => 'real' } };
   P.document = { documentElement: null };
   if (more) more(window, P.document, P);
@@ -572,26 +572,28 @@ test('tape: how many may be in a team, from what builds the battle; not to be fo
   for (let n = 1; n < 12; n++) { const x = cc('Sandbox', 4, 'CTF'); maxPeople([inn(1, x.data.subarray(0, x.data.length - n))], 'Sandbox'); } // (cut off: nothing thrown)
 });
 
+/** A window with a battle's canvas and a made-up video encoder (for page()). P.draws() = the game begins to draw. */
+function filmed(w, d, P) {
+  const el = () => ({ style: {}, children: [], setAttribute() {}, hasAttribute: () => false, toggleAttribute() {}, append() {}, remove() {}, getContext: () => ({ drawImage: (p) => { P.shown = p.t; } }), attachShadow: () => el(), querySelector: () => el(), after(x) { P.over = x; } });
+  const canvas = Object.assign(el(), { tagName: 'CANVAS', width: 640, height: 360, isConnected: false, parentElement: { children: [] } });
+  Object.assign(d, { querySelector: (s) => (/canvasContainer canvas/.test(s) ? canvas : null), querySelectorAll: () => [], getAnimations: () => [], createElement: el, body: {}, documentElement: el() });
+  class GL { drawArrays() {} }
+  w.WebGL2RenderingContext = GL;
+  const at = () => Math.round(w.__tkReplay().pos);
+  w.createImageBitmap = async (x) => ({ t: x.t == null ? at() : x.t, close() {} });
+  w.VideoFrame = class { constructor(_c, o) { this.timestamp = o.timestamp; this.t = at(); } close() {} };
+  w.VideoEncoder = class {
+    static async isConfigSupported(c) { return { supported: c.bitrateMode !== 'quantizer' }; }
+    constructor(o) { this.o = o; this.encodeQueueSize = 0; P.encoders = (P.encoders || 0) + 1; }
+    configure() {} close() {} async flush() {}
+    encode(v) { P.encoded = (P.encoded || 0) + 1; if (!P.off) this.o.output({ timestamp: v.timestamp, t: v.t, byteLength: 1000 }, { decoderConfig: {} }); }
+  };
+  w.VideoDecoder = class { constructor(o) { this.o = o; } configure() {} close() {} async flush() { if (P.mute) await new Promise(() => {}); } decode(k) { this.o.output({ timestamp: k.timestamp, t: k.t, close() {} }); } };
+  const draw = () => { new GL().drawArrays(); w.requestAnimationFrame(draw); };
+  P.draws = () => w.requestAnimationFrame(draw);
+}
 test('replay page: paused, the last seconds are there as pictures: back and on at once, playing goes on through them; a gap, further back, an encoder that doesn\'t answer: a jump', async () => {
-  const P = page(tape(LONG()), null, (w, d, P) => {
-    const el = () => ({ style: {}, children: [], setAttribute() {}, hasAttribute: () => false, toggleAttribute() {}, append() {}, remove() {}, getContext: () => ({ drawImage: (p) => { P.shown = p.t; } }), attachShadow: () => el(), querySelector: () => el(), after(x) { P.over = x; } });
-    const canvas = Object.assign(el(), { tagName: 'CANVAS', width: 640, height: 360, isConnected: false, parentElement: { children: [] } });
-    Object.assign(d, { querySelector: (s) => (/canvasContainer canvas/.test(s) ? canvas : null), querySelectorAll: () => [], getAnimations: () => [], createElement: el, body: {}, documentElement: el() });
-    class GL { drawArrays() {} }
-    w.WebGL2RenderingContext = GL;
-    const at = () => Math.round(w.__tkReplay().pos);
-    w.createImageBitmap = async (x) => ({ t: x.t == null ? at() : x.t, close() {} });
-    w.VideoFrame = class { constructor(_c, o) { this.timestamp = o.timestamp; this.t = at(); } close() {} };
-    w.VideoEncoder = class {
-      static async isConfigSupported(c) { return { supported: c.bitrateMode !== 'quantizer' }; }
-      constructor(o) { this.o = o; this.encodeQueueSize = 0; P.encoders = (P.encoders || 0) + 1; }
-      configure() {} close() {} async flush() {}
-      encode(v) { if (!P.off) this.o.output({ timestamp: v.timestamp, t: v.t, byteLength: 1000 }, { decoderConfig: {} }); }
-    };
-    w.VideoDecoder = class { constructor(o) { this.o = o; } configure() {} close() {} async flush() { if (P.mute) await new Promise(() => {}); } decode(k) { this.o.output({ timestamp: k.timestamp, t: k.t, close() {} }); } };
-    const draw = () => { new GL().drawArrays(); w.requestAnimationFrame(draw); };
-    P.draws = () => w.requestAnimationFrame(draw);
-  });
+  const P = page(tape(LONG()), null, filmed);
   const S = () => P.window.__tkReplay(), soon = async () => { for (let i = 0; i < 8; i++) { await new Promise((r) => setImmediate(r)); await P.run(8, 8); } };
   await connect(P);
   say(P, 1);
@@ -622,6 +624,28 @@ test('replay page: paused, the last seconds are there as pictures: back and on a
   assert.ok(S().jumping || !S().film || !S().film.view, `no picture at ${p2}: ${JSON.stringify(S().film)}`);
 });
 
+test('replay page: a PC with little memory keeps less: by all of it and by what is free', () => {
+  const of = (all, free) => page(tape(LONG()), null, (_w, _d, P) => { if (all) P.ram = { all: all * 2 ** 30, free: free * 2 ** 30 }; }).window.__tkReplay().room.of;
+  assert.deepEqual([of(31, 14), of(15.4, 4), of(31, 2), of(7.4, 3), of(6, 1), of(3.8, 2), of(0)], [0, 0, 1, 1, 2, 2, 0]);
+});
+
+test('replay page: keeping pictures costs frames on a slow PC: no more of it; as slow without it, or fast enough: it stays', async () => {
+  // (a frame takes `on` ms when a picture was kept in the one before it, else `without`)
+  const off = async (on, without) => {
+    const P = page(tape(LONG()), null, filmed);
+    await connect(P); say(P, 1); P.draws();
+    await P.run(2500, 8);
+    for (let i = 0; i < 8; i++) { await new Promise((r) => setImmediate(r)); await P.run(8, 8); }
+    for (let t = 0, ms = on; t < 10000; t += ms) { const n = P.encoded; await P.run(ms, ms); ms = P.encoded > n ? on : without; }
+    const n = P.encoded, r = P.window.__tkReplay().room.off;
+    await P.run(1000, on);
+    return [r, P.encoded > n];
+  };
+  assert.deepEqual(await off(40, 25), [true, false]);
+  assert.deepEqual(await off(40, 39), [false, true]);
+  assert.deepEqual(await off(17, 13), [false, true]);
+});
+
 test('replay page: files, pictures and sounds are loaded and decoded once, each in its own copy; a failed one is asked again, no more than there is room for', async () => {
   const src = read('src/replay-page.js').replace(/\r\n/g, '\n'), a = src.indexOf('const FILES = {'), end = src.indexOf('// ----', a);
   assert.ok(a > 0 && end > a);
@@ -634,7 +658,7 @@ test('replay page: files, pictures and sounds are loaded and decoded once, each 
     createImageBitmap: async () => { n.pic++; return { width: 5, height: 5, id: n.pic, close() { this.id = 0; } }; },
     BaseAudioContext: Ctx,
   };
-  const FILES = new Function('window', `${src.slice(a, end)}return FILES;`)(window);
+  const FILES = new Function('window', 'limits', `${src.slice(a, end)}return FILES;`)(window, { files: 1e6, decoded: 1e6 });
   const url = 'https://x/a.webp';
   assert.equal((await window.fetch(url)).status, 503);
   works = true;

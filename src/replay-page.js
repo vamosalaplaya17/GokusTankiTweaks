@@ -73,7 +73,7 @@ function frames() {
   frameAt = vNow();
   for (const f of q.values()) { try { f(frameAt); } catch (e) { oops('frame', e); } }
 }
-const pump = () => { if (!running) { drew = false; frames(); } try { if (!running) shoot(); filmStep(); } catch (e) { oops('film', e); } try { draw(); } catch (e) { oops('bar', e); } real.raf(pump); };
+const pump = () => { if (!running) { drew = false; frames(); } try { if (!running) shoot(); measure(); filmStep(); } catch (e) { oops('film', e); } try { draw(); } catch (e) { oops('bar', e); } real.raf(pump); };
 real.raf(pump);
 // (nothing is drawn while it jumps: the game skips its whole picture, patch replayDraw; what's drawn elsewhere goes nowhere)
 window.__tkRpSkip = () => running;
@@ -97,9 +97,17 @@ if (window.AudioBufferSourceNode) {
   window.AudioBufferSourceNode.prototype.start = function (...a) { f.apply(this, a); if (running && !this.loop) this.stop(); };
 }
 
+// ------------------------------------------------------------------- how much may stay in memory
+// (by the PC's, in GB: all of it, what's free when the replay opens. Integrated graphics take theirs from it as well. Bytes: files, decoded: below; ms, video, whole, open: FILM)
+const ROOM = [
+  { all: 13, free: 3, files: 250e6, decoded: 500e6, ms: 10000, video: 250e6, whole: 300e6, open: 300e6 },
+  { all: 5.5, free: 1.5, files: 120e6, decoded: 150e6, ms: 6000, video: 100e6, whole: 120e6, open: 120e6 },
+  { all: 0, free: 0, files: 60e6, decoded: 0, ms: 4000, video: 50e6, whole: 60e6, open: 0 },
+];
+const limits = (() => { const r = T && T.ram, gb = (x) => x / 2 ** 30; return r ? ROOM.find((x) => gb(r.all) >= x.all && gb(r.free) >= x.free) || ROOM[2] : ROOM[0]; })();
 // ------------------------------------------------------------------- files stay in memory
 // (after a jump back the game loads the map again: 69 files, half of the jump. Kept: what came in, its pictures and sounds decoded, as far as there's room)
-const FILES = { files: new Map(), of: new WeakMap(), raw: 250e6, made: 500e6 }; // (of: a blob / buffer given to the game -> its file; bytes left)
+const FILES = { files: new Map(), of: new WeakMap(), raw: limits.files, made: limits.decoded }; // (of: a blob / buffer given to the game -> its file; bytes left)
 /** A file as the game's fetch gives it. */
 function answer(url, e) {
   const r = new Response(null, { status: 200, headers: { 'content-type': e.type } });
@@ -335,7 +343,7 @@ async function runTo() {
 // (one frame back in the game itself is a whole jump: 3 s at the end of a long battle. So the last seconds that were drawn are kept, as a video in memory made by
 // the graphics card, each picture with the HUD's elements of that moment. Paused, what's in there is shown at once (view); the game stands at its own place
 // meanwhile, playing on goes through the kept ones back to it. No video encoder there: every step back is a jump)
-const FILM = { ms: 10000, bytes: 250e6, gap: 12, group: 6, whole: 300e6, quiet: 2000, hole: 45 }; // (gap: ms between two, hole: more than that and one is missing; group: pictures from one whole one to the next; whole: bytes for the ones before a jump's goal, kept as they are; quiet: ms played on without sound at most)
+const FILM = { off: false, ms: limits.ms, bytes: limits.video, open: limits.open, gap: 12, group: 6, whole: limits.whole, quiet: 2000, hole: 75 }; // (gap: ms between two, hole: more than that and one is missing; group: pictures from one whole one to the next; open: bytes for the ones made around the shown one; whole: bytes for the ones before a jump's goal, kept as they are; quiet: ms played on without sound at most)
 let film = [], reel = null, view = null, drew = false, broke = 0;
 /** Nothing kept any more. all: the encoder too (not for a jump: a new one took up to 2.6 s until its first picture). */
 function cut(all = false) {
@@ -372,7 +380,7 @@ function reelFor(w, h) {
     if (view) jump(here(), true); else cut(true);
   };
   const go = (c) => {
-    if (!c || reel !== r) return;
+    if (!c || reel !== r || FILM.off) return;
     r.enc = new window.VideoEncoder({
       error: r.broken,
       output: (chunk, m) => {
@@ -411,6 +419,7 @@ function moving() {
  * encoder sometimes took half a second per picture there, for 30 s).
  */
 function shoot(whole = false) {
+  if (!whole && (FILM.off || cost.l.length % 2)) return;
   if (!drew || !window.VideoEncoder || view || !playing || dead) return;
   const c = battleCanvas(), t = now(), w = c ? c.width & ~1 : 0, h = c ? c.height & ~1 : 0;
   if (w < 64 || h < 64 || t == null) return;
@@ -458,7 +467,7 @@ function show(f) {
   if (!view) { view = { f, t: f.t, seen: null, pic: null, hud: [], open: new Set() }; tick(); sound(); }
   if (view.f !== f || view.seen !== f) view.asked = view.asked || real.now();
   view.f = f;
-  const i = film.indexOf(f), near = new Set([f, film[i - FILM.group], film[i + FILM.group]].filter(Boolean).map((x) => x.group));
+  const i = film.indexOf(f), near = new Set([f, ...(FILM.group * 3 * reel.w * reel.h * 4 <= FILM.open ? [film[i - FILM.group], film[i + FILM.group]] : [])].filter(Boolean).map((x) => x.group));
   for (const g of near) { develop(g); view.open.add(g); }
   for (const g of view.open) if (!near.has(g)) { forget(g); view.open.delete(g); }
   paint();
@@ -498,6 +507,29 @@ function unview() {
 }
 /** The kept picture at `t` ms, none there (a gap: the encoder began or was too slow): null. any: the last one before it, however old. The game is there itself: null. */
 function kept(t, any = false) { let f = null; for (const x of film) { if (x.t > t + 1) break; f = x; } return t < pos() - 1 && f && (any || t - f.t < FILM.hole) ? f : null; }
+/**
+ * Every frame: does keeping the pictures cost a weak PC its frames? Under 55 a second it's played 1.5 s with, without, with and without: both times clearly faster
+ * without = no more of it in this replay (steps back are jumps then). Else asked again a minute later.
+ */
+const cost = { at: 0, last: 0, n: 0, l: [], next: 0 }; // (l: the frames per second so far; an odd number of them: nothing is kept now)
+function measure() {
+  const t = real.now(), plays = playing && !paused && !over && !jumping && !view && !dead && stood == null && !FILM.off && !!reel && !!reel.enc;
+  if (!plays || t - cost.last > 500) { cost.at = 0; cost.l = []; }
+  cost.last = t;
+  if (!plays) return;
+  if (!cost.at) { cost.at = t; cost.n = 0; return; }
+  cost.n++;
+  if (t - cost.at < 1500) return;
+  const fps = (cost.n * 1000) / (t - cost.at);
+  cost.at = t; cost.n = 0;
+  if (!cost.l.length && (fps >= 55 || t < cost.next)) return;
+  cost.l.push(fps);
+  if (cost.l.length < 4) return;
+  const l = cost.l;
+  cost.l = []; cost.next = t + 60000;
+  if (Math.min(l[1], l[3]) > 1.15 * Math.max(l[0], l[2])) { FILM.off = true; cut(true); }
+  say('film', `${FILM.off ? 'off, it costs' : 'stays on,'} frames per second with / without: ${l.map(Math.round).join(' / ')}`);
+}
 /** Every frame: a kept picture that's ready now; playing: the next one, at the end the game goes on. */
 let viewAt = 0;
 function filmStep() {
@@ -894,5 +926,5 @@ new MutationObserver((_l, o) => {
 }).observe(document, { childList: true });
 window.addEventListener('error', (e) => oops('page', e.error || e.message));
 window.addEventListener('unhandledrejection', (e) => oops('promise', e.reason));
-window.__tkReplay = () => ({ pos: Math.round(view ? view.f.t : pos()), film: film.length ? { n: film.length, from: Math.round(film[0].t), to: Math.round(film[film.length - 1].t), mb: Math.round(reel.bytes / 1e6), view: !!view, seen: !!view && view.seen === view.f } : null, next, of: tape.ms.length, from: tape.from, end: tape.end, playing, over, paused, speed, jumping, standing: stood != null, errors, cam: started == null ? null : camAt(pos()), tank: own });
+window.__tkReplay = () => ({ pos: Math.round(view ? view.f.t : pos()), film: film.length ? { n: film.length, from: Math.round(film[0].t), to: Math.round(film[film.length - 1].t), mb: Math.round(reel.bytes / 1e6), view: !!view, seen: !!view && view.seen === view.f } : null, next, of: tape.ms.length, from: tape.from, end: tape.end, playing, over, paused, speed, jumping, standing: stood != null, errors, room: { of: ROOM.indexOf(limits), files: Math.round((limits.files - FILES.raw) / 1e6), decoded: Math.round((limits.decoded - FILES.made) / 1e6), off: FILM.off }, cam: started == null ? null : camAt(pos()), tank: own });
 Object.assign(window.__tkReplay, { jump, setSpeed, speedOf, placeOf, film: () => film.map((f) => f.t) }); // (tests)
