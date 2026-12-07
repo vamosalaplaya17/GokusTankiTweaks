@@ -73,13 +73,14 @@ function frames() {
   frameAt = vNow();
   for (const f of q.values()) { try { f(frameAt); } catch (e) { oops('frame', e); } }
 }
-const pump = () => { if (!running) frames(); try { draw(); } catch (e) { oops('bar', e); } real.raf(pump); };
+const pump = () => { if (!running) { drew = false; frames(); } try { if (!running) shoot(); filmStep(); } catch (e) { oops('film', e); } try { draw(); } catch (e) { oops('bar', e); } real.raf(pump); };
 real.raf(pump);
-// (nothing is drawn while it jumps)
+// (nothing is drawn while it jumps: the game skips its whole picture, patch replayDraw; what's drawn elsewhere goes nowhere)
+window.__tkRpSkip = () => running;
 for (const C of [window.WebGL2RenderingContext, window.WebGLRenderingContext]) {
   for (const k of ['clear', 'clearBufferfv', 'clearBufferiv', 'clearBufferuiv', 'clearBufferfi', 'blitFramebuffer', 'drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements']) {
     const f = C && C.prototype[k];
-    if (f) C.prototype[k] = function (...a) { if (!running) return f.apply(this, a); return undefined; };
+    if (f) C.prototype[k] = function (...a) { if (running) return undefined; drew = true; return f.apply(this, a); };
   }
 }
 
@@ -94,6 +95,67 @@ for (const C of [window.WebGL2RenderingContext, window.WebGLRenderingContext]) {
 if (window.AudioBufferSourceNode) {
   const f = window.AudioBufferSourceNode.prototype.start;
   window.AudioBufferSourceNode.prototype.start = function (...a) { f.apply(this, a); if (running && !this.loop) this.stop(); };
+}
+
+// ------------------------------------------------------------------- files stay in memory
+// (after a jump back the game loads the map again: 69 files, half of the jump. Kept: what came in, its pictures and sounds decoded, as far as there's room)
+const FILES = { files: new Map(), of: new WeakMap(), raw: 250e6, made: 500e6 }; // (of: a blob / buffer given to the game -> its file; bytes left)
+/** A file as the game's fetch gives it. */
+function answer(url, e) {
+  const r = new Response(null, { status: 200, headers: { 'content-type': e.type } });
+  const mark = (x) => { FILES.of.set(x, e); return x; };
+  Object.defineProperty(r, 'url', { value: url });
+  return Object.assign(r, {
+    arrayBuffer: async () => mark(e.buf.slice(0)),
+    blob: async () => mark(e.blob || (e.blob = new Blob([e.buf], { type: e.type }))),
+    text: async () => new TextDecoder().decode(e.buf),
+    json: async () => JSON.parse(new TextDecoder().decode(e.buf)),
+    clone: () => answer(url, e),
+  });
+}
+/** Room for something decoded? Then it's kept. */
+const room = (n) => { if (!(n <= FILES.made)) return false; FILES.made -= n; return true; };
+if (window.fetch) {
+  const get = window.fetch.bind(window);
+  window.fetch = async (q, o) => {
+    if (typeof q !== 'string' || o || !q.startsWith('https:')) return get(q, o);
+    let e = FILES.files.get(q);
+    if (e) return answer(q, e);
+    const r = await get(q);
+    if (!r.ok) return r;
+    e = { buf: await r.arrayBuffer(), type: r.headers.get('content-type') || '', blob: null, pics: new Map() };
+    if (!FILES.files.has(q) && e.buf.byteLength <= FILES.raw) { FILES.raw -= e.buf.byteLength; FILES.files.set(q, e); }
+    return answer(q, FILES.files.get(q) || e);
+  };
+}
+if (window.createImageBitmap) {
+  const make = window.createImageBitmap.bind(window);
+  window.createImageBitmap = async (from, ...a) => {
+    const e = from && typeof from === 'object' ? FILES.of.get(from) : null, k = e && JSON.stringify(a);
+    if (e && e.pics.has(k)) return e.pics.get(k);
+    const p = await make(from, ...a);
+    if (e && !e.pics.has(k) && room(p.width * p.height * 4)) { p.close = () => {}; e.pics.set(k, p); }
+    return p;
+  };
+}
+if (window.BaseAudioContext) {
+  // (the game hands over a copy of the file: found by its bytes)
+  const make = window.BaseAudioContext.prototype.decodeAudioData, kept = new Map(); // length -> [{ bytes, rate, sound }]
+  const same = (x, y) => { for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false; return true; };
+  window.BaseAudioContext.prototype.decodeAudioData = function (buf, ok, bad) {
+    const now = new Uint8Array(buf), l = kept.get(now.length) || [], e = l.find((x) => x.rate === this.sampleRate && same(x.bytes, now));
+    let p;
+    if (e) p = Promise.resolve(e.sound);
+    else {
+      const bytes = now.slice(); // (decoding empties the buffer)
+      p = make.call(this, buf).then((sound) => {
+        if (room(bytes.length + sound.length * sound.numberOfChannels * 4)) kept.set(bytes.length, [...(kept.get(bytes.length) || []), { bytes, rate: this.sampleRate, sound }]);
+        return sound;
+      });
+    }
+    if (ok || bad) p.then(ok, bad);
+    return p;
+  };
 }
 
 // ------------------------------------------------------------------- the tape
@@ -145,15 +207,22 @@ function stuck() { dead = over = true; setRate(0); say('stuck', `at ${Math.round
 const SPEEDS = [0.25, 0.5, 1, 1.5, 2], KEEP = 15000, LAST = 2000, DRAWN = 16; // (ms before a jump's goal: movement counts, small steps, drawn)
 let speed = 1, paused = false, dead = false, goal = null, jumping = false, skipped = false, built = null, heard = null;
 /** The clock as it should run now. */
-const tick = () => setRate(paused || over || dead ? 0 : speed);
+const tick = () => setRate(paused || over || dead || view ? 0 : speed);
+/** Where the player is: at a kept picture, on the way to a jump's goal, or where the game is. */
+const here = () => (view ? view.f.t : goal == null ? pos() : goal);
 /** Sounds aren't on the replay's clock: only heard while it plays, not slowed down. */
 function sound() {
-  const on = playing && !jumping && !paused && !over && speed >= 1;
+  const on = playing && !jumping && !paused && !over && !view && speed >= 1;
   if (on !== heard) { heard = on; say('sound', on ? 'on' : 'off'); }
 }
 /** Play / pause; at the end: from the start again. */
 function toggle() {
   if (dead || !playing) return;
+  if (view) {
+    paused = !paused;
+    if (!paused) { view.t = view.f.t; if (speed >= 1 && pos() - view.t > FILM.quiet) jump(view.t); } // (long without sound: rather the game itself)
+    return;
+  }
   paused = !over && !paused;
   if (over) { jump(tape.from); return; }
   if (!jumping) tick();
@@ -163,19 +232,31 @@ function setSpeed(x) { speed = x; if (!jumping) tick(); sound(); }
 /** One frame on or back; playing: pause first. */
 function nudge(ms) {
   if (dead || !playing) return;
-  if (!paused && !over) { toggle(); return; }
+  if (!paused && (view || !over)) { toggle(); return; }
   paused = true;
-  if (ms < 0) jump((goal == null ? pos() : goal) + ms); else if (!jumping && !over) vBase += ms;
+  if (jumping) { if (ms < 0) jump(here() + ms); return; }
+  const i = view ? film.indexOf(view.f) : -1, t = here();
+  if (ms < 0) {
+    const f = view ? film[i - 1] : kept(pos() - FILM.gap / 2);
+    if (f && t - f.t < FILM.hole) show(f); else jump(t + ms, true);
+  } else if (view) {
+    const f = film[i + 1], n = f && f.t < pos() - 1 ? f.t : pos();
+    if (n - t >= FILM.hole) jump(t + ms, true); else if (n === pos()) unview(); else show(f);
+  } else if (!over) vBase += ms;
 }
-/** To `to` ms. Asked again while it's on its way: the last one counts. */
-async function jump(to) {
+/** To `to` ms. Asked again while it's on its way: the last one counts. Paused and kept as a picture: that one (game: not then either). */
+async function jump(to, game = false) {
   if (dead || !playing) return;
-  goal = Math.min(tape.end, Math.max(tape.from, to));
+  to = Math.min(tape.end, Math.max(tape.from, to));
+  const f = paused && !jumping && !game && kept(to);
+  if (f) { show(f); return; }
+  goal = to;
   if (jumping) return;
   jumping = true;
   sound();
   try {
     coverOn();
+    unview(); cut();
     while (goal != null && !dead) {
       // (far behind, or the movement just before it was left out on the way to somewhere farther)
       if (goal < pos() || (skipped && goal < pos() + 5000)) await again();
@@ -213,6 +294,8 @@ async function again() {
   await there;
   if (!dead) say('again', `in ${Math.round(real.now() - t)} ms`);
 }
+/** How many ms before a jump's goal are kept for the steps back: up to a second, what there's room for. */
+const fill = () => { const c = window.VideoEncoder && battleCanvas(); return c && c.width ? (Math.min(60, Math.floor(FILM.whole / (c.width * c.height * 4))) * 1000) / 60 : 0; };
 /** Forward to the goal without drawing: big steps, small ones for the last seconds (what's on the screen then was made in them). */
 async function runTo() {
   const ch = new MessageChannel();
@@ -225,15 +308,18 @@ async function runTo() {
   setRate(0);
   while (goal != null && pos() < goal - 0.5) {
     const left = goal - pos();
-    if (left <= DRAWN) running = false; // (the last moment is drawn: paused, the game draws nothing new afterwards)
-    vBase += left > KEEP + 1 ? Math.min(4000, left - KEEP) : left > LAST + 1 ? Math.min(500, left - LAST) : left > DRAWN + 1 ? Math.min(33, left - DRAWN) : Math.min(DRAWN / 2, left);
+    // (the last moment is drawn: paused, the game draws nothing new afterwards. Paused: more of it, kept for the steps back)
+    const last = Math.max(DRAWN, paused && playing ? fill() : 0);
+    if (left <= last) running = false;
+    vBase += left > KEEP + 1 ? Math.min(4000, left - KEEP) : left > LAST + 1 ? Math.min(500, left - LAST) : left > last + 1 ? Math.min(33, left - last) : left > DRAWN + 1 ? Math.min(1000 / 60, left - DRAWN) : Math.min(DRAWN / 2, left);
     if (left > KEEP) skipped = true;
     const since = real.now(), from = goal - KEEP;
     while (!feed(from)) {
       if (real.now() - since > 30000) { running = false; ch.port1.close(); stuck(); return; }
       await turn(); due(); frames();
     }
-    due(); frames();
+    due(); drew = false; frames();
+    if (!running && last > DRAWN) { try { shoot(true); } catch (e) { oops('film', e); } }
     await turn();
     running = true;
     if (goal != null && goal < pos() - 0.5) { running = false; ch.port1.close(); return; } // (another one, behind: jump() goes on)
@@ -243,6 +329,188 @@ async function runTo() {
   goal = null;
   running = false;
   ch.port1.close();
+}
+
+// ------------------------------------------------------------------- the last seconds as pictures
+// (one frame back in the game itself is a whole jump: 3 s at the end of a long battle. So the last seconds that were drawn are kept, as a video in memory made by
+// the graphics card, each picture with the HUD's elements of that moment. Paused, what's in there is shown at once (view); the game stands at its own place
+// meanwhile, playing on goes through the kept ones back to it. No video encoder there: every step back is a jump)
+const FILM = { ms: 10000, bytes: 250e6, gap: 12, group: 6, whole: 300e6, quiet: 2000, hole: 45 }; // (gap: ms between two, hole: more than that and one is missing; group: pictures from one whole one to the next; whole: bytes for the ones before a jump's goal, kept as they are; quiet: ms played on without sound at most)
+let film = [], reel = null, view = null, drew = false, broke = 0;
+/** Nothing kept any more. all: the encoder too (not for a jump: a new one took up to 2.6 s until its first picture). */
+function cut(all = false) {
+  for (const f of film) if (f.group.whole) drop(f);
+  film = [];
+  if (!reel) return;
+  reel.bytes = 0; reel.wait.clear();
+  if (!all) return;
+  for (const x of [reel.enc, reel.dec]) { try { if (x) x.close(); } catch { /* closed itself */ } }
+  if (reel.watch) reel.watch.disconnect();
+  reel = null;
+}
+/** A picture kept as it is: gone (also one that's still being made). */
+const drop = (f) => { f.group.over = true; for (const p of f.group.pics.values()) p.close(); };
+const CODECS = []; // (the PC's, for a size: { w, h, c }; c null: none)
+/** The video encoder for this size: the graphics card's, else the processor's. A fixed quality, if it can do that. */
+async function codecFor(w, h) {
+  const all = { width: w, height: h, framerate: 60, latencyMode: 'realtime', avc: { format: 'annexb' } }, rate = { bitrate: Math.round(w * h * 48) };
+  for (const x of [{ codec: 'avc1.640033', hardwareAcceleration: 'prefer-hardware', bitrateMode: 'quantizer' }, { codec: 'avc1.640033', hardwareAcceleration: 'prefer-hardware', ...rate }, { codec: 'avc1.420033', hardwareAcceleration: 'prefer-software', ...rate }]) {
+    try { if ((await window.VideoEncoder.isConfigSupported({ ...all, ...x })).supported) return { ...all, ...x }; } catch { /* the next one */ }
+  }
+  say('film', 'no video encoder');
+  return null;
+}
+function reelFor(w, h) {
+  if (reel && reel.w === w && reel.h === h) return reel;
+  cut(true);
+  const r = reel = { w, h, enc: null, dec: null, how: null, n: 0, bytes: 0, wait: new Map(), work: Promise.resolve(), jobs: [], open: null, hud: null, dirty: true, watch: null, full: 0 };
+  // (it failed or doesn't answer: the next picture gets a new one, after the third time none)
+  r.broken = (e) => {
+    if (reel !== r) return;
+    oops('film', e);
+    if (++broke > 2) for (const x of CODECS) x.c = null;
+    if (view) jump(here(), true); else cut(true);
+  };
+  const go = (c) => {
+    if (!c || reel !== r) return;
+    r.enc = new window.VideoEncoder({
+      error: r.broken,
+      output: (chunk, m) => {
+        if (m && m.decoderConfig) r.how = m.decoderConfig;
+        const f = r.wait.get(chunk.timestamp);
+        if (f) { r.wait.delete(chunk.timestamp); f.chunk = chunk; r.bytes += chunk.byteLength; }
+      },
+    });
+    r.enc.configure(c);
+    r.q = c.bitrateMode ? { avc: { quantizer: 18 } } : {};
+  };
+  const known = CODECS.find((x) => x.w === w && x.h === h);
+  if (known) go(known.c); else codecFor(w, h).then((c) => { CODECS.push({ w, h, c: broke > 2 ? null : c }); go(c); }).catch((e) => oops('film', e));
+  return r;
+}
+/** The HUD's elements: beside the battle's canvas the game's, in the body the client's flag timers. */
+function hudParts() {
+  const c = battleCanvas();
+  return [...(c ? c.parentElement.children : []), ...document.querySelectorAll('body > .tk-flagtimer, body > .tk-ctf-blink')].filter((e) => e.tagName !== 'CANVAS' && !e.hasAttribute('data-tk-film'));
+}
+/** What fades or moves by itself right now: how it looks, [part, its number in there, opacity, transform]. */
+function moving() {
+  const l = document.getAnimations();
+  if (!l.length) return [];
+  const parts = hudParts(), out = [];
+  for (const a of l) {
+    const e = a.effect && !a.effect.pseudoElement && a.effect.target, p = e ? parts.findIndex((x) => x.contains(e)) : -1;
+    if (p < 0) continue;
+    const s = getComputedStyle(e);
+    out.push([p, e === parts[p] ? -1 : [...parts[p].querySelectorAll('*')].indexOf(e), s.opacity, s.transform]);
+  }
+  return out;
+}
+/**
+ * Keeps the picture just drawn (only right after it: then it's gone from the canvas). whole: as it is, not as a video (at a jump's end: the graphics card's
+ * encoder sometimes took half a second per picture there, for 30 s).
+ */
+function shoot(whole = false) {
+  if (!drew || !window.VideoEncoder || view || !playing || dead) return;
+  const c = battleCanvas(), t = now(), w = c ? c.width & ~1 : 0, h = c ? c.height & ~1 : 0;
+  if (w < 64 || h < 64 || t == null) return;
+  if (film.length && t < film[film.length - 1].t - 200) cut(); // (less: the tape stood, a player was loaded)
+  const r = reelFor(w, h), last = film[film.length - 1];
+  if ((last && t - last.t < FILM.gap) || (!whole && !r.enc)) return;
+  if (!whole && r.enc.encodeQueueSize > 6) { r.full = r.full || real.now(); if (real.now() - r.full > 1500) { say('film', 'the encoder stands still'); cut(true); } return; }
+  if (!whole) r.full = 0;
+  if (!r.watch) { r.watch = new MutationObserver(() => { r.dirty = true; }); r.watch.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true }); }
+  if (r.watch.takeRecords().length || r.dirty) { r.dirty = false; r.hud = hudParts().map((e) => ({ into: e.parentElement, node: e.cloneNode(true) })); }
+  const key = whole || !last || last.group.whole || last.group.list.length >= FILM.group, group = key ? { list: [], pics: null, ready: false, whole } : last.group;
+  const f = { t, n: r.n++ * 16667, group, chunk: null, hud: r.hud, moving: moving() };
+  if (whole) { group.pics = new Map(); window.createImageBitmap(c, 0, 0, w, h).then((p) => { group.pics.set(f.n, p); group.ready = true; if (group.over) p.close(); }, (e) => oops('film', e)); group.list.push(f); film.push(f); return; }
+  const v = new window.VideoFrame(c, { timestamp: f.n, alpha: 'discard', visibleRect: { x: 0, y: 0, width: w, height: h } });
+  r.wait.set(f.n, f);
+  try { r.enc.encode(v, { keyFrame: key, ...r.q }); } catch (e) { r.broken(e); return; } finally { v.close(); }
+  group.list.push(f); film.push(f);
+  while (film.length > FILM.group && (t - film[0].t > FILM.ms || r.bytes > FILM.bytes)) {
+    const g = film[0].group;
+    for (const x of g.list) { if (g.whole) drop(x); if (x.chunk) r.bytes -= x.chunk.byteLength; r.wait.delete(x.n); }
+    film = film.slice(g.list.length);
+  }
+}
+/** Makes a group's pictures (one after the other; the graphics card only has room for a few at a time: copied and given back at once). */
+function develop(g) {
+  if (g.pics) return;
+  const r = reel, pics = g.pics = new Map();
+  r.work = r.work.then(async () => {
+    if (g.pics !== pics || reel !== r || !r.enc) return;
+    if (g.list.some((f) => !f.chunk)) await r.enc.flush();
+    if (!r.dec) {
+      r.dec = new window.VideoDecoder({ error: (e) => r.broken(e), output: (v) => { const into = r.open; r.jobs.push(window.createImageBitmap(v).then((p) => { into.set(v.timestamp, p); }).finally(() => v.close())); } });
+      r.dec.configure({ ...r.how, optimizeForLatency: true });
+    }
+    r.open = pics; r.jobs = [];
+    for (const f of g.list) r.dec.decode(f.chunk);
+    await r.dec.flush();
+    await Promise.all(r.jobs);
+    if (g.pics === pics) g.ready = true; else for (const p of pics.values()) p.close();
+  }).catch((e) => r.broken(e));
+}
+function forget(g) { if (g.whole) return; if (g.pics && g.ready) for (const p of g.pics.values()) p.close(); g.pics = null; g.ready = false; }
+/** Shows a kept picture instead of the game's (as soon as it's made; the one before stays until then). */
+function show(f) {
+  if (!view) { view = { f, t: f.t, seen: null, pic: null, hud: [], open: new Set() }; tick(); sound(); }
+  if (view.f !== f || view.seen !== f) view.asked = view.asked || real.now();
+  view.f = f;
+  const i = film.indexOf(f), near = new Set([f, film[i - FILM.group], film[i + FILM.group]].filter(Boolean).map((x) => x.group));
+  for (const g of near) { develop(g); view.open.add(g); }
+  for (const g of view.open) if (!near.has(g)) { forget(g); view.open.delete(g); }
+  paint();
+}
+function paint() {
+  const f = view.f, c = battleCanvas(), p = f !== view.seen && f.group.ready && f.group.pics.get(f.n);
+  if (f === view.seen) view.asked = 0;
+  if (!p || !c) { if (view.asked && real.now() - view.asked > 1500) reel.broken(new Error('a picture does not come')); return; }
+  view.asked = 0;
+  if (!view.pic) {
+    view.pic = document.createElement('canvas');
+    view.pic.setAttribute('data-tk-film', '');
+    view.pic.width = reel.w; view.pic.height = reel.h;
+    view.pic.style.cssText = `position:absolute;left:0;top:0;width:${(100 * reel.w) / c.width}%;height:${(100 * reel.h) / c.height}%;pointer-events:none`;
+    c.after(view.pic);
+    for (const e of hudParts()) e.setAttribute('data-tk-live', '');
+  }
+  view.pic.getContext('2d', { alpha: false }).drawImage(p, 0, 0);
+  const old = view.seen;
+  view.seen = f;
+  if (old && old.hud === f.hud && !old.moving.length && !f.moving.length) return;
+  for (const e of view.hud) e.remove();
+  view.hud = f.hud.map((x) => { const e = x.node.cloneNode(true); e.setAttribute('data-tk-film', ''); return e; });
+  for (const [k, n, opacity, transform] of f.moving) { const e = view.hud[k] && (n < 0 ? view.hud[k] : view.hud[k].querySelectorAll('*')[n]); if (e) Object.assign(e.style, { opacity, transform }); }
+  view.hud.forEach((e, k) => f.hud[k].into.append(e));
+}
+/** The game's own picture again. */
+function unview() {
+  if (!view) return;
+  for (const e of [view.pic, ...view.hud]) if (e) e.remove();
+  for (const e of document.querySelectorAll('[data-tk-live]')) e.removeAttribute('data-tk-live');
+  for (const g of view.open) forget(g);
+  view = null;
+  if (over) paused = false; // (stands at its end)
+  if (!jumping) tick();
+  sound();
+}
+/** The kept picture at `t` ms, none there (a gap: the encoder began or was too slow): null. any: the last one before it, however old. The game is there itself: null. */
+function kept(t, any = false) { let f = null; for (const x of film) { if (x.t > t + 1) break; f = x; } return t < pos() - 1 && f && (any || t - f.t < FILM.hole) ? f : null; }
+/** Every frame: a kept picture that's ready now; playing: the next one, at the end the game goes on. */
+let viewAt = 0;
+function filmStep() {
+  const r = real.now(), ms = Math.min(100, r - viewAt);
+  viewAt = r;
+  if (!view) return;
+  if (!paused && view.seen === view.f) {
+    view.t += ms * speed;
+    const f = kept(view.t, true);
+    if (!f) { unview(); return; }
+    if (f !== view.f) { show(f); return; }
+  }
+  paint();
 }
 
 // ------------------------------------------------------------------- the made-up server
@@ -389,7 +657,7 @@ for (const k of [...KEYS, ...MOUSE]) {
     if (e.cancelable) e.preventDefault();
   }, { capture: true, passive: false });
 }
-const KEY = { Escape: () => openMenu(false), Space: toggle, ArrowLeft: () => jump((goal == null ? pos() : goal) - 5000), ArrowRight: () => jump((goal == null ? pos() : goal) + 5000), Comma: () => nudge(-1000 / 60), Period: () => nudge(1000 / 60) };
+const KEY = { Escape: () => openMenu(false), Space: toggle, ArrowLeft: () => jump(here() - 5000), ArrowRight: () => jump(here() + 5000), Comma: () => nudge(-1000 / 60), Period: () => nudge(1000 / 60) };
 function key(e) {
   if (!KEY[e.code] || e.ctrlKey || e.altKey || e.metaKey || (e.repeat && e.code === 'Space')) return;
   KEY[e.code]();
@@ -449,7 +717,7 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; animation: gre
 @keyframes dot { 0%, 70%, 100% { transform: scale(.6); opacity: .45 } 35% { transform: scale(1); opacity: 1 } }`;
 let cover = null;
 function coverOn() {
-  const c = battleCanvas();
+  const c = (view && view.pic) || battleCanvas();
   if (!c || !c.width) return;
   if (!cover) {
     const host = document.createElement('div'), root = host.attachShadow({ mode: 'open' });
@@ -458,8 +726,7 @@ function coverOn() {
     document.documentElement.append(host);
   }
   // (what the game drew is only there right after it drew, and it only draws when time goes by)
-  running = false; vBase += 1;
-  frames();
+  if (!view) { running = false; vBase += 1; frames(); }
   cover.pic.width = c.width; cover.pic.height = c.height;
   cover.pic.getContext('2d').drawImage(c, 0, 0);
   cover.host.toggleAttribute('on', true);
@@ -533,21 +800,21 @@ window.addEventListener('mouseout', (e) => { if (!e.relatedTarget) inside = fals
 /** Every frame: the bar as things are. Only what changed, and no element is made anew: one that's gone between press and release gets no click. */
 function draw() {
   if (!bar) return;
-  const on = playing && !dead && !gone && (over || drag != null || slide || inside || jumping || real.now() - awake < 2500);
+  const on = playing && !dead && !gone && ((over && !view) || drag != null || slide || inside || jumping || real.now() - awake < 2500);
   if (on !== bar.host.hasAttribute('on')) bar.host.toggleAttribute('on', on);
   // (the mouse pointer: with the bar, and without it (put away) as long as the mouse moves)
   const see = on || !playing || dead || real.now() - moved < 2500;
   if (see !== arrow) { arrow = see; document.documentElement.style.cursor = see ? '' : 'none'; }
   if (!on) { openMenu(false); bar.menu.classList.remove('on'); shown = ''; return; }
-  const len = tape.end - tape.from || 1, at = Math.min(len, Math.max(0, pos() - tape.from)), to = Math.min(len, drag != null ? drag - tape.from : goal != null ? goal - tape.from : at);
-  const now_ = [Math.round((at / len) * 2000), Math.round((to / len) * 2000), clock(to), paused || over, speed, menu, drag != null, slide].join();
+  const len = tape.end - tape.from || 1, at = Math.min(len, Math.max(0, (view ? view.f.t : pos()) - tape.from)), stands = paused || (over && !view), to = Math.min(len, drag != null ? drag - tape.from : goal != null ? goal - tape.from : at);
+  const now_ = [Math.round((at / len) * 2000), Math.round((to / len) * 2000), clock(to), stands, speed, menu, drag != null, slide].join();
   if (now_ === shown) return;
   shown = now_;
   bar.done.style.width = `${(at / len) * 100}%`;
   bar.knob.style.left = `${(to / len) * 100}%`;
   bar.at.textContent = clock(to);
   bar.all.textContent = clock(len);
-  bar.play.classList.toggle('stands', paused || over);
+  bar.play.classList.toggle('stands', stands);
   bar.line.classList.toggle('held', drag != null);
   bar.slide.classList.toggle('held', slide);
   bar.button.classList.toggle('on', menu);
@@ -620,12 +887,12 @@ new MutationObserver((_l, o) => {
   if (!document.documentElement) return;
   o.disconnect();
   const s = document.createElement('style');
-  s.textContent = `${HIDE} { display: none !important; }`;
+  s.textContent = `${HIDE} { display: none !important; } [data-tk-live] { opacity: 0 !important; } [data-tk-film], [data-tk-film] * { animation: none !important; transition: none !important; }`;
   document.documentElement.append(s);
   buildLoad();
   buildBar();
 }).observe(document, { childList: true });
 window.addEventListener('error', (e) => oops('page', e.error || e.message));
 window.addEventListener('unhandledrejection', (e) => oops('promise', e.reason));
-window.__tkReplay = () => ({ pos: Math.round(pos()), next, of: tape.ms.length, from: tape.from, end: tape.end, playing, over, paused, speed, jumping, standing: stood != null, errors, cam: started == null ? null : camAt(pos()), tank: own });
-Object.assign(window.__tkReplay, { jump, setSpeed, speedOf, placeOf }); // (tests)
+window.__tkReplay = () => ({ pos: Math.round(view ? view.f.t : pos()), film: film.length ? { n: film.length, from: Math.round(film[0].t), to: Math.round(film[film.length - 1].t), mb: Math.round(reel.bytes / 1e6), view: !!view, seen: !!view && view.seen === view.f } : null, next, of: tape.ms.length, from: tape.from, end: tape.end, playing, over, paused, speed, jumping, standing: stood != null, errors, cam: started == null ? null : camAt(pos()), tank: own });
+Object.assign(window.__tkReplay, { jump, setSpeed, speedOf, placeOf, film: () => film.map((f) => f.t) }); // (tests)

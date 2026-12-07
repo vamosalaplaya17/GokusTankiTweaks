@@ -159,6 +159,27 @@ test('recorder: your tank as it was drawn and the zoom, with the camera; not whi
   assert.ok(tanks.every((x) => cams.has(x.ms)), 'camera and tank of the same moment');
 });
 
+test('recorder: only the camera of the world your tank is in; the one of the main menu after leaving does not count', () => {
+  const { rec, sec, file } = play();
+  const battle = {}, world = {}, menu = {};
+  rec.open(battle, ID); rec.packetIn(battle, bytes(BATTLE));
+  rec.hud._match = { key: KEY, id: HEX, start: 1, result: null };
+  sec();
+  const frame = (x, view, tank) => {
+    rec.clock.now += 50;
+    if (tank) rec.hud.recTank({ pos: { x, y: 0, z: 0 }, rot: { w: 1, x: 0, y: 0, z: 0 } }, { turn: 0, up: 0 });
+    rec.recCam({ x, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }, 1, view);
+  };
+  frame(1, world); // (not spawned yet)
+  frame(2, world, true);
+  frame(3, world); // (dead)
+  frame(900, menu); frame(901, menu);
+  frame(4, world, true);
+  frame(902, menu);
+  rec.hud._match = null; sec();
+  assert.deepEqual(file(KEY).filter((x) => x.kind === 3).map((x) => x.pos[0]), [1, 2, 3, 4]);
+});
+
 test('recorder: the reload bar with the camera, only when it changed; not before there is one', () => {
   const { rec, sec, file } = play();
   const battle = {};

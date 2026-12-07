@@ -138,11 +138,13 @@ function recNumbers(w, kind, ms, v) {
   v.forEach((x, i) => { const d = x - had[i]; recNum(w, d < 0 ? -d * 2 - 1 : d * 2); });
   w.had[kind] = v;
 }
-/** Your camera, its zoom, your reload bar and your tank, 20 times a second, all from the same frame (hud.cam: every frame, after the game and the client's end screen camera wrote it). */
-function recCam(pos, rot, fov) {
+/** Your camera, its zoom, your reload bar and your tank, 20 times a second, all from the same frame (hud.cam: every frame, after the game and the client's end screen camera wrote it).
+ * view = the 3D world's own camera object. The main menu's tank has a world too: after leaving, its camera came in until recTick saw that the battle is gone. Only the one your tank is drawn in counts. */
+function recCam(pos, rot, fov, view) {
   const c = REC.cur, now = performance.now(), V = window.__tkVec, F = window.__tkTank, own = REC.tank;
   REC.tank = null;
-  if (!c || !V || now - c.camAt < 49) return;
+  if (c && own && view) c.view = view;
+  if (!c || !V || now - c.camAt < 49 || (c.view && view !== c.view)) return;
   c.camAt = now;
   const xyz = (o) => [o[V[0]], o[V[1]], o[V[2]]], whole = (l, by) => l.map((x) => Math.round(x * by));
   const all = [[3, [...whole(xyz(pos), 2), ...whole(xyz(rot), 4000)]], [5, whole([fov], 10000)]];

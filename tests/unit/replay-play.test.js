@@ -141,18 +141,20 @@ test('tape: where the round begins; a file without a battle throws', () => {
 });
 
 /** src/replay-page.js with a made-up window; run(ms) lets the time go by. */
-function page(t, client = null) {
+function page(t, client = null, more = null) {
   const P = { now: 0, jobs: [], said: [], sent: [], hears: {}, got: [] };
   const performance = { now: () => P.now, timeOrigin: 1.7e12 };
   let raf = null;
   const store = { old: 'login' };
   const window = { setTimeout: (f, ms) => { P.jobs.push({ at: P.now + (ms || 0), f }); return 1; }, requestAnimationFrame: (f) => { raf = f; return 1; }, addEventListener: (n, f) => { (P.hears[n] = P.hears[n] || []).push(f); }, __tkVec: ['x', 'y', 'z'] };
   const localStorage = { clear: () => { for (const k of Object.keys(store)) delete store[k]; }, setItem: (k, v) => { store[k] = v; } };
-  class MutationObserver { observe() {} disconnect() {} }
+  class MutationObserver { observe() {} disconnect() {} takeRecords() { return []; } }
   const ipcRenderer = { sendSync: (ch) => (ch === 'tk:rp-tape' ? { tape: t, game: { 'settings.graphics.fog': 'false' }, client } : null), send: (ch, ...a) => { P.sent.push(ch); P.said.push(a); }, invoke: async (ch, ...a) => { P.sent.push(ch); return a[0]; } };
   const navigator = { sendBeacon: () => true, serviceWorker: { register: () => 'real' } };
+  P.document = { documentElement: null };
+  if (more) more(window, P.document, P);
   new Function('require', 'window', 'document', 'performance', 'navigator', 'location', 'localStorage', 'MutationObserver', 'Function', read('src/replay-page.js'))(
-    () => ({ ipcRenderer }), window, P.document = { documentElement: null }, performance, navigator, { protocol: 'https:' }, localStorage, MutationObserver,
+    () => ({ ipcRenderer }), window, P.document, performance, navigator, { protocol: 'https:' }, localStorage, MutationObserver,
     function (arg, body) { return new Function('window', arg, body).bind(null, window); }); // (the client's script in it: the same window)
   P.run = async (ms, each = 2) => {
     for (const end = P.now + ms; P.now < end;) {
@@ -484,6 +486,7 @@ test('the replay window\'s patches: each found once in today\'s script, the resu
   assert.ok(!r.code.includes('__tkHud.rec'), 'a replay isn\'t recorded');
   assert.equal(r.code.split('(window.__tkRpAlfa?').length - 1, 15, 'the recorder\'s team in every place of it');
   assert.equal(r.code.split('&&!window.__tkRpMe').length - 1, 1, 'a player to Tab and the kill feed');
+  assert.equal(r.code.split('||window.__tkRpSkip&&window.__tkRpSkip())return ').length - 1, 1, 'nothing is drawn in a jump');
   assert.equal(r.code.split('("ReplayTank")||t.').length - 1, 1, 'the own tank has no name plate, not an empty one either (its effect icons flew around)');
   assert.ok(r.code.includes(';(window.__tkRpAgain||!(') && r.code.split('window.__tkRpAgain?0:').length === 2, 'a jump back leaves the battle from every screen, the results too (else: a white screen)');
   for (const x of ['recReload', 'recAim', 'recDot']) assert.ok(!r.code.includes(x) && game.includes(`window.__tkHud.${x}(`), x);
@@ -493,7 +496,7 @@ test('the replay window\'s patches: each found once in today\'s script, the resu
   // (a second copy of a place: nothing is guessed)
   const twice = code + code;
   assert.deepEqual(patcher.REPLAY_PATCHES.filter((p) => { try { return (p.apply(twice) || {}).code; } catch { return false; } }).map((p) => p.id), []);
-  assert.deepEqual(patcher.replayScript('').failed, ['endCamera', 'replayWatch', 'replayTank', 'replayPrefs', 'replayMe', 'replayTeam', 'replayBars', 'replayScore', 'replayHud', 'replayParts', 'replayDot', 'replayScope', 'replayNoUser', 'replayStay', 'replayAgain']);
+  assert.deepEqual(patcher.replayScript('').failed, ['endCamera', 'replayWatch', 'replayTank', 'replayPrefs', 'replayMe', 'replayTeam', 'replayBars', 'replayScore', 'replayHud', 'replayParts', 'replayDot', 'replayScope', 'replayNoUser', 'replayStay', 'replayDraw', 'replayAgain']);
   const names = patcher.pageNames(read('src/replay-page.js'));
   assert.ok(Object.keys(names.classes).length >= 5);
   assert.deepEqual(patcher.checkNames(code, names).gone, [], 'what it hides is still called so');
@@ -567,6 +570,95 @@ test('tape: how many may be in a team, from what builds the battle; not to be fo
   assert.equal(maxPeople([cc('Sandbox', 200, 'CTF')], 'Sandbox'), 0);
   for (const map of ['Island', '', null]) assert.equal(maxPeople([cc('Sandbox', 4, 'CTF')], map), 0);
   for (let n = 1; n < 12; n++) { const x = cc('Sandbox', 4, 'CTF'); maxPeople([inn(1, x.data.subarray(0, x.data.length - n))], 'Sandbox'); } // (cut off: nothing thrown)
+});
+
+test('replay page: paused, the last seconds are there as pictures: back and on at once, playing goes on through them; a gap, further back, an encoder that doesn\'t answer: a jump', async () => {
+  const P = page(tape(LONG()), null, (w, d, P) => {
+    const el = () => ({ style: {}, children: [], setAttribute() {}, hasAttribute: () => false, toggleAttribute() {}, append() {}, remove() {}, getContext: () => ({ drawImage: (p) => { P.shown = p.t; } }), attachShadow: () => el(), querySelector: () => el(), after(x) { P.over = x; } });
+    const canvas = Object.assign(el(), { tagName: 'CANVAS', width: 640, height: 360, isConnected: false, parentElement: { children: [] } });
+    Object.assign(d, { querySelector: (s) => (/canvasContainer canvas/.test(s) ? canvas : null), querySelectorAll: () => [], getAnimations: () => [], createElement: el, body: {}, documentElement: el() });
+    class GL { drawArrays() {} }
+    w.WebGL2RenderingContext = GL;
+    const at = () => Math.round(w.__tkReplay().pos);
+    w.createImageBitmap = async (x) => ({ t: x.t == null ? at() : x.t, close() {} });
+    w.VideoFrame = class { constructor(_c, o) { this.timestamp = o.timestamp; this.t = at(); } close() {} };
+    w.VideoEncoder = class {
+      static async isConfigSupported(c) { return { supported: c.bitrateMode !== 'quantizer' }; }
+      constructor(o) { this.o = o; this.encodeQueueSize = 0; P.encoders = (P.encoders || 0) + 1; }
+      configure() {} close() {} async flush() {}
+      encode(v) { if (!P.off) this.o.output({ timestamp: v.timestamp, t: v.t, byteLength: 1000 }, { decoderConfig: {} }); }
+    };
+    w.VideoDecoder = class { constructor(o) { this.o = o; } configure() {} close() {} async flush() { if (P.mute) await new Promise(() => {}); } decode(k) { this.o.output({ timestamp: k.timestamp, t: k.t, close() {} }); } };
+    const draw = () => { new GL().drawArrays(); w.requestAnimationFrame(draw); };
+    P.draws = () => w.requestAnimationFrame(draw);
+  });
+  const S = () => P.window.__tkReplay(), soon = async () => { for (let i = 0; i < 8; i++) { await new Promise((r) => setImmediate(r)); await P.run(8, 8); } };
+  await connect(P);
+  say(P, 1);
+  P.draws();
+  await P.run(2500, 8); await soon(); await P.run(14000, 8);
+  assert.ok(S().film && S().film.to - S().film.from <= 10050 && S().film.to - S().film.from > 9000, `the last 10 s: ${JSON.stringify([S(), P.said.slice(-3)])}`);
+  await press(P, 'Space', 8);
+  await soon();
+  const p0 = S().pos, got = P.got.length;
+  for (let i = 1; i <= 12; i++) { const was = S().pos; await press(P, 'Comma', 8); await soon(); const s = S(); assert.ok(s.film.view && s.film.seen && !s.jumping && was - s.pos > 0 && was - s.pos < 30 && Math.abs(P.shown - s.pos) < 3, `step ${i}: ${was} -> ${s.pos}, shown ${P.shown}`); }
+  const p12 = S().pos;
+  await press(P, 'Period', 8); await soon();
+  assert.ok(S().pos > p12 && S().film.view);
+  await press(P, 'Space', 8); // (plays on)
+  for (let i = 0; i < 60; i++) { await P.run(8, 8); await new Promise((r) => setImmediate(r)); }
+  assert.ok(!S().film.view && !S().paused && S().pos > p0, `the game again: ${S().pos}, stood at ${p0}`);
+  assert.ok(P.got.length - got < 4 && P.encoders === 1, 'no jump so far');
+  // (5 s back while paused: a picture; far back: a jump, and then the pictures before its goal are there)
+  await press(P, 'Space', 8); await soon();
+  const p1 = S().pos;
+  await press(P, 'ArrowLeft', 8); await soon();
+  assert.ok(S().film.view && Math.abs(p1 - 5000 - S().pos) < 45, `${p1} -> ${S().pos}`);
+  // (a picture that never comes: the game jumps there itself)
+  P.mute = true;
+  await press(P, 'ArrowLeft', 8);
+  const p2 = S().pos;
+  for (let i = 0; i < 250; i++) { await P.run(8, 8); await new Promise((r) => setImmediate(r)); }
+  assert.ok(S().jumping || !S().film || !S().film.view, `no picture at ${p2}: ${JSON.stringify(S().film)}`);
+});
+
+test('replay page: files, pictures and sounds are loaded and decoded once, each in its own copy; a failed one is asked again, no more than there is room for', async () => {
+  const src = read('src/replay-page.js').replace(/\r\n/g, '\n'), a = src.indexOf('const FILES = {'), end = src.indexOf('// ----', a);
+  assert.ok(a > 0 && end > a);
+  const n = { get: 0, pic: 0, sound: 0 };
+  let works = false;
+  class Ctx { constructor(r) { this.sampleRate = r; } }
+  Ctx.prototype.decodeAudioData = async function (buf) { n.sound++; structuredClone(buf, { transfer: [buf] }); return { length: 10, numberOfChannels: 2, id: n.sound }; };
+  const window = {
+    fetch: async (q, o) => { n.get++; return works ? new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'image/webp' } }) : new Response('', { status: 503 }); },
+    createImageBitmap: async () => { n.pic++; return { width: 5, height: 5, id: n.pic, close() { this.id = 0; } }; },
+    BaseAudioContext: Ctx,
+  };
+  const FILES = new Function('window', `${src.slice(a, end)}return FILES;`)(window);
+  const url = 'https://x/a.webp';
+  assert.equal((await window.fetch(url)).status, 503);
+  works = true;
+  const one = await window.fetch(url), b1 = await one.arrayBuffer();
+  new Uint8Array(b1)[0] = 9; // (the game's own copy)
+  const two = await window.fetch(url), b2 = await two.arrayBuffer();
+  assert.deepEqual([n.get, [...new Uint8Array(b2)], two.ok, two.url, two.headers.get('content-type')], [2, [1, 2, 3], true, url, 'image/webp']);
+  await window.fetch(url, { method: 'GET' }); await window.fetch('blob:x');
+  assert.equal(n.get, 4, 'with options, or no file: not touched');
+  const pic = await window.createImageBitmap(await one.blob(), { premultiplyAlpha: 'none' });
+  pic.close();
+  const again = await window.createImageBitmap(await two.blob(), { premultiplyAlpha: 'none' });
+  assert.ok(again === pic && pic.id === 1 && n.pic === 1, 'kept, although the game closed it');
+  await window.createImageBitmap(await two.blob(), { premultiplyAlpha: 'default' });
+  assert.equal(n.pic, 2, 'made in another way: another picture');
+  const c = new Ctx(48000), bytes = (...l) => new Uint8Array(l).buffer;
+  const s1 = await c.decodeAudioData(bytes(1, 2, 3));
+  assert.equal(await new Promise((ok, bad) => { c.decodeAudioData(bytes(1, 2, 3), ok, bad); }), s1);
+  assert.equal(n.sound, 1);
+  await c.decodeAudioData(bytes(1, 2, 4)); await new Ctx(44100).decodeAudioData(bytes(1, 2, 3));
+  assert.equal(n.sound, 3, 'another sound of the same length, another rate');
+  FILES.made = 0;
+  await c.decodeAudioData(bytes(7)); await c.decodeAudioData(bytes(7));
+  assert.equal(n.sound, 5, 'no room: decoded each time');
 });
 
 test('replay page: a shader counts as made at once, whether its program works is still asked', () => {

@@ -3922,6 +3922,18 @@ const REPLAY_PATCHES = [{
   },
 }, {
   /*
+   * A jump in a replay: no drawing at all until its last moment (window.__tkRpSkip(), replay-page.js). The game's draw function (every step of the picture, its
+   * errors caught: "broken, never again") already has a way out without a canvas: function(t){if(null==this.<canvas>||!this.<works>)return <void>;try{
+   */
+  id: 'replayDraw',
+  apply(code) {
+    const W = '[\\w$]+';
+    const l = [...code.matchAll(new RegExp(`(?<==function\\(t\\)\\{if\\(null==this\\.${W}\\|\\|!this\\.${W})(?=\\)return ${W};try\\{var n=0,i=t\\.${W}\\(\\);if\\(n<i\\)do\\{)`, 'g'))];
+    if (l.length !== 1) return { matches: l.length };
+    return { matches: 1, code: `${code.slice(0, l[0].index)}||window.__tkRpSkip&&window.__tkRpSkip()${code.slice(l[0].index)}` };
+  },
+}, {
+  /*
    * Going back in a replay = the same battle again in the running game (replay-page.js again()): its connection ends, the game takes the battle down, then a new
    * one opens and is set up as usual. For that (window.__tkRpAgain):
    * - when the battle goes the game leaves it (its picture goes, the next battle gets a new one), but not for the lobby: that waits for the lobby's data under a
