@@ -22,6 +22,9 @@ function kNum(v) {
 }
 hud._hist = [];
 ipcRenderer.invoke('tk:history-get').then((l) => { if (Array.isArray(l)) hud._hist = l; }).catch(() => {});
+// (which of them have a replay: asked for again when the window opens)
+hud._histReplays = new Set();
+ipcRenderer.invoke('tk:replay-keys').then((l) => { if (Array.isArray(l)) hud._histReplays = new Set(l); }).catch(() => {});
 function histPut(entry) {
   const clean = JSON.parse(JSON.stringify(entry, (k, v) => (k.startsWith('_') ? undefined : v)));
   ipcRenderer.send('tk:history-put', clean);
@@ -257,6 +260,11 @@ button.tkh-chip:hover, button.tkh-chip.on { border-color: rgba(255,255,255,.25);
 .tkh-line { display: flex; gap: 18px; padding: 5px 10px; font-weight: 400; white-space: nowrap; }
 .tkh-line b { margin-left: auto; }
 .tkh-line.h { font-size: 10px; letter-spacing: .1em; color: rgba(255,255,255,.45); font-weight: 700; padding-bottom: 2px; }
+.tkh-search { flex: 0 1 190px; min-width: 110px; display: flex; align-items: center; gap: 6px; box-sizing: border-box; height: 28px; padding: 0 9px; border-radius: 99px; border: 1px solid rgba(255,255,255,.14);
+  background: rgba(0,0,0,.2); cursor: text; transition: border-color .12s; }
+.tkh-search:focus-within { border-color: rgba(191,213,255,.6); }
+.tkh-search svg { flex: none; width: 13px; height: 13px; color: rgba(255,255,255,.5); }
+.tkh-search input { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: transparent; color: #fff; font: inherit; font-size: 12px; }
 .tkh-toggle { display: flex; align-items: center; gap: 6px; color: rgba(255,255,255,.65); cursor: pointer; user-select: none; font-size: 13px; }
 .tkh-toggle input { accent-color: rgb(118,255,51); cursor: pointer; margin: 0; }
 .tkh-close { border: 0; background: transparent; color: rgba(255,255,255,.6); font-size: 20px; line-height: 1; cursor: pointer; padding: 2px 4px; border-radius: 4px; }
@@ -273,7 +281,8 @@ button.tkh-chip:hover, button.tkh-chip.on { border-color: rgba(255,255,255,.25);
 .tkh-btn.cancel:hover { background: rgba(255,255,255,.14); }
 .tkh-list { flex: 1; overflow-y: auto; padding: 12px 16px 18px; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.2) transparent; }
 .tkh-empty { padding: 60px 20px; text-align: center; color: rgba(255,255,255,.5); }
-.tkh-item { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; }
+/* (the rows out of sight aren't laid out or painted: up to 300 of them; as high as one that was: histFit) */
+.tkh-item { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; content-visibility: auto; contain-intrinsic-height: auto var(--tkh-h, 61px); }
 .tkh-item:first-child { margin-top: 0; }
 .tkh-card { position: relative; flex: 1; min-width: 0; border-radius: 8px; overflow: hidden; background: rgba(255,255,255,.035);
   border: 1px solid rgba(255,255,255,.06); transition: background .12s, border-color .12s; }
@@ -358,10 +367,11 @@ button.tkh-chip:hover, button.tkh-chip.on { border-color: rgba(255,255,255,.25);
   .tkh-stat .v { font-size: 14px; }
 }
 @container tkh (max-width: 760px) {
-  /* the chips on a line of their own under the title */
+  /* the chips and the search on a line of their own under the title */
   .tkh-head { flex-wrap: wrap; row-gap: 10px; }
   .tkh-title { flex: 1; }
-  .tkh-chips { order: 3; flex: 1 1 100%; }
+  .tkh-chips { order: 3; flex: 1 1 calc(100% - 210px); }
+  .tkh-search { order: 4; }
   /* each battle on two lines: result, map and score; under them the five numbers */
   .tkh-row { grid-template-columns: 54px minmax(0,1fr) auto 14px; row-gap: 8px; }
   .tkh-stats { display: flex; grid-column: 2 / 4; grid-row: 2; justify-content: space-between; gap: 10px; }
@@ -394,6 +404,7 @@ function openHistory() {
   document.querySelectorAll('[data-tk-hist]').forEach((x) => x.remove());
   hud._histExpanded = new Set();
   hud._histPop = null;
+  hud._histFind = null;
   if (!document.getElementById('tk-hist-css')) {
     const st = document.createElement('style');
     st.id = 'tk-hist-css';
@@ -404,12 +415,29 @@ function openHistory() {
   back.setAttribute('data-tk-hist', '');
   back.innerHTML = `<div class="tkh-panel"><div class="tkh-head"><div class="tkh-title">${HIST_ICON}<span>MATCH HISTORY</span></div>`
     + '<div class="tkh-chips" data-tk-histsum></div>'
+    + `<label class="tkh-search">${LINK_ICON}<input type="text" data-tk-input spellcheck="false" placeholder="Battle link"></label>`
     + '<label class="tkh-toggle"><input type="checkbox" data-tk-input> Show left battles</label>'
     + `<button type="button" class="tkh-trash" data-tk-pop="clear">${TRASH_ICON}</button>`
     + '<button type="button" class="tkh-close">✕</button></div><div class="tkh-list" data-tk-histlist></div></div>';
   const cb = back.querySelector('.tkh-toggle input');
   cb.checked = settings.histShowLeft !== false;
   cb.addEventListener('change', () => { settings.histShowLeft = cb.checked; save(); renderHistory(); });
+  // (search by battle link, 0.3.1, his wish: while typing the window stays where it is, the list from its top)
+  const find = back.querySelector('.tkh-search input');
+  const search = () => {
+    const q = histQuery(find.value);
+    if (q === hud._histFind) return;
+    hud._histFind = q; hud._histPop = null;
+    histKeepPlace(renderHistory);
+    back.querySelector('[data-tk-histlist]').scrollTop = 0;
+  };
+  find.addEventListener('input', search);
+  find._onEscape = () => {
+    if (document.querySelector('[data-tk-linkmenu]')) { document.body.dispatchEvent(new MouseEvent('mousedown')); return; } // (its Paste menu first)
+    if (find.value) { find.value = ''; search(); } else closeHistory();
+  };
+  find._onEnter = search;
+  find.parentElement.addEventListener('contextmenu', (e) => { e.preventDefault(); linkMenu(e.clientX, e.clientY, find, search); });
   back.querySelector('.tkh-close').addEventListener('click', closeHistory);
   back.querySelector('.tkh-trash').addEventListener('click', (e) => {
     // (Shift + click: the shown battles deleted at once, no question)
@@ -431,7 +459,7 @@ function openHistory() {
     if (!hud._histOpen) return;
     e.stopPropagation();
     if (e.key === 'Escape' && e.type === 'keydown' && document.querySelector('[data-tk-invmenu]')) { e.preventDefault(); invMenuClose(); return; } // (a name's menu first)
-    if (e.key === 'Escape' && e.type === 'keydown') { e.preventDefault(); closeHistory(); }
+    if (e.key === 'Escape' && e.type === 'keydown') { e.preventDefault(); find._onEscape(); } // (the search is emptied first)
   };
   for (const t of ['keydown', 'keyup', 'keypress']) window.addEventListener(t, hud._histKeys, true);
   document.body.append(back);
@@ -441,9 +469,12 @@ function openHistory() {
   back.classList.add('tkh-in');
   // (the newest from the file)
   // (and which of them have a replay: their ▶ Replay button)
-  Promise.all([ipcRenderer.invoke('tk:history-get'), ipcRenderer.invoke('tk:replay-keys').catch(() => [])]).then(([l, keys]) => {
+  Promise.all([ipcRenderer.invoke('tk:history-get'), ipcRenderer.invoke('tk:replay-keys', true).catch(() => [])]).then(([l, keys]) => {
+    // (drawn again only when something is new: usually it all shows already)
+    const sign = () => JSON.stringify([hud._hist, [...hud._histReplays].sort()]), was = sign();
     hud._histReplays = new Set(keys);
-    if (Array.isArray(l)) { hud._hist = l; if (hud._histOpen) renderHistory(); }
+    if (Array.isArray(l)) hud._hist = l;
+    if (hud._histOpen && sign() !== was) renderHistory();
   }).catch(() => {});
   renderHistory();
 }
@@ -500,6 +531,10 @@ function histPopRender() {
   box.style.left = `${Math.round(Math.max(8, Math.min(innerWidth - w - 8, cr.left)))}px`;
   box.style.top = `${Math.round(cr.bottom + 6 * s)}px`;
   box.querySelectorAll('[data-cat]').forEach((o) => o.addEventListener('click', () => {
+    // (a category chosen: the search is over)
+    const find = back.querySelector('.tkh-search input');
+    if (find) find.value = '';
+    hud._histFind = null;
     hud._histCat = o.getAttribute('data-cat') || null; hud._histPop = null; renderHistory();
   }));
   const del = box.querySelector('[data-act="del"]');
@@ -572,6 +607,13 @@ function myAccKey() {
 }
 /** A battle's category for the filter: Matchmaking, else its type (Pro battles, Railgun Master ...). */
 const histCat = (e) => (e.mm ? 'Matchmaking' : e.formatName && e.formatId !== 'NO_FORMAT' ? String(e.formatName) : 'Other');
+/** What the search field asks for: null = nothing, '' = no battle link, else the battle's id or a part of it ("…#/battle=2aaaaabafedcff8b", "#/battle=…" or the id alone). */
+function histQuery(text) {
+  const s = String(text || '').trim();
+  const m = /battle=([0-9a-f]*)$/i.exec(s) || /battle=([0-9a-f]+)/i.exec(s) || /^([0-9a-f]+)$/i.exec(s);
+  return !s || (m && !m[1]) ? null : m ? m[1].toLowerCase().replace(/^0+(?=.)/, '') : '';
+}
+const histFound = (e, q) => q !== '' && String(e.id || String(e.key).split('-')[0]).includes(q);
 function renderHistory() {
   const list = document.querySelector('[data-tk-histlist]');
   if (!list) return;
@@ -583,32 +625,34 @@ function renderHistory() {
   for (const e of every) cats.set(histCat(e), (cats.get(histCat(e)) || 0) + 1);
   const catList = [...cats.keys()].sort((a, b) => (b === 'Matchmaking') - (a === 'Matchmaking') || (a === 'Other') - (b === 'Other') || cats.get(b) - cats.get(a));
   if (hud._histCat && !cats.has(hud._histCat)) hud._histCat = null;
-  const all = hud._histCat ? every.filter((e) => histCat(e) === hud._histCat) : every;
-  const shown = settings.histShowLeft === false ? all.filter((e) => e.result !== 'left') : all;
+  // (a battle looked for by its link: in all of them, whatever category is chosen, left ones too; the numbers and the bin are about the ones found)
+  const q = hud._histFind != null ? hud._histFind : null;
+  const all = q != null ? every.filter((e) => histFound(e, q)) : hud._histCat ? every.filter((e) => histCat(e) === hud._histCat) : every;
+  const shown = settings.histShowLeft === false && q == null ? all.filter((e) => e.result !== 'left') : all;
   const sum = document.querySelector('[data-tk-histsum]');
   if (sum) {
     const n = (r) => all.filter((e) => e.result === r).length;
     const played = n('win') + n('loss') + n('draw');
     // (the chips; their boxes are drawn by histPopRender, above the window)
-    let h = `<button type="button" class="tkh-chip cat" data-tk-pop="cat">${histEsc(hud._histCat || 'All battles')}<span class="arr">▼</span></button>`;
+    const catName = q != null ? 'Found' : hud._histCat || 'All battles';
+    let h = `<button type="button" class="tkh-chip cat" data-tk-pop="cat">${histEsc(catName)}<span class="arr">▼</span></button>`;
     h += `<span class="tkh-chip">${all.length} battle${all.length === 1 ? '' : 's'}</span>`;
     // the win rate (won of won + lost + draws; DM has no win); a click shows the numbers
     h += `<button type="button" class="tkh-chip" data-tk-pop="rate" style="color:rgb(191,213,255)">${played ? `${Math.round((100 * n('win')) / played)}%` : '–'} win rate</button>`;
     const line = (l, v, c) => `<div class="tkh-line"${c ? ` style="color:${c}"` : ''}>${l}<b>${v}</b></div>`;
     // (the bin: all battles of the category shown, the left ones too)
-    const catName = hud._histCat || 'All battles';
     // (only once this window's account is known: before that the list holds every account's battles, and the bin
     // would have deleted the other window's too)
     hud._histDelKeys = mine ? all.map((e) => e.key) : [];
     const nDel = hud._histDelKeys.length;
     hud._histPopHtml = {
       clear: !mine ? '<div class="tkh-confirm">Your account isn’t known yet: try again in a moment.</div>' : nDel
-        ? `<div class="tkh-line h">${histEsc(catName).toUpperCase()}</div><div class="tkh-confirm">Delete ${nDel === 1 ? 'this battle' : `these ${nDel} battles`}${hud._histCat ? ` in ${histEsc(catName)}` : ''} from your match history? This can't be undone.</div>`
+        ? `<div class="tkh-line h">${histEsc(catName).toUpperCase()}</div><div class="tkh-confirm">Delete ${nDel === 1 ? 'this battle' : `these ${nDel} battles`}${hud._histCat && q == null ? ` in ${histEsc(catName)}` : ''} from your match history? This can't be undone.</div>`
           + '<div class="tkh-btns"><button type="button" class="tkh-btn cancel" data-act="cancel">Cancel</button><button type="button" class="tkh-btn del" data-act="del">Delete</button></div>'
         : '<div class="tkh-confirm">Nothing to delete here.</div>',
-      cat: `<div class="tkh-opt${hud._histCat ? '' : ' sel'}" data-cat="">All battles<span class="c">${every.length}</span></div>`
-        + catList.map((c, i) => `<div class="tkh-opt${hud._histCat === c ? ' sel' : ''}${i === 0 ? ' sep' : ''}" data-cat="${histEsc(c)}">${histEsc(c)}<span class="c">${cats.get(c)}</span></div>`).join(''),
-      rate: `<div class="tkh-line h">${histEsc(hud._histCat || 'All battles').toUpperCase()}</div>`
+      cat: `<div class="tkh-opt${hud._histCat || q != null ? '' : ' sel'}" data-cat="">All battles<span class="c">${every.length}</span></div>`
+        + catList.map((c, i) => `<div class="tkh-opt${hud._histCat === c && q == null ? ' sel' : ''}${i === 0 ? ' sep' : ''}" data-cat="${histEsc(c)}">${histEsc(c)}<span class="c">${cats.get(c)}</span></div>`).join(''),
+      rate: `<div class="tkh-line h">${histEsc(catName).toUpperCase()}</div>`
         + line('Won', n('win'), 'rgb(118,255,51)') + line('Lost', n('loss'), 'rgb(255,102,102)') + line('Draws', n('draw'))
         + line('Left', n('left'), 'rgba(255,255,255,.55)') + (n('dm') ? line('Deathmatch (no win rate)', n('dm'), 'rgba(255,255,255,.55)') : ''),
     };
@@ -626,7 +670,7 @@ function renderHistory() {
   const top = list.scrollTop;
   list.textContent = '';
   if (!shown.length) {
-    list.innerHTML = `<div class="tkh-empty">${all.length ? 'Only left battles so far (switch on "Show left battles").' : 'No battles yet: every battle you play from now on shows up here.'}</div>`;
+    list.innerHTML = `<div class="tkh-empty">${q != null ? (q ? 'This battle isn’t in your match history.' : 'Not a battle link.') : all.length ? 'Only left battles so far (switch on "Show left battles").' : 'No battles yet: every battle you play from now on shows up here.'}</div>`;
     return;
   }
   for (const e of shown) { try { list.append(historyRow(e)); } catch (err) { hud.warn('match history row', err); } } // (a damaged entry: the others still show)
@@ -638,6 +682,29 @@ function histType(e) {
   const own = e.custom && !String(e.custom).trim().toLowerCase().startsWith(map.toLowerCase()) ? String(e.custom).trim() : null;
   return [e.formatName && e.formatId !== 'NO_FORMAT' ? e.formatName : null, e.mm ? 'Matchmaking' : null, own].filter(Boolean).join(' · ');
 }
+/**
+ * The bins: as tall as their row minus a little, centred on it; the row's height changes with the window: followed. ONE observer, its heights taken from
+ * what it reports: a bin measuring its own row (offsetHeight) had the whole list laid out again for each of 300 rows, 3 s every time it was drawn.
+ */
+const histFit = new ResizeObserver((all) => {
+  let high = 0;
+  const then = [];
+  for (const x of all) {
+    const del = x.target._tkDel, px = x.borderBoxSize[0].blockSize, h = Math.round(px);
+    if (!h || !del) continue;
+    high = high || px + 2;
+    const want = Math.round(h * 0.7);
+    const set = () => { del.style.height = `${want}px`; del.style.marginTop = `${Math.round((h + 2 - want) / 2)}px`; }; // (+2: the card's border)
+    // (a new row's right away; a size that changes with the next frame: a smaller bin in here brings rows into view that can't be reported any more,
+    // "ResizeObserver loop" in the log)
+    if (del.style.height) then.push(set); else set();
+  }
+  // (the rows not laid out yet count as this high: else the list moves a few px when it's drawn again after a deletion)
+  const list = high && document.querySelector('[data-tk-hist]:not([data-closing]) [data-tk-histlist]');
+  if (list && list._tkHigh !== high) { list._tkHigh = high; then.push(() => list.style.setProperty('--tkh-h', `${high}px`)); }
+  if (then.length) requestAnimationFrame(() => then.forEach((x) => x()));
+});
+const HIST_DAY = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' }), HIST_HOUR = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
 function historyRow(e) {
   const card = document.createElement('div');
   card.className = 'tkh-card';
@@ -645,7 +712,7 @@ function historyRow(e) {
   card.style.setProperty('--tkh-c', look.color);
   const me = (e.players || []).find((p) => p.me);
   const d = new Date(e.start || 0);
-  const when = `${d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}, ${d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`;
+  const when = `${HIST_DAY.format(d)}, ${HIST_HOUR.format(d)}`;
   const type = histType(e);
   // the score as the game shows it: ALFA left, BRAVO right, yours white
   let score;
@@ -657,7 +724,7 @@ function historyRow(e) {
   const row = document.createElement('div');
   row.className = 'tkh-row';
   row.innerHTML = `<div class="tkh-res">${look.text}</div>`
-    + `<div><div class="tkh-top"><div class="tkh-map">${histEsc(String(e.map || 'Battle').trim())} <span>${histEsc(modeShort(e.mode))}</span></div>${hud._histReplays && hud._histReplays.has(e.key) ? '<button type="button" class="tkh-play">▶ Replay</button>' : ''}</div>`
+    + `<div><div class="tkh-top"><div class="tkh-map">${histEsc(String(e.map || 'Battle').trim())} <span>${histEsc(modeShort(e.mode))}</span></div>${hud._histReplays.has(e.key) ? '<button type="button" class="tkh-play">▶ Replay</button>' : ''}</div>`
     + `<div class="tkh-sub">${histEsc(type ? `${type} · ${when}` : when)}</div></div>`
     + `<div class="tkh-score">${score}</div>`
     // (the five numbers in one group: columns of the row when it's wide, a line of their own when narrow)
@@ -715,15 +782,8 @@ function historyRow(e) {
   });
   item.addEventListener('mouseleave', disarm);
   for (const t of ['mousedown', 'pointerdown']) del.addEventListener(t, (ev) => ev.stopPropagation());
-  // (as tall as the row minus a little, centred on it; the row's height changes with the window: followed)
-  const fit = () => {
-    const h = row.offsetHeight;
-    if (!h) return;
-    const want = Math.round(h * 0.7);
-    del.style.height = `${want}px`;
-    del.style.marginTop = `${Math.round((h + 2 - want) / 2)}px`; // (+2: the card's border)
-  };
-  try { new ResizeObserver(fit).observe(row); } catch (err) { requestAnimationFrame(fit); }
+  row._tkDel = del;
+  histFit.observe(row);
   item.append(card, del);
   if (hud._histExpanded.has(e.key)) { card.append(historyBoard(e)); card.classList.add('open'); }
   return item;
@@ -939,7 +999,7 @@ function linkMenu(x, y, input, run) {
   };
   menu.append(
     item('Paste and go', async () => { input.value = await paste(); run(); }),
-    item('Paste', async () => { input.value = await paste(); input.focus(); input.setSelectionRange(input.value.length, input.value.length); }),
+    item('Paste', async () => { input.value = await paste(); input.focus(); input.setSelectionRange(input.value.length, input.value.length); input.dispatchEvent(new Event('input')); }),
   );
   document.body.append(menu);
   // at the mouse, kept on screen

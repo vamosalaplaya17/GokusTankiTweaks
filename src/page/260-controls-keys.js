@@ -23,7 +23,7 @@ const spotifyKeysOff = () => settings.spotify === false || settings.spotifyHotke
 const TWEAK_KEYS = [
   { id: 'hudMenu', label: 'Tanki Tweaks menu', tip: 'Opens the Goku’s Tanki Tweaks menu', def: { code: 'F8' },
     get: () => settings.menuKeys[0], off: () => false },
-  { id: 'searchKey', setting: 'searchKey', label: 'Search field', tip: 'Into the search / battle link field of the screen you’re on (main menu, battle list, garage, augments, presets)', def: { code: 'KeyF', ctrl: true },
+  { id: 'searchKey', setting: 'searchKey', label: 'Search field', tip: 'Into the search / battle link field of the screen you’re on (main menu, battle list, match history, garage, augments, presets)', def: { code: 'KeyF', ctrl: true },
     off: () => false },
   { id: 'presetsKey', setting: 'presetsKey', label: 'Battle presets', tip: 'Opens / closes your battle presets (in the battle list, where its PRESETS button shows)', def: PRESETS_KEY,
     off: () => settings.battlePresetsOn === false },

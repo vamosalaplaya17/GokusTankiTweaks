@@ -567,7 +567,8 @@ const SHOT_ICON = '<svg viewBox="0 0 24 24" width="1.25em" height="1.25em" fill=
   + '<path d="M4 8h3l1.6-2.4h6.8L17 8h3v11H4z"/><circle cx="12" cy="13.2" r="3.4"/></svg>';
 function endShotButton() {
   let b = document.querySelector('[data-tk-endshot]');
-  const table = settings.endShot !== false && document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
+  // (gone in the last second like the client's other parts, 0.3.1 his find: the game's own black results then)
+  const table = settings.endShot !== false && !document.documentElement.hasAttribute('data-tk-endsolid') && document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
   const r = table && table.getBoundingClientRect();
   if (!r || !r.width) { if (b) { b.remove(); shotCardGone(); } return; }
   const fresh = !b;
@@ -583,6 +584,7 @@ function endShotButton() {
     b.addEventListener('mouseleave', () => { b.style.borderColor = 'rgba(191,213,255,.16)'; b.style.color = 'rgba(220,232,255,.85)'; b.style.background = 'rgba(3,14,22,.8)'; });
     for (const type of ['pointerdown', 'mousedown', 'mouseup']) b.addEventListener(type, (e) => e.stopPropagation());
     b.addEventListener('click', (e) => { e.stopPropagation(); endShotTake(b); });
+    floatTip(b, () => (b._busy ? '' : 'Take screenshot')); // (his wish)
     document.body.append(b);
   }
   if (b.style.fontSize !== `${fs}px`) b.style.fontSize = `${fs}px`;
@@ -670,7 +672,8 @@ async function endShotTake(b) {
   b._busy = true;
   let card = null;
   shotTaken = (thumb) => { shotTaken = null; if (b.isConnected) card = shotCardShow(b, thumb); };
-  // (the button out of the picture: hidden, two frames drawn without it)
+  // (the button and its tip out of the picture: hidden, two frames drawn without them)
+  document.querySelectorAll('.tk-ftip').forEach((x) => x.remove());
   b.style.visibility = 'hidden';
   await new Promise((ok) => window.requestAnimationFrame(() => window.requestAnimationFrame(ok)));
   let res = null;

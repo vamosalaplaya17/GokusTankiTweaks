@@ -278,6 +278,16 @@ module.exports = async function look(client) {
       await page.waitForTimeout(2000);
       const b = await inWin('window.__tkReplay()');
       expect(b.pos - a.pos).toBeGreaterThan(1500);
+      // pause, then back to its beginning (the battle is built again in the running game)
+      const key = (keyCode) => client.app.evaluate(({ BrowserWindow }, k) => { const w = BrowserWindow.getAllWindows().find((x) => /^Replay/.test(x.getTitle())); for (const type of ['keyDown', 'keyUp']) w.webContents.sendInputEvent({ type, keyCode: k }); }, keyCode);
+      await key('Space');
+      await poll(async () => (await inWin('window.__tkReplay()')).paused).toBe(true);
+      const p = await inWin('window.__tkReplay()');
+      await page.waitForTimeout(500);
+      expect((await inWin('window.__tkReplay()')).pos).toBe(p.pos);
+      await key('Left');
+      await poll(async () => { const s = await inWin('window.__tkReplay()'); return !!s && !s.jumping && s.pos < p.pos - 500; }, { timeout: 30000, message: 'the jump back' }).toBe(true);
+      await key('Space');
       expect(b.errors).toBe(0);
       await expect(hist.locator('.tkh-toast.on')).toHaveCount(0);
     } finally {

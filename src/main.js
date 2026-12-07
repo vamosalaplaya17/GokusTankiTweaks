@@ -19,6 +19,7 @@ const crash = require('./crash');
 const disk = require('./disk');
 const replayFiles = require('./replays');
 const replayWindow = require('./replay-window');
+const replayScripts = require('./replay-script');
 
 // Same address the official client loads (EU servers).
 // (The TK_* environment variables only exist for the automated test.)
@@ -569,8 +570,9 @@ function pageNamesNow() {
   return pageNamesKept;
 }
 // what = 'applyPatches', or 'replayScript': the replay window's few instead (patcher.js)
+const patcherCode = () => { if (patcherSrc == null) patcherSrc = fs.readFileSync(path.join(__dirname, 'patcher.js'), 'utf8'); return patcherSrc; };
 function patchInWorker(original, skip, what = 'applyPatches') {
-  if (patcherSrc == null) patcherSrc = fs.readFileSync(path.join(__dirname, 'patcher.js'), 'utf8');
+  patcherCode();
   return new Promise((resolve, reject) => {
     const w = new Worker(
       'const { parentPort, workerData } = require("worker_threads");'
@@ -1535,14 +1537,28 @@ ipcMain.on('tk:replay-data', (e, d) => {
 });
 ipcMain.handle('tk:replay-info', (e) => (fromGame(e) ? replays.info() : null));
 // The match history: which battles have a replay (their keys), and its play button: -> '' or why it can't be played
-ipcMain.handle('tk:replay-keys', (e) => (fromGame(e) ? replays.keys() : []));
+ipcMain.handle('tk:replay-keys', (e, shown) => {
+  if (!fromGame(e)) return [];
+  const keys = replays.keys();
+  if (shown === true && keys.length) setImmediate(replayReady);
+  return keys;
+});
+/** The match history is open: what takes long when a replay opens is made ready (the newest one's game script, the game's page). */
+function replayReady() {
+  try {
+    const name = replayFiles.read(fs.readFileSync(replays.newest())).meta.script;
+    if (!replayWindow.SCRIPT.test(String(name))) return;
+    replayWindow.prepare();
+    replayCode.code(name).catch(() => {}); // (said when it's played)
+  } catch (err) { log('replay: nothing made ready:', String((err && err.message) || err)); }
+}
 ipcMain.handle('tk:replay-play', async (e, key) => {
   if (!fromGame(e) || typeof key !== 'string') return 'This replay can\'t be played';
   const file = replays.fileOf(key);
   let bytes = null;
   try { bytes = file && fs.readFileSync(file); } catch (err) { log('replay:', String(err && err.message || err)); }
   if (!bytes) return 'This replay is gone';
-  return replayWindow.open({ bytes, log, from: BrowserWindow.fromWebContents(e.sender), icon: keptIcon(), game: replayGame(e.sender), script: replayCode, client: replayClient(e.sender) });
+  return replayWindow.open({ bytes, log, from: BrowserWindow.fromWebContents(e.sender), icon: keptIcon(), game: replayGame(e.sender), script: replayCode.code, client: replayClient(e.sender) });
 });
 /** The client's page script with this window's settings, for the HUD in a replay (replay-page.js runs it cut off from everything here). */
 function replayClient(wc) {
@@ -1560,21 +1576,20 @@ function replayGame(wc) {
   // (no first-time Controls box; the game leaves the graphics alone instead of lowering them by itself)
   return { ...out, control_help_shown_key: 'true', user_changed_graphics_settings: 'true' };
 }
-/** The game's script `name` ("main.<hash>.js", the version a battle was recorded with), patched for the replay window; the last one is kept. */
-let replayJob = null;
-function replayCode(name) {
-  if (replayJob && replayJob.name === name) return replayJob.code;
-  const code = (async () => {
+/** The game's script `name` ("main.<hash>.js", the version a battle was recorded with), patched for the replay window; kept on the disk too. */
+const replayCode = replayScripts.keep({
+  dir: () => path.join(app.getPath('userData'), 'replay-script'),
+  sign: () => require('crypto').createHash('sha1').update(patcherCode()).digest('hex').slice(0, 12),
+  log: (...parts) => log(...parts),
+  async make(name) {
     let original;
     try { original = await fetchScript(`https://s.eu.tankionline.com/static/js/${name}`, {}); } catch (err) { throw Object.assign(err, { gone: /^HTTP 40[34]/.test(String(err && err.message)) }); }
-    const r = await patchInWorker(original, [], 'replayScript');
+    const t0 = Date.now(), r = await patchInWorker(original, [], 'replayScript');
     if (r.failed.length) throw new Error(`patches failed: ${r.failed.join(', ')}`);
+    log(`replay script: made in ${Date.now() - t0} ms`);
     return r.code;
-  })();
-  const job = replayJob = { name, code };
-  code.catch(() => { if (replayJob === job) replayJob = null; });
-  return code;
-}
+  },
+});
 app.on('web-contents-created', (_e, wc) => {
   // (F5 or the window closed in a battle: its file ends there)
   wc.on('did-navigate', () => replays.finish(wc.id));

@@ -171,7 +171,7 @@ function madeDot(camMs, cam, way) {
 
 /**
  * -> { space (the battle's id, 8 bytes), ms / kind / at (one per step, at[i] .. at[i + 1] = its bytes; kind 0 = a packet for the game, 1 = wait for its
- * "loaded" with the number in these 4 bytes, 2 = Shaft's scope: 0 = being opened, 1 = shot through it), bytes, camMs, cam (6 per camera: x y z, pitch roll yaw), tankMs, tank (9: x y z, rotation w x y z, turret
+ * "loaded" with the number in these 4 bytes, 2 = Shaft's scope: 0 = being opened, 1 = shot through it), light (1 = movement only: a jump leaves the old ones out), bytes, camMs, cam (6 per camera: x y z, pitch roll yaw), tankMs, tank (9: x y z, rotation w x y z, turret
  * angle, barrel), zoomMs, zoom (1: field of view), fillMs, fill (1: the reload bar, 0 - 1), aimMs, aim (3: Shaft's reticle), dotMs, dot (1: the dot's height, 0 - 1), from (ms: where the round begins), end (ms) }.
  * list: records(), meta: the file's. Throws when there's no battle in it.
  */
@@ -180,11 +180,13 @@ function tape(list, meta = {}) {
   if (!first || first.data.length !== 41 || first.data[0] !== 3 || ins < 2) throw new Error('no battle in it');
   const move = list.find((x) => x.kind === 1 && x !== first && x.data.length >= 16 && ID(x.data, 8) === MOVE);
   const me = move ? Buffer.from(move.data.subarray(0, 8)) : null;
-  const ms = [], kind = [], parts = [], camMs = [], cam = [], zoomMs = [], zoom = [], fillMs = [], fill = [], aimMs = [], aim = [], dotMs = [], dot = [];
+  const ms = [], kind = [], light = [], parts = [], camMs = [], cam = [], zoomMs = [], zoom = [], fillMs = [], fill = [], aimMs = [], aim = [], dotMs = [], dot = [];
   let way = [];
-  const add = (t, k, b) => { ms.push(t); kind.push(k); parts.push(b); };
-  for (const x of list) {
-    if (x.kind === 0) add(x.ms, 0, frame(x.bits, x.map, x.data));
+  const add = (t, k, b, l = 0) => { ms.push(t); kind.push(k); light.push(l); parts.push(b); };
+  let got = 0;
+  for (const [i, x] of list.entries()) {
+    // (the recorder lists every command that isn't movement behind its packet: none there = movement only)
+    if (x.kind === 0) add(x.ms, 0, frame(x.bits, x.map, x.data), ++got > 2 && !(list[i + 1] && list[i + 1].kind === 2) ? 1 : 0);
     else if (x.kind === 3) { camMs.push(x.ms); cam.push(...x.pos, ...x.rot); }
     else if (x.kind === 4) way.push([x.ms, ...x.pos, ...x.quat, ...x.turret]);
     else if (x.kind === 5) { zoomMs.push(x.ms); zoom.push(x.fov); }
@@ -197,7 +199,7 @@ function tape(list, meta = {}) {
       if (what === SHAFT.open) add(x.ms, 2, Buffer.from([0]));
       if (what === SHAFT.aimed) add(x.ms, 2, Buffer.from([1]));
       const m = ownMessage(x, me);
-      if (m) add(x.ms, 0, frame(...m));
+      if (m) add(x.ms, 0, frame(...m), OWN[what] ? 1 : 0);
     }
   }
   if (!way.length) way = ownWay(list);
@@ -208,7 +210,7 @@ function tape(list, meta = {}) {
   // (a later round's file begins with what built the battle; its first camera = the round before it was over)
   const round = Number.isFinite(meta.from) && Number.isFinite(meta.start) ? meta.from - meta.start : -1;
   const from = round >= 0 && round < end ? Math.max(cam0, round) : cam0;
-  return { space: new Uint8Array(first.data.subarray(33, 41)), ms: Float64Array.from(ms), kind: Uint8Array.from(kind), at, bytes: new Uint8Array(Buffer.concat(parts)),
+  return { space: new Uint8Array(first.data.subarray(33, 41)), ms: Float64Array.from(ms), kind: Uint8Array.from(kind), light: Uint8Array.from(light), at, bytes: new Uint8Array(Buffer.concat(parts)),
     camMs: Float64Array.from(camMs), cam: Float32Array.from(cam), tankMs: Float64Array.from(way, (x) => x[0]), tank: Float32Array.from(way.flatMap((x) => x.slice(1))),
     zoomMs: Float64Array.from(zoomMs), zoom: Float32Array.from(zoom), fillMs: Float64Array.from(fillMs), fill: Float32Array.from(fill),
     aimMs: Float64Array.from(aimMs), aim: Float32Array.from(aim), dotMs: Float64Array.from(dotMs), dot: Float32Array.from(dot), from, end, ...whose(meta) };
@@ -228,4 +230,22 @@ function whose(meta) {
   return { me: n ? [Number(BigInt.asIntN(32, n)), Number(BigInt.asIntN(32, n >> 32n))] : null, alfa: p.team === 'TEAM_A', my: numbers(e.my) };
 }
 
-module.exports = { tape, frame, LOADED, OWN, SHOTS, FIRE, SHAFT, SCOPE };
+/**
+ * How many players may be in a team (a battle without teams: in all), or 0: in what builds the battle, StatisticsModelCC: ... map's name, matchmaking (0 / 1), the number
+ * (4 bytes), mode's name ("CTF") ... A text = its length, then its bytes.
+ */
+function maxPeople(list, map) {
+  const name = Buffer.from(String(map || ''));
+  if (!name.length) return 0;
+  for (const { data: d } of list.filter((x) => x.kind === 0).slice(0, 20)) {
+    for (let i = d.indexOf(name, 1); i > 0; i = d.indexOf(name, i + 1)) {
+      const at = i + d[i - 1]; // (behind the name; it may be longer than the map's own)
+      if (d[i - 1] < name.length || at + 6 > d.length || d[at] > 1) continue;
+      const n = d.readUInt32BE(at + 1), len = d[at + 5];
+      if (n > 0 && n <= 50 && len > 1 && len <= 20 && /^[A-Z][A-Za-z ]+$/.test(d.toString('latin1', at + 6, at + 6 + len))) return n;
+    }
+  }
+  return 0;
+}
+
+module.exports = { tape, maxPeople, frame, LOADED, OWN, SHOTS, FIRE, SHAFT, SCOPE };

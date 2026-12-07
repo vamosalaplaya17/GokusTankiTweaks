@@ -373,7 +373,7 @@ window.addEventListener('keydown', (e) => {
  */
 // (0.2.15: also the game's own friends list search: its shared search component inside the friends screen,
 // FriendListComponentStyle-containerFriends > ... > SearchInputComponentStyle-searchInput > input; seen in his DOM)
-const SEARCH_FIELDS = ['[data-tk-setsearch] input', '.tkp-search input', '[data-tk-asearch] input', '[data-tk-gsearch] input', '[data-tk-linkbox] input', '[data-tk-menulink] input',
+const SEARCH_FIELDS = ['[data-tk-hist]:not([data-closing]) .tkh-search input', '[data-tk-setsearch] input', '.tkp-search input', '[data-tk-asearch] input', '[data-tk-gsearch] input', '[data-tk-linkbox] input', '[data-tk-menulink] input',
   '.FriendListComponentStyle-containerFriends .SearchInputComponentStyle-searchInput input',
   '[class*="FriendRequestComponentStyle-"] .SearchInputComponentStyle-searchInput input',
   // (the pause menu's Invite friends screen in a battle: the same search, in its header)

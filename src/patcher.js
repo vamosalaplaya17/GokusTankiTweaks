@@ -3700,6 +3700,7 @@ const REPLAY_PATCHES = [{
   /*
    * The HUD of the player's own tank (HP bar, radar, effect icons): its parts wait for the tank tagged "LocalTank" and for what that one tells them. The
    * recorder's tank (tag "ReplayTank", patch replayTank) is found as well, and gets the two parts that tell the HUD (spawned, died, effects) instead of a name over it.
+   * Both halves of that go: the one that draws it, alone, never hears where the tank is and moves 200 units towards the camera every frame (effect icons flying around).
    */
   id: 'replayHud',
   apply(code) {
@@ -3722,6 +3723,9 @@ const REPLAY_PATCHES = [{
     const add = (c) => `(?<add>t\\.${W}\\(${W}\\()${esc(c)}\\),!1,`;
     const own = [teller, effects].map((x) => one(`${add(x.groups.cls)}null\\)`)), other = one(`${add(plate.groups.cls)}${W}\\)`);
     if (!own[0] || !own[1] || !other) return { matches: 0, missing: 'their tank' };
+    // the plate's other half, added right before: it draws the plate and its effect icons, the one above only tells it what and where
+    const draws = one(`(?<=;)t\\.${W}\\(${W}\\(${W}\\),!1,${W}\\)(?=;var ${W}=function\\(t\\)\\{return function\\(n\\)\\{return n\\.${W}\\(t\\.${W}\\),${W}\\}\\}\\(this\\);${add(plate.groups.cls)})`);
+    if (!draws) return { matches: 0, missing: 'name plate' };
     // the HUD is built again with its parts once the own tank is there (its object kept, "here it is" sent), not for a spectator: <spec>()||<no tank>||<tank's parts>
     const cc = one(`var t="TankCC \\[";return[^;}]*?"local = "\\+this\\.(?<local>${W})\\+`), L = cc ? esc(cc.groups.local) : '';
     const here = cc && one(`(?<=function ${W}\\(t\\)\\{)(?<cc>t\\.${W}\\(\\))\\.${L}(?=&&\\()`);
@@ -3733,6 +3737,7 @@ const REPLAY_PATCHES = [{
     const edits = [
       [find.index + find[0].length, 0, `||${find.groups.get}"ReplayTank")`],
       [tell.index + tell[0].length, 0, `t.tkTold||!${is.replace(/^t\./, `${tank}.`)}||(t.tkTold=!0,${tell.groups.hud}(t).${tell.groups.send}(${tell.groups.here})),`],
+      [draws.index, 0, `${is}||`],
       [other.index, other[0].length, `(${is}?(${own[0][0]},${own[1][0]}):${other[0]})`],
       [here.index, here[0].length, `(${here[0]}||${here.groups.cc}.tkOwn)`],
       [must.index, must[0].length, `${must[0]}&&!${must.groups.cc}.tkOwn`],
@@ -3913,6 +3918,30 @@ const REPLAY_PATCHES = [{
     const back = one(`(?<=function ${W}\\(t\\)\\{return )t\\.${W}\\.${W}\\.${esc(bs[1])}&&(?=t\\.${W}\\(new ${W}\\(${W}\\(\\)\\)\\),${W}\\})`);
     if (!leave || !back) return { matches: 0 };
     for (const m of [leave, back].sort((x, y) => y.index - x.index)) code = code.slice(0, m.index) + code.slice(m.index + m[0].length);
+    return { matches: 1, code };
+  },
+}, {
+  /*
+   * Going back in a replay = the same battle again in the running game (replay-page.js again()): its connection ends, the game takes the battle down, then a new
+   * one opens and is set up as usual. For that (window.__tkRpAgain):
+   * - when the battle goes the game leaves it (its picture goes, the next battle gets a new one), but not for the lobby: that waits for the lobby's data under a
+   *   loading picture. From the results as well: there the game itself doesn't leave (they stay on the screen), and the next battle would go on in the old
+   *   picture, whose WebGL context is gone: a white screen. Where the battlefield is unloaded: var n=<current screen>;!(!<in a battle>||n instanceof <X>||<same>(n,<Y>()))&&!<same>(n,<Z>())&&(<leave>,<to the lobby>
+   * - the HUD looks for the own tank by an id that's still the last battle's, before the tank is there: the id only counts once it was set again (window.__tkRpTank).
+   *   <same>(this.<id>,new <Long>(-1,-1))||..<object>(this.<id>), set by one function(t){this.<id>=t,..
+   */
+  id: 'replayAgain',
+  apply(code) {
+    const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
+    const one = (re) => { const l = [...code.matchAll(new RegExp(re, 'g'))]; return l.length === 1 ? l[0] : null; };
+    const asks = one(`${W}\\(this\\.(?<id>${W}),new ${W}\\(-1,-1\\)\\)\\|\\|(?=${W}\\(\\)\\.${W}\\(\\)\\.${W}\\(\\)\\.${W}\\(this\\.\\k<id>\\)\\.)`);
+    const set = asks && one(`(?<==function\\(t\\)\\{)this\\.${esc(asks.groups.id)}=t(?=,)`);
+    const lobby = one(`(?<from>var n=${W}\\(this\\)\\.${W}\\(\\)\\.${W}\\.${W}\\.${W};)!\\(!${W}\\(this\\)\\.${W}\\.${W}\\.${W}\\(\\)\\|\\|n instanceof ${W}\\|\\|${W}\\(n,${W}\\(\\)\\)\\)&&!${W}\\(n,${W}\\(\\)\\)(?<then>&&\\(${W}\\(this\\)\\.${W}\\(${W}\\(\\)\\),)(?=this\\.${W}\\(\\)\\.${W}\\|\\|this\\.${W}\\(\\)\\.${W}\\?\\()`);
+    if (!asks || !set || !lobby) return { matches: 0, missing: `asks ${!!asks}, set ${!!set}, lobby ${!!lobby}` };
+    const end = lobby.index + lobby[0].length;
+    const edits = [[asks.index + asks[0].length, '!window.__tkRpTank||'], [set.index, 'window.__tkRpTank=1,'],
+      [lobby.index + lobby.groups.from.length, '(window.__tkRpAgain||'], [end - lobby.groups.then.length, ')'], [end, 'window.__tkRpAgain?0:']];
+    for (const [at, x] of edits.sort((p, q) => q[0] - p[0])) code = code.slice(0, at) + x + code.slice(at);
     return { matches: 1, code };
   },
 }];

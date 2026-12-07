@@ -4,7 +4,8 @@
  * The replay window's page script (0.3.1, stage 2 of notes/replay.md), run before the game. The client's own page script (src/page) runs inside it for the HUD,
  * cut off: its ipcRenderer is made up too (clientHud).
  * The game in here only ever talks to this file: its WebSocket is made up (no real one exists in this window, main.js blocks them too), what it sends ends
- * here, what it gets is the recorded battle (src/replay-tape.js), seen through the recorded camera. Its clock, frames and timers are the replay's, so a later round can be run up to quickly.
+ * here, what it gets is the recorded battle (src/replay-tape.js), seen through the recorded camera. Its clock, frames and timers are the replay's: pause, speed,
+ * and jumps (stage 3): forward = run there without drawing, back = the same battle again in the running game (again), then forward.
  */
 
 const { ipcRenderer } = require('electron');
@@ -72,14 +73,27 @@ function frames() {
   frameAt = vNow();
   for (const f of q.values()) { try { f(frameAt); } catch (e) { oops('frame', e); } }
 }
-const pump = () => { if (!running) frames(); real.raf(pump); };
+const pump = () => { if (!running) frames(); try { draw(); } catch (e) { oops('bar', e); } real.raf(pump); };
 real.raf(pump);
-// (nothing is drawn while it runs up to a round)
+// (nothing is drawn while it jumps)
 for (const C of [window.WebGL2RenderingContext, window.WebGLRenderingContext]) {
-  for (const k of ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements']) {
+  for (const k of ['clear', 'clearBufferfv', 'clearBufferiv', 'clearBufferuiv', 'clearBufferfi', 'blitFramebuffer', 'drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements']) {
     const f = C && C.prototype[k];
     if (f) C.prototype[k] = function (...a) { if (!running) return f.apply(this, a); return undefined; };
   }
+}
+
+// (the game asks after every single shader if it's done, 118 times, 0.7 s of standing still. "Yes" at once: the graphics card makes them side by side; one that
+// really fails shows when its program is put together, the game asks for that as well)
+for (const C of [window.WebGL2RenderingContext, window.WebGLRenderingContext]) {
+  const f = C && C.prototype.getShaderParameter;
+  if (f) C.prototype.getShaderParameter = function (s, k) { return k === 0x8B81 ? true : f.call(this, s, k); };
+}
+
+// (sounds that begin while it jumps: over at once, else all of them are heard together afterwards. Loops, a tank's motor, go on)
+if (window.AudioBufferSourceNode) {
+  const f = window.AudioBufferSourceNode.prototype.start;
+  window.AudioBufferSourceNode.prototype.start = function (...a) { f.apply(this, a); if (running && !this.loop) this.stop(); };
 }
 
 // ------------------------------------------------------------------- the tape
@@ -90,10 +104,11 @@ const pos = () => (started == null ? 0 : vNow() - started);
 const bytesOf = (i) => tape.bytes.slice(tape.at[i], tape.at[i + 1]);
 const num = (b, at = 0) => b[at] * 16777216 + b[at + 1] * 65536 + b[at + 2] * 256 + b[at + 3];
 function give(sock, buf) { try { sock.onmessage({ data: buf }); } catch (e) { oops('packet', e); } }
-/** Gives the game what's due. false: it's still loading something, the tape stands. */
-function feed() {
+/** Gives the game what's due. false: it's still loading something, the tape stands. Movement before `from` is left out (a jump: only the last seconds of it count). */
+function feed(from = 0) {
   const p = pos();
   while (next < tape.ms.length && tape.ms[next] <= p) {
+    if (tape.light[next] && tape.ms[next] < from) { next++; continue; }
     if (tape.kind[next] === 1) {
       const n = num(bytesOf(next)), k = loaded.get(n) || 0;
       if (!k) return false;
@@ -117,52 +132,135 @@ function step() {
       stood = now; standAt = standAt || real.now();
       if (real.now() - standAt > 30000) { stuck(); return; }
     }
-    if (!playing && pos() >= tape.from) { playing = true; note(''); say('playing'); }
-    if (next >= tape.ms.length && pos() > tape.end + 300) { over = true; setRate(0); note('End of the replay', true); say('over', `${errors} errors`); }
+    if (!playing && pos() >= tape.from) { playing = true; load(4); say('playing'); sound(); wake(); }
+    if (next >= tape.ms.length && pos() > tape.end + 300) { over = true; setRate(0); sound(); wake(); say('over', `${errors} errors`); }
   }
   due();
   real.timeout(step, 4);
 }
 /** The game never loaded what the recording's did: nothing goes on from here. */
-function stuck() { over = true; setRate(0); say('stuck', `at ${Math.round(pos())} ms, step ${next}`); note('This replay can\'t be played'); }
-/** Forward without drawing, `size` ms at a time (a later round's file starts with what built the battle). */
-async function runTo(to, size) {
+function stuck() { dead = over = true; setRate(0); say('stuck', `at ${Math.round(pos())} ms, step ${next}`); note('This replay can\'t be played'); }
+
+// ------------------------------------------------------------------- pause, speed, jumps
+const SPEEDS = [0.25, 0.5, 1, 1.5, 2], KEEP = 15000, LAST = 2000, DRAWN = 16; // (ms before a jump's goal: movement counts, small steps, drawn)
+let speed = 1, paused = false, dead = false, goal = null, jumping = false, skipped = false, built = null, heard = null;
+/** The clock as it should run now. */
+const tick = () => setRate(paused || over || dead ? 0 : speed);
+/** Sounds aren't on the replay's clock: only heard while it plays, not slowed down. */
+function sound() {
+  const on = playing && !jumping && !paused && !over && speed >= 1;
+  if (on !== heard) { heard = on; say('sound', on ? 'on' : 'off'); }
+}
+/** Play / pause; at the end: from the start again. */
+function toggle() {
+  if (dead || !playing) return;
+  paused = !over && !paused;
+  if (over) { jump(tape.from); return; }
+  if (!jumping) tick();
+  sound();
+}
+function setSpeed(x) { speed = x; if (!jumping) tick(); sound(); }
+/** One frame on or back; playing: pause first. */
+function nudge(ms) {
+  if (dead || !playing) return;
+  if (!paused && !over) { toggle(); return; }
+  paused = true;
+  if (ms < 0) jump((goal == null ? pos() : goal) + ms); else if (!jumping && !over) vBase += ms;
+}
+/** To `to` ms. Asked again while it's on its way: the last one counts. */
+async function jump(to) {
+  if (dead || !playing) return;
+  goal = Math.min(tape.end, Math.max(tape.from, to));
+  if (jumping) return;
+  jumping = true;
+  sound();
+  try {
+    coverOn();
+    while (goal != null && !dead) {
+      // (far behind, or the movement just before it was left out on the way to somewhere farther)
+      if (goal < pos() || (skipped && goal < pos() + 5000)) await again();
+      if (!dead) await runTo();
+    }
+  } catch (e) { oops('jump', e); } finally { jumping = false; running = false; coverOff(); }
+  if (dead) return;
+  // (messages that fade out do it in real time: what came on the way would still be there. Endless ones can't be finished)
+  for (const a of document.getAnimations ? document.getAnimations() : []) { try { a.finish(); } catch { /* goes on */ } }
+  tick();
+  sound();
+}
+const battleCanvas = () => document.querySelector && document.querySelector('.BattleComponentStyle-canvasContainer canvas');
+/**
+ * The same battle from the start in the running game: its connection ends, a new one opens (patch replayAgain).
+ * The new one only once the old picture is out of the page (~25 ms): the game ends its WebGL context at once, a battle that went on in it would be a white screen.
+ */
+async function again() {
+  const old = battle, seen = battleCanvas(), t = real.now();
+  window.__tkRpAgain = 1; window.__tkRpTank = 0;
+  running = false; over = false; battle = null; started = null; stood = null; standAt = 0; next = 0; skipped = false; loaded.clear();
+  setRate(1); // (the game builds it with its own timers)
+  let mine = null;
+  const there = new Promise((r) => { mine = built = r; });
+  real.timeout(() => { if (built === mine) { built = null; stuck(); mine(); } }, 30000);
+  old.close();
+  const b = new Uint8Array(12);
+  b.set([0, 10, 0, 32]); b.set(tape.space, 4);
+  const open = () => {
+    if (seen && seen.isConnected && real.now() - t < 3000) { real.timeout(open, 5); return; }
+    if (seen && seen.isConnected) say('again', 'the old picture is still there');
+    give(control, b.buffer);
+  };
+  real.timeout(open, 30);
+  await there;
+  if (!dead) say('again', `in ${Math.round(real.now() - t)} ms`);
+}
+/** Forward to the goal without drawing: big steps, small ones for the last seconds (what's on the screen then was made in them). */
+async function runTo() {
   const ch = new MessageChannel();
   let go = null;
   ch.port1.onmessage = () => go();
   // (the game's own work in between: it builds tanks in the background)
   const turn = () => new Promise((r) => { go = r; ch.port2.postMessage(0); });
-  const t = real.now();
-  running = true; stood = null;
+  const t = real.now(), p0 = pos();
+  running = true; over = false; stood = null;
   setRate(0);
-  while (pos() < to) {
-    vBase += Math.min(size, to - pos());
-    const since = real.now();
-    while (!feed()) {
-      if (real.now() - since > 30000) { running = false; stuck(); return; }
+  while (goal != null && pos() < goal - 0.5) {
+    const left = goal - pos();
+    if (left <= DRAWN) running = false; // (the last moment is drawn: paused, the game draws nothing new afterwards)
+    vBase += left > KEEP + 1 ? Math.min(4000, left - KEEP) : left > LAST + 1 ? Math.min(500, left - LAST) : left > DRAWN + 1 ? Math.min(33, left - DRAWN) : Math.min(DRAWN / 2, left);
+    if (left > KEEP) skipped = true;
+    const since = real.now(), from = goal - KEEP;
+    while (!feed(from)) {
+      if (real.now() - since > 30000) { running = false; ch.port1.close(); stuck(); return; }
       await turn(); due(); frames();
     }
     due(); frames();
     await turn();
+    running = true;
+    if (goal != null && goal < pos() - 0.5) { running = false; ch.port1.close(); return; } // (another one, behind: jump() goes on)
   }
+  if (goal != null && pos() - p0 > 1000) say('run', `from ${Math.round(p0 / 1000)} to ${Math.round(pos() / 1000)} s in ${Math.round(real.now() - t)} ms`);
+  skipped = false;
+  goal = null;
   running = false;
-  setRate(1);
-  say('run', `to ${Math.round(to / 1000)} s in ${Math.round(real.now() - t)} ms`);
+  ch.port1.close();
 }
 
 // ------------------------------------------------------------------- the made-up server
-let socks = 0;
+let socks = 0, control = null;
 class ReplaySocket {
   constructor(url) {
-    this.url = String(url); this.n = socks++; this.readyState = 0; this.said = 0;
+    this.url = String(url); this.n = socks++;
+    load(this.n ? 2 : 1); this.readyState = 0; this.said = 0;
     real.timeout(() => { this.readyState = 1; if (this.onopen) this.onopen({}); }, 5);
   }
 
   send(d) {
     const b = d instanceof ArrayBuffer ? new Uint8Array(d) : new Uint8Array(d.buffer, d.byteOffset, d.byteLength);
     this.said++;
+    if (this.readyState === 3) return;
     if (this.n === 0) { // (the first connection only says where the battle is: hash response, not scrambled, then "open space")
       if (this.said > 1) return;
+      control = this;
       const r = new Uint8Array(46);
       r.set([0, 44, 0, 2]); r[37] = 32; r.set(tape.space, 38);
       real.timeout(() => give(this, r.buffer), 10);
@@ -176,7 +274,10 @@ class ReplaySocket {
     else if (started == null) {
       // (the map and the rest are there: from here on the recorded time counts)
       started = vNow() - (tape.ms[1] || 0);
-      if (tape.from > 8000) runTo(tape.from, 250).catch((e) => oops('run', e)).then(step); else step();
+      load(3);
+      if (built) { const b = built; built = null; b(); } // (again)
+      else if (tape.from > 200) { goal = tape.from; jumping = true; real.timeout(() => runTo().catch((e) => oops('run', e)).then(() => { jumping = false; tick(); if (!dead) step(); }), 0); }
+      else real.timeout(step, 0); // (not in here: the game is still sending, what comes in would be answered into the same buffer)
     }
   }
 
@@ -283,20 +384,235 @@ const MOUSE = ['mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'context
 for (const k of [...KEYS, ...MOUSE]) {
   window.addEventListener(k, (e) => {
     if (KEYS.includes(k) && e.code === 'Tab') return;
+    try { if (k === 'keydown') key(e); else if (!KEYS.includes(k)) mouse(k, e); } catch (err) { oops('bar', err); }
     e.stopImmediatePropagation();
     if (e.cancelable) e.preventDefault();
   }, { capture: true, passive: false });
 }
-let box = null, want = ['Loading the replay…', false];
-/** A text in the middle over everything, or small at the bottom; '' = none. */
-function note(text, small = false) {
-  want = [text, small];
-  if (!document.documentElement) return;
-  if (!box) { box = document.createElement('div'); box.setAttribute('data-tk-replay', ''); }
-  if (!box.isConnected) document.documentElement.append(box);
-  box.textContent = text;
-  box.style.cssText = `position:fixed;z-index:2147483647;font:500 16px Rubik,sans-serif;color:#fff;display:${text ? 'grid' : 'none'};place-items:center;${small
-    ? 'left:50%;bottom:24px;transform:translateX(-50%);padding:9px 16px;border-radius:10px;background:rgba(0,0,0,.75)' : 'inset:0;background:#001926'}`;
+const KEY = { Escape: () => openMenu(false), Space: toggle, ArrowLeft: () => jump((goal == null ? pos() : goal) - 5000), ArrowRight: () => jump((goal == null ? pos() : goal) + 5000), Comma: () => nudge(-1000 / 60), Period: () => nudge(1000 / 60) };
+function key(e) {
+  if (!KEY[e.code] || e.ctrlKey || e.altKey || e.metaKey || (e.repeat && e.code === 'Space')) return;
+  KEY[e.code]();
+  wake();
+}
+
+// the bar at the bottom: play / pause, from the start, time, timeline, speed (its menu: a slider and the usual ones), away with it. Gone while the mouse is still
+const CSS = `:host { position: fixed; z-index: 2147483647; left: 0; right: 0; bottom: 0; font: 500 13px Rubik, sans-serif; color: #e8f2f8; opacity: 0; visibility: hidden; transform: translateY(10px); transition: opacity .2s, transform .2s, visibility 0s .2s; pointer-events: none; user-select: none }
+:host([on]) { opacity: 1; visibility: visible; transform: none; transition: opacity .2s, transform .2s; }
+.bar, .menu { background: linear-gradient(180deg, rgba(16,38,54,.82), rgba(6,20,31,.9)); backdrop-filter: blur(14px) saturate(140%); border: 1px solid rgba(160,205,235,.16); box-shadow: 0 14px 40px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.07); pointer-events: auto }
+.bar { position: relative; display: flex; align-items: center; gap: 10px; margin: 0 auto 16px; width: min(860px, calc(100vw - 32px)); box-sizing: border-box; height: 52px; padding: 0 12px 0 9px; border-radius: 26px }
+[data-do] { cursor: pointer; display: flex; align-items: center; justify-content: center; flex: none; color: #9fc3da; transition: background .15s, color .15s, transform .1s }
+[data-do]:hover { color: #fff; background: rgba(160,205,235,.15) }
+[data-do]:active { transform: scale(.94) }
+svg { width: 16px; height: 16px; fill: currentColor; pointer-events: none }
+[data-do=play] { width: 36px; height: 36px; border-radius: 50%; color: #06141f; background: #76ff33; box-shadow: 0 2px 12px rgba(118,255,51,.3) }
+[data-do=play]:hover { color: #06141f; background: #98ff66 }
+[data-do=play] .b { display: none } [data-do=play].stands .a { display: none } [data-do=play].stands .b { display: block }
+[data-do=start] { width: 32px; height: 32px; border-radius: 50% }
+.time { font-variant-numeric: tabular-nums; min-width: 38px; text-align: center } .all { color: #8fb2c6 }
+.line { flex: 1; height: 32px; position: relative; cursor: pointer; touch-action: none }
+.line i { position: absolute; left: 0; top: 14px; height: 4px; border-radius: 4px; background: rgba(160,205,235,.2); width: 100%; transition: top .12s, height .12s }
+.line .done { background: linear-gradient(90deg, #39c46a, #76ff33); width: 0 }
+.line b { position: absolute; top: 9px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: #fff; box-shadow: 0 1px 5px rgba(0,0,0,.5); transform: scale(.7); transition: transform .12s }
+.line:hover i, .line.held i { top: 13px; height: 6px } .line:hover b, .line.held b { transform: none }
+[data-do=menu] { gap: 6px; width: 78px; box-sizing: border-box; height: 32px; border-radius: 16px; font-variant-numeric: tabular-nums }
+[data-do=menu] svg { width: 18px; height: 18px }
+[data-do=menu] svg, [data-do=hide] svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round }
+/* (a small tab on the bar's upper edge, in its middle; a bit more than what's seen can be clicked) */
+[data-do=hide] { position: absolute; left: 50%; bottom: 100%; width: 40px; height: 17px; margin-left: -20px; border-radius: 10px 10px 0 0; background: rgba(16,38,54,.86); border: 1px solid rgba(160,205,235,.16); border-bottom: 0; box-sizing: border-box; transform-origin: bottom }
+[data-do=hide]:hover { background: rgba(44,74,94,.95) } [data-do=hide]::before { content: ''; position: absolute; inset: -6px -6px 0 }
+[data-do=hide] svg { width: 14px; height: 14px }
+[data-do=menu] span { min-width: 34px; text-align: center }
+[data-do=menu].on { color: #fff; background: rgba(160,205,235,.15) } [data-do=menu].other { color: #76ff33 }
+/* (its middle over the button's: 12 + 78 / 2 - 264 / 2; a narrow window: 8 px from its edge) */
+.menu { position: absolute; right: max(-81px, 8px - max(16px, (100vw - 860px) / 2)); bottom: 62px; width: 264px; box-sizing: border-box; padding: 14px 16px; border-radius: 16px; opacity: 0; visibility: hidden; transform: translateY(6px); transition: opacity .15s, transform .15s, visibility 0s .15s }
+.menu.on { opacity: 1; visibility: visible; transform: none; transition: opacity .15s, transform .15s }
+.now { text-align: center; font-size: 18px; font-variant-numeric: tabular-nums }
+.ends span { flex: 1; text-align: center } .ends span:first-child { text-align: left } .ends span:last-child { text-align: right }
+.ends { display: flex; margin: -4px 0 12px; font-size: 11px; color: #8fb2c6 }
+.slide::before { content: ''; position: absolute; left: 50%; top: 10px; width: 2px; height: 12px; margin-left: -1px; border-radius: 1px; background: rgba(160,205,235,.35) }
+.speeds { display: flex; gap: 6px }
+[data-do=speed] { flex: 1; height: 28px; border-radius: 8px; font-size: 12px; background: rgba(160,205,235,.08) }
+[data-do=speed].on { color: #06141f; background: #76ff33 }`;
+const ICON = { play: 'M5 2.6c0-.7.8-1.1 1.4-.8l7.4 5.3c.5.4.5 1.1 0 1.5l-7.4 5.5c-.6.4-1.4 0-1.4-.7z', pause: 'M4.5 2h1.4c.6 0 1 .4 1 1v10c0 .6-.4 1-1 1H4.500c-.6 0-1-.4-1-1V3c0-.6.4-1 1-1zM10.100 2h1.4c.6 0 1 .4 1 1v10c0 .6-.4 1-1 1h-1.400c-.6 0-1-.4-1-1V3c0-.6.4-1 1-1z',
+  start: 'M2.500 2.500h1.800v11H2.500zM13.500 3.300v9.400c0 .6-.7 1-1.200.6L5.700 8.600c-.4-.3-.4-.9 0-1.200l6.600-4.700c.5-.4 1.200 0 1.200.6z', hide: 'M3.5 6l4.5 4.5L12.5 6', speed: 'M3.200 13.200a6.500 6.500 0 1 1 9.600 0M8 9l2.800-3.400' };
+const svg = (n, cls = '') => `<svg class="${cls}" viewBox="0 0 16 16"><path d="${ICON[n]}"/></svg>`;
+// the picture it jumps from, over everything but the bar: after a moment (not for short ones) it turns grey, with three dots
+const COVER = `:host { position: fixed; inset: 0; z-index: 2147483646; background: #000; display: none; pointer-events: none }
+:host([on]) { display: block }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; animation: grey .25s .15s both }
+.dots { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 12px; animation: in .25s .15s both }
+.dots i { width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 8px rgba(0,0,0,.5); animation: dot 1s infinite ease-in-out both }
+.dots i:nth-child(2) { animation-delay: .15s } .dots i:nth-child(3) { animation-delay: .3s }
+@keyframes grey { to { filter: grayscale(1) brightness(.5) } }
+@keyframes in { from { opacity: 0 } }
+@keyframes dot { 0%, 70%, 100% { transform: scale(.6); opacity: .45 } 35% { transform: scale(1); opacity: 1 } }`;
+let cover = null;
+function coverOn() {
+  const c = battleCanvas();
+  if (!c || !c.width) return;
+  if (!cover) {
+    const host = document.createElement('div'), root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = `<style>${COVER}</style><canvas></canvas><div class="dots"><i></i><i></i><i></i></div>`;
+    cover = { host, pic: root.querySelector('canvas') };
+    document.documentElement.append(host);
+  }
+  // (what the game drew is only there right after it drew, and it only draws when time goes by)
+  running = false; vBase += 1;
+  frames();
+  cover.pic.width = c.width; cover.pic.height = c.height;
+  cover.pic.getContext('2d').drawImage(c, 0, 0);
+  cover.host.toggleAttribute('on', true);
+}
+/** Gone once the new picture is on the screen. */
+function coverOff() { if (cover) real.raf(() => real.raf(() => { if (!jumping) cover.host.toggleAttribute('on', false); })); }
+
+let pressed = false; // (the mouse button went down on the picture, not on the bar)
+let bar = null, drag = null, slide = false, menu = false, awake = 0, inside = false, shown = '', moved = 0, arrow = true, gone = null; // (gone: put away by its button { x, y, lx, ly: where the mouse was last, at: when, off: it's off the button and lay still there })
+const clock = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+// (the slider: 1x in its middle, 0.1x on the left, 2x on the right, in steps of 0.05)
+const speedOf = (f) => (Math.abs(f - 0.5) < 0.03 ? 1 : Math.round((f < 0.5 ? 0.1 + 1.8 * f : 2 * f) * 20) / 20);
+const placeOf = (x) => (x < 1 ? (x - 0.1) / 1.8 : x / 2);
+function buildBar() {
+  if (!document.documentElement || bar) return;
+  const host = document.createElement('div'), root = host.attachShadow({ mode: 'open' });
+  root.innerHTML = `<style>${CSS}</style><div class="bar"><div data-do="play">${svg('pause', 'a')}${svg('play', 'b')}</div><div data-do="start">${svg('start')}</div>
+<div class="time at"></div><div class="line way"><i></i><i class="done"></i><b></b></div><div class="time all"></div><div data-do="menu">${svg('speed')}<span></span></div><div data-do="hide">${svg('hide')}</div>
+<div class="menu"><div class="now"></div><div class="line slide"><i></i><i class="done"></i><b></b></div><div class="ends"><span>0.1x</span><span>1x</span><span>2x</span></div>
+<div class="speeds">${SPEEDS.map((x) => `<div data-do="speed" data-x="${x}">${x}x</div>`).join('')}</div></div></div>`;
+  const q = (s) => root.querySelector(s);
+  bar = { host, play: q('[data-do=play]'), at: q('.at'), all: q('.all'), line: q('.way'), done: q('.way .done'), knob: q('.way b'), button: q('[data-do=menu]'), label: q('[data-do=menu] span'),
+    menu: q('.menu'), now: q('.now'), slide: q('.slide'), slideDone: q('.slide .done'), slideKnob: q('.slide b'), speeds: [...root.querySelectorAll('[data-do=speed]')] };
+  document.documentElement.append(host);
+}
+/** The speed's menu. Esc closes it before the window (replay-window.js has to know). */
+function openMenu(on) { if (menu !== on) { menu = on; say('menu', on ? 'on' : 'off'); } }
+/** Seen for a while again. */
+function wake() { gone = null; awake = real.now(); }
+/** Put away: the mouse on its way off the button doesn't bring it back, however late it goes; only once it lay still somewhere else and moves again. */
+function stays(e) {
+  if (!gone) return false;
+  const now = real.now(), rested = now - gone.at > 500, far = () => Math.hypot(gone.lx - gone.x, gone.ly - gone.y);
+  if (rested && (gone.off || far() > 40)) { gone.off = true; gone.x = gone.lx; gone.y = gone.ly; }
+  gone.at = now; gone.lx = e.clientX; gone.ly = e.clientY;
+  return !gone.off || far() < 12;
+}
+/** Where on a line the mouse is, 0 - 1. */
+const part = (line, e) => { const r = line.getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientX - r.left) / (r.width || 1))); };
+const timeAt = (e) => tape.from + (tape.end - tape.from) * part(bar.line, e);
+function mouse(k, e) {
+  if (k === 'mousemove' || k === 'pointermove' || k === 'click') moved = real.now();
+  if (k === 'mousemove' || k === 'pointermove') { if (stays(e)) return; wake(); }
+  if (!bar || !playing || dead) return;
+  const way = e.composedPath ? e.composedPath() : [];
+  if (k === 'pointermove') {
+    inside = way.includes(bar.host);
+    if (drag != null) drag = timeAt(e);
+    if (slide) setSpeed(speedOf(part(bar.slide, e)));
+  }
+  if (k === 'pointerdown') {
+    pressed = !menu && !way.includes(bar.host); // (with the menu open a click beside it only closes that)
+    if (menu && !way.includes(bar.menu) && !way.includes(bar.button)) openMenu(false);
+    if (e.button !== 0) return;
+    const l = way.find((x) => x === bar.line || x === bar.slide);
+    if (!l) return;
+    if (l.setPointerCapture) l.setPointerCapture(e.pointerId); // (goes on beside it)
+    if (l === bar.line) drag = timeAt(e); else { slide = true; setSpeed(speedOf(part(l, e))); }
+  }
+  if (k === 'pointerup') { const to = drag; drag = null; slide = false; if (to != null) jump(to); }
+  if (k !== 'click') return;
+  const b = way.find((x) => x.dataset && x.dataset.do);
+  if (!b) { if (pressed && !way.includes(bar.host)) toggle(); return; } // (the picture itself)
+  if (b.dataset.do === 'play') toggle();
+  if (b.dataset.do === 'start') jump(tape.from);
+  if (b.dataset.do === 'menu') openMenu(!menu);
+  if (b.dataset.do === 'hide') { inside = false; gone = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, at: real.now(), off: false }; }
+  if (b.dataset.do === 'speed') setSpeed(Number(b.dataset.x));
+}
+window.addEventListener('mouseout', (e) => { if (!e.relatedTarget) inside = false; }); // (out of the window)
+/** Every frame: the bar as things are. Only what changed, and no element is made anew: one that's gone between press and release gets no click. */
+function draw() {
+  if (!bar) return;
+  const on = playing && !dead && !gone && (over || drag != null || slide || inside || jumping || real.now() - awake < 2500);
+  if (on !== bar.host.hasAttribute('on')) bar.host.toggleAttribute('on', on);
+  // (the mouse pointer: with the bar, and without it (put away) as long as the mouse moves)
+  const see = on || !playing || dead || real.now() - moved < 2500;
+  if (see !== arrow) { arrow = see; document.documentElement.style.cursor = see ? '' : 'none'; }
+  if (!on) { openMenu(false); bar.menu.classList.remove('on'); shown = ''; return; }
+  const len = tape.end - tape.from || 1, at = Math.min(len, Math.max(0, pos() - tape.from)), to = Math.min(len, drag != null ? drag - tape.from : goal != null ? goal - tape.from : at);
+  const now_ = [Math.round((at / len) * 2000), Math.round((to / len) * 2000), clock(to), paused || over, speed, menu, drag != null, slide].join();
+  if (now_ === shown) return;
+  shown = now_;
+  bar.done.style.width = `${(at / len) * 100}%`;
+  bar.knob.style.left = `${(to / len) * 100}%`;
+  bar.at.textContent = clock(to);
+  bar.all.textContent = clock(len);
+  bar.play.classList.toggle('stands', paused || over);
+  bar.line.classList.toggle('held', drag != null);
+  bar.slide.classList.toggle('held', slide);
+  bar.button.classList.toggle('on', menu);
+  bar.button.classList.toggle('other', speed !== 1);
+  bar.menu.classList.toggle('on', menu);
+  bar.label.textContent = bar.now.textContent = `${speed}x`;
+  bar.slideDone.style.width = bar.slideKnob.style.left = `${placeOf(speed) * 100}%`;
+  for (const x of bar.speeds) x.classList.toggle('on', Number(x.dataset.x) === speed);
+}
+
+// the loading screen: which battle, how far it is. Only moved by transform / opacity: the game's work (a second at a time) doesn't stop that
+const LOAD = `:host { position: fixed; inset: 0; z-index: 2147483647; overflow: hidden; background: #001926; color: #fff; font: 400 15px "Segoe UI", sans-serif; transition: opacity .45s; user-select: none }
+:host([off]) { opacity: 0; pointer-events: none }
+.glow { position: absolute; width: 90vmax; height: 90vmax; border-radius: 50%; animation: drift 9s infinite alternate ease-in-out }
+.g1 { left: -30vmax; top: -50vmax; background: radial-gradient(closest-side, rgba(38,132,190,.34), transparent) }
+.g2 { right: -35vmax; bottom: -55vmax; background: radial-gradient(closest-side, rgba(88,220,70,.17), transparent); animation-delay: -5s }
+.mid { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0 24px; animation: in .5s both }
+.what { font-size: 12px; font-weight: 600; letter-spacing: .42em; margin-right: -.42em; color: #76ff33 }
+.map { margin-top: 12px; font-size: 26px; line-height: 1.2; font-weight: 600 } .map span { font-weight: 400 }
+.sub { margin-top: 6px; min-height: 21px; color: #8fb2c6 }
+.way { position: relative; margin-top: 30px; width: min(320px, 70vw); height: 4px; border-radius: 4px; overflow: hidden; background: rgba(160,205,235,.16) }
+.way i { position: absolute; inset: 0; border-radius: 4px; overflow: hidden; background: linear-gradient(90deg, #39c46a, #76ff33); transform: translateX(-100%); transition: transform 5s cubic-bezier(.1,.6,.3,1) }
+.way b { position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255,255,255,.5), transparent); animation: shine 1.5s infinite linear }
+.link { position: absolute; left: 0; right: 0; bottom: 18px; text-align: center; font-size: 12px; color: rgba(160,205,235,.38) }
+:host([bad]) .way, :host([bad]) .what, :host([bad]) .link { display: none } :host([bad]) .map { font-size: 24px }
+@keyframes drift { to { transform: translate(7vmax, 5vmax) scale(1.12) } }
+@keyframes shine { from { transform: translateX(-100%) } to { transform: translateX(100%) } }
+@keyframes in { from { opacity: 0; transform: translateY(8px) } }`;
+// (how far the line goes in each step, in how many s: the page and its script, the game's pictures, the battle, up to its start;
+// a later round of a battle: everything before it first, 5 s for 25 minutes)
+const STEPS = [[30, 5], [62, 1.6], [84, 0.9], [97, 1.4 + ((tape && tape.from) || 0) / 400000], [100, 0.25]];
+const ABOUT = (T && T.about) || {};
+let box = null, want = null, at = -1; // (want: a text instead)
+function buildLoad() {
+  if (!document.documentElement || box) return;
+  const host = document.createElement('div'), root = host.attachShadow({ mode: 'open' }), q = (s) => root.querySelector(s);
+  host.setAttribute('data-tk-replay', '');
+  root.innerHTML = `<style>${LOAD}</style><div class="glow g1"></div><div class="glow g2"></div><div class="mid"><div class="what">REPLAY</div><div class="map"></div><div class="sub"></div><div class="way"><i></i><b></b></div></div><div class="link"></div>`;
+  box = { host, map: q('.map'), sub: q('.sub'), line: q('.way i') };
+  q('.link').textContent = ABOUT.link || '';
+  const d = ABOUT.at ? new real.Date(ABOUT.at) : null;
+  box.map.textContent = ABOUT.map || 'Loading…';
+  const rest = [ABOUT.mode, ABOUT.size].filter(Boolean).join(' ');
+  if (ABOUT.map && rest) { const s = document.createElement('span'); s.textContent = ` ${rest}`; box.map.append(s); }
+  box.sub.textContent = [ABOUT.type, d && `${d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}, ${d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`].filter(Boolean).join(' · ');
+  document.documentElement.append(host);
+  if (want) note(want); else load(Math.max(0, at), true);
+}
+/** The loading screen's line: step n (STEPS) has begun; 4 = it plays, the screen goes. */
+function load(n, again_ = false) {
+  if (n <= at && !again_) return;
+  at = n;
+  if (!box || want) return;
+  void box.line.offsetWidth; // (from where it is)
+  box.line.style.transition = `transform ${STEPS[n][1]}s cubic-bezier(.1,.6,.3,1)`;
+  box.line.style.transform = `translateX(${STEPS[n][0] - 100}%)`;
+  if (n === 4) { box.host.toggleAttribute('off', true); real.timeout(() => { if (!want) box.host.style.display = 'none'; }, 600); }
+}
+/** It can't go on: a text over everything. */
+function note(text) {
+  want = text;
+  if (!box) return;
+  box.host.style.display = '';
+  box.host.toggleAttribute('off', false); box.host.toggleAttribute('bad', true);
+  box.map.textContent = text; box.sub.textContent = '';
 }
 // (what does nothing in a replay: the pause button, the results' buttons; ping and version would be wrong. F11 and Tab work)
 const HIDE = '.BattleHudComponentStyle-pauseButton, .BattleHudFpsComponentStyle-container, .ClientInfoComponentStyle-main, .BattleResultNavigationComponentStyle-commonBlockProBattleButton, .BattleResultNavigationComponentStyle-commonBlockBattleResultNavigation, .BattleResultNavigationComponentStyle-commonBlockButtonNextLeave';
@@ -306,8 +622,10 @@ new MutationObserver((_l, o) => {
   const s = document.createElement('style');
   s.textContent = `${HIDE} { display: none !important; }`;
   document.documentElement.append(s);
-  note(...want);
+  buildLoad();
+  buildBar();
 }).observe(document, { childList: true });
 window.addEventListener('error', (e) => oops('page', e.error || e.message));
 window.addEventListener('unhandledrejection', (e) => oops('promise', e.reason));
-window.__tkReplay = () => ({ pos: Math.round(pos()), next, of: tape.ms.length, playing, over, standing: stood != null, errors, cam: started == null ? null : camAt(pos()), tank: own });
+window.__tkReplay = () => ({ pos: Math.round(pos()), next, of: tape.ms.length, from: tape.from, end: tape.end, playing, over, paused, speed, jumping, standing: stood != null, errors, cam: started == null ? null : camAt(pos()), tank: own });
+Object.assign(window.__tkReplay, { jump, setSpeed, speedOf, placeOf }); // (tests)

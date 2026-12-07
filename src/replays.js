@@ -192,6 +192,8 @@ function store({ dir, log, entry, limit }) {
     keys: () => [...new Set(files().filter((f) => !isOpen(f.file)).map((f) => f.key))],
     /** A battle's file (the game was loaded again in it: several, the biggest one), or null. */
     fileOf: (key) => { const l = files().filter((f) => f.key === key && !isOpen(f.file)).sort((a, b) => b.size - a.size); return l.length ? l[0].file : null; },
+    /** The newest file, or null. */
+    newest: () => { const l = files().filter((f) => !isOpen(f.file)).sort((a, b) => b.at - a.at); return l.length ? l[0].file : null; },
     info: () => { const l = files(); return { n: l.length, bytes: l.reduce((s, f) => s + f.size, 0) }; },
   };
 }

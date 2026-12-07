@@ -15,7 +15,7 @@
 const { BrowserWindow, session } = require('electron');
 const path = require('path');
 const replays = require('./replays');
-const { tape } = require('./replay-tape');
+const { tape, maxPeople } = require('./replay-tape');
 
 const STORE = 'persist:tkreplay'; // (kept on the disk for the game's files alone: each replay would load them again)
 const STATIC = 's.eu.tankionline.com', CONFIG = 'replay.tankionline.com';
@@ -37,6 +37,20 @@ let win = null, job = null; // job = { script, tape, game, log, code (promise) }
 let sealed = null;
 const ANY = { 'access-control-allow-origin': '*' };
 
+/** The game's page, asked for ahead (it takes ~1 s to answer) and used for PAGE_FOR: the game's files in it are there longer than that. */
+const PAGE_FOR = 20 * 60e3;
+let page = null; // { at, got: promise of { body, type } or null }
+function prepare() {
+  if (page && Date.now() - page.at < PAGE_FOR) return;
+  const mine = page = { at: Date.now(), got: null };
+  mine.got = (async () => {
+    const r = await seal().fetch(URL_, { bypassCustomProtocolHandlers: true, credentials: 'omit' });
+    const body = r.ok ? await r.text() : '';
+    if (!body) throw new Error(`HTTP ${r.status}`);
+    return { body, type: r.headers.get('content-type') || 'text/html; charset=utf-8' };
+  })().catch(() => { if (page === mine) page = null; return null; }); // (asked for as always then)
+}
+
 /** The session with its locks (once). */
 function seal() {
   if (sealed) return sealed;
@@ -53,6 +67,8 @@ function seal() {
     if (what === 'script') {
       try { return new Response(await job.code, { headers: { ...ANY, 'content-type': 'application/javascript; charset=utf-8' } }); } catch { return new Response('', { status: 404, headers: ANY }); }
     }
+    const had = req.url === URL_ && page ? await page.got : null;
+    if (had) return new Response(had.body, { headers: { ...ANY, 'content-type': had.type } });
     const r = await ses.fetch(req.url, { bypassCustomProtocolHandlers: true, credentials: 'omit' });
     const h = new Headers(r.headers);
     h.set('access-control-allow-origin', '*');
@@ -68,7 +84,7 @@ function seal() {
   return ses;
 }
 
-const NOTE = (text) => `data:text/html;charset=utf-8,${encodeURIComponent(`<body style="background:#001926;color:#fff;font:500 16px sans-serif;display:grid;place-items:center;height:100vh;margin:0">${text}</body>`)}`;
+const NOTE = (text) => `data:text/html;charset=utf-8,${encodeURIComponent(`<body style="background:radial-gradient(60vmax at 10% 0,rgba(38,132,190,.34),transparent),radial-gradient(60vmax at 95% 100%,rgba(88,220,70,.17),transparent),#001926;color:#fff;font:600 24px 'Segoe UI',sans-serif;display:grid;place-items:center;height:100vh;margin:0">${text}</body>`)}`;
 
 /** The client's features that have no place in a replay: it isn't recorded itself, no history, music, accounts, nothing to press on the results. */
 const NOT_HERE = { replays: false, matchHistory: false, spotify: false, accounts: false, battlePresetsOn: false, endCamera: false, endShot: false, muteAway: false, flashAway: false };
@@ -78,8 +94,8 @@ const NOT_HERE = { replays: false, matchHistory: false, spotify: false, accounts
  * null) }. -> '' or why not (shown to the player).
  */
 async function open(o) {
-  let r, t;
-  try { r = replays.read(o.bytes); t = tape(replays.records(r.raw, r.cut), r.meta); } catch (err) {
+  let r, t, list;
+  try { r = replays.read(o.bytes); list = replays.records(r.raw, r.cut); t = tape(list, r.meta); } catch (err) {
     o.log('replay window: not a file it can play:', String((err && err.message) || err));
     return err && err.message === 'another version' ? 'This replay is from another version of the client' : 'This replay file is damaged';
   }
@@ -87,6 +103,7 @@ async function open(o) {
   if (!SCRIPT.test(name)) return 'This replay can\'t be played';
   if (win && !win.isDestroyed()) win.destroy();
   const ses = seal();
+  prepare();
   const code = o.script(name);
   job = { tape: t, game: o.game || {}, log: o.log, code };
   const mine = job;
@@ -97,21 +114,29 @@ async function open(o) {
   const fb = o.from && !o.from.isDestroyed() ? o.from.getBounds() : { x: 0, y: 0, width: 1280, height: 800 };
   const w = Math.max(800, Math.round(fb.width * 0.85)), h = Math.max(500, Math.round(fb.height * 0.85));
   const e = r.meta.entry && typeof r.meta.entry === 'object' ? r.meta.entry : {};
+  // (the loading screen's: which battle)
+  const text = (x) => (typeof x === 'string' ? x.trim().slice(0, 40) : ''), start = [e.start, r.meta.start].find((x) => Number.isFinite(x) && x > 0);
+  const id = (/^([0-9a-f]{8,16})-/.exec(String(r.meta.key)) || [])[1];
+  const people = e.mode && e.mode !== 'DM' && e.teamMode !== false ? maxPeople(list, text(e.map)) : 0, type = e.formatId === 'NO_FORMAT' ? '' : text(e.formatName);
+  const about = { map: text(e.map), mode: { AS: 'ASL', RUGBY: 'RGB', TUTORIAL: '', HOLIDAY: '' }[e.mode] ?? text(e.mode), size: people ? `${people}v${people}` : '',
+    type: e.mm ? 'Matchmaking' : type === 'PRO battles' ? 'PRO battle' : type, at: start || 0,
+    link: id ? `#/battle=${id}` : '' };
   win = new BrowserWindow({
     width: w, height: h, x: Math.round(fb.x + (fb.width - w) / 2), y: Math.round(fb.y + (fb.height - h) / 2),
-    title: `Replay${typeof e.map === 'string' && e.map.trim() ? ` – ${e.map.trim().slice(0, 40)}` : ''}`, backgroundColor: '#001926', autoHideMenuBar: true, ...(o.icon ? { icon: o.icon } : {}),
+    title: `Replay${about.map ? ` – ${about.map}` : ''}`, backgroundColor: '#001926', autoHideMenuBar: true, ...(o.icon ? { icon: o.icon } : {}),
     // (no contextIsolation: the page script takes the game's WebSocket and clock over)
     webPreferences: { preload: path.join(__dirname, 'replay-page.js'), partition: STORE, sandbox: true, contextIsolation: false, nodeIntegration: false, backgroundThrottling: false },
   });
   const me = win, wc = win.webContents;
-  let loads = 0;
+  let loads = 0, menu = false; // (menu: the speed's is open, Esc is the page's then)
   const stop = (text, why) => { o.log('replay window:', why || text); if (!me.isDestroyed()) wc.loadURL(NOTE(text)).catch(() => {}); };
   wc.setAudioMuted(true); // (until it plays: a later round is run up to first)
   const cl = o.client;
-  wc.ipc.on('tk:rp-tape', (ev) => { ev.returnValue = { tape: mine.tape, game: mine.game, client: cl ? { code: cl.code, settings: { ...cl.settings, ...NOT_HERE }, version: cl.version } : null }; });
+  wc.ipc.on('tk:rp-tape', (ev) => { ev.returnValue = { about, tape: mine.tape, game: mine.game, client: cl ? { code: cl.code, settings: { ...cl.settings, ...NOT_HERE }, version: cl.version } : null }; });
   wc.ipc.handle('tk:rp-font', (_ev, name) => (cl && cl.font && typeof name === 'string' ? cl.font(name) : null));
   wc.ipc.on('tk:rp-say', (_ev, what, text) => {
-    if (what === 'playing') wc.setAudioMuted(false);
+    if (what === 'menu') { menu = text === 'on'; return; }
+    if (what === 'sound') { wc.setAudioMuted(text !== 'on'); return; } // (off: paused, jumping, slow)
     o.log(`replay window: ${String(what).slice(0, 20)} ${String(text).slice(0, 600)}`.trim());
   });
   wc.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -125,6 +150,7 @@ async function open(o) {
   wc.on('render-process-gone', (_ev, d) => { if (d.reason !== 'clean-exit') stop('The replay stopped', `page process gone: ${d.reason}`); });
   wc.on('before-input-event', (ev, i) => {
     if (i.type !== 'keyDown') return;
+    if (i.key === 'Escape' && menu) return;
     if (i.key === 'Escape') { ev.preventDefault(); if (!i.isAutoRepeat) me.close(); }
     else if (i.key === 'F11') { ev.preventDefault(); if (!i.isAutoRepeat) me.setFullScreen(!me.isFullScreen()); }
     else if (i.key === 'F12') { ev.preventDefault(); if (!i.isAutoRepeat) wc.toggleDevTools(); }
@@ -138,7 +164,7 @@ async function open(o) {
 }
 
 module.exports = {
-  open, allowed,
+  open, allowed, prepare, SCRIPT,
   /** Is this the replay window (a BrowserWindow / its webContents)? */
   is: (x) => !!win && !win.isDestroyed() && (x === win || x === win.webContents),
   close: () => { if (win && !win.isDestroyed()) win.close(); },
