@@ -420,8 +420,9 @@ test('end screen (240 endBodies): the game\'s one table body as team, gap, team;
 
 test('end screen (240 endFit): the rows each team shows, a smaller one lends its room, never fewer than 4 in all', () => {
   const END_ROW = 2.8125, em = 16;
+  let endShot = true;
   const fit = (innerHeight, ...teams) => {
-    const { endFit } = preloadFns(['LEGACY_TAB_ROWS', 'legacyTabShare', 'END_ROW', 'endFit'], { innerHeight, getComputedStyle: () => ({ fontSize: em + 'px' }) });
+    const { endFit } = preloadFns(['LEGACY_TAB_ROWS', 'legacyTabShare', 'END_ROW', 'SHOT_SIZE', 'endFit'], { innerHeight, settings: { endShot }, getComputedStyle: () => ({ fontSize: em + 'px' }) });
     const bodies = teams.map((n) => {
       const v = {};
       return { v, rows: [...Array(n).fill({ id: '' }), { id: 'rowSpace' }], offsetHeight: n * END_ROW * em, style: { getPropertyValue: (k) => v[k] || '', setProperty: (k, x) => { v[k] = x; } } };
@@ -438,7 +439,29 @@ test('end screen (240 endFit): the rows each team shows, a smaller one lends its
   assert.deepStrictEqual(fit(1080, 30), [room], 'a deathmatch: one list');
   assert.strictEqual(fit(300, 20, 20).reduce((x, y) => x + y), 4, 'a tiny window');
   assert.deepStrictEqual(fit(1080, 0, 5).map((x) => !!x), [false, true], 'a team without players');
+  // (a low window: the screenshot button under the panel keeps its room)
+  const sum = (l) => l.reduce((x, y) => x + y);
+  const withShot = sum(fit(640, 20, 20));
+  endShot = false;
+  assert.ok(withShot < sum(fit(640, 20, 20)), 'fewer rows with the button');
+  assert.deepStrictEqual(fit(1080, 20, 20), [6, 6]);
   preloadFns(['LEGACY_TAB_ROWS', 'END_ROW', 'endFit']).endFit(null); // (no end screen: nothing)
+});
+
+test('end screen (240 endShotPlace): the button under the panel and its footer, right edges in line, never out of the window', () => {
+  const place = ({ foot = 62, bottom = 500, innerHeight = 1080, look = null, chat = '' } = {}) => {
+    const { endShotPlace } = preloadFns(['SHOT_SIZE', 'endShotPlace'], { innerHeight, shotCard: null, endUnderChat: () => chat, document: { querySelector: () => (foot ? { offsetHeight: foot } : null) } });
+    const b = { style: { fontSize: '16px' } };
+    endShotPlace({ getBoundingClientRect: () => ({ right: 1200, bottom, width: 1100 }) }, b, look);
+    return b.style;
+  };
+  const size = 2.6 * 16, at = place();
+  assert.ok(Math.abs(parseFloat(at.left) + size - 1200) <= 0.5);
+  assert.strictEqual(at.top, `${Math.round(500 + 62 + 9.6)}px`);
+  assert.strictEqual(place({ foot: 0 }).top, `${Math.round(500 + 9.6)}px`, 'no stats: right under the table');
+  assert.ok(parseFloat(place({ bottom: 1040 }).top) + size <= 1080, 'a full window');
+  assert.strictEqual(place({ look: { opacity: '0.4', filter: '' } }).opacity, '0.4', 'fades with the panel');
+  assert.strictEqual(place({ chat: 'inset(1px)' }).clipPath, 'inset(1px)', 'under the chat log');
 });
 
 test('I on the battle list (330): Invite friends clicked only when the game didn\'t take the key', () => {

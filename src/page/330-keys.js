@@ -199,6 +199,11 @@ window.addEventListener('keydown', (e) => {
  * says so (tk:mm-search), and hands it back as tk:mm-esc. One of the game's screens open (garage ...): Esc stays the
  * game's (back); one of the client's windows open: Esc closes that first.
  */
+/** A client window that closes on Esc is open: in fullscreen the Esc is its (0.3.0: only F8 was; with the others open Esc left fullscreen instead). */
+function escWindow() {
+  return !!(panel || editLayer || wheelSt.el || hud._histOpen || hud._accOpen || hud._presetOpen || tkAskOpen()
+    || document.querySelector('[data-tk-worldclock]:not([data-closing])'));
+}
 function mmSearchTick() {
   const btn = document.querySelector('.MatchmakingWaitComponentStyle-cancelButton');
   const shows = !!btn && btn.getClientRects().length > 0 && getComputedStyle(btn).visibility !== 'hidden';
@@ -207,7 +212,7 @@ function mmSearchTick() {
   if (on !== !!hud._mmOn) { hud._mmOn = on; ipcRenderer.send('tk:mm-search', on); }
   // (the lock also while news / chat / friends / clan is open: Esc closes them, escCloseTarget)
   let closable = false;
-  try { closable = !!hud._escHold || !!panel || !!escCloseTarget() || blEscOk(); } catch (e) { closable = !!hud._escHold; }
+  try { closable = !!hud._escHold || escWindow() || !!escCloseTarget() || blEscOk(); } catch (e) { closable = !!hud._escHold; }
   mmEscLock(on || closable);
 }
 /*
@@ -321,7 +326,7 @@ function mmEscLock(on) {
   });
 }
 // (fullscreen on / off: the lock follows)
-document.addEventListener('fullscreenchange', () => { try { mmEscLock(!!hud._mmOn || !!hud._escHold || !!panel || !!escCloseTarget() || blEscOk()); } catch (e) { /* next change */ } });
+document.addEventListener('fullscreenchange', () => { try { mmEscLock(!!hud._mmOn || !!hud._escHold || escWindow() || !!escCloseTarget() || blEscOk()); } catch (e) { /* next change */ } });
 // (which element the game puts into fullscreen: main.js puts it back after a reload; 0.2.5)
 document.addEventListener('fullscreenchange', () => {
   try {
@@ -333,9 +338,10 @@ document.addEventListener('fullscreenchange', () => {
 });
 ipcRenderer.on('tk:mm-esc', () => {
   try {
-    const clientOpen = panel || editLayer || wheelSt.el || hud._presetOpen || hud._accOpen
-      || document.querySelector('[data-tk-worldclock]:not([data-closing]), [data-tk-hist], [data-tk-spotify]');
-    if (clientOpen) {
+    // (typing in one of the client's fields: its own Esc. The Spotify panel doesn't close on Esc: open, it made this Esc do nothing, 0.3.0)
+    const a = document.activeElement;
+    if (a && a._onEscape && a.hasAttribute('data-tk-input')) { a._onEscape(); return; }
+    if (escWindow()) {
       // (handed on as a key press: the client's windows close on Esc themselves)
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
       return;

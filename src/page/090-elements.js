@@ -149,7 +149,7 @@ const MENU_AREAS = [
     { title: 'End screen', icon: 'extras', items: [
       { feature: 'endScreen', label: 'See-through end screen', hint: 'the battlefield stays visible behind the results, the battle chat stays usable; your damage, health, distance and supplies used under the table', patches: ['myStats', 'endChat', 'mySupplies'] },
       { feature: 'endCamera', label: 'Look around on the end screen', hint: 'hold Alt, click the battlefield, move the mouse (wheel: closer / further)', patches: ['endCamera'] },
-      { feature: 'endShot', label: 'Screenshot button', hint: 'next to the results: saves a picture to Pictures › Goku’s Tanki Tweaks' },
+      { feature: 'endShot', label: 'Screenshot button', hint: 'under the results: saves a picture to Pictures › Goku’s Tanki Tweaks' },
     ] },
     { title: 'Tab statistics', icon: 'tab', items: [
       { feature: 'battleTimer', label: 'Battle timer', hint: 'in the Tab statistics, right of the battle’s name: counts up from when you join, starts again with the next round', patches: ['battleList'] },

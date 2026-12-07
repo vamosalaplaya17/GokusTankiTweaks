@@ -16,6 +16,7 @@ const accounts = require('./accounts');
 const updater = require('./updater');
 const freeze = require('./freeze');
 const crash = require('./crash');
+const disk = require('./disk');
 
 // Same address the official client loads (EU servers).
 // (The TK_* environment variables only exist for the automated test.)
@@ -129,28 +130,20 @@ const DEFAULT_SETTINGS = {
 const settingsFile = () => path.join(app.getPath('userData'), 'hud-settings.json');
 
 function loadSettings() {
-  try {
-    const saved = JSON.parse(fs.readFileSync(settingsFile(), 'utf8'));
-    return { ...DEFAULT_SETTINGS, ...saved };
-  } catch {
-    return structuredClone(DEFAULT_SETTINGS);
-  }
+  const saved = disk.read(settingsFile(), (d) => !!d && typeof d === 'object' && !Array.isArray(d));
+  return { ...structuredClone(DEFAULT_SETTINGS), ...(saved || {}) };
 }
 
 let settings = null;
 let saveTimer = null;
 
+function writeSettings() {
+  saveTimer = null;
+  try { disk.write(settingsFile(), JSON.stringify(settings, null, 2), { bak: true }); } catch (err) { log('could not save settings:', String(err && err.message || err)); }
+}
 function saveSettingsSoon() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try {
-      const tmp = settingsFile() + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify(settings, null, 2));
-      fs.renameSync(tmp, settingsFile()); // write-then-rename: never a half-written file
-    } catch (err) {
-      console.error('[hud] could not save settings:', err);
-    }
-  }, 300);
+  saveTimer = setTimeout(writeSettings, 300);
 }
 
 // ------------------------------------------------------------- account profiles
@@ -181,8 +174,8 @@ function loadProfiles() {
   if (profiles) return profiles;
   profiles = { v: 2, last: null, accounts: {} };
   try {
-    const p = JSON.parse(fs.readFileSync(profilesFile(), 'utf8'));
-    if (p && typeof p === 'object' && p.accounts && typeof p.accounts === 'object') {
+    const p = disk.read(profilesFile(), (d) => !!d && !!d.accounts && typeof d.accounts === 'object');
+    if (p) {
       profiles.last = typeof p.last === 'string' ? p.last : null;
       for (const [k, a] of Object.entries(p.accounts)) {
         if (!a || typeof a !== 'object') continue;
@@ -197,19 +190,16 @@ function loadProfiles() {
           main: list.some((x) => x.id === a.main) ? a.main : list[0].id, list };
       }
     }
-  } catch { /* none yet */ }
+  } catch (err) { log('profiles: not read to the end:', String(err && err.message || err)); }
   return profiles;
 }
 function writeProfiles() {
-  try {
-    const tmp = profilesFile() + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(profiles, null, 1));
-    fs.renameSync(tmp, profilesFile());
-  } catch (err) { console.error('[hud] could not save profiles:', err); }
+  profilesTimer = null;
+  try { disk.write(profilesFile(), JSON.stringify(profiles, null, 1), { bak: true }); } catch (err) { log('could not save profiles:', String(err && err.message || err)); }
 }
 function saveProfilesSoon() {
   clearTimeout(profilesTimer);
-  profilesTimer = setTimeout(() => { profilesTimer = null; writeProfiles(); }, 400);
+  profilesTimer = setTimeout(writeProfiles, 400);
 }
 /*
  * The game's settings out of a page's storage: only its settings keys, plain strings. Most are plain "settings.*";
@@ -540,6 +530,31 @@ const patchReports = new Map();
  */
 const patchJobs = new Map(); // key -> Promise<{ report, body }>
 let patcherSrc = null;
+const PATCH_WAIT = 90000;  // (ms; ~4-6 s on a usual PC)
+const FETCH_WAIT = 30000;  // (ms without any data)
+/*
+ * The game's script from its server. Given up when nothing comes for 30 s (not a limit for the whole: a slow line may take
+ * minutes), then tried once more. Without it a download that died kept everyone waiting on it, F5 too (the same job).
+ */
+async function fetchScript(url, headers) {
+  const once = async () => {
+    const stop = new AbortController();
+    let t = null;
+    const alive = () => { clearTimeout(t); t = setTimeout(() => stop.abort(new Error(`no data for ${FETCH_WAIT / 1000} s`)), FETCH_WAIT); };
+    alive();
+    try {
+      const res = await net.fetch(url, { headers, signal: stop.signal });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const parts = [];
+      for await (const c of res.body) { alive(); parts.push(c); }
+      return new TextDecoder().decode(Buffer.concat(parts));
+    } finally { clearTimeout(t); }
+  };
+  try { return await once(); } catch (err) {
+    log('game script: download failed, trying once more:', String(err && err.message || err));
+    return once();
+  }
+}
 /*
  * The game's names the page script relies on (style classes, screen ids, toString texts: patcher pageNames), read once
  * from preload.js; checked on every new game script with the patches (checkNames): gone ones are logged, F8 shows them.
@@ -561,9 +576,13 @@ function patchInWorker(original, skip) {
       { eval: true, workerData: { src: patcherSrc, original, skip, names: pageNamesNow() } },
     );
     let done = false;
-    w.once('message', (r) => { done = true; resolve(r); w.terminate().catch(() => {}); });
-    w.once('error', (e) => { if (!done) { done = true; reject(e); } });
-    w.once('exit', (c) => { if (!done) { done = true; reject(new Error(`patch worker ended (${c})`)); } });
+    const end = (f, v) => { if (done) return; done = true; clearTimeout(late); f(v); };
+    // (a game update one of the patches never gets through: the game without the client's changes instead of a loading screen
+    // that never ends; not tried on the main thread then, it would hang there too)
+    const late = setTimeout(() => { end(reject, Object.assign(new Error(`not done after ${PATCH_WAIT / 1000} s`), { late: true })); w.terminate().catch(() => {}); }, PATCH_WAIT);
+    w.once('message', (r) => { end(resolve, r); w.terminate().catch(() => {}); });
+    w.once('error', (e) => end(reject, e));
+    w.once('exit', (c) => end(reject, new Error(`patch worker ended (${c})`)));
   });
 }
 function patchedScript(url, skip, fetchOriginal) {
@@ -575,6 +594,7 @@ function patchedScript(url, skip, fetchOriginal) {
     let r;
     const t0 = Date.now();
     try { r = await patchInWorker(original, skip); } catch (err) {
+      if (err && err.late) throw err;
       log('patch worker failed, patching on the main thread:', String(err && err.message || err));
       r = applyPatches(original, skip, pageNamesNow());
     }
@@ -632,8 +652,11 @@ async function interceptGameScript(contents) {
   }
 
   // A new page load starts unpatched until we've seen its script.
+  // (loads: a page left meanwhile (F5 while the script is still being patched) says nothing about the new one any more: its
+  // script can't be handed over, and F8 showed every feature as unavailable)
+  let loads = 0;
   contents.on('did-start-navigation', (details) => {
-    if (details.isMainFrame && !details.isSameDocument) patchReports.set(contents.id, []);
+    if (details.isMainFrame && !details.isSameDocument) { loads++; patchReports.set(contents.id, []); }
   });
 
   dbg.on('detach', (_e, reason) => log('debugger detached:', reason));
@@ -645,17 +668,15 @@ async function interceptGameScript(contents) {
       dbg.sendCommand('Fetch.continueRequest', { requestId }).catch(() => {});
       return;
     }
+    const load = loads;
+    const tell = (report) => { if (load === loads) patchReports.set(contents.id, report); };
     try {
       // (testing: TK_SKIP_PATCHES=id,id leaves those patches out, to find out which one causes something)
       const skip = String(process.env.TK_SKIP_PATCHES || '').split(',').map((x) => x.trim()).filter(Boolean);
-      const job = patchedScript(request.url, skip, async () => {
-        const res = await net.fetch(request.url, { headers: { 'User-Agent': contents.getUserAgent() } });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        return res.text();
-      });
-      const { report, body, cached } = await job;
-      patchReports.set(contents.id, report.map((r) => ({ ...r, script: request.url.split('/').pop() })));
-      log(cached ? 'patched (kept)' : 'patched', request.url, report.map((r) => `${r.id}:${r.skipped ? 'SKIPPED' : r.ok ? 'ok' : 'FAILED(' + r.matches + ')'}`).join(' '));
+      const ua = contents.getUserAgent();
+      const { report, body, cached } = await patchedScript(request.url, skip, () => fetchScript(request.url, { 'User-Agent': ua }));
+      tell(report.map((r) => ({ ...r, script: request.url.split('/').pop() })));
+      log(cached ? 'patched (kept)' : 'patched', request.url, report.map((r) => `${r.id}:${r.skipped ? 'SKIPPED' : r.ok ? 'ok' : r.broke ? 'BROKE THE SCRIPT, left out' : 'FAILED(' + r.matches + ')'}`).join(' '));
 
       await dbg.sendCommand('Fetch.fulfillRequest', {
         requestId,
@@ -667,8 +688,9 @@ async function interceptGameScript(contents) {
         body,
       });
     } catch (err) {
+      if (load !== loads || contents.isDestroyed()) { log('game script: the page that asked for it is gone'); return; }
       log('patching failed, loading the original script:', String(err));
-      patchReports.set(contents.id, [{ id: 'interceptor', label: 'Script interception', ok: false, error: String(err) }]);
+      tell([{ id: 'interceptor', label: 'Script interception', ok: false, error: String(err) }]);
       dbg.sendCommand('Fetch.continueRequest', { requestId }).catch(() => {});
     }
   });
@@ -964,7 +986,7 @@ function createWindow(acc = null) {
     const key = input.key.toLowerCase();
     const ws = settingsFor(contents);
     // Ctrl+F10 / F11 / F12 (default): Spotify previous / play-pause / next (before F11's fullscreen and F12's console)
-    const sk = spotifyHotkey(input, ws);
+    const sk = spotifyHotkey(input, ws, contents.id);
     if (sk) {
       event.preventDefault();
       // (Spotify being started meanwhile: the page shows "Starting Spotify…" until the key's result comes, 0.2.18)
@@ -972,21 +994,24 @@ function createWindow(acc = null) {
       if (!input.isAutoRepeat) spotify.hotkey(sk, starting).then((r) => { if (!contents.isDestroyed()) contents.send('tk:spotify-hotkey', sk, r); }).catch(() => {});
       return;
     }
-    if (isMenuKey(input, ws)) {
+    // (held down: once. F5 held reloaded the game, and logged in, many times a second; the menu key opened and closed it)
+    const held = !!input.isAutoRepeat;
+    if (isMenuKey(input, ws, contents.id)) {
       event.preventDefault();
-      contents.send('tk:toggle-menu');
-    } else if (isSpotifyKey(input, ws)) {
+      if (!held) contents.send('tk:toggle-menu');
+    } else if (isSpotifyKey(input, ws, contents.id)) {
       event.preventDefault();
-      contents.send('tk:toggle-spotify');
+      if (!held) contents.send('tk:toggle-spotify');
     } else if (input.key === 'F5' || (input.control && key === 'r' && !input.shift)) {
       event.preventDefault();
+      if (held) return;
       navAt = Date.now(); // (a reload: fullscreen stays, see leave-html-full-screen)
       // (a frozen page: a reload waits for it, so F5 did nothing (his report, 0.2.25): its process is ended, then it's
       // loaded again like after a crash (render-process-gone above))
       if (freeze.frozen(contents.id)) { log('F5 on a frozen page: its process ended, loading again'); crash.f5(contents.id); contents.forcefullyCrashRenderer(); } else contents.reload();
     } else if (input.key === 'F12' || (input.control && input.shift && key === 'i')) {
       event.preventDefault();
-      contents.toggleDevTools();
+      if (!held) contents.toggleDevTools();
     }
   });
 
@@ -999,19 +1024,22 @@ function createWindow(acc = null) {
     return { action: 'deny' };
   });
 
+  // (the window may be closed meanwhile: loading into it then was an error nobody caught = Electron's message box)
+  const loadGame = () => { if (!win.isDestroyed() && !contents.isDestroyed()) contents.loadURL(gameUrl(settingsFor(contents))).catch(() => {}); }; // (a failed load: did-fail-load)
+
   // No internet / server down: show a note and retry.
   contents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
     if (!isMainFrame || code === -3) return; // -3 = navigation aborted, harmless
     const page = `data:text/html;charset=utf-8,${encodeURIComponent(
       `<body style="background:#001926;color:#cfe3ef;font:16px sans-serif;display:grid;place-items:center;height:100vh;margin:0">
        <div>Can't reach Tanki Online (${desc}). Retrying in 5 seconds…</div></body>`)}`;
-    contents.loadURL(page);
-    setTimeout(() => contents.loadURL(gameUrl(settingsFor(contents))), 5000);
+    contents.loadURL(page).catch(() => {});
+    setTimeout(loadGame, 5000);
   });
 
   interceptGameScript(contents)
     .catch((err) => console.error('[hud] interception setup failed:', err))
-    .finally(() => contents.loadURL(gameUrl(settingsFor(contents))));
+    .finally(loadGame);
   return win;
 }
 
@@ -1409,23 +1437,31 @@ ipcMain.handle('tk:prof-from-main', (e, game, into) => {
 // The menu key(s), set in the game's Controls settings (default F8). A key that
 // types something is left alone while a text field has focus (chat, names),
 // and none is caught while a key slot is waiting for a new key.
-let typing = false;
-let keyListening = false;
+// (per window, 0.3.0, and over when its page goes: F5 while a key slot waited left F8 / F9 dead until a key was set again)
+const typing = new Set();       // webContents ids
+const keyListening = new Set();
+app.on('web-contents-created', (_e, wc) => {
+  const over = () => { typing.delete(wc.id); keyListening.delete(wc.id); };
+  wc.on('did-start-navigation', (d) => { if (d.isMainFrame && !d.isSameDocument) over(); });
+  wc.on('render-process-gone', over);
+  wc.on('destroyed', over);
+});
+const flag = (set) => (e, v) => { if (v) set.add(e.sender.id); else set.delete(e.sender.id); };
 ipcMain.on('tk:pong', (e, m) => { if (fromGame(e)) freeze.pong(e.sender.id, m); });
-ipcMain.on('tk:typing', (_e, v) => { typing = !!v; });
-ipcMain.on('tk:keys-listening', (_e, v) => { keyListening = !!v; });
+ipcMain.on('tk:typing', flag(typing));
+ipcMain.on('tk:keys-listening', flag(keyListening));
 // (set here at once for the hotkeys, and saved here too: the page's settings-set that follows then sees no change and
 // saved nothing, so a key changed on its own came back after a restart)
 const saveFor = (wc) => { if (profileOf(keyOfWin(wc))) saveProfilesSoon(); else saveSettingsSoon(); };
 ipcMain.on('tk:menu-keys', (e, keys) => { if (fromGame(e) && Array.isArray(keys)) { settingsFor(e.sender).menuKeys = keys.slice(0, 3); saveFor(e.sender); } });
 ipcMain.on('tk:spotify-key', (e, key) => { if (fromGame(e)) { settingsFor(e.sender).spotifyKey = key && typeof key.code === 'string' ? key : null; saveFor(e.sender); } });
 const TYPES = /^(Key|Digit|Numpad|Backquote|Minus|Equal|Bracket|Backslash|Semicolon|Quote|Comma|Period|Slash|Space|IntlBackslash)/;
-function isMenuKey(input, s = settings) {
-  if (keyListening) return false;
+function isMenuKey(input, s = settings, id = 0) {
+  if (keyListening.has(id)) return false;
   const keys = Array.isArray(s.menuKeys) ? s.menuKeys : [{ code: 'F8' }];
   return keys.some((k) => k && k.code === input.code
     && !!k.ctrl === !!input.control && !!k.alt === !!input.alt && !!k.shift === !!input.shift
-    && !(typing && !k.ctrl && !k.alt && TYPES.test(k.code)));
+    && !(typing.has(id) && !k.ctrl && !k.alt && TYPES.test(k.code)));
 }
 
 // Match history: the battles the page recorded, newest first, the last HISTORY_MAX
@@ -1437,19 +1473,23 @@ let history = null;
 let historyTimer = null;
 function loadHistory() {
   if (history) return history;
-  try { history = JSON.parse(fs.readFileSync(historyFile(), 'utf8')); } catch { history = []; }
-  if (!Array.isArray(history)) history = [];
+  history = disk.read(historyFile(), Array.isArray) || [];
   return history;
+}
+function writeHistory() {
+  historyTimer = null;
+  // (sync off: written during battles too, it mustn't wait for the disk; a power cut: the backup)
+  try { disk.write(historyFile(), JSON.stringify(history), { bak: true, sync: false }); } catch (err) { log('could not save match history:', err && err.message); }
 }
 function saveHistorySoon() {
   clearTimeout(historyTimer);
-  historyTimer = setTimeout(() => {
-    try {
-      const tmp = historyFile() + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify(history));
-      fs.renameSync(tmp, historyFile());
-    } catch (err) { log('could not save match history:', err && err.message); }
-  }, 500);
+  historyTimer = setTimeout(writeHistory, 500);
+}
+/** What still waits to be written, now (the client closes or starts again). */
+function saveNow() {
+  if (saveTimer) { clearTimeout(saveTimer); writeSettings(); }
+  if (profilesTimer) { clearTimeout(profilesTimer); writeProfiles(); }
+  if (historyTimer) { clearTimeout(historyTimer); writeHistory(); }
 }
 ipcMain.handle('tk:history-get', (e) => (fromGame(e) ? loadHistory() : []));
 // (the match history's bin: these battles out of the file; -> how many are left)
@@ -1476,22 +1516,22 @@ ipcMain.on('tk:history-put', (e, entry) => {
 // null = no key; all off with setting spotifyHotkeys).
 const SPOTIFY_KEYS = [['spotifyPrevKey', 'prev', { code: 'F10', ctrl: true }], ['spotifyToggleKey', 'toggle', { code: 'F11', ctrl: true }],
   ['spotifyNextKey', 'next', { code: 'F12', ctrl: true }]];
-function spotifyHotkey(input, s = settings) {
-  if (keyListening || s.spotify === false || s.spotifyHotkeys === false || input.meta) return null;
+function spotifyHotkey(input, s = settings, id = 0) {
+  if (keyListening.has(id) || s.spotify === false || s.spotifyHotkeys === false || input.meta) return null;
   for (const [name, action, def] of SPOTIFY_KEYS) {
     const k = s[name] === undefined ? def : s[name];
     if (k && k.code === input.code && !!k.ctrl === !!input.control && !!k.alt === !!input.alt && !!k.shift === !!input.shift
-      && !(typing && !k.ctrl && !k.alt && TYPES.test(k.code))) return action;
+      && !(typing.has(id) && !k.ctrl && !k.alt && TYPES.test(k.code))) return action;
   }
   return null;
 }
 
 // The Spotify panel's key (default F9; not while a text field has focus if it types something).
-function isSpotifyKey(input, s = settings) {
-  if (keyListening || s.spotify === false) return false;
+function isSpotifyKey(input, s = settings, id = 0) {
+  if (keyListening.has(id) || s.spotify === false) return false;
   const k = s.spotifyKey;
   return !!k && k.code === input.code && !!k.ctrl === !!input.control && !!k.alt === !!input.alt && !!k.shift === !!input.shift
-    && !(typing && !k.ctrl && !k.alt && TYPES.test(k.code));
+    && !(typing.has(id) && !k.ctrl && !k.alt && TYPES.test(k.code));
 }
 spotify.register(ipcMain, (...parts) => log(...parts), fromGame);
 // a new song by itself (autoplay ...): the same note as the Spotify keys, in every game window (the page leaves it out
@@ -1580,7 +1620,8 @@ function feedbackLimits() {
 function feedbackWait(lim = feedbackLimits()) {
   const today = new Date().toISOString().slice(0, 10);
   if (lim.day === today && (lim.count || 0) >= 20) return -1;
-  return Math.max(0, Math.ceil((60000 - (Date.now() - (lim.last || 0))) / 1000));
+  const ago = Date.now() - (lim.last || 0);
+  return ago < 0 ? 0 : Math.max(0, Math.ceil((60000 - ago) / 1000)); // (ago < 0: the PC's clock was ahead then)
 }
 // (the form asks when it opens: set up at all, and how long to wait: its countdown ring)
 ipcMain.handle('tk:feedback-ready', (e) => (fromGame(e) ? { ready: WEBHOOK_RE.test(FEEDBACK_WEBHOOK), wait: feedbackWait() } : { ready: false, wait: 0 }));
@@ -1638,9 +1679,9 @@ ipcMain.handle('tk:feedback-send', async (e, d) => {
         Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="payload_json"\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(payload)}\r\n`),
         Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="files[0]"; filename="screenshot.jpg"\r\nContent-Type: image/jpeg\r\n\r\n`),
         shot.jpg, Buffer.from(`\r\n--${b}--\r\n`)]);
-      res = await net.fetch(`${FEEDBACK_WEBHOOK}?wait=true`, { method: 'POST', headers: { 'Content-Type': `multipart/form-data; boundary=${b}` }, body });
+      res = await net.fetch(`${FEEDBACK_WEBHOOK}?wait=true`, { method: 'POST', headers: { 'Content-Type': `multipart/form-data; boundary=${b}` }, body, signal: AbortSignal.timeout(90000) });
     } else {
-      res = await net.fetch(`${FEEDBACK_WEBHOOK}?wait=true`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      res = await net.fetch(`${FEEDBACK_WEBHOOK}?wait=true`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(30000) });
     }
     if (!res.ok) throw new Error(res.status === 429 ? 'Discord asks to slow down: try again in a minute' : `Discord answered ${res.status}`);
     try { fs.writeFileSync(feedbackFile(), JSON.stringify({ id: lim.id, last: now, day: today, count: count + 1 })); } catch { /* limits not kept */ }
@@ -1649,7 +1690,7 @@ ipcMain.handle('tk:feedback-send', async (e, d) => {
   } catch (err) {
     const msg = String(err && err.message || err);
     log('feedback: not sent:', msg);
-    return { error: /ENOTFOUND|ETIMEDOUT|net::/i.test(msg) ? 'No connection: try again later' : msg };
+    return { error: /ENOTFOUND|ETIMEDOUT|net::|abort|timeout/i.test(msg) ? 'No connection: try again later' : msg };
   }
 });
 ipcMain.on('tk:version', (event) => { event.returnValue = require('../package.json').version; });
@@ -1684,6 +1725,8 @@ ipcMain.handle('tk:shot', async (e, name) => {
   try {
     const img = await e.sender.capturePage();
     if (!img.getSize().width) return null;
+    // (a small one for the page's card at once: writing the PNG takes a moment)
+    e.sender.send('tk:shot-taken', `data:image/jpeg;base64,${img.resize({ width: 240, quality: 'good' }).toJPEG(85).toString('base64')}`);
     const base = String(name || '').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100) || 'Tanki';
     fs.mkdirSync(shotDir(), { recursive: true });
     let file = path.join(shotDir(), `${base}.png`);
@@ -1803,9 +1846,7 @@ ipcMain.on('vsync-changed', (_event, enabled) => {
 });
 
 ipcMain.on('restart', () => {
-  clearTimeout(saveTimer);
-  try { fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2)); } catch {}
-  if (profilesTimer) { clearTimeout(profilesTimer); writeProfiles(); }
+  saveNow();
   app.relaunch();
   app.exit();
 });
@@ -1934,6 +1975,7 @@ if (!app.requestSingleInstanceLock()) {
         settings: crashSettings });
     } catch (err) { log('crash logs:', String(err && err.message || err)); }
     createWindow();
+    disk.onNews((t) => log(t)); // (after createWindow: it starts the session's log)
     refreshIcon();
     updater.start(); // (installed version: checks GitHub for a newer release; updater.js)
     if (dataMoved) log(dataMoved === 'moved' ? `data folder moved: ${OLD_DATA_DIR} -> ${DATA_DIR}` : `data folder: could not move the old one (${dataMoved}), using it for now`);
@@ -1949,9 +1991,4 @@ app.on('child-process-gone', (_e, d) => {
   crash.gone(d.type, d);
 });
 // (a battle recorded right before closing: written now, not after the timer)
-app.on('will-quit', () => {
-  if (profilesTimer) { clearTimeout(profilesTimer); writeProfiles(); }
-  if (!historyTimer || !history) return;
-  clearTimeout(historyTimer);
-  try { fs.writeFileSync(historyFile(), JSON.stringify(history)); } catch {}
-});
+app.on('will-quit', saveNow);

@@ -238,6 +238,55 @@ module.exports = async function menu(client) {
     await expect(ui.locator('.panel')).toBeHidden();
   });
 
+  // (0.3.0: only F8 closed; with the others open Esc left fullscreen. The keys through Electron, like a real keyboard's: Playwright's never reach the browser's own Esc)
+  await check('fullscreen: Esc closes the client\'s open window and fullscreen stays (F8, match history, account switcher, world clock, presets)', async () => {
+    await home(client);
+    const full = () => page.evaluate(() => !!document.fullscreenElement);
+    const key = (type) => client.app.evaluate(({ BrowserWindow }, t) => {
+      const w = BrowserWindow.getAllWindows().find((x) => /tankionline\.com/.test(x.webContents.getURL()) && !x.__tkAcc);
+      w.webContents.focus();
+      w.webContents.sendInputEvent({ type: t, keyCode: 'Escape' });
+    }, type);
+    const esc = async () => { await key('keyDown'); await page.waitForTimeout(60); await key('keyUp'); };
+    const enter = async () => {
+      await client.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((x) => /tankionline\.com/.test(x.webContents.getURL()) && !x.__tkAcc)
+        .webContents.executeJavaScript('document.documentElement.requestFullscreen().then(() => 1)', true));
+      await poll(full).toBe(true);
+    };
+    const blur = () => page.evaluate(() => document.activeElement && document.activeElement.blur());
+    const set = await page.evaluate(() => window.__tkTest.settings());
+    const accounts = await page.evaluate(() => window.__tkTest.accounts());
+    const WINDOWS = [
+      ['F8', () => client.press('F8'), page.locator('#tk-hud-ui .panel')],
+      set.matchHistory !== false && ['match history', () => client.press('m'), page.locator('[data-tk-hist]:not([data-closing])')],
+      accounts.length && ['account switcher', () => client.press('F2'), page.locator('[data-tk-acc]')],
+      ['world clock', () => page.locator('[data-tk-clock]').first().click(), page.locator('[data-tk-worldclock]:not([data-closing])')],
+      ['presets', () => client.press('c', ['alt']), page.locator('[data-tk-presets]')],
+    ].filter(Boolean);
+    try {
+      await enter();
+      for (const [name, open, box] of WINDOWS) {
+        if (name === 'presets') {
+          await page.evaluate(() => window.__tkTest.store().cas(window.__tkNav.list()));
+          await poll(() => screen(page)).toBe('Lobby.Battles.List');
+        } else await poll(() => free(page)).toBe('ok');
+        await blur();
+        await open();
+        await expect(box, name).toBeVisible();
+        await poll(() => page.evaluate(() => !!window.__tkHud._escLock), { message: `${name}: the keyboard lock` }).toBe(true);
+        await esc();
+        await expect(box, `${name}: closed`).toBeHidden();
+        await page.waitForTimeout(700); // (the lock goes with the key)
+        expect(await full(), `${name}: still fullscreen`).toBe(true);
+      }
+      if (process.env.TK_SHOW) { await home(client); await page.waitForTimeout(800); await esc(); await page.waitForTimeout(500); console.log('  Esc without a window leaves fullscreen:', !(await full())); }
+    } finally {
+      await page.evaluate(() => document.fullscreenElement && document.exitFullscreen());
+      await poll(full).toBe(false);
+      await home(client);
+    }
+  });
+
   // (looks only: the panel asks Spotify what's playing; no button is pressed, the music isn't touched)
   await check('Spotify panel: F9 opens it with your login\'s state, F9 closes it', async () => {
     if ((await page.evaluate(() => window.__tkTest.settings().spotify)) === false) return;

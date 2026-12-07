@@ -768,6 +768,7 @@ function pmCodeBox(readOnly) {
   ta.spellcheck = false;
   ta.readOnly = readOnly;
   if (readOnly) {
+    ta._onEscape = () => ta.blur();
     for (const t of ['focus', 'click']) ta.addEventListener(t, () => ta.select());
     // (a click anywhere else lets go of it: the game's page keeps the focus where it is on many clicks, and the
     // selection stayed blue)
@@ -800,6 +801,7 @@ function pmCodePanel(box, after, mode, title, label, run) {
   head.className = 'tkp-sh-head';
   head.textContent = title;
   const ta = pmCodeBox(false);
+  ta._onEscape = () => el.remove();
   const bar = document.createElement('div');
   bar.className = 'tkp-sh-bar';
   const go = document.createElement('button');

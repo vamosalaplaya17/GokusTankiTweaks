@@ -10,6 +10,7 @@ const path = require('path');
 const vm = require('vm');
 const { applyPatches } = require('../../src/patcher.js');
 const { gameScript } = require('./game-script.js');
+const { preloadFns } = require('./preload-fns.js');
 
 const PRELOAD = require('../../scripts/build-preload.js').code(); // (the page script's parts, src/page/)
 const REAPPLY = ['fund', 'uiScale']; // (these two match their own output again on purpose)
@@ -133,6 +134,37 @@ test('patches on the current game script', async (t) => {
     const has = (n) => PRELOAD.includes(`\n  ${n}(`) || PRELOAD.includes(`\n  async ${n}(`) || PRELOAD.includes(`\n  ${n}: `)
       || PRELOAD.includes(`hud.${n} = `) || PRELOAD.includes(`hud.${n}=`);
     assert.deepStrictEqual([...called].filter((n) => !has(n)), []);
+  });
+
+  // (0.3.0: an error in a hook went straight into the game's code)
+  await t.test('a hook that throws: logged once, the game gets its own value', () => {
+    const called = new Set([...first.code.matchAll(/(?:__tkHud|\bH|[&?]h)\.([A-Za-z_$][\w$]*)\(/g)].map((m) => m[1]).filter((n) => PRELOAD.includes(`\n  ${n}(`) || PRELOAD.includes(`hud.${n} = `)));
+    const log = [];
+    const { HOOK_ELSE, perfHook } = preloadFns(['HOOK_ELSE', 'PERF', 'perfItem', 'perfAdd', 'hookErrs', 'hookFailed', 'perfHooks', 'perfHook'],
+      { performance, ipcRenderer: { send: (c, text) => log.push(text) } });
+    // asked "on?" / "anything?" (no = the game as it is) or no answer taken: undefined is right
+    const NONE = ['accountsInPause', 'barOut', 'battleScreen', 'cam', 'chatColorInt', 'chatFont', 'chatStore', 'createInline', 'ctfBlink', 'devicesCentered', 'dmgOut', 'drawn',
+      'endBodies', 'endChat', 'engineDir', 'flagFormat', 'flagMs', 'flagText', 'gameStore', 'keepBattle', 'keepHangar', 'laidOut', 'legacyTeams', 'listFooterOn', 'logoutAsk',
+      'menuBattle', 'msgMs', 'myAlive', 'myHp', 'mySpawn', 'odCharge', 'onHudCreate', 'onScale', 'openAccountsMid', 'openBattleList', 'pauseKey', 'protTake', 'rememberOff',
+      'selfExtras', 'selfMenu', 'settingsAction', 'subKeep', 'supCount', 'tabAway', 'warn'];
+    assert.deepStrictEqual([...called].sort(), [...Object.keys(HOOK_ELSE), ...NONE].sort(), 'a new hook: into HOOK_ELSE (100-hud-runtime.js), or here when undefined is right');
+    const boom = (name) => perfHook(name, () => { throw new Error('boom'); });
+    const obj = {}, sets = {};
+    assert.equal(boom('scalingHook')(obj, 'score', {}), obj);
+    assert.equal(boom('radar')('normal', 'x', 24), 24);
+    assert.equal(boom('label')('uiSize', 'Size'), 'Size');
+    assert.equal(boom('isMe')('id', true), true);
+    assert.equal(boom('supSlot')({}, 3, 0), 3);
+    assert.equal(boom('odText')(42), '42%');
+    assert.equal(boom('centeredSetting')(sets, 'k_1', true), true);
+    assert.equal(sets.k_1, true);
+    for (const n of NONE) assert.equal(boom(n)(), undefined);
+    assert.equal(boom('constructor')(), undefined, 'not from Object.prototype');
+    const before = log.length;
+    boom('radar')('normal', 'x', 24);
+    assert.equal(log.length, before, 'once per hook');
+    assert.match(log.find((x) => x.startsWith('hook radar failed')), /boom/);
+    assert.equal(perfHook('chatRows', () => 12)(), 12, 'a working one as before');
   });
 
   await t.test('every window.__tk* part the page reads is set somewhere', () => {

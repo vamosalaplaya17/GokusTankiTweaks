@@ -522,8 +522,21 @@ module.exports = async function battle(client) {
 
     if (wanted('end screen')) await check('end screen: the screenshot button saves the window', async () => {
       if (stop) throw new Error(`skipped: ${stop}`);
+      // (under the stats footer, right edges in line, inside the window, nothing of the game's buttons under it)
+      const at = await T((k) => {
+        const q = (s) => { const e = document.querySelector(s); const r = e && e.getBoundingClientRect(); return r && r.width ? { l: r.left, r: r.right, t: r.top, b: r.bottom } : null; };
+        const nav = [...document.querySelectorAll('[class*="BattleResultNavigationComponentStyle-button"]')].map((e) => e.getBoundingClientRect()).map((r) => ({ l: r.left, r: r.right, t: r.top, b: r.bottom }));
+        return { table: q(k), foot: q('[data-tk-mystats]'), btn: q('body > [data-tk-endshot]'), nav, h: innerHeight };
+      }, KILLS);
+      expect(Math.abs(at.btn.r - at.table.r), 'right edges in line').toBeLessThanOrEqual(1);
+      expect(at.btn.t, 'under the footer').toBeGreaterThan(at.foot ? at.foot.b : at.table.b);
+      expect(at.btn.b, 'inside the window').toBeLessThanOrEqual(at.h);
+      expect(at.nav.filter((n) => n.l < at.btn.r && n.r > at.btn.l && n.t < at.btn.b && n.b > at.btn.t), 'not over a button of the game').toEqual([]);
+      await page.screenshot({ path: path.join(shots, 'end screen button.png') });
       await page.locator('body > [data-tk-endshot]').click();
-      await expect(page.locator('[data-tk-shotnote]')).toHaveText(/Saved/);
+      await expect(page.locator('[data-tk-shotnote][data-file]')).toHaveText(/Screenshot saved/);
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: path.join(shots, 'end screen card.png') });
       const dir = path.join(tmp, 'Goku\'s Tanki Tweaks');
       const files = fs.readdirSync(dir);
       expect(files.length).toBe(1);
@@ -546,6 +559,10 @@ module.exports = async function battle(client) {
       const share = parseFloat((/client ([\d.]+) %/.exec(perf) || [])[1]);
       console.log(`  (${perf.slice(perf.indexOf('perf battle'))})`);
       expect(share, 'the client\'s share of the time').toBeLessThan(6);
+      // (the client keeps the game stores it has seen: not one more per battle, they'd never be freed)
+      const stores = await T(() => window.__tkHud._stores.length);
+      console.log(`  (game stores kept: ${stores})`);
+      expect(stores, 'game stores kept after two battles').toBeLessThanOrEqual(2);
     });
   } finally {
     if (await inBattle()) { await T(() => window.__tkTest.leave()); await poll(inBattle, { timeout: 15000 }).toBe(false).catch(() => {}); }

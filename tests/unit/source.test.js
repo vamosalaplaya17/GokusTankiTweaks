@@ -37,8 +37,10 @@ const saved = () => {
   return topKeys(PRELOAD.slice(at + 'return ('.length, PRELOAD.indexOf('\n    });', at) + 7));
 };
 
-test('every source file compiles', () => {
-  for (const f of SRC) {
+test('every source file compiles, the live tests too', () => {
+  const live = ['tests/live', 'tests/live/checks'].flatMap((d) => fs.readdirSync(path.join(ROOT, d)).filter((f) => f.endsWith('.js')).map((f) => `${d}/${f}`));
+  assert.ok(live.length > 10);
+  for (const f of [...SRC, ...live]) {
     assert.doesNotThrow(() => new vm.Script(`(function(exports,require,module,__filename,__dirname){${read(f)}\n})`, { filename: f }), f);
   }
 });

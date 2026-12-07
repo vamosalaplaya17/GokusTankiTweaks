@@ -102,3 +102,20 @@ test('a login Spotify refuses: logged out, said in the log', async () => {
     assert.ok(sp.logs.some((l) => /invalid_grant/.test(l)));
   } finally { sp.s.cleanup(); }
 });
+
+test('logged out while the token is being refreshed: stays logged out (the answer logged in again before 0.3.0)', async () => {
+  let answer = null;
+  const sp = spotify((url) => {
+    if (url.includes('/api/token')) return new Promise((ok) => { answer = () => ok(sp.json(200, { access_token: 'A1', expires_in: 3600, refresh_token: 'REFRESH-2' })); });
+    return sp.json(200, PLAYING);
+  });
+  try {
+    const asked = sp.call('state');
+    while (!answer) await new Promise((r) => setImmediate(r));
+    await sp.call('logout');
+    answer();
+    assert.equal((await asked).loggedIn, false);
+    assert.equal((await sp.call('state')).loggedIn, false);
+    assert.equal(sp.s.read('spotify-auth.json').refresh, null, 'nothing of the login on the disk');
+  } finally { sp.s.cleanup(); }
+});

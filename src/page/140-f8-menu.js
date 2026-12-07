@@ -11,6 +11,7 @@ const svg = (inner, vb = '0 0 24 24') => {
  * the menu is open; on that page when the battle goes: back to the first page (a moment's grace: the game may build its HUD again).
  */
 let menuHudAt = 0;
+let menuSeq = 0; // (openMenu waits for the patch report: a close meanwhile wins)
 setInterval(() => {
   if (!panel) return;
   const there = hudThere();
@@ -25,7 +26,11 @@ async function openMenu(page) {
   else if (menuPage === 'hud' && !(panel && performance.now() - menuHudAt < 1000)) menuPage = 'home';
   ensureHost();
   releaseMouse();
-  try { patchReport = await ipcRenderer.invoke('tk:patch-report'); } catch { patchReport = []; }
+  const seq = ++menuSeq;
+  let report = [];
+  try { report = await ipcRenderer.invoke('tk:patch-report'); } catch { report = []; }
+  if (seq !== menuSeq) return; // (closed or opened again meanwhile)
+  patchReport = report;
   const again = !!panel;
   const searchHad = !!(panel && root && root.activeElement && root.activeElement.closest && root.activeElement.closest('.msearch'));
   const cameFrom = panel ? panel._page : null;
@@ -81,7 +86,7 @@ async function openMenu(page) {
     // options that belong to this element fold out under it
     const wrap = h('div', { class: 'group' + (settings.menuUi.open[el.id] ? ' open' : '') + (el.sub.some((it) => it.always) ? ' always' : '') });
     r.classList.add('head');
-    r.append(chevron(wrap, el.id, 'More options'));
+    r.append(chevron(wrap, el.id));
     // with the element itself off, its options don't apply (only while the custom interface is on)
     const syncKids = () => wrap.classList.toggle('kids-off', on && !box.checked);
     syncKids();
@@ -92,8 +97,8 @@ async function openMenu(page) {
   };
 
   /** The little arrow that folds a group open/closed (state is remembered). */
-  function chevron(wrap, key, title) {
-    const b = h('button', { class: 'chev', title });
+  function chevron(wrap, key) {
+    const b = h('button', { class: 'chev' });
     b.append(svg('<path d="M9 6l6 6-6 6"/>'));
     b.addEventListener('click', (e) => {
       e.preventDefault();
@@ -121,7 +126,7 @@ async function openMenu(page) {
     // (its options fold out under it, like an element's)
     const wrap = h('div', { class: 'group always' + (settings.menuUi.open[it.game] ? ' open' : '') });
     r.classList.add('head');
-    r.append(chevron(wrap, it.game, 'More options'));
+    r.append(chevron(wrap, it.game));
     wrap.append(r, h('div', { class: 'kids' }, h('div', {}, ...it.sub.map((x) => (x.chatLook ? chatLookRow(x) : featureRow(x))))));
     return wrap;
   };
@@ -445,7 +450,7 @@ async function openMenu(page) {
       sync();
     });
     const wrap = h('div', { class: 'group' + (settings.menuUi.open[g.group] ? ' open' : '') });
-    const chev = chevron(wrap, g.group, 'Show each button');
+    const chev = chevron(wrap, g.group);
     const head = h('label', { class: 'row head' + (on && usable.length ? '' : ' off') }, all, h('span', { class: 'lbl' }, g.group), count, chev);
     const kids = h('div', {}, ...els.map((el) => row(el, sync)));
     wrap.append(head, h('div', { class: 'kids' }, kids));

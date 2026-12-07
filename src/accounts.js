@@ -14,8 +14,8 @@
  */
 
 const { app, safeStorage } = require('electron');
-const fs = require('fs');
 const path = require('path');
+const disk = require('./disk');
 
 const file = () => path.join(app.getPath('userData'), 'accounts.json');
 let list = null; // [{ key, name, clan, rank, hash, twofa, saved }] (hashes in plain text only in memory)
@@ -35,18 +35,14 @@ function load() {
   if (list) return list;
   list = [];
   try {
-    const raw = JSON.parse(fs.readFileSync(file(), 'utf8'));
-    if (Array.isArray(raw)) list = raw.map((a) => ({ key: a.key, name: a.name, clan: a.clan || '', rank: a.rank || null, score: typeof a.score === 'number' ? a.score : null, saved: a.saved || 0, used: a.used || 0, main: !!a.main, ...(Number.isInteger(a.order) ? { order: a.order } : {}), hash: dec(a.hash), twofa: dec(a.twofa) }));
-  } catch { /* none yet */ }
+    const raw = disk.read(file(), Array.isArray);
+    if (raw) list = raw.filter((a) => a && typeof a === 'object').map((a) => ({ key: a.key, name: a.name, clan: a.clan || '', rank: a.rank || null, score: typeof a.score === 'number' ? a.score : null, saved: a.saved || 0, used: a.used || 0, main: !!a.main, ...(Number.isInteger(a.order) ? { order: a.order } : {}), hash: dec(a.hash), twofa: dec(a.twofa) }));
+  } catch (err) { log('accounts: not read to the end:', err && err.message); }
   return list;
 }
 function store() {
   const out = list.map((a) => ({ key: a.key, name: a.name, clan: a.clan, rank: a.rank, ...(typeof a.score === 'number' ? { score: a.score } : {}), saved: a.saved, used: a.used || 0, ...(a.main ? { main: true } : {}), ...(Number.isInteger(a.order) ? { order: a.order } : {}), hash: enc(a.hash), twofa: enc(a.twofa) }));
-  try {
-    const tmp = file() + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(out));
-    fs.renameSync(tmp, file());
-  } catch (err) { log('accounts: could not save:', err && err.message); }
+  try { disk.write(file(), JSON.stringify(out)); } catch (err) { log('accounts: could not save:', err && err.message); }
 }
 
 /*
@@ -178,7 +174,10 @@ function register(ipcMain, logger, fromGame = () => false, openWindow = null, pa
     load();
     const n = list.length;
     list = list.filter((x) => x.key !== key);
-    if (list.length !== n) store();
+    if (list.length === n) return true;
+    if (canEncrypt()) { store(); return true; }
+    // (without Windows' encryption store() would write everyone's login as none: only this one out of the file)
+    try { const raw = disk.read(file(), Array.isArray); if (raw) disk.write(file(), JSON.stringify(raw.filter((x) => x && x.key !== key))); } catch (err) { log('accounts: could not save:', err && err.message); }
     return true;
   });
   // an account in a window of its own: not the asking window's own one; already open somewhere: that window
@@ -215,7 +214,7 @@ function vaultLoad() {
   if (vault) return vault;
   vault = {};
   try {
-    const raw = JSON.parse(fs.readFileSync(vaultFile(), 'utf8'));
+    const raw = disk.read(vaultFile(), (d) => !!d && typeof d === 'object');
     for (const [p, v] of Object.entries((raw && raw.parts) || {})) {
       const s = dec(v);
       const o = s ? JSON.parse(s) : null;
@@ -227,11 +226,7 @@ function vaultLoad() {
 function vaultStore() {
   const parts = {};
   for (const [p, o] of Object.entries(vault)) if (o && Object.keys(o).length) parts[p] = enc(JSON.stringify(o));
-  try {
-    const tmp = vaultFile() + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify({ v: 1, parts }));
-    fs.renameSync(tmp, vaultFile());
-  } catch (err) { log('logins: could not save:', err && err.message); }
+  try { disk.write(vaultFile(), JSON.stringify({ v: 1, parts })); } catch (err) { log('logins: could not save:', err && err.message); }
 }
 /** A storage's logins as the page should see them (only the vault's keys, strings). */
 function vaultClean(o) {

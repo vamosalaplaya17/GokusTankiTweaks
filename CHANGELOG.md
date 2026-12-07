@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.0
+
+- Safer: if your settings, profiles or match history file gets damaged (power cut, crash), the client takes its backup instead of starting from zero.
+- After a game update: if one of the client's changes no longer fits and would keep the game from starting, only that one is left out.
+- An error in one of the client's parts no longer stops the others, or the game.
+- Battles with the custom HUD, the battle list and the open chat log need less of your PC.
+- Newer browser part inside the client (Electron 45.6.1): security and graphics fixes.
+- End screen: the screenshot button sits under the results at the right now. Hiding the HUD (V) hides it too. It's there at once with the results, and turns into a small card with your picture when you click it.
+- Fixed: the tank kept driving when W (or another key) was held while F8 was opened and let go in it.
+- Fixed: in fullscreen, Esc left fullscreen with the match history, battle presets, account switcher, world clock, HUD wheel or HUD editor open. It closes them now.
+- Fixed: Esc did nothing in F8 and the match history after clicking a checkbox or a slider.
+- Fixed: Esc didn't end a battle search while the Spotify panel was open.
+- Fixed: the Spotify panel could open outside the screen after clicking its top bar without dragging it.
+- Fixed: going back from "Save as a new preset" threw away what you had changed.
+- Fixed: the game could stay on its loading screen when the download of its script got stuck, F5 didn't help either.
+- Fixed: F5 while the game was still loading could make the F8 menu say nothing works, though it did.
+- Fixed: F8 and F9 stopped working after F5 while a key in Controls was waiting to be set.
+- Fixed: holding F5, F8, F9 or F12 counts once, not over and over.
+- Fixed: an error box when an account window was closed without a connection.
+- Fixed: logging out of Spotify could log you in again by itself.
+- Fixed: clicking Update during an update check showed the update as not started.
+
 ## 0.2.25
 - Spotify panel (F9): everyone uses their own Spotify app now (the client no longer has one of its own: Spotify lets only 5 accounts use an app). The login page explains what that is and how to make one in 3 steps (link to Spotify's dashboard, the redirect address with a Copy button); the field for its Client ID is always there; Log in waits until there's an ID; a mistyped ID, or one Spotify doesn't know, is pointed out before the browser opens. The ID is kept once a login worked with it (until then the steps show again after a restart), and "Setup steps" under the field brings the steps back any time. While the login waits for the browser, Cancel takes you back (an error page there left the panel waiting, until a restart). An account Spotify refuses for the app is logged out with a note on what to do. A login made with the client's former app asks for your own app's Client ID once. The panel starts at its default place once (bottom middle); drag it anywhere again.
 - Spotify panel, Choose a playlist: all your playlists, however many (it stopped at 200), and one you just made shows after 10 seconds (was a minute).

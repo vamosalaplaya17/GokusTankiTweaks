@@ -288,6 +288,18 @@ module.exports = async function presets(client) {
       await openPanel(client);
       await cardAct(page, NAME, 'edit');
       let ed = panel(page).locator('.tkp-edit');
+      // (0.3.0: Back and Esc from "+" keep what you had changed)
+      const mins = ed.locator('input').nth(2);
+      const was = await mins.inputValue();
+      for (const how of ['Back', 'Esc']) {
+        await mins.fill(how === 'Back' ? '9' : '11');
+        await ed.locator('.tkp-plus').click();
+        await expect(ed.locator('.tkp-btns input')).toBeFocused();
+        if (how === 'Back') await ed.locator('.tkp-btns .tkp-cancel').click(); else await client.press('Escape');
+        await expect(ed.locator('.tkp-plus')).toBeVisible();
+        await expect(mins, `${how}: the changed minutes`).toHaveValue(how === 'Back' ? '9' : '11');
+      }
+      await mins.fill(was);
       await ed.locator('.tkp-plus').click();
       const nn = ed.locator('.tkp-btns input');
       await expect(nn).toHaveValue(`${NAME} (2)`);

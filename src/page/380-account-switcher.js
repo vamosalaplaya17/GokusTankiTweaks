@@ -376,7 +376,7 @@ async function renderAccounts() {
     if (!cur) {
       row.addEventListener('click', (e) => {
         if (e.target.closest('.tka-x')) {
-          if (hud._accSure === a.key) { ipcRenderer.invoke('tk:acc-remove', a.key).then(() => { hud._accSure = null; renderAccounts(); }); }
+          if (hud._accSure === a.key) { ipcRenderer.invoke('tk:acc-remove', a.key).catch(() => {}).then(() => { hud._accSure = null; renderAccounts(); }); }
           else { hud._accSure = a.key; renderAccounts(); }
           return;
         }
@@ -500,7 +500,10 @@ function tkAsk({ title, text, go, no, onGo, onNo, safeFirst = false, tick = '', 
     row.append(bAlt);
   }
   row.append(bGo);
+  let over = false;
   const done = (yes) => {
+    if (over) return; // (a double click: the answer counts once)
+    over = true;
     window.removeEventListener('keydown', keys, true);
     el.classList.remove('in');
     setTimeout(() => el.remove(), 150);

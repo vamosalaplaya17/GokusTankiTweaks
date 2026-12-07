@@ -342,6 +342,9 @@ function early() {
     crashReporter.start({ uploadToServer: false, compress: false });
   } catch (err) { H.log('crash dumps not available:', String(err && err.message || err)); }
   process.on('uncaughtExceptionMonitor', mainError);
+  // (a promise nobody looked after: only a warning in a console nobody sees; into the log, the first few)
+  let lost = 0;
+  process.on('unhandledRejection', (err) => { if (++lost <= 20) H.log('main process, promise:', String((err && err.stack) || err).split('\n').slice(0, 4).join(' | ')); });
   app.on('before-quit', () => { quitting = true; });
   // (Windows shutting down or logging off ends the processes)
   app.on('browser-window-created', (_e, w) => w.on('session-end', () => { quitting = true; }));

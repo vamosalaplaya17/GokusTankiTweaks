@@ -48,6 +48,7 @@ test('screenshot: a PNG in its folder, names a file can have, never one over ano
     assert.equal(path.basename(a.file), 'Tanki Island CTF 2026-12-06 21-14-05.png');
     assert.equal(path.basename(path.dirname(a.file)), "Goku's Tanki Tweaks");
     assert.equal(fs.readFileSync(a.file, 'utf8'), 'PNG 1920');
+    assert.deepEqual(s.fake.sent, [[1, 'tk:shot-taken', `data:image/jpeg;base64,${Buffer.from('JPEG 240 85').toString('base64')}`]], 'the small one for the card');
     const b = await s.invoke('tk:shot', pg, 'Tanki Island CTF 2026-12-06 21-14-05');
     assert.equal(path.basename(b.file), 'Tanki Island CTF 2026-12-06 21-14-05 (2).png');
     // (a name can't leave the folder)

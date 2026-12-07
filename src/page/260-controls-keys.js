@@ -53,6 +53,7 @@ const TWEAK_KEYS = [
 for (const d of TWEAK_KEYS) if (d.setting && !d.get) d.get = () => ownKey(d.setting, d.def);
 let keyWait = null; // { id, cell } while a row waits for a key
 function controlsTick() {
+  if (keyWait && !keyWait.cell.isConnected) keyWait.done(); // (the settings are gone: the next key is no longer its)
   try { controlsRow(); } catch (e) { hud.warn('controls row', e); }
   try { controlsGroups(); } catch (e) { hud.warn('controls groups', e); }
   setTimeout(controlsTick, 400);
@@ -246,7 +247,7 @@ function setTweakKey(id, key) {
   ipcRenderer.send('tk:spotify-key', settings.spotifyKey || null);
   save();
   document.querySelectorAll('[data-tk-keyrow]').forEach(paintKeyRow);
-  if (panel) { const kbd = panel.querySelector('.head kbd'); if (kbd) kbd.textContent = menuKeyText(); }
+  if (panel) { const kbd = panel.querySelector('h1 kbd'); if (kbd) kbd.textContent = menuKeyText(); }
 }
 function waitForKey(id, cell) {
   if (keyWait) keyWait.done();
@@ -271,7 +272,7 @@ function waitForKey(id, cell) {
   ipcRenderer.send('tk:keys-listening', true);
   window.addEventListener('keydown', onKey, true);
   window.addEventListener('keyup', swallow, true);
-  setTimeout(() => window.addEventListener('mousedown', away, true), 0);
+  setTimeout(() => { if (keyWait && keyWait.done === done) window.addEventListener('mousedown', away, true); }, 0);
   paintKeyRow(cell.closest('[data-tk-keyrow]'));
 }
 

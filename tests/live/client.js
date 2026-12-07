@@ -151,7 +151,9 @@ async function home(client, page = client.page) {
   for (let i = 0; i < 6; i++) {
     const now = await screen(page);
     if (now === 'Lobby.Home') return;
-    await page.evaluate(() => window.__tkTest.store().cas(window.__tkNav.back()));
+    // (a key first (F24: bound to nothing), as a player's way home has one: without it, right after another screen's way back to the battle
+    // list, it looks like the game's own second step back and the client opens the list again (310 screenSee))
+    await page.evaluate(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F24', code: 'F24' })); window.__tkTest.store().cas(window.__tkNav.back()); });
     await poll(() => screen(page), { timeout: 2000 }).not.toBe(now).catch(() => {});
   }
   expect(await screen(page), 'back to the main menu').toBe('Lobby.Home');

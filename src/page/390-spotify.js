@@ -166,13 +166,17 @@ function openSpotify() {
     if (e.target.closest('button')) return;
     const r = el.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
     const move = (ev) => { el.style.left = `${Math.max(0, Math.min(innerWidth - r.width, ev.clientX - dx))}px`; el.style.top = `${Math.max(0, Math.min(innerHeight - 40, ev.clientY - dy))}px`; el.style.bottom = 'auto'; };
-    const up = () => { window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true); settings.spotifyPos = { x: parseFloat(el.style.left), y: parseFloat(el.style.top), v: 2 }; save(); };
+    const up = () => { window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true);
+      // (only dragged: just a click on the bar saved no height, and from the next start the panel opened below the screen, 0.3.0)
+      const x = parseFloat(el.style.left), y = parseFloat(el.style.top);
+      if (Number.isFinite(x) && Number.isFinite(y)) { settings.spotifyPos = { x, y, v: 2 }; save(); }
+    };
     window.addEventListener('pointermove', move, true);
     window.addEventListener('pointerup', up, true);
   });
   // where it was dragged to; else at the bottom in the middle (above the game's info line)
   // (places from before 0.2.25 (no v) dropped once: back to the default, his wish with the bigger login page)
-  const pos = settings.spotifyPos && settings.spotifyPos.v === 2 ? settings.spotifyPos : null;
+  const sv = settings.spotifyPos, pos = sv && sv.v === 2 && Number.isFinite(sv.x) && Number.isFinite(sv.y) ? sv : null;
   if (pos && pos.x >= 0 && pos.x < innerWidth - 60 && pos.y >= 0 && pos.y < innerHeight - 40) { el.style.left = `${pos.x}px`; el.style.top = `${pos.y}px`; }
   else { el.style.left = `${Math.round((innerWidth - 340) / 2)}px`; el.style.bottom = '40px'; }
   document.body.append(el);
@@ -688,11 +692,13 @@ ipcRenderer.on('tk:toggle-menu', () => {
 for (const type of ['keydown', 'keyup', 'keypress']) {
   window.addEventListener(type, (e) => {
     const t = e.composedPath && e.composedPath()[0];
-    if (!t || t.tagName !== 'INPUT') return;
     // (the client's fields: in its own layer, or marked data-tk-input in the game's page)
-    if (!t.hasAttribute('data-tk-input') && (!host || !host.shadowRoot || t.getRootNode() !== host.shadowRoot)) return;
+    const ours = !!t && /^(INPUT|TEXTAREA)$/.test(t.tagName) && (t.hasAttribute('data-tk-input') || !!(host && host.shadowRoot && t.getRootNode() === host.shadowRoot));
+    if (fieldRelease(e, ours) || !ours) return;
     // (Esc in the F8 menu's search: the menu's own Esc below empties it / closes the menu; taken here it did nothing, 0.2.25)
     if (e.key === 'Escape' && type === 'keydown' && panel && t.closest('.msearch')) return;
+    // (a clicked checkbox / slider keeps the focus: Esc then did nothing in F8 and the match history, 0.3.0)
+    if (e.key === 'Escape' && !t._onEscape && /^(checkbox|radio|range|color|textarea)$/.test(t.type)) return;
     // our own text field: the game must not see these keys (the text still goes into the field)
     e.stopImmediatePropagation();
     if (type === 'keydown' && e.key === 'Enter' && t._onEnter) { e.preventDefault(); t._onEnter(); }

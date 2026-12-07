@@ -9,6 +9,7 @@ const assert = require('node:assert');
 const { pageNames, checkNames } = require('../../src/patcher.js');
 const page = require('../../scripts/build-preload.js');
 const { gameScript } = require('./game-script.js');
+const { preloadFns } = require('./preload-fns.js');
 
 const NAMES = pageNames(page.joined());
 
@@ -47,4 +48,17 @@ test('a renamed class property, component, screen or text is found', async () =>
 test('pageNames: a [class*=...] selector is a start', () => {
   const n = pageNames('x = \'[class*="FooStyle-bar"]\'; y = \'.FooStyle-baz\';');
   assert.deepStrictEqual(Object.keys(n.classes).sort(), ['FooStyle-bar*', 'FooStyle-baz']);
+});
+
+test('a screen\'s name is the last text its constructor sets (screenName reads it there), in every screen class of the game', async () => {
+  const { code } = await gameScript();
+  const { screenName } = preloadFns(['screenName']);
+  const at = code.indexOf('"Lobby.Battles.List"');
+  const region = code.slice(Math.max(0, at - 60000), at + 60000);
+  const cls = [...region.matchAll(/function [\w$]+\([^)]*\)\{([^{}]*this\.[\w$]+="((?:Lobby|Entrance|Shop|Garage|System|Battle|BattleResult)(?:\.\w+)*)"([^{}]*))\}/g)];
+  assert.ok(cls.length > 50, `${cls.length} screen classes`);
+  for (const [, , name, after] of cls) assert.equal(after, '', name);
+  // (its parents' names come before it, arguments that are texts too)
+  assert.equal(screenName({ a: 'Lobby.Battles.List', b: {}, c: 'x y', d: 'Lobby.Battles.List.Create', e: 1 }), 'Lobby.Battles.List.Create');
+  for (const x of [null, undefined, 'Lobby.Home', {}, { a: 'not a screen' }, [{ a: 'Lobby.Home' }]]) assert.equal(screenName(x), '');
 });

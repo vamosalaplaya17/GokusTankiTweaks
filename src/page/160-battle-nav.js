@@ -289,11 +289,16 @@ setInterval(() => { try { blLeaveWatch(); } catch (e) { /* next tick */ } }, 200
 function hookModals(store) {
   if (!store || store.__tkModalHook || typeof store.cas !== 'function') return;
   const orig = store.cas;
+  // (an action's class is written out once: String(a) of every action cost its whole contents each time, 0.3.0)
+  const kinds = new WeakMap();
   store.cas = function (a) {
     try {
       if (a && typeof a === 'object' && !hud._modalBusy) {
-        const str = String(a);
-        if (str.startsWith('AddModal(') && /Alert\(/.test(str)) { hud._modal = { a, at: Date.now(), str }; setTimeout(kickFront, 0); }
+        const cls = a.constructor !== Object && a.constructor;
+        let modal = cls ? kinds.get(cls) : undefined;
+        if (modal === undefined) { modal = String(a).startsWith('AddModal('); if (cls) kinds.set(cls, modal); }
+        const str = modal ? String(a) : '';
+        if (modal && /Alert\(/.test(str)) { hud._modal = { a, at: Date.now(), str }; setTimeout(kickFront, 0); }
       }
     } catch (e) { /* only the note */ }
     return orig.apply(this, arguments);
@@ -455,6 +460,6 @@ function friendsTick() {
   try { friendLines(); } catch (e) { hud.warn('friend battles', e); }
   // (in a battle with the pause menu up: the battle list already, for its Invite friends screen)
   try { const nav = window.__tkNav, s = lobbyStore(); if (nav && s && nav.inBattle) askListInvite(nav, s); } catch (e) { hud.warn('battle list request (pause)', e); }
-  listTick();
+  try { listTick(); } catch (e) { hud.warn('lobby tick', e); }
   setTimeout(friendsTick, 1000);
 }

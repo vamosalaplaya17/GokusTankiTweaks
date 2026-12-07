@@ -6,6 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
+const { EventEmitter } = require('events');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -110,11 +111,13 @@ class FakeSpotify {
 const APP_ID = 'fedcba9876543210fedcba9876543210'; // (the user's own Spotify app)
 const UNKNOWN_APP = 'a'.repeat(32); // (a Client ID Spotify doesn't know)
 /** spotify.js with the fake: logged in (a saved refresh token + your app's Client ID) unless loggedIn false. */
-function spotify(sp, { loggedIn = true } = {}) {
+function spotify(sp, { loggedIn = true, exe = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-unit-'));
   fs.mkdirSync(path.join(dir, 'userData'), { recursive: true });
   const appData = path.join(dir, 'appData'); // (no Spotify.exe there: started through its spotify: link)
   fs.mkdirSync(appData, { recursive: true });
+  // (exe 'fails': Spotify.exe is there, Windows doesn't start it; said by an event, which ends the process when nobody listens)
+  if (exe) { fs.mkdirSync(path.join(appData, 'Spotify')); fs.writeFileSync(path.join(appData, 'Spotify', 'Spotify.exe'), ''); }
   if (loggedIn) {
     const enc = Buffer.from('ENC1' + Buffer.from('R0').toString('hex')).toString('base64');
     fs.writeFileSync(path.join(dir, 'userData', 'spotify-auth.json'), JSON.stringify({ clientId: APP_ID, enc: true, refresh: enc, scope: sp.scope }));
@@ -123,7 +126,11 @@ function spotify(sp, { loggedIn = true } = {}) {
   const shell = { openExternal: async (url) => { opened.push(url); if (url === 'spotify:') sp.launch('link'); } };
   const childProcess = {
     execFile: (cmd, args, o, cb) => setImmediate(() => cb(null, sp.running ? 'Spotify.exe   1234 Console  1  80,000 K' : 'INFO: No tasks are running')),
-    spawn: () => { sp.launch('exe'); return { unref() {} }; },
+    spawn: () => {
+      const p = Object.assign(new EventEmitter(), { unref() {} });
+      if (exe === 'fails') setImmediate(() => p.emit('error', new Error('spawn EACCES'))); else sp.launch('exe');
+      return p;
+    },
   };
   const s = load('src/spotify.js', { dir, timeScale: 100, env: { APPDATA: appData }, electron: { shell }, globals: { fetch: (u, i) => sp.fetch(u, i) }, stubs: { child_process: childProcess } });
   const logs = [];
@@ -416,6 +423,40 @@ test('login: your own app\'s Client ID (saved once a login worked; empty, a typo
     await new Promise((r) => setTimeout(r, 80));
     t.s.cleanup();
   }
+});
+
+test('a second login while the first still waits for the browser (another window): the first one ends at once, the second one works', async (tt) => {
+  const t = spotify(new FakeSpotify(), { loggedIn: false });
+  const waitOpened = async (n) => { for (let i = 0; i < 50 && t.opened.length < n; i++) await new Promise((r) => setTimeout(r, 20)); };
+  try {
+    const first = t.call('login', APP_ID);
+    await waitOpened(1);
+    if (!t.opened.length) {
+      const r = await first;
+      if (/busy/.test(r.error || '')) { tt.skip('port 43821 is busy (a client running?)'); return; }
+      assert.fail(`no login page opened: ${JSON.stringify(r)}`);
+    }
+    const second = t.call('login', APP_ID);
+    assert.deepEqual(await first, { cancelled: true });
+    await waitOpened(2);
+    const q = new URL(t.opened[1]).searchParams;
+    await fetch(`http://127.0.0.1:43821/callback?code=GOODCODE&state=${encodeURIComponent(q.get('state'))}`);
+    assert.deepEqual(await second, { ok: true });
+  } finally {
+    await new Promise((r) => setTimeout(r, 80));
+    t.s.cleanup();
+  }
+});
+
+test('Spotify.exe there but not startable: no error box, started by its link instead', async () => {
+  const sp = new FakeSpotify({ devices: [], running: false, appearAfter: 1 });
+  const t = spotify(sp, { exe: 'fails' });
+  try {
+    const r = await t.hotkey('toggle');
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual(sp.launches, ['link']);
+    assert.ok(t.logs.some((l) => /the app not started: spawn EACCES/.test(l)), t.logs.join('\n'));
+  } finally { t.s.cleanup(); }
 });
 
 test('an account the app refuses (403, not added by its owner): logged out with a note, not stuck', async () => {

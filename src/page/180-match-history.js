@@ -82,7 +82,8 @@ function matchTick() {
   let cur = hud._match;
   const id = s && longHex(s.battle);
   const end = (c) => { // left (or closed) before the end: kept with what was seen, unless it was only a moment
-    if (!c.result) { c.result = 'left'; c.end = Date.now(); if (c.end - c.start >= 10000) histPut(c); }
+    if (!c.result) { c.result = 'left'; c.end = c.end || Date.now(); // (last seen a tick ago; recording off or the PC asleep in between: not counted)
+      if (c.end - c.start >= 10000) histPut(c); }
   };
   if (!s || !id || !s.players || !s.players.length) {
     if (cur) { end(cur); hud._match = null; }
@@ -618,7 +619,7 @@ function renderHistory() {
     list.innerHTML = `<div class="tkh-empty">${all.length ? 'Only left battles so far (switch on "Show left battles").' : 'No battles yet: every battle you play from now on shows up here.'}</div>`;
     return;
   }
-  for (const e of shown) list.append(historyRow(e));
+  for (const e of shown) { try { list.append(historyRow(e)); } catch (err) { hud.warn('match history row', err); } } // (a damaged entry: the others still show)
   list.scrollTop = top;
 }
 /** "Island", the format ("Railgun Master") and the battle's own name when it isn't just the map's. */

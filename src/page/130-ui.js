@@ -211,7 +211,8 @@ const UI_CSS = `
   .row .lbl { flex: 1; min-width: 0; }
   .row .lbl small { color: var(--muted); font-size: 11.5px; margin-left: 5px; }
   .row .tag { font-size: 10.5px; font-weight: 600; color: #ffcf70; background: rgba(255,207,112,.1); padding: 1px 7px; border-radius: 99px; white-space: nowrap; }
-  .row.off { opacity: .45; cursor: default; }
+  .row.off, .row.na { opacity: .45; cursor: default; }
+  .row.na > :not(.lbl) { pointer-events: none; }
 
   /* checkbox */
   .row input[type=checkbox] {
@@ -517,14 +518,21 @@ function ensureHost() {
  * The game listens on window / document in the bubble phase: while one is open a press stops before it; the client's own
  * key listeners are capture ones on window and still run. A release stops only for a press kept from the game (one held as
  * the menu opened gets its release, else it stuck: see the F9 panel). Keys typed into the client's own fields (in the shadow
- * root) stop at its host.
+ * root) stop at its host. Only a fresh press counts (0.3.0): W held from before sends repeats, counting those kept its release
+ * from the game and the tank drove on; a press that does reach the game is never counted, so its release reaches it too.
  */
 const shieldDowns = new Set();
 function keyShield(e) {
   if (e.type === 'keyup') { if (shieldDowns.delete(e.code)) e.stopPropagation(); return; }
-  if (!panel && !editLayer) return;
-  if (e.type === 'keydown') shieldDowns.add(e.code);
+  if (!panel && !editLayer) { if (e.type === 'keydown') shieldDowns.delete(e.code); return; }
+  if (e.type === 'keydown' && !e.repeat) shieldDowns.add(e.code);
   e.stopPropagation();
+}
+/** A key released in one of the client's text fields that went down before it had the keyboard, in a battle: the game's (F8 opens in its search). */
+const fieldDowns = new Set();
+function fieldRelease(e, inField) {
+  if (e.type === 'keydown') { if (!inField) fieldDowns.delete(e.code); else if (!e.repeat) fieldDowns.add(e.code); return false; }
+  return e.type === 'keyup' && !fieldDowns.delete(e.code) && inField && hudThere();
 }
 for (const type of ['keydown', 'keyup', 'keypress']) {
   window.addEventListener(type, (e) => { if (!(host && e.composedPath().includes(host))) keyShield(e); }, true);

@@ -66,7 +66,7 @@ function namesCheck(code, name) {
     else if (!process.env.TK_GAME_SCRIPT && !offline) { fs.writeFileSync(LAST_GOOD, name); console.log(`all good: ${name} is now the last good script`); } else console.log('all good');
     return;
   }
-  for (const f of failed) console.log(`  FAILED ${f.id} (${f.matches} matches): ${f.label}`);
+  for (const f of failed) console.log(`  FAILED ${f.id} (${f.broke ? 'matches, but its result is no working script' : `${f.matches} matches`}): ${f.label}`);
   const good = fs.existsSync(LAST_GOOD) ? fs.readFileSync(LAST_GOOD, 'utf8').trim() : '';
   if (!good || good === name || !fs.existsSync(path.join(CACHE, good))) {
     console.log('no earlier script on which everything matched: no rename hints');

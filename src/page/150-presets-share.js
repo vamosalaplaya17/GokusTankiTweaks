@@ -4,7 +4,7 @@
  * Holds the name, the game interface it builds on, hidden elements and
  * positions/sizes (stored relative to the screen, so they fit other window
  * sizes too). Codes come from other people: only known elements, plain
- * numbers, booleans and short strings are taken over.
+ * numbers and booleans are taken over.
  */
 const SHARE_PREFIX = 'TKHUD1.';
 const SAFE_KEY = /^[A-Za-z][A-Za-z0-9_]{0,23}$/;
@@ -39,7 +39,7 @@ async function encodePreset(p) {
 function cleanValue(v, depth) {
   if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
   if (typeof v === 'boolean') return v;
-  if (typeof v === 'string') return v.length <= 32 ? v : undefined;
+  if (typeof v === 'string') return v === 'a' ? v : undefined; // (a layout's only text is ref: 'a'; another one would reach the game's drawing as a number)
   if (depth > 0 && v && typeof v === 'object' && !Array.isArray(v)) {
     const o = {};
     let n = 0;
@@ -123,8 +123,9 @@ function nextPresetName() {
 function buildPresetPicker() {
   const p = cur();
   const badge = (b) => h('span', { class: 'pbadge ' + b }, BASE_LABEL[b]);
+  // (title: only what its picture doesn't say, his rule)
   const icon = (paths, title, onclick, extra = '') => {
-    const b = h('button', { class: 'picon' + extra, title });
+    const b = h('button', { class: 'picon' + extra, ...(title ? { title } : {}) });
     b.append(svg(paths));
     b.addEventListener('click', (e) => { e.preventDefault(); onclick(b, e); });
     return b;
@@ -147,10 +148,10 @@ function buildPresetPicker() {
   };
   const on = (mode) => (presetUi.mode === mode ? ' active' : '');
   const bar = h('div', { class: 'pbar' }, pick,
-    icon('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/>', 'Rename', () => toggle('rename'), on('rename')),
+    icon('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/>', '', () => toggle('rename'), on('rename')),
     icon('<path d="M12 5v14M5 12h14"/>', 'New preset (or paste a share code)', () => toggle('new'), on('new')),
     icon('<circle cx="18" cy="5" r="2.6"/><circle cx="6" cy="12" r="2.6"/><circle cx="18" cy="19" r="2.6"/><path d="M8.3 10.8l7.4-4.3M8.3 13.2l7.4 4.3"/>', 'Share: copy a code others can paste', () => toggle('share'), on('share')),
-    icon('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>', isBuiltin(settings.preset) ? 'Built-in presets can\'t be deleted (use Reset)' : 'Delete this preset',
+    icon('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>', isBuiltin(settings.preset) ? 'Built-in presets can\'t be deleted (use Reset)' : '',
       (b, e) => {
         if (isBuiltin(settings.preset)) return;
         // (Shift + click: deleted at once, no question; as every bin of the client)
@@ -420,21 +421,22 @@ function applyAll() {
 /*
  * Greys out the game's own "Battle interface in the center of the screen"
  * option while the custom interface decides it. (Clicking it would have no
- * effect anyway.) Found by its English label; in other languages it simply
- * stays as it is.
+ * effect anyway.) Found by its label (the game's own text, hud._labels).
  */
 const GAME_TOGGLE_LABELS = ['Battle interface in the center of the screen', 'Battle interface size'];
 function lockGameToggle() {
   for (const el of document.querySelectorAll('[data-tk-locked]')) {
     if (!settings.custom) { el.removeAttribute('data-tk-locked'); el.removeAttribute('title'); el.querySelectorAll(':scope > [data-tk-lockinf]').forEach((x) => x.remove()); }
   }
-  if (!settings.custom || !document.body) return;
+  // (only in the open settings: the whole page was searched up to 3 times a second, in every battle, 0.3.0)
+  const box = settings.custom && document.querySelector(SET_BLOCK);
+  if (!box) return;
   // labels as the game's settings screen shows them (in your language), plus English
   const labels = new Set([hud._labels.centered, hud._labels.uiSize, ...GAME_TOGGLE_LABELS].filter(Boolean));
   for (const label of labels) {
     // elements with a text of their own equal to the label (the size label also holds "(75%)")
-    const found = document.evaluate(`//*[text()[normalize-space(.)=${xpathString(label)}]]`,
-      document.body, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+    const found = document.evaluate(`.//*[text()[normalize-space(.)=${xpathString(label)}]]`,
+      box, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
     for (let i = 0; i < found.snapshotLength; i++) {
       let row = found.snapshotItem(i);
       if (row.closest('#tk-hud-ui')) continue;

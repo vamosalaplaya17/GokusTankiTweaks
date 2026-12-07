@@ -137,7 +137,7 @@ module.exports = async function look(client) {
     }
   });
 
-  await check('screenshot button: next to the results panel (a stand-in), saves a PNG of the window, its note shows the file', async () => {
+  await check('screenshot button: under the results panel (a stand-in), saves a PNG of the window, its note shows the file', async () => {
     await home(client);
     const old = await app.evaluate(({ app: a, shell }, d) => {
       const was = a.getPath('pictures');
@@ -156,15 +156,23 @@ module.exports = async function look(client) {
         d.id = 'tk-test-table';
         d.style.cssText = 'position:fixed;left:400px;top:200px;width:600px;height:300px;font-size:16px;background:#123;z-index:9999';
         document.body.append(d);
+        // (in the first frame the panel is drawn: before 0.3.0 with the next tick, up to 0.25 s later)
+        window.__tkShotFirst = null;
+        requestAnimationFrame(() => { window.__tkShotFirst = !!document.querySelector('[data-tk-endshot]'); });
       });
+      await poll(() => page.evaluate(() => window.__tkShotFirst), { message: 'the button in the first frame of the panel' }).toBe(true);
       await expect(btn).toBeVisible({ timeout: 3000 });
       const b = await btn.boundingBox();
-      expect(Math.round(b.x), 'right of the panel').toBeGreaterThanOrEqual(1000);
-      expect(Math.round(b.y), 'level with its top').toBe(200);
+      expect(Math.round(b.x + b.width), 'right edges in line').toBe(1000);
+      expect(Math.round(b.y), 'under the panel').toBe(510);
       await btn.click();
       const note = page.locator('[data-tk-shotnote]');
-      await expect(note).toHaveText('Saved · Show');
-      await expect(btn, 'back after the picture').toBeVisible();
+      await expect(page.locator('[data-tk-shotnote][data-file] b')).toHaveText('Screenshot saved');
+      await page.waitForTimeout(700); // (come in; a double-click's 2nd click doesn't count on it)
+      const nb = await note.boundingBox();
+      expect([Math.round(nb.x + nb.width), Math.round(nb.y)], 'the card where the button was').toEqual([1000, 510]);
+      expect(await note.locator('img').evaluate((i) => i.naturalWidth), 'with the picture').toBe(240);
+      await expect(btn, 'the button away meanwhile').toBeHidden();
       const dir = path.join(tmp, 'Goku\'s Tanki Tweaks');
       const files = fs.readdirSync(dir);
       expect(files).toHaveLength(1);
@@ -174,6 +182,8 @@ module.exports = async function look(client) {
       expect(png.readUInt32BE(16), 'the whole window').toBeGreaterThanOrEqual(await page.evaluate(() => innerWidth));
       await note.click();
       await poll(() => app.evaluate(() => global.__tkShown.length)).toBe(1);
+      await expect(note).toHaveCount(0);
+      await expect(btn, 'back after the card').toBeVisible();
     } finally {
       await page.evaluate(() => { const d = document.getElementById('tk-test-table'); if (d) d.remove(); });
       await app.evaluate(({ app: a, shell }, d) => { a.setPath('pictures', d); shell.showItemInFolder = global.__tkShow; }, old);

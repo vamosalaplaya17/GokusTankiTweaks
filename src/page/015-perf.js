@@ -65,7 +65,9 @@ function perfWrap(fn, kind) {
     try { return fn.apply(this, args); } finally { perfAdd(it, performance.now() - t0); }
   };
 }
-/** A hook of window.__tkHud as the game calls it: timed (one wrapper per hook, kept). */
+/** A hook of window.__tkHud as the game calls it: timed (one wrapper per hook, kept). An error of the client's in it never reaches
+ * the game's code (some hooks run every frame or inside a screen's building: the battle or the screen would stop): into the log
+ * once, and the game gets what it would have had without the client (100 HOOK_ELSE). */
 const perfHooks = new Map();
 function perfHook(name, fn) {
   const had = perfHooks.get(name);
@@ -73,10 +75,19 @@ function perfHook(name, fn) {
   const it = perfItem('hook', name);
   const w = function perfHooked(...args) {
     const t0 = performance.now();
-    try { return fn.apply(this, args); } finally { perfAdd(it, performance.now() - t0); }
+    try { return fn.apply(this, args); } catch (err) { return hookFailed(name, args, err); } finally { perfAdd(it, performance.now() - t0); }
   };
   perfHooks.set(name, { fn, w });
   return w;
+}
+const hookErrs = new Set();
+function hookFailed(name, args, err) {
+  if (!hookErrs.has(name)) {
+    hookErrs.add(name);
+    try { ipcRenderer.send('tk:log', `hook ${name} failed (the game goes on without it): ${String((err && err.stack) || err).split('\n').slice(0, 3).map((l) => l.trim()).join(' ')}`); } catch (e) { /* no log */ }
+  }
+  const back = Object.prototype.hasOwnProperty.call(HOOK_ELSE, name) ? HOOK_ELSE[name] : null;
+  return back ? back(...args) : undefined;
 }
 /*
  * A change the client makes in answer to a page change is a page change itself: two parts that keep answering each other

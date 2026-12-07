@@ -133,3 +133,24 @@ test('the source (npm start) and the portable version never check', async () => 
     assert.equal(p.send('tk:update-state', p.page(1)).status, 'portable');
   } finally { p.cleanup(); }
 });
+
+test('Update clicked while a check runs: the download goes on, the check\'s answer doesn\'t turn it back', async () => {
+  const u = updater({ feeds: { public: '0.2.99' } });
+  try {
+    await u.check();
+    // (while the gh login is looked up)
+    let c = u.check();
+    await u.s.invoke('tk:update-download', u.s.page(1));
+    const before = u.calls.length;
+    await c;
+    assert.equal(u.state().status, 'downloading');
+    assert.equal(u.calls.length, before, 'no check into the running download');
+    // (while GitHub is asked)
+    for (const late of ['update-available', 'update-not-available']) {
+      u.up.emit(late, { version: '0.2.99' });
+      assert.equal(u.state().status, 'downloading', late);
+    }
+    u.up.emit('update-downloaded', { version: '0.2.99' });
+    assert.equal(u.state().status, 'ready');
+  } finally { u.s.cleanup(); }
+});

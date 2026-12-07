@@ -92,6 +92,8 @@ async function check(manual = false) {
   asking = true;
   let token = null;
   try { token = await ghToken(); } finally { asking = false; }
+  // (Update clicked while the login was looked up: the download goes on, no check into it)
+  if (state.status === 'downloading' || (state.status === 'ready' && !manual)) return state;
   const re = ['available', 'ready'].includes(state.status);
   set(re ? { rechecking: true, error: null, manual: manual || state.manual } : { status: 'checking', error: null, manual });
   // (a failed check: shown as an error, unless an update was already shown / downloaded: that stays)
@@ -226,12 +228,15 @@ function start() {
     const v = info && info.version;
     // (the one already downloaded: still ready to install)
     if (v && v === downloaded) { set({ status: 'ready', version: v, rechecking: false }); return; }
+    // (Update clicked while a check was still running: its answer mustn't turn the running download back into "available")
+    if (state.status === 'downloading') { set({ rechecking: false }); return; }
     const skipped = !!v && prefs().skip === v;
     if (v !== state.version || !state.rechecking) log(`update: ${v} available${skipped ? ' (skipped)' : ''}`);
     set({ status: 'available', version: v, skipped, rechecking: false, paused: false });
   });
   updater.on('update-not-available', () => {
     if (downloaded) { set({ status: 'ready', version: downloaded, rechecking: false }); return; }
+    if (state.status === 'downloading') { set({ rechecking: false }); return; }
     set({ status: 'none', version: null, rechecking: false, paused: false });
   });
   // (bytes so far / of the file (the part that changed, when only that is downloaded) / per second)

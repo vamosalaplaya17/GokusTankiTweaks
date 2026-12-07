@@ -20,7 +20,7 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD (while you'
 - Copy buttons in the battle chat log (e.g. to paste into a translator).
 - Battle chat history: more lines, its own place, colour, size, line spacing and font (Windows' own and over a hundred free web fonts), and how long it stays.
 - **Legacy Team Colors** (off by default): like in the Flash game, Alfa is red and Bravo blue, whichever team you're in: tanks, names, flags, radar, mines, chat, score, and in Tab and on the end screen Alfa on top, Bravo below.
-- A **see-through end screen**: the battlefield stays visible behind the results and the battle chat stays usable, with a strip on top (map, mode, result with your team's score in blue, duration) and your own stats as the panel's footer: damage dealt, damage taken, health restored, multi-hits (shots that hit two or more enemies at once), distance driven, and the supplies you used (with the game's supply icons). The GS numbers line up on their last digit. Kills / deaths are called K, D and K/D. **Look around**: hold Alt, click the battlefield and move the mouse to turn the camera around your tank (wheel: closer / further); "Reset camera" brings the game's view back. With many players each team scrolls on its own, and a button next to the results saves a **screenshot** to Pictures › Goku's Tanki Tweaks.
+- A **see-through end screen**: the battlefield stays visible behind the results and the battle chat stays usable, with a strip on top (map, mode, result with your team's score in blue, duration) and your own stats as the panel's footer: damage dealt, damage taken, health restored, multi-hits (shots that hit two or more enemies at once), distance driven, and the supplies you used (with the game's supply icons). The GS numbers line up on their last digit. Kills / deaths are called K, D and K/D. **Look around**: hold Alt, click the battlefield and move the mouse to turn the camera around your tank (wheel: closer / further); "Reset camera" brings the game's view back. With many players each team scrolls on its own, and a button under the results saves a **screenshot** to Pictures › Goku's Tanki Tweaks (a small card shows it; a click opens the folder).
 - Your own name in Tab can be clicked like everyone else's (Copy name, Profile).
 
 **Lobby**
@@ -68,7 +68,7 @@ The first time, log in to the game as usual. The client keeps its own login, sep
 Each release lists the SHA-256 checksum of its files (in its text and in `SHA256SUMS.txt`; GitHub also shows it next to each file). To check that your download is exactly the published file, open PowerShell in your Downloads folder and run:
 
 ```
-Get-FileHash .\GokusTankiTweaks-Setup-0.2.2.exe
+Get-FileHash .\GokusTankiTweaks-Setup-0.3.0.exe
 ```
 
 (with the name of the file you downloaded). The `Hash` it shows must match the release's, letter for letter (upper or lower case doesn't matter). If it doesn't, don't run the file.
@@ -104,7 +104,7 @@ To build the .exe files yourself: `npm run dist` (they land in `dist\`). It down
 | 1-5 | Main menu: Quick battle, Pro battles, Modes, event, favourite (and the cards on the Pro battles / Modes screens) |
 | 1, 2, 3 ... | Battle creation: the battle type and game mode cards. Garage: 1-6 drones, grenades, turrets, hulls, protection, paints; in protection 1-4 pick a slot (Delete empties it) |
 | L | Battle list: the selected battle's option list (the game's key, moved from F) |
-| Esc | Leave the HUD editor; close a profile window or the account switcher; end a battle search on the main menu; close the news, the lobby chat, the friends list and the clan page; from the battle list opened in a battle, back to the battle (fullscreen stays) |
+| Esc | Close the client's open window (F8 menu, HUD editor, HUD wheel, match history, battle presets, account switcher, world clock, a profile); end a battle search on the main menu; close the news, the lobby chat, the friends list and the clan page; from the battle list opened in a battle, back to the battle (fullscreen stays) |
 | F5 / Ctrl+R | Reload the game |
 | F12 | Developer tools |
 
@@ -164,7 +164,7 @@ The client remembers your Client ID and the login; next time, F9 is all you need
 | The game's "remember me" login of each window | `logins.json` | **Encrypted** the same way: kept out of the browser storage, where it would lie unencrypted |
 | Spotify login | `spotify-auth.json` | **Encrypted** the same way |
 | Profiles (your settings per account) | `profiles.json` | Plain: only settings, no logins |
-| Client settings, match history, log | `hud-settings.json`, `match-history.json`, `hud-log.txt` | Plain: no logins |
+| Client settings, match history, log | `hud-settings.json`, `match-history.json`, `hud-log.txt` | Plain: no logins. The settings, profiles and match history have a backup each (`.bak`); a damaged file is kept as `.broken` |
 | Crash logs | `crash-logs\crash-<date>_<time>.txt`, `freeze-…` | Plain text, the newest 30: versions, your PC's hardware and Windows version, the crash's place, the client's log. Account names, the Windows user and the PC's name are taken out; Windows' crash dump is read and deleted at once. Never sent |
 | Your background picture | `background.jpg`, `background.json` | A copy of the picture you chose, and which part of it shows |
 | The game's own settings | the client's browser storage | Exactly as the game keeps them in any browser |
@@ -183,7 +183,7 @@ The client remembers your Client ID and the login; next time, F9 is all you need
 
 ## If something shows "unavailable"
 
-Each game update ships a new game script. The client finds its places in it by code shape, and the game's most used internal names are found again even when an update renames them. An update can still reshape what the client looks for: then only the features it can't place stop working until the client is updated, and the game itself runs normally. A short note in the lobby says so once per game update, and the F8 menu says which features.
+Each game update ships a new game script. The client finds its places in it by code shape, and the game's most used internal names are found again even when an update renames them. An update can still reshape what the client looks for: then only the features it can't place stop working until the client is updated, and the game itself runs normally (a change that would keep the game from starting is left out by itself). A short note in the lobby says so once per game update, and the F8 menu says which features.
 
 1. Press F5 once.
 2. If it stays, open an issue and attach `%APPDATA%\Goku's Tanki Tweaks\hud-log.txt` (and `hud-log-previous.txt` if you restarted since): it records whether the game script was caught and patched.
@@ -202,6 +202,7 @@ The client writes a crash log and, after a crash of the game page, loads the gam
 | `src/spotify.js` | Spotify login (OAuth with PKCE, in your browser) and player controls |
 | `src/accounts.js` | Saved accounts for the account switcher, and the encrypted logins of the game's windows |
 | `src/updater.js` | Looks for new versions and installs them |
+| `src/disk.js` | Reads and writes the client's own files, with a backup of the settings, profiles and match history |
 | `src/freeze.js`, `src/crash.js` | Notice a frozen game, write the crash logs |
 | `scripts/uninstall.nsh` | The uninstaller's page (keep or remove your data) |
 | `scripts/make-icon.js` | Build step: the .exe's icon, made from the game's icon on its site (never stored here) |

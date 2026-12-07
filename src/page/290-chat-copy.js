@@ -41,17 +41,28 @@ function copyButton() {
 }
 
 function copyTick() {
+  let used = 0;
+  try { used = copyPlace(); } catch (e) { hud.warn('copy buttons', e); }
+  if (used) requestAnimationFrame(copyTick);
+  else setTimeout(copyTick, 400);
+}
+/** The buttons beside the messages on screen -> how many. Everything is measured first, then placed (in turns the browser laid the page out again per message). */
+function copyPlace() {
   const rows = settings.copyButtons === false || !document.body ? [] : document.querySelectorAll(COPY_ROW);
   let used = 0;
   if (rows.length) {
     ensureHost();
     if (!copyLayer || !copyLayer.isConnected) { copyLayer = h('div', { class: 'copylayer' }); root.append(copyLayer); copyPool.length = 0; }
+    const at = [];
     for (const row of rows) {
       const r = row.getBoundingClientRect();
       if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > innerHeight) continue;
       const clip = row.closest(COPY_CLIP);
       const c = clip ? clip.getBoundingClientRect() : { top: 0, bottom: innerHeight, right: innerWidth };
       if (r.bottom < c.top + 6 || r.top > c.bottom - 6) continue; // scrolled out of view
+      at.push({ row, r, c });
+    }
+    for (const { row, r, c } of at) {
       const b = copyPool[used] || copyButton();
       used++;
       b._row = row;
@@ -68,8 +79,7 @@ function copyTick() {
   }
   for (let i = used; i < copyPool.length; i++) copyPool[i].style.display = 'none';
   if (copyMenuEl && !(copyMenuEl._row && copyMenuEl._row.isConnected)) copyMenuClose();
-  if (used) requestAnimationFrame(copyTick);
-  else setTimeout(copyTick, 400);
+  return used;
 }
 
 /* The battle chat log (CHAT_CARD's window: in a battle, not the lobby chat): right-click a message -> "Copy text"; Ctrl+C copies

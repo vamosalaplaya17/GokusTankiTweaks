@@ -61,6 +61,7 @@ function battleMessage(store, text) {
 function backToBattleButton() {
   ensureHost();
   clearTimeout(hud._blTimer);
+  if (hud._blOn) hud._blTimer = setTimeout(backToBattleButton, 250); // (first: it goes on whatever happens below)
   let bar = root.querySelector('.tk-blbar');
   // (gone at once when you're being taken out: the leave button pressed, the AFK time run out; 0.2.14, his wish: it
   // stayed until the battle was over)
@@ -68,7 +69,6 @@ function backToBattleButton() {
   if (!show) {
     if (bar) bar.remove();
     if (!hud._blOn) { hud._blAfkSeen = false; hud._blAfkLeft = false; hud._blBarOff = false; } // (the next list over a battle anew)
-    if (hud._blOn) hud._blTimer = setTimeout(backToBattleButton, 200);
     return;
   }
   if (!bar) {
@@ -131,7 +131,6 @@ function backToBattleButton() {
     ipcRenderer.send('tk:log', `battle list: AFK time ran out, ${front ? 'battle out of the background' : 'back to the battle'} for the kick`);
     try { if (front) window.__tkBattleFront(); else hud.backToBattle(); } catch (e) { blLeaveNow('AFK time ran out'); }
   }
-  hud._blTimer = setTimeout(backToBattleButton, 250);
 }
 /*
  * The bar can be moved (0.2.18, his wish: over a long list it covered the last battle): drag it by any of its three parts
@@ -729,7 +728,9 @@ function mySupplyCount(type, before, after) {
 /** The supplies' pictures: the garage's supply items (by English name, else by their order), the equipped grenade. */
 const SUP_NAME = { FIRST_AID: /repair|first.?aid/i, DOUBLE_ARMOR: /armou?r/i, DOUBLE_DAMAGE: /damage/i, NITRO: /speed|nitro/i, MINE: /\bmines?\b/i, GOLD_BOX: /gold/i };
 function supplyPics() {
-  if (hud._supPics && Object.keys(hud._supPics).length >= SUP_TYPES.length) return hud._supPics;
+  // (the grenade is the equipped one: looked up again after a while, else another one kept the first one's picture)
+  if (hud._supPics && Object.keys(hud._supPics).length >= SUP_TYPES.length && Date.now() - hud._supPicsAt < 10000) return hud._supPics;
+  hud._supPicsAt = Date.now();
   // the game's own small supply icons (the garage's supplies bar; patch supplyPics); the grenade: your equipped one
   const own = window.__tkSupplyPics;
   if (own && typeof own === 'object' && SUP_TYPES.every((t) => own[t])) {

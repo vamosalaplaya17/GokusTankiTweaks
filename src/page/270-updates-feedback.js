@@ -147,9 +147,8 @@ function fbPreviewClose() {
 function feedbackForm() {
   const d = fbDraft;
   fbPreviewClose();
-  const stopKeys = (el) => { for (const t of ['keydown', 'keyup', 'keypress']) el.addEventListener(t, (e) => e.stopPropagation()); return el; };
   const kinds = h('div', { class: 'kinds' });
-  const area = stopKeys(h('textarea', { maxlength: '1500', spellcheck: 'true' }));
+  const area = h('textarea', { maxlength: '1500', spellcheck: 'true' });
   const setKind = (k) => {
     d.kind = k;
     for (const b of kinds.children) b.classList.toggle('on', b.dataset.k === k);
@@ -200,7 +199,6 @@ function feedbackForm() {
   const hintText = () => { const s = drop.querySelector('.drophint'); if (s) s.textContent = drop.matches(':focus') ? 'Now press Ctrl+V' : 'Picture: click here, then Ctrl+V, or drop a file'; };
   drop.addEventListener('focus', hintText);
   drop.addEventListener('blur', hintText);
-  stopKeys(drop);
   const takePic = async (blob) => {
     const r = await fbPicture(blob);
     if (typeof r === 'string') { say(r, 'warn'); return; }
@@ -592,6 +590,7 @@ ipcRenderer.on('tk:assets', (_e, n) => { assetsOpen = Math.max(0, Number(n) || 0
 setInterval(() => { if (assetsOpen || document.querySelector('[data-tk-assets]')) { try { assetsNote(); } catch (e) { /* next time */ } } }, 300);
 
 function closeMenu() {
+  menuSeq++;
   if (panel) panel.remove();
   panel = null;
   menuSearch = '';

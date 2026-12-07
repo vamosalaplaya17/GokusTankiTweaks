@@ -271,23 +271,31 @@ function flashNote(anchor, text) {
 /** The battle list's create button (+, hotkey C): bottom left, found by its "C" label. */
 function createButtonCell() {
   if (!document.querySelector(`.${PB}battlesContainer, .${PB}scrollBattlePick`)) return null;
+  // (the label from last time first: the presets button asks every frame, and this searched the whole page each time, 0.3.0)
+  const was = hud._createC;
+  if (was && was.isConnected && was.textContent.trim() === 'C') { const c = createCellOf(was); if (c) return c; }
+  hud._createC = null;
   let found;
   try { found = document.evaluate('//body//*[normalize-space(text())="C"]', document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null); } catch (e) { return null; }
   for (let n = 0; n < found.snapshotLength; n++) {
-    const t = found.snapshotItem(n);
-    if (t.closest('[data-tk-presetbtn], #tk-hud-ui')) continue;
-    const tr = t.getBoundingClientRect();
-    if (tr.left > 200 || tr.top < innerHeight * 0.6) continue;
-    // up to the block: the biggest one still button-sized
-    let el = t, cell = null;
-    for (let i = 0; el && el !== document.body && i < 6; i++, el = el.parentElement) {
-      const r = el.getBoundingClientRect();
-      if (r.width > 200 || r.height > 160) break;
-      if (r.width >= 40 && r.height >= 40) cell = el;
-    }
-    if (cell) return cell;
+    const t = found.snapshotItem(n), c = createCellOf(t);
+    if (c) { hud._createC = t; return c; }
   }
   return null;
+}
+/** The create button around its "C" label, or null (another C on the page). */
+function createCellOf(t) {
+  if (t.closest('[data-tk-presetbtn], #tk-hud-ui')) return null;
+  const tr = t.getBoundingClientRect();
+  if (tr.left > 200 || tr.top < innerHeight * 0.6) return null;
+  // up to the block: the biggest one still button-sized
+  let el = t, cell = null;
+  for (let i = 0; el && el !== document.body && i < 6; i++, el = el.parentElement) {
+    const r = el.getBoundingClientRect();
+    if (r.width > 200 || r.height > 160) break;
+    if (r.width >= 40 && r.height >= 40) cell = el;
+  }
+  return cell;
 }
 /** The computed style of the letter inside a game key label (its text look). */
 function letter0(box) {
@@ -591,9 +599,17 @@ function footFromList(i) {
  */
 function gameScreen(store) {
   const cur = screenNow(store);
-  try { return cur ? String(cur.m()) : ''; } catch (e) { return ''; }
+  return cur ? screenName(cur) : '';
 }
-/** The game's current screen itself (its m() = the name), or null. */
+/**
+ * A game screen's name: the last text its constructor sets (its parents' names before it). Read there, not through the
+ * game's getter: that one's minified name (m) changes with a game update, and every use here would have gone quiet (0.3.0).
+ */
+function screenName(v) {
+  const s = v && typeof v === 'object' ? Object.values(v).filter((x) => typeof x === 'string').pop() : '';
+  return s && /^[A-Z]\w*(\.\w+)*$/.test(s) ? s : '';
+}
+/** The game's current screen itself, or null. */
 function screenNow(store) {
   try {
     const f = store && store.bas_1;
@@ -602,6 +618,6 @@ function screenNow(store) {
       hud._scrKey = Object.keys(f).find((k) => f[k] && typeof f[k] === 'object' && String(f[k]).startsWith('Screen(current=')) || null;
     }
     const scr = hud._scrKey && f[hud._scrKey];
-    return (scr && Object.values(scr).find((v) => v && typeof v.m === 'function')) || null;
+    return (scr && Object.values(scr).find(screenName)) || null;
   } catch (e) { return null; }
 }

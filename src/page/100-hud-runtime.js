@@ -29,10 +29,9 @@ function canvasShift(l, piv) {
   const k = l.S0 > 0 && piv.S > 0 ? piv.S / l.S0 : 1;
   const px = l.px ?? 0;
   const py = l.py ?? 0;
-  return {
-    x: px * piv.W - piv.x + k * (tx + l.qx - px * l.W),
-    y: py * piv.H - piv.y + k * (ty + l.qy - py * l.H),
-  };
+  const x = px * piv.W - piv.x + k * (tx + l.qx - px * l.W);
+  const y = py * piv.H - piv.y + k * (ty + l.qy - py * l.H);
+  return { x: Number.isFinite(x) ? x : 0, y: Number.isFinite(y) ? y : 0 }; // (a share code with parts missing: at its own place)
 }
 
 /** Root font size of the page: the game's HTML HUD is sized in rem, which shrinks with narrow windows. */
@@ -136,6 +135,10 @@ function makeRect(n) {
  * kept away (typing into its search field still works: that's the browser's own doing); F-keys pass (the menu /
  * Spotify keys are main.js's anyway).
  */
+// (Esc closing a client window in fullscreen: the keyboard lock stays until the key is let go (escHold); before the guard, which keeps Esc)
+window.addEventListener('keydown', (e) => {
+  try { if (e.key === 'Escape' && !e.repeat && hud._escLock && escWindow()) escHold(); } catch (err) { /* the key goes on as usual */ }
+}, true);
 for (const type of ['keydown', 'keyup']) {
   window.addEventListener(type, (e) => {
     try {
@@ -205,7 +208,9 @@ const hud = {
         state.want = !!v;
         return orig.call(this, hidNow(id) ? false : v);
       };
-      (hud._visible[id] = hud._visible[id] || new Set()).add({ ref: new WeakRef(obj), orig, state });
+      const set = (hud._visible[id] = hud._visible[id] || new Set());
+      set.add({ ref: new WeakRef(obj), orig, state });
+      if (set.size % 200 === 0) for (const x of set) if (!x.ref.deref()) set.delete(x); // (a new one per tank and spawn: the gone ones)
       if (hidNow(id)) orig.call(obj, false);
     } catch (err) {
       console.warn('[hud] could not hook', id, err);
@@ -1053,6 +1058,22 @@ const hud = {
     else run();
     return true;
   },
+};
+/*
+ * What the game gets from a hook whose own code threw (015 perfHook): the game's value, as without the client. Not here = undefined:
+ * the game asks "on?" or takes no answer (patches.test.js has that list: every hook is in one of the two).
+ */
+const HOOK_ELSE = {
+  // (an object of the game's handed through, or the game's value as the first argument)
+  hookVisible: (o) => o, anchorHook: (o) => o, scalingHook: (o) => o, areaHook: (f) => f, supplyAnchor: (o) => o, chatTime: (def) => def, spinDecel: (d) => d,
+  label: (id, text) => text, isMe: (id, game) => game, supSlot: (bar, d) => d,
+  radar: (mode, key, def) => def, protOn: (c, i, own) => own,
+  centeredSetting: (obj, key, value) => { obj[key] = value; return value; },
+  odText: (p) => `${p}%`,
+  // (the game's own numbers)
+  spinMax: () => 20, chatRows: () => 8, chatLineLayout: () => 1, chatLine: () => 1, chatWidth: () => 1, chatFade: () => 1,
+  chatLineShift: () => 0, chatIconDy: () => 0, emoteShift: () => 0,
+  battleListEnabled: () => true, battleListLabel: () => 'Battle list',
 };
 // (the hooks the patched game code reaches: every function read through window.__tkHud; hookWatch below)
 const hookRan = new Set();

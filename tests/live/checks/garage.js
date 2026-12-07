@@ -371,8 +371,8 @@ module.exports = async function garage(client) {
       s.cas({ toString: () => 'TestMount(' });
       return window.__tkHeld.length === 1;
     });
-    expect(held, 'equip actions are held back').toBe(true);
     try {
+      expect(held, 'equip actions are held back').toBe(true);
       const slots = page.locator('.GarageProtectionsComponentStyle-equipmentResistance');
       const full = await page.evaluate(() => [...document.querySelectorAll('.GarageProtectionsComponentStyle-equipmentResistance')]
         .findIndex((x) => x.matches('.GarageProtectionsComponentStyle-mountedResist, .GarageProtectionsComponentStyle-mountedResistActive')));
@@ -395,7 +395,7 @@ module.exports = async function garage(client) {
       expect(await mounted(), 'the modules as they were').toEqual(had);
     } finally {
       await home(client);
-      await page.evaluate(() => window.__tkUnhold());
+      await page.evaluate(() => window.__tkUnhold && window.__tkUnhold());
     }
   });
 };

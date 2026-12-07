@@ -20,6 +20,10 @@ let tabFitLoaded = false; // (the kept widths of the last page load read)
 // (once: one measuring from the Tab watcher, without starting another timer chain)
 let tabWasOpen = false;
 function tabFitTick(once) {
+  try { tabFit(once); } catch (err) { hud.warn('tab widths', err); } // (the chain goes on whatever one measuring ran into)
+  if (once !== true) setTimeout(tabFitTick, document.querySelector('td.BattleTabStatisticComponentStyle-nicknameCell') ? 200 : 600);
+}
+function tabFit(once) {
   let css = '';
   try { legacyTabTick(); } catch (err) { hud.warn('legacy team colours', err); }
   try { tabSideMark(once === true); } catch (err) { hud.warn('tab sides', err); }
@@ -109,7 +113,7 @@ function tabFitTick(once) {
       // (Tab just opened: the column widths right here too, before the first frame (0.2.17, his find: the timer measured up
       // to 0.6 s later, the columns visibly moved into place the first time))
       const open = !!document.querySelector('td.BattleTabStatisticComponentStyle-nicknameCell');
-      if (open && !tabWasOpen) { tabWasOpen = true; try { tabFitTick(true); } catch (err) { hud.warn('tab widths', err); } }
+      if (open && !tabWasOpen) { tabWasOpen = true; tabFitTick(true); }
       else if (!open) tabWasOpen = false;
       // (a player more or less: Legacy Team Colors' row height with it)
       else { try { legacyTabTick(); } catch (err) { hud.warn('legacy tab', err); } }
@@ -133,6 +137,10 @@ function tabFitTick(once) {
           try { myStatsPanel(); } catch (err) { hud.warn('end screen stats', err); }
         }
       }
+      // (the screenshot button with them, not on the tick: it came up to 0.25 s later, 0.3.0 his find)
+      if (settings.endShot !== false && !document.querySelector('[data-tk-endshot]') && document.querySelector('.BattleKillBoardComponentStyle-tableContainer')) {
+        try { endShotButton(); } catch (err) { hud.warn('end screen screenshot button', err); }
+      }
       if (settings.tabHide.kdr) return;
       if (document.querySelector('td.BattleTabStatisticComponentStyle-dlCell')
         && document.querySelector(`td.BattleTabStatisticComponentStyle-dlCell:last-child, ${TAB_TABLE} th:last-child:not([data-tk-kdr])`)) {
@@ -141,7 +149,6 @@ function tabFitTick(once) {
     });
     tabKdWatch.observe(document.body, { childList: true, subtree: true });
   }
-  if (once !== true) setTimeout(tabFitTick, document.querySelector('td.BattleTabStatisticComponentStyle-nicknameCell') ? 200 : 600);
 }
 
 /*
@@ -478,7 +485,7 @@ function cssText() {
     // their own, but opacity too to be sure)
     css += '.BattleMessagesComponentStyle-container,.BattleMessagesComponentStyle-container *{visibility:hidden!important;opacity:0!important}\n';
     css += ':is([class*="BattleKillBoardComponentStyle-"],[class*="BattleResultNavigationComponentStyle-"],'
-      + '[data-tk-mystats],[data-tk-endbar],[data-tk-camreset]){visibility:hidden!important;opacity:0!important}\n';
+      + '[data-tk-mystats],[data-tk-endbar],[data-tk-camreset],[data-tk-endshot],[data-tk-shotnote]){visibility:hidden!important;opacity:0!important}\n';
   }
   const off = TAB_COLS.filter((c) => !c.client && settings.tabHide[c.id]);
   if (off.length) {

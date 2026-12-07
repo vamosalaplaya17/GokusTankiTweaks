@@ -203,7 +203,7 @@ function openPresets() {
   const input = el.querySelector('.tkp-search input');
   input.addEventListener('input', () => { hud._presetQuery = input.value; hud._presetSel = 0; renderPresets(); });
   // Enter: the selected one (arrow keys; the first found); Esc: clear the search, then close
-  input._onEnter = () => { const list = presetFiltered(), it = list[Math.min(hud._presetSel || 0, list.length - 1)]; if (it) presetCreate(it.p); };
+  input._onEnter = () => { if (!hud._presetOpen) return; const list = presetFiltered(), it = list[Math.min(hud._presetSel || 0, list.length - 1)]; if (it) presetCreate(it.p); };
   input._onEscape = () => { if (input.value) { input.value = ''; hud._presetQuery = ''; renderPresets(); } else closePresets(); };
   hud._presetKeys = (e) => {
     // (an open rank list closes first)
@@ -814,9 +814,9 @@ function presetEditor(p, i, api, focus = true, card = null) {
       lobbyToast(`Saved new preset: ${label}`);
     };
     nn._onEnter = make;
-    nn._onEscape = () => renderPresets();
+    nn._onEscape = () => rebuild({}); // (back to the editor with what's typed: it showed the saved preset again)
     mk.addEventListener('click', make);
-    btns.querySelector('.tkp-cancel').addEventListener('click', () => renderPresets());
+    btns.querySelector('.tkp-cancel').addEventListener('click', () => rebuild({}));
     setTimeout(() => { nn.focus(); nn.select(); }, 0);
   };
   for (const inp of [title, name, players, time, score]) if (inp) { inp._onEnter = commit; inp._onEscape = cancel; }

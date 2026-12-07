@@ -331,7 +331,7 @@ function openPaints() {
       // (that action leaves nothing to go back to: back went to the lobby, his find 0.2.25. The overview put into the
       // back history first, as the game's own cards do)
       const now = screenNow(store);
-      if (now && String(now.m()) === 'Garage') store.cas(nav.goTo(now));
+      if (now && screenName(now) === 'Garage') store.cas(nav.goTo(now));
       store.cas(nav.garageGo(paint.item));
       return;
     } catch (e) { hud.warn('open paints', e); }

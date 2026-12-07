@@ -68,7 +68,7 @@ function findCore(code) {
   // store getter: the method that gives the store ("x.was().bas_1.")
   out.was = out.bas_1 ? winner(tally(code, new RegExp(`\\.(${DN})\\(\\)\\.${desc(out.bas_1)}\\.`, 'g'))) : null;
   // render: the one-argument method components define that reads their props
-  out.far = winner(tally(code, /\)\.([a-z][a-z0-9]{1,3})=function\(t\)\{[^}]{0,40}this\.props\./g), 20);
+  out.far = winner(tally(code, /\)\.([a-z][a-z0-9]{1,7})=function\(t\)\{[^}]{0,40}this\.props\./g), 20);
   // component state: set in the store-connected component's constructor, right after its "onChange" listener is handed
   // to the store ("...callableName="onChange",i),this.was()),this.was().das(this.kau_1),this.lau_1={}}")
   const cs = out.was ? tally(code, new RegExp(`callableName="onChange",${DN}\\),this\\.${desc(out.was)}\\(\\)\\),this\\.${desc(out.was)}\\(\\)\\.${DN}\\(this\\.${DN}\\),this\\.(${DN})=\\{\\}\\}`, 'g')) : [];
@@ -336,7 +336,7 @@ const VISIBILITY_PATCHES = [
         (m, eq, expr) => eq + hookVisible(expr, vis, 'ownBars'));
       if (!a.code) return { matches: a.matches };
       const b = replaceOnceIn(a.code, 0, a.code.length,
-        /(\.ab\(\),([\w$]+)=([\w$]+)\.bb\(\),([\w$]+)=\3\.un\(\),[\w$]+\.[\w$]+=)(new [\w$]+\(\2,\4,[\w$]+,[\w$]+\(\)\))/,
+        /(\.[\w$]+\(\),([\w$]+)=([\w$]+)\.[\w$]+\(\),([\w$]+)=\3\.[\w$]+\(\),[\w$]+\.[\w$]+=)(new [\w$]+\(\2,\4,[\w$]+,[\w$]+\(\)\))/,
         (m, pre, e, i, u, expr) => pre + hookVisible(expr, vis, 'ownBars'));
       if (!b.code) return { matches: b.matches };
       return { matches: 1, code: b.code };
@@ -528,7 +528,7 @@ const SCORE_PATCHES = [
     label: 'Overdrive time display',
     // The overdrive shows "<percent>%". Let the client choose the text (time left).
     apply(code) {
-      const re = /(t\.[\w$]+\.[\w$]+=i\/100,t\.[\w$]+\.e3l\(!\(100===i\)\),)t\.([\w$]+)\.([\w$]+)\(i\+"%"\)/g;
+      const re = /(t\.[\w$]+\.[\w$]+=i\/100,t\.[\w$]+\.[\w$]+\(!\(100===i\)\),)t\.([\w$]+)\.([\w$]+)\(i\+"%"\)/g;
       const found = [...code.matchAll(re)];
       if (found.length !== 1) return { matches: found.length };
       const m = found[0];
@@ -539,15 +539,15 @@ const SCORE_PATCHES = [
   {
     id: 'supplyButtons',
     label: 'Supplies & nuclear/alteration buttons position',
-    // The supply bar lays out its buttons and gives each one its anchor (b3m):
+    // The supply bar lays out its buttons and gives each one its anchor (b3m on 2026-12-03):
     //  normal interface: regular supplies bottom right, nuclear / grenade /
     //  weapon & hull devices / flag bottom left; centered: all in one bar.
     // We wrap the scaling object handed out there, per group.
     apply(code, names) {
       const N = JSON.stringify(names);
       // (local names are the minifier's: matched by back references)
-      const normal = [...code.matchAll(/(var ([\w$]+)=[\w$]+,([\w$]+)=([\w$]+)\.([\w$]+),[\w$]+=\3\.equals[^;]*?,([\w$]+)=[\w$]+\([\w$]+\(\)\)\.[\w$]+\(\2\.[\w$]+\);[\w$]+\.b3m\()([\w$]+)\(\6,\2\)\)/g)];
-      const centered = [...code.matchAll(/([\w$]+)\.b3m\(([\w$]+)\(([\w$]+),([\w$]+)\)\),\1\.b4q\(t,n\)/g)];
+      const normal = [...code.matchAll(/(var ([\w$]+)=[\w$]+,([\w$]+)=([\w$]+)\.([\w$]+),[\w$]+=\3\.equals[^;]*?,([\w$]+)=[\w$]+\([\w$]+\(\)\)\.[\w$]+\(\2\.[\w$]+\);[\w$]+\.[\w$]+\()([\w$]+)\(\6,\2\)\)/g)];
+      const centered = [...code.matchAll(/([\w$]+)\.([\w$]+)\(([\w$]+)\(([\w$]+),([\w$]+)\)\),\1\.b4q\(t,n\)/g)];
       const hook = (e, id) => `(window.__tkHud?window.__tkHud.scalingHook(${e},${id},${N}):${e})`;
       // (0.2.22) the emote button (update #850: built with the supplies, laid out with them) is an element of its own
       const emo = emoteButtonClass(code);
@@ -563,7 +563,7 @@ const SCORE_PATCHES = [
         const W = '[\\w$]+', E = (x) => x.replace(/\$/g, '\\$');
         const sw = [...code.matchAll(new RegExp(`switch\\(${W}\\.${W}\\.k3_1\\)\\{case 0:(${W})=(${W}\\(\\)\\.${W});break;case 2:case 1:case 3:case 4:\\1=${W}\\(\\)\\.${W};break;default:throw ${W}\\(${W}\\("Invalid supply type"\\)\\)\\}`, 'g'))];
         const call = sw.length === 1 && new RegExp(`\\?${W}\\.${W}\\(\\)&&\\((${W})\\(t,`).exec(code.slice(sw[0].index, sw[0].index + 600));
-        const place = call && [...code.matchAll(new RegExp(`function ${E(call[1])}\\(${W},${W},(${W}),${W},(${W})\\)\\{var ${W},${W},${W}=(${W}\\(${W}\\(\\)\\)\\.${W}\\(\\2\\.${W}\\));\\1\\.b3m\\(`, 'g'))];
+        const place = call && [...code.matchAll(new RegExp(`function ${E(call[1])}\\(${W},${W},(${W}),${W},(${W})\\)\\{var ${W},${W},${W}=(${W}\\(${W}\\(\\)\\)\\.${W}\\(\\2\\.${W}\\));\\1\\.${W}\\(`, 'g'))];
         if (place && place.length === 1) {
           const pm = place[0];
           nEdit = { at: pm.index + pm[0].indexOf(pm[3]), len: pm[3].length, text: hook(pm[3], `${isEmo(pm[1])}${pm[2]}===${sw[0][2]}?"supplies":"sideButtons"`) };
@@ -571,11 +571,11 @@ const SCORE_PATCHES = [
       }
       if (!nEdit || centered.length !== 1) return { matches: (nEdit ? 1 : 0) + centered.length };
       const dev = /case 3:([\w$]+)=new ([\w$]+)\([\w$]+,[\w$]+,[\w$]+\);break;case 4:\1=new /.exec(code); // weapon/hull device button class
-      const [, v, cFn, o, s] = centered[0];
+      const [, v, put, cFn, o, s] = centered[0];
       const edits = [
         nEdit,
         { at: centered[0].index, len: centered[0][0].length,
-          text: `${v}.b3m(${cFn}(${hook(o, dev ? `${isEmo(v)}${v} instanceof ${dev[2]}?"sideButtons":"supplies"` : `${isEmo(v)}"supplies"`)},${s})),${v}.b4q(t,n)` },
+          text: `${v}.${put}(${cFn}(${hook(o, dev ? `${isEmo(v)}${v} instanceof ${dev[2]}?"sideButtons":"supplies"` : `${isEmo(v)}"supplies"`)},${s})),${v}.b4q(t,n)` },
       ];
       // Centered interface with the alteration buttons shown by the client (devicesCentered): the bar's width (its centring)
       // counted them too, so the supplies sat a slot further left than without them (his screenshots, 0.2.9). The bar's
@@ -604,7 +604,7 @@ const SCORE_PATCHES = [
             edits.push(
               nEdit,
               { at: centered[0].index, len: centered[0][0].length,
-                text: `${v}.b3m(${cFn}(${hook(o, `${isEmo(v)}${v} instanceof ${dev[2]}?"sideButtons":"supplies"`)},${s})),${v}.b4q(t,n)` },
+                text: `${v}.${put}(${cFn}(${hook(o, `${isEmo(v)}${v} instanceof ${dev[2]}?"sideButtons":"supplies"`)},${s})),${v}.b4q(t,n)` },
               { at: slotAt, len: 0, text: `;${slot}=window.__tkHud&&window.__tkHud.supSlot?window.__tkHud.supSlot(t,${slot},${kind(v)}):${slot}` },
               { at: tail, len: 0, text: `${bar}.__tkS=${cnt};` },
               { at: itemAt, len: `${item}.${vis}()&&`.length,
@@ -1792,7 +1792,7 @@ const FRIEND_MENU_PATCHES = [{
     const N = '[\\w$]+';
     const esc = (s) => s.replace(/\$/g, '\\$');
     if (code.includes('window.__tkFriends=')) return { matches: 0 };
-    const st = [...code.matchAll(new RegExp(`\\.(${N})=function\\(\\)\\{var t=${N};return this\\.${N}\\.dk\\(this,${N}\\("friendButton",1,t,`, 'g'))];
+    const st = [...code.matchAll(new RegExp(`\\.(${N})=function\\(\\)\\{var t=${N};return this\\.${N}\\.${N}\\(this,${N}\\("friendButton",1,t,`, 'g'))];
     if (st.length !== 1) return { matches: st.length };
     const btn = [...code.matchAll(new RegExp(`,(${N})=${N}\\(\\)\\.${esc(st[0][1])}\\(\\),${N}=new ${N}\\(${N},${N},(${N}),(${N}),\\3,\\3,${N},\\3,\\1\\)`, 'g'))]; // (\\3: the module's "default" marker)
     if (btn.length !== 1) return { matches: btn.length };
@@ -1851,7 +1851,7 @@ const FRIEND_MENU_PATCHES = [{
     const ts = [...code.matchAll(new RegExp(`return"MenuItem\\(key="\\+${N}\\(this\\.(${N})\\)\\+", canShow="\\+${N}\\(this\\.(${N})\\)\\+", onClick="\\+${N}\\(this\\.(${N})\\)\\+", enabled="\\+this\\.(${N})\\+", loadData="\\+${N}\\(this\\.(${N})\\)\\+", isLoadedFunction="\\+${N}\\(this\\.(${N})\\)\\+", hasNotification="\\+this\\.${N}\\+", hasDiscountNotification="\\+this\\.${N}\\+", itemStyle="\\+${N}\\(this\\.(${N})\\)`, 'g'))];
     if (ts.length !== 1) return { matches: ts.length };
     const [, , canShow, onClick, enabled, loadData, isLoaded, style] = ts[0];
-    const st = [...code.matchAll(new RegExp(`\\.(${N})=function\\(\\)\\{var t=${N};return this\\.${N}\\.dk\\(this,${N}\\("friendButton",1,t,`, 'g'))];
+    const st = [...code.matchAll(new RegExp(`\\.(${N})=function\\(\\)\\{var t=${N};return this\\.${N}\\.${N}\\(this,${N}\\("friendButton",1,t,`, 'g'))];
     if (st.length !== 1) return { matches: 0 };
     const btn = [...code.matchAll(new RegExp(`,(${N})=${N}\\(\\)\\.${esc(st[0][1])}\\(\\),${N}=new ${N}\\(`, 'g'))];
     if (btn.length !== 1) return { matches: 0 };
@@ -1876,7 +1876,7 @@ const FRIEND_MENU_PATCHES = [{
     const N = '[\\w$]+';
     const esc = (s) => s.replace(/\$/g, '\\$');
     if (code.includes('window.__tkGarage=')) return { matches: 0 };
-    const get = [...code.matchAll(new RegExp(`\\.(${N})=function\\(\\)\\{var t=${N};return this\\.${N}\\.dk\\(this,${N}\\("itemLiGarage",1,t,`, 'g'))];
+    const get = [...code.matchAll(new RegExp(`\\.(${N})=function\\(\\)\\{var t=${N};return this\\.${N}\\.${N}\\(this,${N}\\("itemLiGarage",1,t,`, 'g'))];
     if (get.length !== 1) return { matches: get.length };
     const item = [...code.matchAll(new RegExp(`,(${N})=${N}\\(\\)\\.${esc(get[0][1])}\\(\\),${N}=new ${N}\\(${N},(${N}),(${N}),${N},(${N}),(${N}),${N},${N},\\1[,)]`, 'g'))];
     if (item.length !== 1) return { matches: 0 };
@@ -1919,7 +1919,7 @@ const FRIEND_MENU_PATCHES = [{
     if (mm.length !== 1) return { matches: 0 };
     const [, , El, NoProps] = mm[0];
     // the battle list screen: the component whose render shows the list component (whose render uses battlesContainer)
-    const bc = [...code.matchAll(new RegExp(`\\.(${N})=function\\(\\)\\{var t=${N};return this\\.${N}\\.dk\\(this,${N}\\("battlesContainer",1,t,`, 'g'))];
+    const bc = [...code.matchAll(new RegExp(`\\.(${N})=function\\(\\)\\{var t=${N};return this\\.${N}\\.${N}\\(this,${N}\\("battlesContainer",1,t,`, 'g'))];
     if (bc.length !== 1) return { matches: 0 };
     const listCls = [...code.matchAll(new RegExp(`${N}\\((${N})\\)\\.far=function\\(t\\)\\{(?:(?!\\.far=function)[\\s\\S]){0,300}?\\.${esc(bc[0][1])}\\(\\)`, 'g'))];
     if (listCls.length !== 1) return { matches: 0 };
@@ -2069,7 +2069,7 @@ const FRIEND_MENU_PATCHES = [{
   label: 'Battle links (private battles too)',
   apply(code) {
     const N = '[\\w$]+';
-    const m = [...code.matchAll(new RegExp(`function (${N})\\(t\\)\\{var n=${N}\\.${N}\\(\\),i=(${N})\\(\\)\\.(${N});if\\(\\(${N}\\(n,${N}\\)\\?n:${N}\\(\\)\\)\\.x2\\(i\\)\\)\\{var r=${N}\\(n,\\2\\(\\)\\.\\3\\),e=(${N})\\(r,16\\);null==e\\|\\|t\\.cas\\(new (${N})\\(e\\)\\)\\}return ${N}\\}`, 'g'))];
+    const m = [...code.matchAll(new RegExp(`function (${N})\\(t\\)\\{var n=${N}\\.${N}\\(\\),i=(${N})\\(\\)\\.(${N});if\\(\\(${N}\\(n,${N}\\)\\?n:${N}\\(\\)\\)\\.${N}\\(i\\)\\)\\{var r=${N}\\(n,\\2\\(\\)\\.\\3\\),e=(${N})\\(r,16\\);null==e\\|\\|t\\.cas\\(new (${N})\\(e\\)\\)\\}return ${N}\\}`, 'g'))];
     if (m.length !== 1) return { matches: m.length };
     const [whole, , , , hexToLong, Go] = m[0];
     // (it must be GoToBattleInfoByBattleId)
@@ -2129,20 +2129,20 @@ const FRIEND_MENU_PATCHES = [{
     const fr = [...code.matchAll(new RegExp(`"Friends\\(userSearchState="[^;]{0,200}?", accepted="\\+${N}\\(this\\.(${N})\\)\\+", newAccepted="\\+${N}\\(this\\.(${N})\\)`, 'g'))];
     if (fr.length !== 1) return { matches: 0 };
     const [, ac, na] = fr[0];
-    const qs = [...code.matchAll(new RegExp(`\\.(?<q>${N})=function\\(t\\)\\{var n=t\\.(?<st>${N})\\.(?<f>${N})\\.${esc(na)}\\.h1\\(this\\.(?<id>${N})\\);return t\\.\\k<st>\\.\\k<f>\\.${esc(ac)}\\.h1\\(this\\.\\k<id>\\)\\|\\|n\\}`, 'g'))];
+    const qs = [...code.matchAll(new RegExp(`\\.(?<q>${N})=function\\(t\\)\\{var n=t\\.(?<st>${N})\\.(?<f>${N})\\.${esc(na)}\\.(?<has>${N})\\(this\\.(?<id>${N})\\);return t\\.\\k<st>\\.\\k<f>\\.${esc(ac)}\\.\\k<has>\\(this\\.\\k<id>\\)\\|\\|n\\}`, 'g'))];
     if (qs.length !== 1) return { matches: 0 };
-    const { q, st, f } = qs[0].groups;
+    const { q, st, f, has } = qs[0].groups;
     const sites = [...code.matchAll(new RegExp(`null==(${N})\\?null:\\1\\.${esc(q)}\\(t\\)`, 'g'))];
     if (sites.length < 2) return { matches: 0 };
     const edits = [];
     for (const s of sites) {
-      // the player's id: from the lookup that gave v, <v>=<state>.<remote users>.<map>.z2(<id>), shortly before
+      // the player's id: from the lookup that gave v, <v>=<state>.<remote users>.<map>.<get>(<id>), shortly before
       const before = code.slice(Math.max(0, s.index - 1500), s.index);
-      const look = [...before.matchAll(new RegExp(`(?:^|[,(;\\s])${esc(s[1])}=(?:t\\.${esc(st)}|${N})\\.${N}\\.${N}\\.z2\\((${N}\\.${N}(?:\\(\\))?)\\)`, 'g'))];
+      const look = [...before.matchAll(new RegExp(`(?:^|[,(;\\s])${esc(s[1])}=(?:t\\.${esc(st)}|${N})\\.${N}\\.${N}\\.${N}\\((${N}\\.${N}(?:\\(\\))?)\\)`, 'g'))];
       if (!look.length) return { matches: 0 };
       const id = look[look.length - 1][1];
       const fs = `t.${st}.${f}`;
-      edits.push({ at: s.index, len: s[0].length, text: `/*tkFr*/(null==${s[1]}?${fs}.${ac}.h1(${id})||${fs}.${na}.h1(${id}):${s[1]}.${q}(t))` });
+      edits.push({ at: s.index, len: s[0].length, text: `/*tkFr*/(null==${s[1]}?${fs}.${ac}.${has}(${id})||${fs}.${na}.${has}(${id}):${s[1]}.${q}(t))` });
     }
     for (const e of edits.sort((a, b) => b.at - a.at)) code = code.slice(0, e.at) + e.text + code.slice(e.at + e.len);
     return { matches: 1, code };
@@ -2288,8 +2288,8 @@ const FRIEND_MENU_PATCHES = [{
     const edits = [
       { at: sc[0].index + sc[0][0].length, len: 0, text: `null==${sc[0].groups.b}?${sc[0].groups.r}.${last}:` },
       // the layout pass: "last" as it was before it
-      { at: cb[0].index, len: cb[0][0].length, text: cb[0][0].replace(`var ${g.i},${g.r};return `, `var ${g.i},${g.r},__tkL=t.${last};return `)
-        .replace(`,${g.G}})`, `,t.${last}=__tkL,${g.G}})`) },
+      { at: cb[0].index, len: cb[0][0].length, text: cb[0][0].replace(`var ${g.i},${g.r};return `, () => `var ${g.i},${g.r},__tkL=t.${last};return `)
+        .replace(`,${g.G}})`, () => `,t.${last}=__tkL,${g.G}})`) },
       // a new component: the old one's "last"
       { at: ctor[0].index + ctor[0][0].length - ctor[0][2].length - 1, len: ctor[0][2].length, text: `(window.__tkChatLast!=null?window.__tkChatLast:${ctor[0][2]})` },
       // one going: its "last" kept
@@ -2337,7 +2337,7 @@ const FRIEND_MENU_PATCHES = [{
       let t = s.replace(`return ${g.disp},${g.unit}`,
         `return (n||!window.__tkHud||!window.__tkHud.rememberOff||!window.__tkHud.rememberOff(function(){t.${g.was}().${g.cas}(new ${g.set}(!1))},t.${g.was}().bas_1.${slot}.${login}))&&${g.disp},${g.unit}`);
       // (the 2FA step's: the flag as it is)
-      if (g.start === '!1') t = t.replace('n.checked=!1,', `n.checked=!!t.${g.was}().bas_1.${slot}.${rem},`);
+      if (g.start === '!1') t = t.replace('n.checked=!1,', () => `n.checked=!!t.${g.was}().bas_1.${slot}.${rem},`);
       edits.push({ at: m.index, len: s.length, text: t });
     }
     for (const e of edits.sort((a, b) => b.at - a.at)) code = code.slice(0, e.at) + e.text + code.slice(e.at + e.len);
@@ -2507,7 +2507,8 @@ const FRIEND_MENU_PATCHES = [{
     const N = '[\\w$]+';
     const m = [...code.matchAll(new RegExp(`(?<u>${N})=(?<e>${N})\\.${N}\\.${N}\\?${N}\\(\\k<e>\\.${N}\\.${N}\\):null;if\\(\\k<u> instanceof ${N}\\)\\{var ${N}=\\k<e>\\.${N}\\.${N},(?<o>${N})=\\k<u>\\.${N};(?<r>${N})=\\(`, 'g'))]
       // (the notification box's own: its result is the state the box (with "timeInMs") is built from, close after)
-      .filter((x) => /\.z2\(/.test(code.slice(x.index, x.index + 300)));
+      // (r=(<the users' map>).<get>(<id>)}else r=null;)
+      .filter((x) => new RegExp(`^[^;{}]*\\)\\.${N}\\(${x.groups.o.replace(/\$/g, '\\$')}\\)\\}else ${x.groups.r.replace(/\$/g, '\\$')}=null;`).test(code.slice(x.index + x[0].length, x.index + x[0].length + 200)));
     if (m.length !== 1) return { matches: m.length };
     const at = m[0].index + m[0][0].length - `${m[0].groups.r}=(`.length;
     // (and null for any other notification: preload styles only users' ones (the invitation, the answers to yours))
@@ -2925,9 +2926,9 @@ const FRIEND_MENU_PATCHES = [{
     const cb = one('rebuild', new RegExp(`\\.${N}\\(new ${N}\\((${N})\\(${N}\\)\\)\\)(?=[^;{}]{0,200}?\\}\\)\\.callableName="onChatRebuild")`, 'g'));
     const X = cb && cb[1];
     const xf = X && one('hide time', new RegExp(`function ${esc(X)}\\(t\\)\\{return (${N})\\(t\\.(${N}),(${N}\\(\\)\\.${N})\\)\\}`, 'g'));
-    const vis = X && one('visible', new RegExp(`\\.uao=function\\(t,n\\)\\{${N}\\(this\\)\\.${N}\\(this\\.${N}&&this\\.${N}&&\\(this\\.(${N})\\|\\|${N}\\(t,${esc(X)}\\(this\\)\\)<0\\)\\)\\}`, 'g'));
+    const vis = X && one('visible', new RegExp(`\\.${N}=function\\(t,n\\)\\{${N}\\(this\\)\\.${N}\\(this\\.${N}&&this\\.${N}&&\\(this\\.(${N})\\|\\|${N}\\(t,${esc(X)}\\(this\\)\\)<0\\)\\)\\}`, 'g'));
     // the two programs (name icons: u_texture, text: u_fontTexture) and their uniforms
-    const progs = [...code.matchAll(new RegExp(`\\.i3i=function\\(t\\)\\{this\\.${N}=this\\.(${N})\\("(u_texture|u_fontTexture)"\\)[^{}]*?this\\.${N}=this\\.\\1\\("u_maxLines"\\)\\}`, 'g'))];
+    const progs = [...code.matchAll(new RegExp(`\\.${N}=function\\(t\\)\\{this\\.${N}=this\\.(${N})\\("(u_texture|u_fontTexture)"\\)[^{}]*?this\\.${N}=this\\.\\1\\("u_maxLines"\\)\\}`, 'g'))];
     if (progs.length !== 2 || progs[0][2] === progs[1][2]) miss.push(`programs ${progs.length}`);
     // each frame: "<gl>.<set1f>(<prog>.<lineHeight>,23*" (text and icons)
     const lh = [...code.matchAll(new RegExp(`(${N})\\.(${N})\\((${N})\\.${N},23\\*`, 'g'))];
@@ -3039,19 +3040,19 @@ const FRIEND_MENU_PATCHES = [{
     const pairs = [];
     if (feedT) {
       const groups = new Map();
-      for (const m of feedT.groups.flags.matchAll(new RegExp(`oT\\(new ${N}\\((${N})\\(\\),(${N})\\(\\),(${N})\\(\\)\\),(${N})\\(\\)\\)`, 'g'))) {
+      for (const m of feedT.groups.flags.matchAll(new RegExp(`${N}\\(new ${N}\\((${N})\\(\\),(${N})\\(\\),(${N})\\(\\)\\),(${N})\\(\\)\\)`, 'g'))) {
         const k = `${m[1]}|${m[3]}`;
         groups.set(k, [...(groups.get(k) || []), m]);
       }
       for (const g of groups.values()) if (g.length === 2 && g[0][2] !== g[1][2]) pairs.push([g[0][4], g[1][4]]); else miss.push('flag pairs');
-      const letters = (txt) => new Map([...txt.matchAll(new RegExp(`oT\\("(\\w)",(${N})\\(\\)\\)`, 'g'))].map((m) => [m[1], m[2]]));
+      const letters = (txt) => new Map([...txt.matchAll(new RegExp(`${N}\\("(\\w)",(${N})\\(\\)\\)`, 'g'))].map((m) => [m[1], m[2]]));
       const al = letters(feedT.groups.ally), en = letters(feedT.groups.enemy);
       if (al.size !== 8 || en.size !== 8) miss.push('letter pairs');
       for (const [k, v] of al) if (en.has(k)) pairs.push([v, en.get(k)]);
     }
     const point = once('point entry', new RegExp(`\\.equals\\(${N}\\(\\)\\)\\?(${N})\\(\\):(${N})\\(\\);if\\(null!=r&&null!=e\\)\\{var s=new ${N}\\(${N}\\(\\[new (?<vut>${N})\\((?<Net>${N})\\(t\\)\\.(?<h11o>${N})\\(r\\)\\)`, 'g'));
     if (point) pairs.push([point[1], point[2]]);
-    const feedLay = once('kill feed layout', new RegExp(`(function ${N}\\(t,n,i,r\\)\\{for\\(var e=i,u=n\\.${N}\\.t\\(\\);u\\.u\\(\\);\\)\\{var s=u\\.v\\(\\);)(s instanceof (${N})\\?\\(${N}\\(t,e,r,n,s\\),e\\+=22\\):s instanceof (${N})\\?)`, 'g'));
+    const feedLay = once('kill feed layout', new RegExp(`(function ${N}\\(t,n,i,r\\)\\{for\\(var e=i,u=n\\.${N}\\.${N}\\(\\);u\\.${N}\\(\\);\\)\\{var s=u\\.${N}\\(\\);)(s instanceof (${N})\\?\\(${N}\\(t,e,r,n,s\\),e\\+=22\\):s instanceof (${N})\\?)`, 'g'));
     const wutK = feedLay && once('kill feed text', new RegExp(`function ${e(feedLay[4])}\\(t,n,i\\)\\{${N}\\.call\\(this\\),this\\.(${N})=t,this\\.(${N})=n,this\\.(${N})=i\\}`, 'g'));
     const vutK = feedLay && once('kill feed icon', new RegExp(`function ${e(feedLay[3])}\\(t\\)\\{${N}\\.call\\(this\\),this\\.(${N})=t\\}`, 'g'));
     const futK = feedLay && once('kill feed element', new RegExp(`function ${N}\\(t,n,i,r,e,u,s,o,_,a\\)\\{[^{}]{0,200}?this\\.${N}=t,this\\.${N}=i,this\\.(${N})=r,[^{}]{0,300}?"ActionsLog"`, 'g'));
@@ -3078,7 +3079,7 @@ const FRIEND_MENU_PATCHES = [{
     const route = find(new RegExp(`(switch\\()e\\.k3_1(\\)\\{case 0:r=(${N})\\(\\);break;case 1:r=(${N})\\(\\);break;default:${N}\\(\\)\\}var u=r;${N}\\(t\\)\\.${N}\\(u,i\\)\\})`, 'g'));
     if (route.length !== 3 || route.some((m) => m[3] !== route[0][3] || m[4] !== route[0][4])) miss.push(`score sides ${route.length}`);
     const flagSt = once('score flags', new RegExp(`(function ${N}\\(t,n,i\\)\\{null!=n&&\\()(${N}\\(n,${N}\\(\\)\\))(\\?${N}\\(t\\)\\.(${N})\\(i\\):${N}\\(t\\)\\.(${N})\\(i\\)\\)\\})`, 'g'));
-    const cpHold = once('cp letters', new RegExp(`(\\{var r;if\\(n\\.equals\\(${N}\\(\\)\\)\\)r=2;else\\{var e;switch\\()i\\.k3_1(\\)\\{case 0:e=0;break;case 1:e=1;break;default:${N}\\(\\)\\}r=e\\}var u=r;return t\\.${N}\\.g1\\(u\\)\\})`, 'g'));
+    const cpHold = once('cp letters', new RegExp(`(\\{var r;if\\(n\\.equals\\(${N}\\(\\)\\)\\)r=2;else\\{var e;switch\\()i\\.k3_1(\\)\\{case 0:e=0;break;case 1:e=1;break;default:${N}\\(\\)\\}r=e\\}var u=r;return t\\.${N}\\.${N}\\(u\\)\\})`, 'g'));
     const cpCol = once('cp letter colours', new RegExp(`(switch\\()this\\.(${N})\\.k3_1(\\)\\{case 0:_=${N}\\(this,a\\);break;case 1:_=${N}\\(this,a\\);break;case 2:_=${N}\\(this,a\\);break;default:${N}\\(\\)\\}var h=_)`, 'g'));
     // module 21300: the chat input's team colour (n6 of your team), twice (the field and its label)
     const input = find(new RegExp(`(${N})\\(t\\.state\\.userTeam\\)(?=[^]{0,60}?t\\.state\\.chatInputMode,)`, 'g'));
@@ -3130,7 +3131,7 @@ const FRIEND_MENU_PATCHES = [{
     const aslEq = asl ? [...asl[0].matchAll(new RegExp(`n\\.equals\\((?:${N}\\(\\)|${N}\\.${N})\\)`, 'g'))] : [];
     if (asl && aslEq.length !== 4) miss.push(`assault conditions ${aslEq.length}`);
     // tank paint: the team lightmap / colouring (ally / enemy / none), twice (alive, other states)
-    const paint = find(new RegExp(`(var n=${N}\\(${N}\\(t\\.ezf\\(\\)\\),t\\.rzd\\(\\)\\);switch\\(null==n\\?-1:)n(\\.k3_1\\)\\{case 0:return t\\.${N};case 1:return t\\.${N};default:return t\\.${N}\\})`, 'g'));
+    const paint = find(new RegExp(`(var n=${N}\\(${N}\\(t\\.${N}\\(\\)\\),t\\.${N}\\(\\)\\);switch\\(null==n\\?-1:)n(\\.k3_1\\)\\{case 0:return t\\.${N};case 1:return t\\.${N};default:return t\\.${N}\\})`, 'g'));
     if (paint.length !== 2) miss.push(`tank paint ${paint.length}`);
     // Titan's dome (shield generator): ally / enemy beam + cell
     const dome = once('shield dome', new RegExp(`(var _,a=e-r\\.${N};switch\\()n(\\.k3_1\\)\\{case 0:_=function\\(t\\)\\{var n=t\\.${N};if\\(null!=n\\)return n;${N}\\("allyGeneratorSfxParams"\\))`, 'g'));
@@ -3140,7 +3141,7 @@ const FRIEND_MENU_PATCHES = [{
     const grBoom = grRel ? find(new RegExp(`${e(grRel[1])}\\(t\\)\\(\\)(?=\\.equals\\(${N}\\(\\)\\)\\?(?:function\\(t\\)\\{var n=t\\.${N};if\\(null!=n\\)return n;${N}\\("enemiesEffectsResource"\\)|${N}\\(${N}\\(t\\)\\.${N},${N}\\(\\)\\):))`, 'g')) : [];
     if (grRel && grBoom.length !== 2) miss.push(`grenade explosion ${grBoom.length}`);
     // Paladin's cover ray: blue to a teammate, red otherwise (T3 = same team)
-    const ray = once('paladin ray', new RegExp(`(var r=)(${N}\\(${N}\\(t\\.rzd\\(\\)\\),${N}\\(i\\)\\))(\\?function\\(t\\)\\{var n=t\\.${N};if\\(null!=n\\)return n;${N}\\("blueRay"\\))`, 'g'));
+    const ray = once('paladin ray', new RegExp(`(var r=)(${N}\\(${N}\\(t\\.${N}\\(\\)\\),${N}\\(i\\)\\))(\\?function\\(t\\)\\{var n=t\\.${N};if\\(null!=n\\)return n;${N}\\("blueRay"\\))`, 'g'));
     // radar: a tank's marker colour (DC(3390463) / DC(16737894) constants)
     const radar = once('radar', new RegExp(`(=function\\(t\\)\\{var n,i=this\\.${N};switch\\()t(\\.k3_1\\)\\{case 0:n=(${N})\\(\\)\\.(${N});break;case 1:n=\\3\\(\\)\\.(${N});break;default:${N}\\(\\)\\}i\\.${N}=n\\})`, 'g'));
     const radarK = radar && new RegExp(`function ${e(radar[3])}\\(\\)\\{return null==${N}&&new (${N}),${N}\\}`).exec(code);
@@ -3228,14 +3229,21 @@ const FRIEND_MENU_PATCHES = [{
   },
 }];
 
+/** Is it a script the browser can run? (its syntax; nothing is run) */
+function compiles(code) {
+  try { new (require('vm').Script)(code); return true; } catch { return false; }
+}
+
 /**
  * Applies all patches. Returns the new code and a report like
  * [{ id, label, ok: true|false, matches: 1 }].
+ *
+ * The result is checked to be a working script (0.3.0): after a game update a patch can still match and yet write something
+ * broken, and the game wouldn't start at all, for everyone, until the next version. Then the patches are applied once more, each one
+ * checked (slow, but only then): the ones that break it are left out (broke: true), the rest works.
+ * skip: patch ids left out (testing: which patch causes something; main.js reads TK_SKIP_PATCHES).
  */
-/** skip: patch ids left out (testing: which patch causes something; main.js reads TK_SKIP_PATCHES). */
 function applyPatches(code, skip = [], pageUses = null) {
-  const report = [];
-  const off = new Set(skip);
   // (the page's game names checked on the game's own script first: main.js hands them in, pageNames)
   if (pageUses) {
     let r;
@@ -3243,42 +3251,44 @@ function applyPatches(code, skip = [], pageUses = null) {
     const res = applyPatches(code, skip);
     return { ...res, names: r };
   }
+  const off = new Set(skip);
   // (testing: "all" leaves every patch out, the game as it comes; 0.2.19, the stutter hunt)
-  if (off.has('all')) { const every = { has: () => true }; return applyPatchesOff(code, every); }
+  if (off.has('all')) return applyPatchesOff(code);
+  const res = patchAll(code, off, false);
+  if (compiles(res.code)) return res;
+  // (the game's own script isn't one either: nothing to compare with)
+  if (!compiles(code)) return res;
+  return patchAll(code, off, true);
+}
+
+function patchAll(original, off, careful) {
+  const report = [];
   // (the game's core names as the patches know them, renamed back if an update renamed them: toDialect)
-  const dialect = toDialect(code);
-  code = dialect.code;
+  const dialect = toDialect(original);
+  let code = dialect.code;
+  // (the renaming itself broke it: without it, the patches that need the known names just don't match)
+  if (careful && !compiles(code)) { code = original; dialect.unsure = Object.keys(CORE); dialect.renamed = []; }
   const vis = visibilityMethod(code); // read before anything changes
   const names = layoutNames(code);
-  for (const p of PATCHES) {
-    if (off.has(p.id)) { report.push({ id: p.id, label: p.label, ok: false, matches: 0, skipped: true }); continue; }
+  const run = (list, apply) => {
+    for (const p of list) {
+      if (off.has(p.id)) { report.push({ id: p.id, label: p.label, ok: false, matches: 0, skipped: true }); continue; }
+      let r;
+      try { r = apply(p) || { matches: 0 }; } catch (err) { r = { matches: 0 }; } // (one patch failing never stops the others)
+      const broke = careful && !!r.code && !compiles(r.code);
+      const ok = !!r.code && !broke;
+      if (ok) code = r.code;
+      report.push({ id: p.id, label: p.label, ok, matches: r.matches || 0, ...(broke ? { broke } : {}) });
+    }
+  };
+  run(PATCHES, (p) => {
     const find = p.prepare ? p.prepare(code) : p.find;
     const matches = find ? (code.match(find) || []).length : 0;
-    const ok = matches === 1;
-    if (ok) code = code.replace(find, p.replace);
-    report.push({ id: p.id, label: p.label, ok, matches });
-  }
-  for (const p of VISIBILITY_PATCHES) {
-    if (off.has(p.id)) { report.push({ id: p.id, label: p.label, ok: false, matches: 0, skipped: true }); continue; }
-    let r; try { r = vis ? p.apply(code, vis) : { matches: 0 }; } catch (err) { r = { matches: 0 }; } // (one patch failing never stops the others)
-    const ok = !!(r && r.code);
-    if (ok) code = r.code;
-    report.push({ id: p.id, label: p.label, ok, matches: r ? r.matches : 0 });
-  }
-  for (const p of FRIEND_MENU_PATCHES) {
-    if (off.has(p.id)) { report.push({ id: p.id, label: p.label, ok: false, matches: 0, skipped: true }); continue; }
-    let r; try { r = p.apply(code); } catch (err) { r = { matches: 0 }; } // (one patch failing never stops the others)
-    const ok = !!(r && r.code);
-    if (ok) code = r.code;
-    report.push({ id: p.id, label: p.label, ok, matches: r ? r.matches : 0 });
-  }
-  for (const p of SCORE_PATCHES) {
-    if (off.has(p.id)) { report.push({ id: p.id, label: p.label, ok: false, matches: 0, skipped: true }); continue; }
-    let r; try { r = names ? p.apply(code, names) : { matches: 0 }; } catch (err) { r = { matches: 0 }; } // (one patch failing never stops the others)
-    const ok = !!(r && r.code);
-    if (ok) code = r.code;
-    report.push({ id: p.id, label: p.label, ok, matches: r ? r.matches : 0 });
-  }
+    return matches === 1 ? { matches, code: code.replace(find, p.replace) } : { matches };
+  });
+  run(VISIBILITY_PATCHES, (p) => (vis ? p.apply(code, vis) : null));
+  run(FRIEND_MENU_PATCHES, (p) => p.apply(code));
+  run(SCORE_PATCHES, (p) => (names ? p.apply(code, names) : null));
   return { code, report, dialect: { renamed: dialect.renamed, unsure: dialect.unsure } };
 }
 

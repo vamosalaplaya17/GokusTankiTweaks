@@ -18,6 +18,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const disk = require('./disk');
 const { spawn, execFile } = require('child_process');
 
 const PORT = 43821;
@@ -37,7 +38,7 @@ function loadAuth() {
   if (auth) return auth;
   auth = {};
   try {
-    const raw = JSON.parse(fs.readFileSync(authFile(), 'utf8'));
+    const raw = disk.read(authFile(), (d) => !!d && typeof d === 'object') || {};
     // (a Client ID counts once a login worked with it (used, or a login there now): one typed in and never logged in
     // with doesn't hide the setup steps after a restart, 0.2.25 his find)
     auth.clientId = (raw.used || raw.refresh) && raw.clientId ? raw.clientId : null;
@@ -54,11 +55,7 @@ function saveAuth() {
   const data = { clientId: auth.clientId || null, used: !!auth.clientId, enc: true, refresh: null, scope: auth.scope || null };
   if (auth.refresh && enc) data.refresh = safeStorage.encryptString(auth.refresh).toString('base64');
   else if (auth.refresh) log('spotify: Windows encryption unavailable, the login is not saved');
-  try {
-    const tmp = authFile() + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(data));
-    fs.renameSync(tmp, authFile());
-  } catch (err) { log('spotify: could not save login:', err && err.message); }
+  try { disk.write(authFile(), JSON.stringify(data)); } catch (err) { log('spotify: could not save login:', err && err.message); }
 }
 // (every user's own Spotify app, 0.2.25 his call: the client has no app of its own any more)
 const clientId = () => loadAuth().clientId || null;
@@ -81,6 +78,7 @@ function logErr(what, msg) {
 const timedOut = (e) => !!e && (e.name === 'TimeoutError' || e.name === 'AbortError');
 
 async function tokenRequest(params) {
+  const mine = auth;
   const res = await fetch('https://accounts.spotify.com/api/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -89,6 +87,8 @@ async function tokenRequest(params) {
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(json.error_description || json.error || `token ${res.status}`), { code: json.error });
+  // (logged out meanwhile: that stays; the answer logged you in again)
+  if (auth !== mine) throw Object.assign(new Error('logged out meanwhile'), { code: 'gone' });
   auth.access = json.access_token;
   auth.expires = Date.now() + (json.expires_in || 3600) * 1000;
   if (json.refresh_token) auth.refresh = json.refresh_token;
@@ -142,6 +142,7 @@ async function login(id) {
   const verifier = b64url(crypto.randomBytes(64));
   const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
   const state = b64url(crypto.randomBytes(16));
+  if (cancelLogin) cancelLogin(); // (one still waiting for the browser (another window's): over, not after its 5 minutes)
   stopServer();
   return new Promise((resolve) => {
     let done = false;
@@ -201,7 +202,7 @@ let refreshing = null;
 function refreshToken() {
   if (!refreshing) {
     const r = auth.refresh;
-    refreshing = tokenRequest({ grant_type: 'refresh_token', refresh_token: r }).finally(() => { refreshing = null; });
+    refreshing = tokenRequest({ grant_type: 'refresh_token', refresh_token: r }).catch((e) => { throw Object.assign(e, { refresh: r }); }).finally(() => { refreshing = null; });
   }
   return refreshing;
 }
@@ -213,6 +214,8 @@ async function api(method, p, retry = true, body = null) {
   if (!auth.refresh || !auth.clientId) return { loggedOut: true };
   if (!auth.access || Date.now() > (auth.expires || 0) - 60000) {
     try { await refreshToken(); } catch (e) {
+      if (e.code === 'gone') return auth.refresh && retry ? api(method, p, false, body) : { loggedOut: true };
+      if (e.code === 'invalid_grant' && e.refresh !== auth.refresh && retry) return api(method, p, false, body); // (an old login's answer, a new one is there)
       if (e.code === 'invalid_grant') { log('spotify: the login was refused (invalid_grant): logged out'); logout(); return { loggedOut: true }; }
       const msg = timedOut(e) ? 'Spotify didn’t answer. Check your connection.' : e.message;
       logErr('token', timedOut(e) ? 'no answer in 15 s' : e.message);
@@ -388,7 +391,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function launchSpotify() {
   const exe = path.join(process.env.APPDATA || '', 'Spotify', 'Spotify.exe');
   try {
-    if (fs.existsSync(exe)) { spawn(exe, ['--minimized'], { detached: true, stdio: 'ignore' }).unref(); return 'exe'; }
+    if (fs.existsSync(exe)) {
+      const p = spawn(exe, ['--minimized'], { detached: true, stdio: 'ignore' });
+      // (not startable: said by an event, an error box of Electron's without this)
+      p.on('error', (e) => { log('spotify: the app not started:', e && e.message); shell.openExternal('spotify:').catch(() => {}); });
+      p.unref();
+      return 'exe';
+    }
   } catch (e) { /* the link then */ }
   shell.openExternal('spotify:').catch(() => {});
   return 'link';

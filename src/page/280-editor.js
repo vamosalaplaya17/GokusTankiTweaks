@@ -27,6 +27,7 @@ function openEditor() {
   root.append(editLayer);
   editLayer._note = note;
   makeToolbarDraggable(toolbar);
+  try { mmSearchTick(); } catch (e) { /* the next tick */ } // (fullscreen: Esc is the editor's)
   loop();
 }
 
@@ -76,7 +77,7 @@ function closeEditor() {
   cancelAnimationFrame(rafId);
   if (editLayer) editLayer.remove();
   editLayer = null;
-  drag = null;
+  if (drag) { drag = null; save(); } // (closed in the middle of a drag: what it changed is kept)
   boxes.clear();
 }
 
@@ -253,6 +254,7 @@ function loop() {
   // (out of the battle (left, kicked): the editor closes; a moment's grace for a HUD the game is just building again)
   if (hudThere()) editHudAt = performance.now();
   else if (performance.now() - editHudAt > 1000) { closeEditor(); return; }
+  rafId = requestAnimationFrame(loop); // (first: an error below must not leave the boxes standing still)
   let any = false;
   const missing = [];
   for (const el of ELEMENTS) {
@@ -287,7 +289,6 @@ function loop() {
     box.classList.toggle('top', r.top < 22);
   }
   updateNote(any ? missing : []);
-  rafId = requestAnimationFrame(loop);
 }
 
 // --------------------------------------------------------- drag & resize
@@ -331,6 +332,7 @@ function startDrag(e, el, corner) {
   e.target.setPointerCapture(e.pointerId);
   window.addEventListener('pointermove', onDragMove, true);
   window.addEventListener('pointerup', onDragEnd, true);
+  window.addEventListener('pointercancel', onDragEnd, true);
 }
 
 function showGuides(v, hz, gx = innerWidth / 2, gy = innerHeight / 2) {
@@ -506,6 +508,7 @@ function onDragEnd(e) {
   showGuides(false, false);
   window.removeEventListener('pointermove', onDragMove, true);
   window.removeEventListener('pointerup', onDragEnd, true);
+  window.removeEventListener('pointercancel', onDragEnd, true);
   save();
 }
 

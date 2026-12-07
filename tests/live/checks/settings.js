@@ -43,6 +43,25 @@ module.exports = async function settings(client) {
       .toEqual(ids);
   });
 
+  await check('settings: the two HUD options of the game greyed with the i while the custom battle interface is on, free without it', async () => {
+    const custom = await page.evaluate(() => window.__tkTest.settings().custom);
+    const locked = page.locator('.SettingsComponentStyle-blockContentOptions [data-tk-locked]');
+    try {
+      for (const on of [false, true]) {
+        await page.evaluate((c) => window.__tkTest.setSome({ custom: c }), on);
+        await openSettings(client);
+        let most = 0;
+        for (const t of [/^game$/, /^battle$/, /^graphics$/]) {
+          await tab(page, t).catch(() => {});
+          await page.waitForTimeout(900);
+          most = Math.max(most, await locked.count());
+          if (most) { expect(await locked.locator('[data-tk-lockinf]').count()).toBe(most); break; }
+        }
+        expect(most, on ? 'greyed' : 'free').toBe(on ? 2 : 0);
+      }
+    } finally { await page.evaluate((c) => window.__tkTest.setSome({ custom: c }), custom); }
+  });
+
   await check('settings over the hangar: the live hangar blurred behind the panel, a click beside it goes back', async () => {
     if ((await page.evaluate(() => window.__tkTest.settings().settingsOverlay)) === false) return;
     await openSettings(client);

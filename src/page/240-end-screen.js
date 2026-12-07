@@ -162,6 +162,7 @@ function endFooterFollow(box) {
   if (box.style.clipPath !== clip) box.style.clipPath = clip;
   if (box.style.opacity !== o) box.style.opacity = o;
   if (box.style.filter !== filter) box.style.filter = filter;
+  endShotPlace(table, undefined, { opacity: o, filter });
 }
 /** clip-path for a client part of the end screen so the battle chat log (a game window drawn over the results) stays on
  * top of it: the side the chat log covers cut away; '' = nothing over it. */
@@ -553,24 +554,27 @@ function endBar(show) {
   }
 }
 /*
- * Screenshot button (0.2.25, his wish; setting endShot): a square of the panel's glass with a camera, right of the
- * results panel at its top. A click saves the window as it is (without the button) to Pictures\Goku's Tanki Tweaks
- * (main.js tk:shot), named after the battle and the time; a note under it says so, a click on the note shows the file.
+ * Screenshot button (0.2.25, his wish; setting endShot): a square of the panel's glass with a camera, under the
+ * results panel (its stats footer) at the right, the right edges in line (0.3.0, his wish; right of the panel before). A click saves the window as it is (without the button) to Pictures\Goku's Tanki Tweaks
+ * (main.js tk:shot), named after the battle and the time. The button turns into a card with the picture (a click shows the file),
+ * then back (0.3.0, his wish: the button flashed (gone while the file was written), the note beside it looked plain).
  * A div, not a button: a focused button would take Space, the end screen's Continue.
  */
+const SHOT_SIZE = 2.6, SHOT_GAP = 0.6; // (em)
 const SHOT_ICON = '<svg viewBox="0 0 24 24" width="1.25em" height="1.25em" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
   + '<path d="M4 8h3l1.6-2.4h6.8L17 8h3v11H4z"/><circle cx="12" cy="13.2" r="3.4"/></svg>';
 function endShotButton() {
   let b = document.querySelector('[data-tk-endshot]');
   const table = settings.endShot !== false && document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
   const r = table && table.getBoundingClientRect();
-  if (!r || !r.width) { if (b && !b._busy) b.remove(); return; }
+  if (!r || !r.width) { if (b) { b.remove(); shotCardGone(); } return; }
+  const fresh = !b;
   const fs = parseFloat(getComputedStyle(table).fontSize) || 16;
   if (!b) {
     b = document.createElement('div');
     b.setAttribute('data-tk-endshot', '');
     b.innerHTML = SHOT_ICON;
-    b.style.cssText = 'position:fixed;z-index:2147480000;display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:2.6em;height:2.6em;'
+    b.style.cssText = `position:fixed;z-index:2147480000;display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:${SHOT_SIZE}em;height:${SHOT_SIZE}em;`
       + 'border-radius:.6em;background:rgba(3,14,22,.8);border:1px solid rgba(191,213,255,.16);box-shadow:0 .6em 2em rgba(0,0,0,.45);color:rgba(220,232,255,.85);'
       + 'cursor:pointer;user-select:none;transition:border-color .15s,color .15s,background .15s';
     b.addEventListener('mouseenter', () => { b.style.borderColor = 'rgba(118,255,51,.7)'; b.style.color = '#fff'; b.style.background = 'rgba(20,40,54,.9)'; });
@@ -579,8 +583,31 @@ function endShotButton() {
     b.addEventListener('click', (e) => { e.stopPropagation(); endShotTake(b); });
     document.body.append(b);
   }
-  const want = { fontSize: `${fs}px`, left: `${Math.round(r.right + 0.6 * fs)}px`, top: `${Math.round(r.top)}px` };
+  if (b.style.fontSize !== `${fs}px`) b.style.fontSize = `${fs}px`;
+  endShotPlace(table, b);
+  // (as see-through as the panel from its first frame on)
+  const foot = fresh && document.querySelector('[data-tk-mystats]');
+  if (foot && foot._table) endFooterFollow(foot);
+}
+/** The button's place, also every frame with the footer (endFooterFollow): under it, under the chat log, as see-through as the panel (look). */
+function endShotPlace(table, b = document.querySelector('[data-tk-endshot]'), look = null) {
+  const r = table.getBoundingClientRect();
+  if (!b || !r.width) return;
+  const fs = parseFloat(b.style.fontSize) || 16, size = SHOT_SIZE * fs;
+  const foot = document.querySelector('[data-tk-mystats]');
+  const left = Math.round(r.right - size);
+  // (never out of the window)
+  const top = Math.round(Math.min(r.bottom + (foot ? foot.offsetHeight : 0) + SHOT_GAP * fs, innerHeight - size - 4));
+  const want = { left: `${left}px`, top: `${top}px`, clipPath: endUnderChat({ left, right: left + size, width: size, top, bottom: top + size }), ...(look || (foot ? {} : { opacity: '', filter: '' })) };
   for (const k in want) if (b.style[k] !== want[k]) b.style[k] = want[k];
+  // the card in its place: the same right edge and top
+  const c = shotCard && shotCard.el;
+  if (!c || !c.isConnected) return;
+  const w = c.offsetWidth, h = c.offsetHeight, cl = Math.round(r.right - w), ct = Math.min(top, Math.round(innerHeight - h - 4));
+  const at = { fontSize: `${fs}px`, left: `${cl}px`, top: `${ct}px`, clipPath: endUnderChat({ left: cl, right: cl + w, width: w, top: ct, bottom: ct + h }) };
+  if ('filter' in want) at.filter = want.filter;
+  if ('opacity' in want && !shotCard.going) at.opacity = want.opacity;
+  for (const k in at) if (c.style[k] !== at[k]) c.style[k] = at[k];
 }
 /** The picture's name: "Tanki Island CTF 2026-12-06 21-14-05". */
 function endShotName() {
@@ -591,30 +618,84 @@ function endShotName() {
   const when = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
   return ['Tanki', map, s ? modeShort(s.mode) : '', when].filter(Boolean).join(' ');
 }
+let shotCard = null; // { el, over, going } (over: the mouse is on it, it stays)
+const SHOT_CSS = `
+[data-tk-shotnote] { position: fixed; z-index: 2147480000; display: flex; align-items: center; gap: .75em; box-sizing: border-box; height: 3.6em; padding: .35em 1em .35em .35em; border-radius: .6em;
+  background: rgba(3,14,22,.88); border: 1px solid rgba(191,213,255,.16); box-shadow: 0 .6em 2em rgba(0,0,0,.45); color: #fff; white-space: nowrap; user-select: none;
+  font-family: BaseFontMedium, FallbackFontMedium, RubikRegular, sans-serif; transition: border-color .15s, background .15s, opacity .2s; animation: tk-shotin .2s ease-out; }
+[data-tk-shotnote][data-file] { cursor: pointer; }
+[data-tk-shotnote][data-file]:hover { border-color: rgba(191,213,255,.4); background: rgba(14,30,42,.94); }
+[data-tk-shotnote] img { display: block; height: 100%; border-radius: .35em; box-shadow: 0 0 0 1px rgba(191,213,255,.18); }
+[data-tk-shotnote] .t { display: flex; flex-direction: column; gap: .3em; line-height: 1; transition: opacity .15s; }
+[data-tk-shotnote]:not([data-done]) .t { opacity: 0; }
+[data-tk-shotnote] b { font-size: .95em; font-weight: normal; }
+[data-tk-shotnote] small { font-size: .78em; color: rgba(191,213,255,.65); transition: color .15s; }
+[data-tk-shotnote][data-file]:hover small { color: #76ff33; }
+@keyframes tk-shotin { from { opacity: 0; transform: translateX(.8em); } }`;
+function shotCardGone() { if (shotCard) { shotCard.el.remove(); shotCard = null; } }
+/** The card where the button was; thumb: the picture (a data address) or null. */
+function shotCardShow(b, thumb) {
+  shotCardGone();
+  const el = document.createElement('div');
+  el.setAttribute('data-tk-shotnote', '');
+  if (!document.getElementById('tk-shot-css')) {
+    const css = document.createElement('style');
+    css.id = 'tk-shot-css';
+    css.textContent = SHOT_CSS;
+    (document.head || document.documentElement).append(css);
+  }
+  const t = document.createElement('div');
+  t.className = 't';
+  t.append(document.createElement('b'), document.createElement('small'));
+  t.children[0].textContent = 'Screenshot saved';
+  t.children[1].textContent = 'Show in folder';
+  el.append(t);
+  if (thumb) { const img = new Image(); img.draggable = false; img.src = thumb; img.onload = () => { const table = document.querySelector('.BattleKillBoardComponentStyle-tableContainer'); if (table) endShotPlace(table, b); }; el.insertBefore(img, t); }
+  else el.style.paddingLeft = '1em';
+  const card = shotCard = { el, over: false };
+  for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click']) el.addEventListener(type, (e) => e.stopPropagation());
+  el.addEventListener('mouseenter', () => { card.over = true; });
+  el.addEventListener('mouseleave', () => { card.over = false; });
+  document.body.append(el);
+  const table = document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
+  if (table) endShotPlace(table, b);
+  return card;
+}
+let shotTaken = null; // (while one is taken: what to do with its small picture)
+ipcRenderer.on('tk:shot-taken', (_e, thumb) => { if (shotTaken && typeof thumb === 'string' && thumb.startsWith('data:image/jpeg;')) shotTaken(thumb); });
 async function endShotTake(b) {
   if (b._busy) return;
   b._busy = true;
-  document.querySelectorAll('[data-tk-shotnote]').forEach((x) => x.remove());
+  let card = null;
+  shotTaken = (thumb) => { shotTaken = null; if (b.isConnected) card = shotCardShow(b, thumb); };
   // (the button out of the picture: hidden, two frames drawn without it)
   b.style.visibility = 'hidden';
   await new Promise((ok) => window.requestAnimationFrame(() => window.requestAnimationFrame(ok)));
   let res = null;
   try { res = await ipcRenderer.invoke('tk:shot', endShotName()); } catch (e) { res = null; }
-  b.style.visibility = '';
+  shotTaken = null;
+  if (b.isConnected && (!card || !res)) card = shotCardShow(b, null);
+  if (card) {
+    const [title, sub] = card.el.querySelector('.t').children;
+    if (!res) { title.textContent = 'Not saved'; sub.textContent = 'hud-log.txt says why'; } else card.el.setAttribute('data-file', '');
+    card.el.setAttribute('data-done', '');
+    const table = document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
+    if (table) endShotPlace(table, b);
+    // (the 2nd click of a double-click on the button lands here: not yet)
+    const from = performance.now() + 500;
+    await new Promise((ok) => {
+      card.el.addEventListener('click', () => { if (performance.now() < from) return; if (res) ipcRenderer.send('tk:shot-show', res.file); ok(); });
+      const wait = (ms) => setTimeout(() => { if (card.over && card.el.isConnected) wait(500); else ok(); }, ms);
+      wait(4000);
+    });
+    card.going = true;
+    card.el.style.opacity = '0';
+    await new Promise((ok) => setTimeout(ok, 200));
+    if (shotCard === card) shotCardGone();
+  }
   b._busy = false;
-  if (!b.isConnected) return;
-  const r = b.getBoundingClientRect();
-  const n = document.createElement('div');
-  n.setAttribute('data-tk-shotnote', '');
-  n.textContent = res ? 'Saved · Show' : 'Not saved (hud-log.txt says why)';
-  n.style.cssText = `position:fixed;z-index:2147480000;left:${Math.round(r.left)}px;top:${Math.round(r.bottom + 6)}px;padding:.45em .8em;border-radius:.45em;white-space:nowrap;`
-    + `background:rgba(3,14,22,.9);border:1px solid ${res ? 'rgba(118,255,51,.55)' : 'rgba(255,102,102,.6)'};color:#fff;font:13px RubikRegular,sans-serif;`
-    + `transition:opacity .3s;cursor:${res ? 'pointer' : 'default'}`;
-  for (const type of ['pointerdown', 'mousedown', 'mouseup']) n.addEventListener(type, (e) => e.stopPropagation());
-  n.addEventListener('click', (e) => { e.stopPropagation(); if (res) ipcRenderer.send('tk:shot-show', res.file); n.remove(); });
-  document.body.append(n);
-  setTimeout(() => { n.style.opacity = '0'; }, 3500);
-  setTimeout(() => n.remove(), 3800);
+  b.style.visibility = '';
+  b.animate([{ opacity: 0 }, {}], 200);
 }
 /*
  * Many players: each team scrolls on its own like in Tab (0.2.25, his wish; with and without Legacy Team Colors; a deathmatch's one list too), titles,
@@ -638,9 +719,11 @@ function endFit(box) {
   const bodies = box ? [...box.querySelectorAll('tbody')].map((el) => ({ el, n: [...el.rows].filter((r) => !/^(rowSpace|teamRowSpace)$/.test(r.id)).length })).filter((b) => b.n) : [];
   if (!bodies.length) return;
   const em = parseFloat(getComputedStyle(box).fontSize) || 16;
-  // (the panel from its top without the rows: strip, titles, the space between the teams; 5.5em: your stats under it)
+  // (the panel from its top without the rows: strip, titles, the space between the teams; 5.5em: your stats under it, then the
+  // screenshot button)
+  const under = 5.5 + (settings.endShot !== false ? SHOT_SIZE + SHOT_GAP : 0);
   const rest = box.getBoundingClientRect().top + box.offsetHeight - bodies.reduce((h, b) => h + b.el.offsetHeight, 0);
-  const room = Math.max(4, Math.floor(Math.min(innerHeight * LEGACY_TAB_ROWS, innerHeight - rest - 5.5 * em) / (END_ROW * em)));
+  const room = Math.max(4, Math.floor(Math.min(innerHeight * LEGACY_TAB_ROWS, innerHeight - rest - under * em) / (END_ROW * em)));
   const show = bodies.length === 2 ? legacyTabShare(bodies[0].n, bodies[1].n, room) : [room];
   bodies.forEach((b, k) => { const v = String(show[k]); if (b.el.style.getPropertyValue('--tk-endshow') !== v) b.el.style.setProperty('--tk-endshow', v); });
 }

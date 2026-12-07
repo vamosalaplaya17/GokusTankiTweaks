@@ -102,6 +102,7 @@ function wheelOpen() {
   });
   root.append(el);
   wheelSt.el = el;
+  try { mmSearchTick(); } catch (e) { /* the next tick */ } // (fullscreen: Esc is the wheel's)
 }
 function wheelClose(apply) {
   clearTimeout(wheelSt.timer);
@@ -135,7 +136,9 @@ window.addEventListener('keyup', (e) => {
   // (letting go of the key or of one of its modifiers ends it: Alt may come up first)
   const ended = e.code === k.code || (k.alt && e.key === 'Alt') || (k.ctrl && e.key === 'Control') || (k.shift && e.key === 'Shift');
   if (!ended) return;
-  e.preventDefault(); e.stopImmediatePropagation();
+  e.preventDefault();
+  // (Alt / Ctrl / Shift let go first: the game had its press, so it gets its release too, 0.3.0)
+  if (e.code === k.code) e.stopImmediatePropagation();
   // (held long enough for the wheel: it stays open until a HUD is clicked, a click outside, Esc or the key again; 0.2.5)
   if (wheelSt.el) { wheelSt.down = false; return; }
   // (let go before the wheel came: a tap, the next HUD)
@@ -149,6 +152,7 @@ window.addEventListener('keyup', (e) => {
  * (hud._allHidden: the HTML parts by CSS, the canvas ones through hidNow like a preset's hidden parts, laid out again
  * by a rebuild), the same key brings it back. Not saved: a new start shows the HUD. The chat shows while you type in it.
  */
+let hudHideDown = ''; // the key whose press was taken here: only its release is too (0.3.0: set to e.g. Alt+W, every release of W was, and the tank drove on)
 function hudToggleAll(on) {
   hud._allHidden = on;
   document.documentElement.toggleAttribute('data-tk-hudoff', on);
@@ -170,12 +174,14 @@ window.addEventListener('keydown', (e) => {
   // (not in the end screen's last second: the game's own results look, everything shows)
   if (document.documentElement.hasAttribute('data-tk-endsolid')) return;
   e.preventDefault(); e.stopImmediatePropagation();
+  hudHideDown = e.code;
   if (e.repeat) return;
   hudToggleAll(!hud._allHidden);
 }, true);
 window.addEventListener('keyup', (e) => {
-  const k = ownKey('hudHideKey', HUD_HIDE_KEY);
-  if (k && e.code === k.code && (hud._allHidden || accInBattle())) { e.preventDefault(); e.stopImmediatePropagation(); }
+  if (!hudHideDown || e.code !== hudHideDown) return;
+  hudHideDown = '';
+  e.preventDefault(); e.stopImmediatePropagation();
 }, true);
 // (the window losing focus with the key held: nothing switches)
 // (an open wheel stays: it closes only as above)
