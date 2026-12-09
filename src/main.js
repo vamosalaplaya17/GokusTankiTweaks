@@ -1586,7 +1586,7 @@ const replayCode = replayScripts.keep({
     try { original = await fetchScript(`https://s.eu.tankionline.com/static/js/${name}`, {}); } catch (err) { throw Object.assign(err, { gone: /^HTTP 40[34]/.test(String(err && err.message)) }); }
     const t0 = Date.now(), r = await patchInWorker(original, [], 'replayScript');
     if (r.failed.length) throw new Error(`patches failed: ${r.failed.join(', ')}`);
-    log(`replay script: made in ${Date.now() - t0} ms`);
+    log(`replay script: made in ${Date.now() - t0} ms${r.slow && r.slow.length ? `, without ${r.slow.join(', ')} (jumps take longer)` : ''}`);
     return r.code;
   },
 });

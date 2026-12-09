@@ -161,7 +161,7 @@ const hud = {
   radar(mode, key, def) {
     hud.mode = mode;
     if (RADAR_DEFAULTS[mode]) RADAR_DEFAULTS[mode][key] = def;
-    if (key === 'y' && hidNow('radar')) return 100000; // far below the screen = hidden
+    if (key === 'y' && hidLaid('radar')) return 100000; // far below the screen = hidden
     const v = settings.custom && mode === baseOf() ? cur().radar : null;
     if (!v) return def;
     const p = v.qx !== undefined ? v : radarPinned(mode, v); // with a pinned anchor the game keeps the values as saved
@@ -180,7 +180,7 @@ const hud = {
       const yKey = keys[2];
       let original = obj[yKey];
       Object.defineProperty(obj, yKey, {
-        get: () => (hidNow('supplies') && !hud._supHooked ? 3 : original),
+        get: () => (hidLaid('supplies') && !hud._supHooked ? 3 : original),
         set: (v) => { original = v; },
         enumerable: true,
         configurable: true,
@@ -217,6 +217,9 @@ const hud = {
     }
     return obj;
   },
+
+  /** Patches titleAll, hideNumbers, hideStatus, hideEmotes, hidePointers, hidePoints, hideReticle: the HUD hidden with its key = nothing drawn over the battle either. */
+  titlesOff() { return !!hud._allHidden; },
 
   /** Re-applies a visibility toggle to every object of that kind, immediately. */
   applyVisibility(id) {
@@ -327,7 +330,7 @@ const hud = {
                 if (l.W && l.S0 === undefined && piv.S > 0) { const st = pinStore(id); if (st) { st.S0 = piv.S; save(); } }
                 sh = canvasShift(l, piv);
               }
-              const dy = hidNow(id) ? 100000 : sh.y; // far below = hidden
+              const dy = hidLaid(id) ? 100000 : sh.y; // far below = hidden
               if (id === 'chatHistory' && (!owner || n === owner)) hud._chatShift = [sh.x || 0, dy || 0];
               if (sh.x) out[names.setX](out[names.x]() + sh.x);
               if (dy) out[names.setY](out[names.y]() + dy);

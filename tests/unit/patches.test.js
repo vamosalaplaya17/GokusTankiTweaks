@@ -54,6 +54,8 @@ test('patches on the current game script', async (t) => {
 
   await t.test('the patched script still compiles', () => {
     assert.doesNotThrow(() => new vm.Script(first.code, { filename: name }));
+    assert.equal(first.code.split('window.__tkHud.titlesOff()').length - 1, 7, 'hide HUD key: plates, numbers, status texts, emotes, pointers, point letters, reticle');
+    assert.match(first.code, /onHudCreate\(function\(\)\{[\w$]+\(t\)\}\)/, 'hudRebuild: the HUD type is worked out again (normal <-> centered preset), not the old one built anew');
   });
 
   // (the patched equip function itself, run with stand-ins: slots 0-2 full, slot 3 free)
@@ -146,7 +148,7 @@ test('patches on the current game script', async (t) => {
     const NONE = ['accountsInPause', 'barOut', 'battleScreen', 'cam', 'chatColorInt', 'chatFont', 'chatStore', 'createInline', 'ctfBlink', 'devicesCentered', 'dmgOut', 'drawn',
       'endBodies', 'endChat', 'engineDir', 'flagFormat', 'flagMs', 'flagText', 'gameStore', 'keepBattle', 'keepHangar', 'laidOut', 'legacyTeams', 'listFooterOn', 'logoutAsk',
       'menuBattle', 'msgMs', 'myAlive', 'myHp', 'mySpawn', 'odCharge', 'onHudCreate', 'onScale', 'openAccountsMid', 'openBattleList', 'pauseKey', 'protTake', 'recAim', 'recCommand', 'recDot', 'recPacket', 'recReload', 'recTank', 'rememberOff',
-      'selfExtras', 'selfMenu', 'settingsAction', 'subKeep', 'supCount', 'tabAway', 'warn'];
+      'selfExtras', 'selfMenu', 'settingsAction', 'subKeep', 'supCount', 'tabAway', 'titlesOff', 'warn'];
     assert.deepStrictEqual([...called].sort(), [...Object.keys(HOOK_ELSE), ...NONE].sort(), 'a new hook: into HOOK_ELSE (100-hud-runtime.js), or here when undefined is right');
     const boom = (name) => perfHook(name, () => { throw new Error('boom'); });
     const obj = {}, sets = {};

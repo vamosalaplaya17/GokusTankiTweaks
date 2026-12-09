@@ -142,7 +142,12 @@ var PAUSE_KEYS = { invite: { code: 'KeyF', label: 'F' }, list: { code: 'KeyB', l
 // (the results screen, any of its pages: pro battles show the table at once, matchmaking opens on MISSIONS (0.2.14); its
 // ESC / SPACE bar is on every page)
 var RESULTS_SEL = '.BattleKillBoardComponentStyle-tableContainer, [class*="BattleResultNavigationComponentStyle-"]';
-const hidNow = (id) => !!prof().hidden[id] || !!hud._allHidden || (!!hud._endHide && END_HIDE.has(id) && !!document.querySelector(RESULTS_SEL));
+const hidOwn = (id) => !!prof().hidden[id] || (!!hud._away && hud._away.has(id)) || (!!hud._endHide && END_HIDE.has(id) && !!document.querySelector(RESULTS_SEL));
+const hidNow = (id) => !!hud._allHidden || hidOwn(id);
+// (where a part is LAID OUT out of the picture: not for the hide HUD key, which hides the game's whole 2D layer (patch hideOverlay): the parts stay in their places and nothing is
+// built anew. The rebuild lost the bars' place in Shaft's scope: they came back in the top left corner.)
+const layerHooked = () => !!(hud._visible && hud._visible.overlay && hud._visible.overlay.size);
+const hidLaid = (id) => (layerHooked() ? hidOwn(id) : hidNow(id));
 
 /*
  * 0.1.20: presets have a name and a base (which of the game's two interfaces

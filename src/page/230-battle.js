@@ -518,7 +518,8 @@ function battleTimer() {
   // end screen until the next one)
   const fresh = () => { hud._my = { id, dealt: 0, hits: 0, crits: 0, taken: 0, healed: 0, hp: null, dist: 0, last: null, done: false, diag: false, sup: {} }; };
   // (the HUD hidden with its key (V) comes back with the battle: out of it, or joined into another (his find, 0.2.13))
-  if (hud._allHidden && ((!id && nav && store) || (id && t && t.id !== id))) { try { hudToggleAll(false); } catch (e) { hud.warn('hide HUD reset', e); } }
+  // (_hideStays: a replay, a jump there builds the same battle again)
+  if (hud._allHidden && !hud._hideStays && ((!id && nav && store) || (id && t && t.id !== id))) { try { hudToggleAll(false); } catch (e) { hud.warn('hide HUD reset', e); } }
   if (!id) {
     // (left a battle this page was in: its kept time goes; at a page start (t null) nothing is cleared, the battle comes back
     // a moment later)

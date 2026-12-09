@@ -257,7 +257,7 @@ const PATCHES = [
       rebuildVia = null;
       if (m) {
         const dut = m[1].replace(/\$/g, '\\$');
-        const g = new RegExp(`function ([\\w$]+)\\(t\\)\\{var n=[^{}]{0,120}?\\.iqf\\(i,r\\);t\\.[\\w$]+=e;var u=e;null!=t\\.[\\w$]+&&${dut}\\(t,u\\)\\}`).exec(code);
+        const g = new RegExp(`function ([\\w$]+)\\(t\\)\\{var n=[^{}]{0,120}?\\.[\\w$]+\\(i,r\\);t\\.[\\w$]+=e;var u=e;null!=t\\.[\\w$]+&&${dut}\\(t,u\\)\\}`).exec(code);
         if (g) rebuildVia = g[1];
       }
       return re;
@@ -325,6 +325,10 @@ function replaceOnceIn(code, from, to, re, fn) {
   return { matches: 1, code: code.slice(0, from) + part.replace(re, fn) + code.slice(to) };
 }
 
+/** The HUD is hidden with its key (V): asked where the game shows something that's drawn over the battle. */
+const HUD_OFF = '(window.__tkHud&&window.__tkHud.titlesOff())';
+const visEsc = (s) => s.replace(/\$/g, '\\$');
+
 const VISIBILITY_PATCHES = [
   {
     id: 'ownBars',
@@ -363,6 +367,92 @@ const VISIBILITY_PATCHES = [
       return replaceOnceIn(code, start, end,
         /(new [\w$]+\([\w$]+\(\),[\w$]+\(\),r\))(;return u\.)/,
         (m, expr, rest) => hookVisible(expr, vis, 'titleHp') + rest);
+    },
+  },
+  {
+    id: 'titleAll',
+    label: 'Everything above other tanks (hide HUD key)',
+    // The whole of it (name, bars, effect icons), shown anew every frame: this.<all>.<show>(this.<seen>>0&&function(t){var n=t.<all>.<place>;.. With the HUD hidden: not.
+    apply(code, vis) {
+      const W = '[\\w$]+';
+      return replaceOnceIn(code, 0, code.length, new RegExp(`(this\\.(${W})\\.${vis.replace(/\$/g, '\\$')}\\()(this\\.${W}>0&&function\\(t\\)\\{var n=t\\.\\2\\.${W};t\\.${W}\\(n\\),)`),
+        (m, head, all, rest) => `${head}!${HUD_OFF}&&${rest}`);
+    },
+  },
+  // The rest that's drawn over the battle, each where the game shows it anew every frame: with the HUD hidden it isn't shown, its time runs on.
+  {
+    id: 'hideNumbers',
+    label: 'Damage and healing numbers (hide HUD key)',
+    // <cls>.<frame>=function(t,n,i){<text>(this).<show>(!0),n.<project>(this.<at>,
+    apply(code, vis) {
+      const W = '[\\w$]+';
+      return replaceOnceIn(code, 0, code.length, new RegExp(`(=function\\(t,n,i\\)\\{${W}\\(this\\)\\.${visEsc(vis)}\\()!0(\\),n\\.${W}\\(this\\.${W},)`),
+        (m, head, rest) => `${head}!${HUD_OFF}${rest}`);
+    },
+  },
+  {
+    id: 'hideStatus',
+    label: 'Status texts above tanks (hide HUD key)',
+    // ..yx("positionProvider")}(this).<get>(<a>),<text>(this).<show>(n.<project>(<a>,<b>)),
+    apply(code, vis) {
+      const W = '[\\w$]+';
+      return replaceOnceIn(code, 0, code.length,
+        new RegExp(`("positionProvider"\\)\\}\\(this\\)\\.${W}\\(${W}\\(\\)\\.${W}\\),${W}\\(this\\)\\.${visEsc(vis)}\\()(n\\.${W}\\()`),
+        (m, head, rest) => `${head}!${HUD_OFF}&&${rest}`);
+    },
+  },
+  {
+    id: 'hideEmotes',
+    label: 'Emotes above tanks (hide HUD key)',
+    // <cls>.<place>=function(t,n,i,r){if(this.<pic>.<shown>()!==r&&this.<pic>.<show>(r),!r)return ..
+    apply(code, vis) {
+      const W = '[\\w$]+';
+      return replaceOnceIn(code, 0, code.length,
+        new RegExp(`(=function\\(t,n,i,r\\)\\{)(if\\(this\\.(${W})\\.${W}\\(\\)!==r&&this\\.\\3\\.${visEsc(vis)}\\(r\\),!r\\)return )`),
+        (m, head, rest) => `${head}r=r&&!${HUD_OFF};${rest}`);
+    },
+  },
+  {
+    id: 'hidePointers',
+    label: 'Arrows to the tanks that hit you (hide HUD key)',
+    // ..<place>(this,a),<size>(this,a),a.<mesh>.<show>(!0)}},<cls>.toString=function(){return"TankPointer(mesh="
+    apply(code, vis) {
+      const W = '[\\w$]+';
+      return replaceOnceIn(code, 0, code.length,
+        new RegExp(`(\\(this,(${W})\\),\\2\\.${W}\\.${visEsc(vis)}\\()!0(\\)\\}\\},${W}\\(${W}\\)\\.toString=function\\(\\)\\{return"TankPointer\\(mesh=")`),
+        (m, head, a, rest) => `${head}!${HUD_OFF}${rest}`);
+    },
+  },
+  {
+    id: 'hidePoints',
+    label: 'Letters above the control points (hide HUD key)',
+    // The letter's material, set for each picture drawn: ..,o=s<this.<min>?this.<min>/s:1;..,<set>(r.<alpha>,e,i.<alpha>())}: not seen through instead of not shown (its visibility is an event's).
+    apply(code) {
+      const W = '[\\w$]+';
+      return replaceOnceIn(code, 0, code.length,
+        new RegExp(`(,o=s<this\\.(${W})\\?this\\.\\2/s:1;[^{}]{0,400},${W}\\(r\\.${W},e,)(i\\.${W}\\(\\))(\\)\\})`),
+        (m, head, min, alpha, rest) => `${head}${HUD_OFF}?0:${alpha}${rest}`);
+    },
+  },
+  {
+    id: 'hideOverlay',
+    label: 'Flag markers and the game\'s other signs (hide HUD key)',
+    // The layer all 2D parts are in ("GameMode" entity): this.<layer>=new <Group>,this.<lock>=new <Lock>(1,(t=this,function(n){return n?t.<world>().<remove>(t.<layer>):t.<world>().<add>(t.<layer>),
+    apply(code, vis) {
+      const W = '[\\w$]+';
+      return replaceOnceIn(code, 0, code.length,
+        new RegExp(`(this\\.(${W})=)(new ${W})(,this\\.${W}=new ${W}\\(1,\\(t=this,function\\(n\\)\\{return n\\?t\\.(${W})\\(\\)\\.${W}\\(t\\.\\2\\):t\\.\\5\\(\\)\\.${W}\\(t\\.\\2\\),)`),
+        (m, head, layer, made, rest) => `${head}${hookVisible(made, vis, 'overlay')}${rest}`);
+    },
+  },
+  {
+    id: 'hideReticle',
+    label: 'Shaft\'s reticle (hide HUD key)',
+    // both reticles' size, each frame: <size>(<outer>(t),l,l);var v=.17*l; (drawn with no size)
+    apply(code) {
+      const W = '[\\w$]+', at = code.indexOf('"shaft reticle"');
+      return replaceOnceIn(code, at, at < 0 ? at : at + 4000, new RegExp(`(?<!=0\\);|[\\w$])(${W}\\(${W}\\(t\\),(${W}),\\2\\);var ${W}=\\.\\d+\\*\\2;)`),
+        (m, all, l) => `${HUD_OFF}&&(${l}=0);${all}`);
     },
   },
 ];
@@ -3523,7 +3613,8 @@ function dotSpot(code) {
  * - hullAt: in the hull's function, place and rotation are worked out between two physics steps, the matrix made of them comes next:
  *   t.<pos>.<mix>(i.<p>,r.<p>,n),t.<rot>.<mix>(i.<q>,r.<q>,n), | t.<matrix>.<set>(t.<rot>,t.<pos>)}
  * - turretAt: the same for the turret, right after its hull: this.<turn>=<norm>(i);..this.<up>=r+(..)*t, | this.<matrix>.<set>(<axis>,this.<turn>),..
- * - hull: the function from a turret to its hull (throws "tankHull" when there's none); tagged(x, tag): is x a part of the tank with this tag;
+ * - hull: the function from a turret to its hull (throws "tankHull" when there's none); tagged(x, tag): is x a part of the tank with this tag; whole(x): that tank;
+ * - mount: the hull's field with the place its turret stands on (right after turretAt: this.<matrix>.<move>(<hull>(this).<mount>));
  *   f: the field names, { pos, rot, quat: [w, x, y, z], turn, up } (the quaternion's from the engine's slerp)
  */
 function tankSpots(code) {
@@ -3531,7 +3622,7 @@ function tankSpots(code) {
   let bad = null;
   const one = (re) => { const l = [...code.matchAll(new RegExp(re, 'g'))]; if (l.length !== 1 && bad == null) bad = l.length; return l.length === 1 ? l[0] : { groups: {} }; };
   const hull = one(`t\\.(?<pos>${W})\\.${W}\\(i\\.(?<p>${W}),r\\.\\k<p>,n\\),t\\.(?<rot>${W})\\.(?<mix>${W})\\(i\\.(?<q>${W}),r\\.\\k<q>,n\\),(?=t\\.${W}\\.${W}\\(t\\.\\k<rot>,t\\.\\k<pos>\\)\\})`);
-  const turret = one(`=function\\(t\\)\\{var n=${W}\\(this\\.${W},this\\.(?<h>${W})\\),i=this\\.\\k<h>\\+t\\*n\\+this\\.${W};this\\.(?<turn>${W})=${W}\\(i\\);var r=this\\.${W};this\\.(?<up>${W})=r\\+\\(this\\.${W}-r\\)\\*t,(?=this\\.(?<m>${W})\\.${W}\\(${W}\\(\\)\\.${W},this\\.\\k<turn>\\),this\\.\\k<m>\\.${W}\\((?<hull>${W})\\(this\\)\\.)`);
+  const turret = one(`=function\\(t\\)\\{var n=${W}\\(this\\.${W},this\\.(?<h>${W})\\),i=this\\.\\k<h>\\+t\\*n\\+this\\.${W};this\\.(?<turn>${W})=${W}\\(i\\);var r=this\\.${W};this\\.(?<up>${W})=r\\+\\(this\\.${W}-r\\)\\*t,(?=this\\.(?<m>${W})\\.${W}\\(${W}\\(\\)\\.${W},this\\.\\k<turn>\\),this\\.\\k<m>\\.${W}\\((?<hull>${W})\\(this\\)\\.(?<mount>${W})\\))`);
   if (bad != null) return { matches: bad };
   const tag = one(`function ${W}\\(t\\)\\{return t\\.(?<tags>${W})\\.(?<has>${W})\\("LocalTank"\\)\\}`);
   const slerp = one(`\\.${esc(hull.groups.mix)}=function\\(t,n,i\\)\\{var r=1,e=t\\.(?<w>${W})\\*n\\.\\k<w>\\+t\\.(?<x>${W})\\*n\\.\\k<x>\\+t\\.(?<y>${W})\\*n\\.\\k<y>\\+t\\.(?<z>${W})\\*n\\.\\k<z>;`);
@@ -3542,7 +3633,7 @@ function tankSpots(code) {
   if (bad != null) return { matches: bad };
   const { w, x, y, z } = slerp.groups, { tags, has } = tag.groups;
   return {
-    hullAt: hull.index + hull[0].length, turretAt: turret.index + turret[0].length, hull: turret.groups.hull,
+    hullAt: hull.index + hull[0].length, turretAt: turret.index + turret[0].length, hull: turret.groups.hull, mount: turret.groups.mount, whole: (o) => `${o}.${part.groups.of}()`,
     tagged: (o, name) => `${o}.${part.groups.of}().${tags}.${has}("${name}")`,
     f: { pos: hull.groups.pos, rot: hull.groups.rot, quat: [w, x, y, z], turn: turret.groups.turn, up: turret.groups.up },
   };
@@ -3574,9 +3665,11 @@ const REPLAY_PATCHES = [{
   },
 }, {
   /*
-   * The recorder's own tank goes where it was drawn for him (window.__tkHud.tank / .turret, replay-page.js), the others stay the game's. After
+   * The recorder's own tank goes where it was drawn for him (window.__tkHud.tank / .turret, replay-page.js), the others' hulls a curve through what was sent of them
+   * (window.__tkHud.hull(whose (replayFollow), place, rotation)), their turrets stay the game's. After
    * replayWatch: TankCC.local reads false, what it was in the recording is kept beside it (<cc>.tkOwn) and becomes a tag of the tank:
    * _=<cc>.<local>; .. _?<set>(["Tank","LocalTank"]):<one>("Tank")
+   * Every tank, every frame: window.__tkHud.gun(whose (replayFollow), its turret, its hull), for the camera behind another player.
    */
   id: 'replayTank',
   apply(code) {
@@ -3590,10 +3683,30 @@ const REPLAY_PATCHES = [{
     code = `${code.slice(0, here)}${tags[0].groups.cc}.tkOwn?${tags[0].groups.set}(["Tank","ReplayTank"]):${code.slice(here)}`;
     const s = tankSpots(code);
     if (!s.f) return { matches: s.matches };
-    const edits = [[s.hullAt, `${s.tagged('t', 'ReplayTank')}&&window.__tkHud.tank(t.${s.f.pos},t.${s.f.rot}),`],
-      [s.turretAt, `${s.tagged('this', 'ReplayTank')}&&window.__tkHud.turret(this),`]];
+    const edits = [[s.hullAt, `${s.tagged('t', 'ReplayTank')}?window.__tkHud.tank(t.${s.f.pos},t.${s.f.rot}):window.__tkHud.hull(${s.whole('t')}.tkId,t.${s.f.pos},t.${s.f.rot}),`],
+      [s.turretAt, `${s.tagged('this', 'ReplayTank')}&&window.__tkHud.turret(this),window.__tkHud.gun(${s.whole('this')}.tkId,this,${s.hull}(this)),`]];
     for (const [at, x] of edits.sort((a, b) => b[0] - a[0])) code = code.slice(0, at) + x + code.slice(at);
-    return { matches: 1, code: `${code}\n;window.__tkTank=${JSON.stringify(s.f)};` };
+    return { matches: 1, code: `${code}\n;window.__tkTank=${JSON.stringify({ ...s.f, mount: s.mount })};` };
+  },
+}, {
+  /*
+   * Following another player (replay-page.js): the game has no such camera, only one behind the own tank.
+   * - whose tank is it: the battle's list of tanks by their players' ids gets one: =function(t,n){<has>(this.<list>,n)||(this.<map>.<put>(t,n),this.<list>.<add>(n))} -> n.tkId=t
+   * - the follow camera's way of asking how far it's free up to the next wall (0 - 1), a function of its own module: window.__tkCast(a part of a tank, from, way, how often the way)
+   *   function <free>(t,n,i,r){var e;if(t.<world>().<ray>(n,i,r,16,t.<hit>)){var u=t.<hit>.<at>/r,s=50/(r*i.<length>()); ..
+   */
+  id: 'replayFollow',
+  apply(code) {
+    const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
+    const one = (re) => { const l = [...code.matchAll(new RegExp(re, 'g'))]; return l.length === 1 ? l[0] : null; };
+    const list = one(`(?<==function\\(t,n\\)\\{)(?=${W}\\(this\\.(?<l>${W}),n\\)\\|\\|\\(this\\.(?<m>${W})\\.${W}\\(t,n\\),this\\.\\k<l>\\.${W}\\(n\\)\\)\\},${W}\\(${W}\\)\\.${W}=function\\(t\\)\\{var n=this\\.\\k<m>\\.${W}\\(t\\);null==n\\|\\|this\\.\\k<l>\\.${W}\\(n\\)\\})`);
+    const free = one(`(?<=\\})(?=function (?<f>${W})\\(t,n,i,r\\)\\{var e;if\\(t\\.(?<world>${W})\\(\\)\\.${W}\\(n,i,r,16,t\\.(?<hit>${W})\\)\\)\\{var u=t\\.\\k<hit>\\.${W}/r,s=50/\\(r\\*i\\.${W}\\(\\)\\);)`);
+    const hit = free && one(`this\\.${esc(free.groups.hit)}=new (?<cls>${W})(?=[,;])`);
+    if (!list || !hit) return { matches: 0, missing: `list ${!!list}, free ${!!free}, hit ${!!hit}` };
+    const { f, world, hit: h } = free.groups;
+    const edits = [[list.index, 'n.tkId=t,'], [free.index, `window.__tkCast=function(c,n,i,r){return ${f}({${world}:function(){return c.${world}()},${h}:new ${hit.groups.cls}},n,i,r)};`]];
+    for (const [at, x] of edits.sort((a, b) => b[0] - a[0])) code = code.slice(0, at) + x + code.slice(at);
+    return { matches: 1, code };
   },
 }, {
   /*
@@ -3848,9 +3961,15 @@ const REPLAY_PATCHES = [{
     const gives = one('gives', `${W}=(?<pic>${W}\\(\\)\\.${W}\\(${W}\\(\\)\\)),${W}=\\(n=this,i=${W},function\\(t\\)\\{return t\\.(?<set>${W})\\(n\\.${W},i\\),(?<unit>${W})\\}\\);(?<add>t\\.${W}\\()${esc(R.kind)}\\(${esc(R.cls)}\\),!1,${W}\\)`);
     const setView = one('setView', `return n\\.(${W})\\(t\\.${W}\\),${W}\\}\\}\\(this\\);t\\.${W}\\(${esc(R.kind)}\\(${esc(R.view)}\\),!1,${W}\\)`);
     // (it fades only the tank the game's camera sits on)
-    const fade = one('fade', `(?<=function ${W}\\(t,n\\)\\{var i;)t\\.${W}\\(\\)\\.${W}(?=&&\\(${W}\\(t\\)\\.${W}\\(\\)\\.${W}\\(n\\),function\\(t\\)\\{var n=t\\.${W};if\\(null!=n\\)return n;${W}\\("weaponSkin"\\))`);
+    const fade = one('fade', `(?<=function (?<fn>${W})\\(t,n\\)\\{var i;)t\\.${W}\\(\\)\\.${W}(?=&&\\(${W}\\(t\\)\\.${W}\\(\\)\\.${W}\\(n\\),function\\(t\\)\\{var n=t\\.${W};if\\(null!=n\\)return n;${W}\\("weaponSkin"\\))`);
     const S = aimSpot(code);
     if (!S.side) missing += `spot ${S.matches} `;
+    // (both reticles' size, right behind their places: <size>=<x>.<of>(n); )
+    const size = S.side && new RegExp(`^\\*${W},${W}=(?=${W}\\.${W}\\(n\\);)`).exec(code.slice(S.upAt + S.up.length, S.upAt + S.up.length + 100));
+    if (!size) missing += 'size ';
+    // where the own bars are: over the tank; in the scope another place is put on top of that one (<part>.<places>.<add>(r.<place>))
+    const over = one('over', `(?<=[(,\\s])(?<o>${W})=this,(?<f>${W})=function\\(t\\)\\{[^;]{1,60};return[^;]{1,300}\\},\\k<f>\\.callableName="provideDefaultTitlePosition",(?=\\k<f>\\))`);
+    const put = one('put', `(?<=return r=n,\\(i=t\\)\\.${W}\\.${W}\\()r\\.${W}(?=\\),${W}\\(i\\),${W}\\};return n\\.callableName="pushPositionProvider")`);
     // the sounds' start: the turret's motor sound, the aiming; its values
     const snd = one('sounds', `${W}\\((?<cls>${W})\\)\\.${W}=function\\(\\)\\{this\\.${W}=${esc(R.tank)}\\.${W}\\(${W}\\(${W}\\)\\),this\\.${W}=${esc(R.aim)};`);
     const setSnd = snd && one('setSounds', `return n\\.(${W})\\(t\\.${W}\\),${W}\\}\\}\\(this\\);t\\.${W}\\(${esc(R.kind)}\\(${esc(snd.groups.cls)}\\),!1,${W}\\)`);
@@ -3866,13 +3985,18 @@ const REPLAY_PATCHES = [{
     const inView = (name) => view.index + view[0].indexOf(V[name], name === 'follow' ? view[0].indexOf(`this.${V.ff}=`) : name === 'weapon' ? view[0].indexOf(`this.${V.wf}=`) : 0);
     const swap = (name, x) => [inView(name), V[name].length, `(${is(R.tank)}?${x}:${V[name]})`];
     const part = (cls, set) => `${G.add}${R.kind}(${cls}),!1,${set})`;
-    const mine = is(R.tank.replace(/^this/, 't'));
+    const mine = is(R.tank.replace(/^this/, 't')), faded = is(fade[0].replace(/\.[\w$]+$/, ''));
     const edits = [
       [S.at, S.side.length, `(${mine}?window.__tkHud.aim()[0]:${S.side})`],
       [S.upAt, S.up.length, `(${mine}?window.__tkHud.aim()[1]:${S.up})`],
       [snd.index + snd[0].lastIndexOf(R.aim), R.aim.length, `(${is(R.tank)}?{get ${S.moves}(){return window.__tkHud.aim()[2]>.5}}:${R.aim})`],
       [ret.index + ret[0].indexOf(R.aim), R.aim.length, `(${is(R.tank)}?${noAim}:${R.aim})`],
-      [fade.index, fade[0].length, `(${fade[0]}||${is(fade[0].replace(/\.[\w$]+$/, ''))})`],
+      // (the tank out of the picture: the game leaves them where they were last, from outside they go)
+      [over.index + over[0].length, over.groups.f.length, `${over.groups.o}.tkOver=(f=>x=>f(x)||window.__tkHud.away()&&(x[window.__tkVec[0]]=-1e5,!0))(${over.groups.f})`],
+      [put.index, put[0].length, `((a,f)=>x=>(window.__tkHud.away()&&a.tkOver||f)(x))(i,${put[0]})`],
+      // (from outside, the spectator's view: the tank is there, its bars over it, no reticle; __tkRpFade: as it should be now, after a change of the view)
+      [S.upAt + S.up.length + size[0].length, 0, 'window.__tkHud.away()?0:'],
+      [fade.index, fade[0].length, `${faded}&&(window.__tkRpFade=(k=>()=>${fade.groups.fn}(t,k))(n),window.__tkHud.away()&&(n=1));(${fade[0]}||${faded})`],
       swap('weapon', `(s=>({get ${E.e}(){var f=window.__tkHud.reload;return(f?f():1)*${E.cc}(s).${E.most}}}))(this)`),
       swap('aim', noAim),
       swap('follow', `{${follow[0]}(){}}`),
@@ -3883,6 +4007,23 @@ const REPLAY_PATCHES = [{
     const send = one('send', `"onStartSniperMode"`) && [...code.slice(view.index, view.index + 2500).matchAll(new RegExp(`,n\\.${W}\\(\\)\\.(${W})\\(${W}\\),n\\.${W}=`, 'g'))];
     if (!send || send.length !== 1) return { matches: 0, missing: `send ${send ? send.length : ''}` };
     for (const [at, n, x] of edits.sort((a, b) => b[0] - a[0])) code = code.slice(0, at) + x.replaceAll('e.SEND(', `e.${send[0][1]}(`) + code.slice(at + n);
+    return { matches: 1, code };
+  },
+}, {
+  /*
+   * Sounds without a place are the player's own here: his hits (groups "HitmarkPlayer" / "HitmarkEnemy") and Shaft's scope. From outside (window.__tkHud.away()) they're silent,
+   * all the others come from where they are to the spectator's camera anyway (the game listens there). What's said to everybody (flags, kill streaks) stays.
+   * How loud one is, every frame: <2D>.<update>=function(t){this.<loud>=this.<gain>*t.<of>(this.<group>())}; 0 = not played, it goes on where it would be.
+   */
+  id: 'replaySound',
+  apply(code) {
+    const W = '[\\w$]+';
+    const loud = [...code.matchAll(new RegExp(`(?<==function\\(t\\)\\{this\\.${W}=)this\\.${W}\\*t\\.${W}\\((this\\.${W}\\(\\))\\)(?=\\}[,;])`, 'g'))];
+    const scope = [...code.matchAll(new RegExp(`(?<==function\\(t\\)\\{this\\.${W}=t,this\\.${W}=)((${W})\\(t\\.${W},(${W})\\(\\),3\\)),(this\\.${W}=)(\\2\\(t\\.${W},\\3\\(\\),3,!0\\))(?=\\})`, 'g'))];
+    if (loud.length !== 1 || scope.length !== 1) return { matches: 0, missing: `loud ${loud.length}, scope ${scope.length}` };
+    const [l, s] = [loud[0], scope[0]], mine = (x) => `Object.assign(${x},{tkSelf:!0})`;
+    const edits = [[l.index, l[0].length, `(window.__tkHud.away()&&(this.tkSelf||/^Hitmark/.test(${l[1]}))?0:${l[0]})`], [s.index, s[0].length, `${mine(s[1])},${s[4]}${mine(s[5])}`]];
+    for (const [at, n, x] of edits.sort((a, b) => b[0] - a[0])) code = code.slice(0, at) + x + code.slice(at + n);
     return { matches: 1, code };
   },
 }, {
@@ -3934,6 +4075,35 @@ const REPLAY_PATCHES = [{
   },
 }, {
   /*
+   * The game's frame limit (its setting) counts the time that went by: nothing new is drawn while a replay stands still, only a few pictures a second in slow
+   * motion. window.__tkRpLook() = draw this frame anyway (replay-page.js: the spectator's camera moved while it's paused, slow motion).
+   * if(..,this.<left>=i,<less>(this.<left>,<a frame>)<0){this.<last>=t;try{this.<world>.<step>(<time>,<away>)}catch
+   */
+  id: 'replayLook',
+  apply(code) {
+    const W = '[\\w$]+';
+    const l = [...code.matchAll(new RegExp(`(?<=,this\\.(${W})=i,)(?=${W}\\(this\\.\\1,${W}\\)<0\\)\\{this\\.${W}=t;try\\{this\\.${W}\\.${W}\\(${W},${W}\\)\\}catch)`, 'g'))];
+    if (l.length !== 1) return { matches: l.length };
+    return { matches: 1, code: `${code.slice(0, l[0].index)}window.__tkRpLook&&window.__tkRpLook()||${code.slice(l[0].index)}` };
+  },
+}, {
+  /*
+   * A long jump in a replay: most of the game's work per skipped second were its particles (smoke, dust, sparks, measured): not their steps, every shot's and hit's
+   * are born there, and nobody sees them before the last seconds. window.__tkRpFx() (replay-page.js runTo) = none is born in this frame. Where a system takes a
+   * particle out of its pool, null = the pool is empty, which both who ask take:
+   * <take>=function(t){var n=this.<alive>===this.<pool>.<size>?-1:this.<alive>;return n<0?null:(this.<pool>.<to>(n),this.<alive>=this.<alive>+1|0,this.<pool>.<who>=t,this.<pool>)}
+   * The systems themselves go on: what's there dies, an effect that's over ends. optional: without it replays play all the same, jumps as slow as before.
+   */
+  id: 'replayFx',
+  optional: true,
+  apply(code) {
+    const W = '[\\w$]+';
+    const l = [...code.matchAll(new RegExp(`(?<==function\\(t\\)\\{)(?=var n=this\\.(${W})===this\\.(${W})\\.${W}\\?-1:this\\.\\1;return n<0\\?null:\\(this\\.\\2\\.${W}\\(n\\),this\\.\\1=this\\.\\1\\+1\\|0,this\\.\\2\\.${W}=t,this\\.\\2\\)\\})`, 'g'))];
+    if (l.length !== 1) return { matches: l.length };
+    return { matches: 1, code: `${code.slice(0, l[0].index)}if(window.__tkRpFx&&window.__tkRpFx())return null;${code.slice(l[0].index)}` };
+  },
+}, {
+  /*
    * Going back in a replay = the same battle again in the running game (replay-page.js again()): its connection ends, the game takes the battle down, then a new
    * one opens and is set up as usual. For that (window.__tkRpAgain):
    * - when the battle goes the game leaves it (its picture goes, the next battle gets a new one), but not for the lobby: that waits for the lobby's data under a
@@ -3959,12 +4129,13 @@ const REPLAY_PATCHES = [{
 }];
 
 /**
- * The game's script for the replay window -> { code, failed: [ids], hud } (one failed: it can't play replays). With the client's own patches, so the HUD is the
- * player's (hud: true); if the replay's don't fit on top of them: without (the game's HUD). Never in it: the recorder's.
+ * The game's script for the replay window -> { code, failed: [ids], slow: [ids], hud } (one failed: it can't play replays; slow: optional ones that didn't fit, it
+ * plays without them). With the client's own patches, so the HUD is the player's (hud: true); if the replay's don't fit on top of them: without (the game's HUD).
+ * Never in it: the recorder's.
  */
 function replayScript(original) {
   const build = (skip) => {
-    const r = applyPatches(original, skip), failed = [];
+    const r = applyPatches(original, skip), failed = [], slow = [];
     let code = r.code;
     const cam = r.report.find((x) => x.id === 'endCamera');
     if (!cam || !cam.ok) {
@@ -3974,10 +4145,10 @@ function replayScript(original) {
     for (const p of REPLAY_PATCHES) {
       let x;
       try { x = p.apply(code); } catch { x = null; }
-      if (x && x.code) code = x.code; else failed.push(p.id);
+      if (x && x.code) code = x.code; else (p.optional ? slow : failed).push(p.id);
     }
     if (!failed.length && !compiles(code)) failed.push('script');
-    return { code, failed, hud: !skip.includes('all') };
+    return { code, failed, slow, hud: !skip.includes('all') };
   };
   const full = build(['replayRec', 'recTank', 'recReload', 'recAim', 'recDot']);
   return full.failed.length ? build(['all']) : full;

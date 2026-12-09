@@ -258,7 +258,7 @@ module.exports = async function look(client) {
   });
 
   // (the first battle with a replay, if there's one: played for a moment in its own window)
-  await check('match history: ▶ Replay plays the battle in a window of its own, Esc closes it, the game goes on', async () => {
+  await check('match history: ▶ Replay plays the battle in a window of its own, Esc twice closes it, the game goes on', async () => {
     if ((await page.evaluate(() => window.__tkTest.settings().matchHistory)) === false) return;
     await home(client);
     await page.evaluate(() => document.activeElement && document.activeElement.blur());
@@ -291,7 +291,7 @@ module.exports = async function look(client) {
       expect(b.errors).toBe(0);
       await expect(hist.locator('.tkh-toast.on')).toHaveCount(0);
     } finally {
-      await client.app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows().find((x) => /^Replay/.test(x.getTitle())); if (w) w.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); });
+      await client.app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows().find((x) => /^Replay/.test(x.getTitle())); if (w) for (let i = 0; i < 2; i++) w.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); });
     }
     await poll(() => inWin('1')).toBe('closed');
     await page.bringToFront();

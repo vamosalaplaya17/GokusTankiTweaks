@@ -149,8 +149,8 @@ window.addEventListener('keyup', (e) => {
 }, true);
 /*
  * Hide / show the whole HUD (key hudHideKey, default V; Controls › Tanki Tweaks): in a battle every HUD part goes
- * (hud._allHidden: the HTML parts by CSS, the canvas ones through hidNow like a preset's hidden parts, laid out again
- * by a rebuild), the same key brings it back. Not saved: a new start shows the HUD. The chat shows while you type in it.
+ * (hud._allHidden: the HTML parts by CSS, the canvas ones through hidNow like a preset's hidden parts, and their
+ * whole layer; a rebuild only without the layer's patch), the same key brings it back. Not saved: a new start shows the HUD. The chat shows while you type in it.
  */
 let hudHideDown = ''; // the key whose press was taken here: only its release is too (0.3.0: set to e.g. Alt+W, every release of W was, and the tank drove on)
 function hudToggleAll(on) {
@@ -158,9 +158,9 @@ function hudToggleAll(on) {
   document.documentElement.toggleAttribute('data-tk-hudoff', on);
   applyCss();
   for (const el of ELEMENTS) if (el.visibility) { try { hud.applyVisibility(el.id); } catch (e) { /* not there */ } }
-  // (the centre dot: patch aimDot; the kill feed (patch battleLog) is an element with visibility above)
-  for (const id of ['aimDot']) { try { hud.applyVisibility(id); } catch (e) { /* not there */ } }
-  try { hud.requestRebuild(); } catch (e) { hud.warn('hide HUD rebuild', e); }
+  // (the centre dot: patch aimDot; the game's whole 2D layer with the flag markers: patch hideOverlay; the kill feed (patch battleLog) is an element with visibility above)
+  for (const id of ['aimDot', 'overlay']) { try { hud.applyVisibility(id); } catch (e) { /* not there */ } }
+  if (!layerHooked()) { try { hud.requestRebuild(); } catch (e) { hud.warn('hide HUD rebuild', e); } }
 }
 window.addEventListener('keydown', (e) => {
   const k = ownKey('hudHideKey', HUD_HIDE_KEY);

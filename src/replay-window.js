@@ -34,6 +34,7 @@ function allowed(method, url) {
   return u.hostname === 'tankionline.com' && /^\/play(\/|$)/.test(u.pathname) ? (/\/static\/js\/main\.[^/]+\.js$/.test(u.pathname) ? 'script' : 'get') : null;
 }
 
+let flying = { pace: 1, smooth: false }; // (how he flies as the spectator: the same in the next replay, until the client is closed)
 let win = null, job = null; // job = { script, tape, game, log, code (promise) }
 let sealed = null;
 const ANY = { 'access-control-allow-origin': '*' };
@@ -77,9 +78,10 @@ function seal() {
     return new Response(r.body, { status: r.status, headers: h });
   });
   ses.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(https|blob|data|devtools):/.test(d.url) }));
-  // (the screen stays on while a replay plays; fullscreen is the window's own, F11)
-  ses.setPermissionRequestHandler((_wc, p, cb) => cb(p === 'screen-wake-lock'));
-  ses.setPermissionCheckHandler((_wc, p) => p === 'screen-wake-lock');
+  // (the screen stays on while a replay plays; the mouse is held while the spectator looks around; fullscreen is the window's own, F11)
+  const may = (p) => p === 'screen-wake-lock' || p === 'pointerLock';
+  ses.setPermissionRequestHandler((_wc, p, cb) => cb(may(p)));
+  ses.setPermissionCheckHandler((_wc, p) => may(p));
   ses.on('will-download', (e) => e.preventDefault());
   sealed = ses;
   return ses;
@@ -129,14 +131,17 @@ async function open(o) {
     webPreferences: { preload: path.join(__dirname, 'replay-page.js'), partition: STORE, sandbox: true, contextIsolation: false, nodeIntegration: false, backgroundThrottling: false },
   });
   const me = win, wc = win.webContents;
-  let loads = 0, menu = false; // (menu: the speed's is open, Esc is the page's then)
-  const stop = (text, why) => { o.log('replay window:', why || text); if (!me.isDestroyed()) wc.loadURL(NOTE(text)).catch(() => {}); };
+  let loads = 0, esc = false, plays = false, asked = 0; // (esc: it's the page's: one of the bar's menus is open, the mouse turns the view; asked: when the first Esc was pressed)
+  const stop = (text, why) => { plays = false; o.log('replay window:', why || text); if (!me.isDestroyed()) wc.loadURL(NOTE(text)).catch(() => {}); };
   wc.setAudioMuted(true); // (until it plays: a later round is run up to first)
   const cl = o.client;
-  wc.ipc.on('tk:rp-tape', (ev) => { ev.returnValue = { about, ram: { all: os.totalmem(), free: os.freemem() }, tape: mine.tape, game: mine.game, client: cl ? { code: cl.code, settings: { ...cl.settings, ...NOT_HERE }, version: cl.version } : null }; });
+  wc.ipc.on('tk:rp-tape', (ev) => { ev.returnValue = { about, flying, ram: { all: os.totalmem(), free: os.freemem() }, tape: mine.tape, game: mine.game, client: cl ? { code: cl.code, settings: { ...cl.settings, ...NOT_HERE }, version: cl.version } : null }; });
   wc.ipc.handle('tk:rp-font', (_ev, name) => (cl && cl.font && typeof name === 'string' ? cl.font(name) : null));
   wc.ipc.on('tk:rp-say', (_ev, what, text) => {
-    if (what === 'menu') { menu = text === 'on'; return; }
+    if (what === 'esc') { esc = text === 'on'; return; }
+    if (what === 'playing') plays = true;
+    if (what === 'stuck') plays = false;
+    if (what === 'flying') { const [pace, smooth] = String(text).split(' '); flying = { pace: Number(pace) || 1, smooth: smooth === 'true' }; return; }
     if (what === 'sound') { wc.setAudioMuted(text !== 'on'); return; } // (off: paused, jumping, slow)
     o.log(`replay window: ${String(what).slice(0, 20)} ${String(text).slice(0, 600)}`.trim());
   });
@@ -151,11 +156,16 @@ async function open(o) {
   wc.on('render-process-gone', (_ev, d) => { if (d.reason !== 'clean-exit') stop('The replay stopped', `page process gone: ${d.reason}`); });
   wc.on('before-input-event', (ev, i) => {
     if (i.type !== 'keyDown') return;
-    if (i.key === 'Escape' && menu) return;
-    if (i.key === 'Escape') { ev.preventDefault(); if (!i.isAutoRepeat) me.close(); }
+    if (i.key === 'Escape' && esc) { asked = 0; return; }
+    if (i.key === 'Escape') {
+      // (while it plays: the first one goes to the page, which says so at the top; the second within 3 s (ESC_MS there) closes. Loading, or a text instead of it: at once)
+      if (plays && !i.isAutoRepeat && !(Date.now() - asked < 3200)) { asked = Date.now(); return; }
+      ev.preventDefault();
+      if (!i.isAutoRepeat) me.close();
+    }
     else if (i.key === 'F11') { ev.preventDefault(); if (!i.isAutoRepeat) me.setFullScreen(!me.isFullScreen()); }
     else if (i.key === 'F12') { ev.preventDefault(); if (!i.isAutoRepeat) wc.toggleDevTools(); }
-    else if (i.key === 'F5' || (i.control && 'rRwW'.includes(i.key))) ev.preventDefault();
+    else if (i.key === 'F5' || (i.control && 'rR'.includes(i.key))) ev.preventDefault(); // (Ctrl + W is the page's: the spectator flies up and on. There's no menu that would close the window)
   });
   me.on('closed', () => { if (win === me) { win = null; job = null; } });
   o.log(`replay window: ${name}, ${Math.round(t.end / 1000)} s from ${Math.round(t.from / 1000)} s, ${t.ms.length} steps, ${t.camMs.length} cameras`);

@@ -8,6 +8,7 @@
  * - The recorder's own tank: the server never sent it back to him, so what his client sent becomes what everybody else was sent (OWN, ownShot).
  *   His shots: most turrets (SHOTS). The recording has all of them, so files made now gain the others later.
  * - His tank's way: as it was drawn for him (20 times a second). A file without that (the very first ones): worked out from what his client sent (ownWay).
+ * - The other tanks' ways (otherWays): nobody has more of them than a place every 100 - 350 ms, but here the next one is known as well.
  * - "Loaded" (the game's answer once a player's parts are there): the tape waits there until the replay's game has said the same.
  */
 
@@ -72,8 +73,9 @@ function ownMessage(x, me) {
   if (x.data.length < 16) return null;
   const method = ID(x.data, 8), obj = x.data.subarray(0, 8);
   if (OWN[method]) {
-    if (x.data.length < 20) return null;
     const [to, cut] = OWN[method];
+    // (another length than today's: the game changed it, and what's cut off in front may be wrong. Left out: the own tank is drawn from what was recorded of it anyway)
+    if (x.data.length !== 16 + cut + MOVES[to]) return null;
     // (a 0 bit in front of its optional map: object and method are written out, not an alias)
     const bits = 1 + x.bits, map = Buffer.alloc((bits + 7) >> 3);
     for (let i = 0; i < x.bits; i++) if (x.map[i >> 3] & (128 >> (i & 7))) map[(i + 1) >> 3] |= 128 >> ((i + 1) & 7);
@@ -103,13 +105,13 @@ function ownMessage(x, me) {
   return [4, Buffer.from([(no[0] ? 64 : 0) | (no[1] ? 32 : 0) | (no[2] ? 16 : 0)]), Buffer.concat([obj, hex(FIRE[1]), me, a.subarray(0, n)])];
 }
 
-/** A sent place (the last 23 bytes): x y z in quarter units (19 bits each), its three angles and its speed per second (13 bits each). */
+/** A sent place (the last 23 bytes): x y z in quarter units (19 bits each), its three angles, its speed and how fast it turns per second (13 bits each). */
 function placeOf(data) {
   const b = data.subarray(data.length - 23);
   let p = 0;
   const bits = (n) => { let v = 0; for (let i = 0; i < n; i++, p++) v = v * 2 + ((b[p >> 3] >> (7 - (p & 7))) & 1); return v; };
   const three = (n, by) => [0, 1, 2].map(() => (bits(n) - 2 ** (n - 1)) * by);
-  return { pos: three(19, 0.25), rot: three(13, 0.0007669904), vel: three(13, 1) };
+  return { pos: three(19, 0.25), rot: three(13, 0.0007669904), vel: three(13, 1), spin: three(13, 0.005) };
 }
 /** The game's order: around x, then y, then z -> w x y z. */
 function quatOf([x, y, z]) {
@@ -139,6 +141,157 @@ function ownWay(list) {
     }
   });
   return out;
+}
+
+/*
+ * The other tanks. Movement comes several at a time in one packet, a command = its alias (1 byte) or object and method written out (8 + 8), then what it says: these are all of
+ * them, with their lengths (movement isn't listed behind its packet, everything else is). ALIAS tells which byte stands for what: the byte, object, method.
+ */
+const PLACE = '513e03aef8d44344', ALIAS = '718238ca2a0aed76', KILLED = '30a02c532861ceb5', SPAWNED = '37e8893cede4fa6b';
+const MOVES = { [PLACE]: 23, '1b097f994d858f42': 4, '7c8ee3ef8df4715b': 4, '6e9c40477fdfadcc': 2, '0bde1279d5073770': 3, '313e2d3c89ad6cb1': 8 }; // (place, turret twice, tracks, hover, ping)
+const STARTS = new Set(Object.keys(MOVES).map((h) => parseInt(h.slice(0, 8), 16)));
+const STATE = new Set(Object.keys(MOVES).filter((h) => h !== '313e2d3c89ad6cb1')); // (what stays true until the next one of its kind: all but the ping)
+/**
+ * -> { places: Map: tank (its player's id, hex) -> [{ ms, pos, rot, vel, spin (radians per second, around x y z), guess: true = read behind a listed command, and where
+ * that one ends is a guess; raw: its bytes with the alias in front } or { ms, cut: true } (killed, back)], sure: Map: a packet's number in list -> [[object, method]] = the movement at its front, read for certain }
+ */
+function placesOf(list) {
+  const alias = new Map(), out = new Map(), sure = new Map();
+  const put = (obj, x) => { if (!out.has(obj)) out.set(obj, []); out.get(obj).push(x); };
+  /** The movement command at i: [object, method, its data from, to] or null. */
+  const one = (d, i) => {
+    const a = alias.get(d[i]);
+    if (a && MOVES[a[1]]) return i + 1 + MOVES[a[1]] <= d.length ? [a[0], a[1], i + 1, i + 1 + MOVES[a[1]], true] : null;
+    if (i + 16 > d.length || !STARTS.has(d.readUInt32BE(i + 8))) return null;
+    const m = ID(d, i + 8), n = MOVES[m];
+    return n && i + 16 + n <= d.length ? [ID(d, i), m, i + 16, i + 16 + n] : null;
+  };
+  /** Nothing but movement from i to end: all of it, or null. */
+  const run = (d, i, end) => { const l = []; while (i < end) { const c = one(d, i); if (!c || c[3] > end) return null; l.push(c); i = c[3]; } return l; };
+  for (let n = 0; n < list.length; n++) {
+    const { kind, ms, data: d } = list[n], packet = n;
+    if (kind !== 0) continue;
+    // (raw: one read for certain, by its alias: as it stands there, for placedAgain)
+    const add = (l, guess) => { for (const [obj, m, a, b, short] of l || []) if (m === PLACE) put(obj, { ms, ...placeOf(d.subarray(a, b)), ...(guess ? { guess } : short ? { raw: Buffer.from(d.subarray(a - 1, b)) } : {}) }); };
+    const listed = [];
+    while (list[n + 1] && list[n + 1].kind === 2) listed.push(list[++n]);
+    const starts = listed.map((c) => (c.at >= 16 && ID(d, c.at - 16) === c.obj && ID(d, c.at - 8) === c.method ? c.at - 16 : c.at - 1));
+    const front = run(d, 0, starts.length ? starts[0] : d.length);
+    add(front, false);
+    if (front && front.length) sure.set(packet, front.map((c) => [c[0], c[1]]));
+    listed.forEach((c, i) => {
+      if (c.method === ALIAS && c.at + 17 <= d.length) alias.set(d[c.at], [ID(d, c.at + 1), ID(d, c.at + 9)]);
+      if (c.method === KILLED || c.method === SPAWNED) put(c.obj, { ms, cut: true });
+      // (where a listed one ends isn't known: the first place from which on there's nothing but movement)
+      const end = i + 1 < starts.length ? starts[i + 1] : d.length;
+      for (let e = c.at; e < end; e++) { const l = run(d, e, end); if (l) { add(l, true); break; } }
+    });
+  }
+  return { places: out, sure };
+}
+const away = (a, b) => Math.hypot(...a.pos.map((x, k) => b.pos[k] - x));
+/**
+ * The server sends every 50 ms what came in since: a place can be so much older than the one after it, and the tank would drive in jerks. How long it really took from one to the
+ * next is in the places and speeds; every time is moved so that this fits and it's still near where it came in (least squares, one row after the other).
+ */
+function rightTimes(l) {
+  const n = l.length, pull = 0.2, mid = Array(n).fill(pull), off = Array(n).fill(0), r = Array(n).fill(0);
+  for (let i = 0; i + 1 < n; i++) {
+    const a = l[i], b = l[i + 1], h = b.ms - a.ms;
+    if (h > LATE.gap || a.end) continue;
+    const way = a.pos.map((x, k) => b.pos[k] - x), v = a.vel.map((x, k) => (x + b.vel[k]) / 2), fast = Math.hypot(...v);
+    if (fast < 150) continue;
+    const took = (1000 * way.reduce((s, x, k) => s + x * v[k], 0)) / (fast * fast);
+    if (took < 0 || took > LATE.took || Math.abs(took - h) > LATE.off || Math.hypot(...way.map((x, k) => x - (v[k] * took) / 1000)) > 60) continue;
+    const w = Math.min(1, fast / 600) / (1 + (Math.hypot(...a.vel.map((x, k) => b.vel[k] - x)) / 500) ** 2);
+    mid[i] += w; mid[i + 1] += w; off[i] = -w; r[i] -= w * (took - h); r[i + 1] += w * (took - h);
+  }
+  for (let i = 1; i < n; i++) { const m = off[i - 1] / mid[i - 1]; mid[i] -= m * off[i - 1]; r[i] -= m * r[i - 1]; }
+  for (let i = n - 1; i >= 0; i--) r[i] = (r[i] - (i + 1 < n ? off[i] * r[i + 1] : 0)) / mid[i];
+  let last = -Infinity;
+  return l.map((x, i) => { last = Math.max(last + 1, x.ms + Math.max(-LATE.most, Math.min(LATE.most, r[i]))); return { ...x, ms: last }; });
+}
+// (gap: ms between two that came in, more = not one way; took: ms the tank needed at most; off: so far apart the two may be; most: a time is moved by this at most)
+const LATE = { gap: 1000, took: 600, off: 400, most: 350 };
+const HIT = 60; // (units: two places' speeds so far from the way between them = something stopped the tank on the way)
+/**
+ * -> { ids (one per tank, the game's numbers: "low,high"), at (at[i] .. at[i + 1] = its places), ms, v (15 each: x y z, speed, rotation w x y z, how that changes per second,
+ * its way to the next place: 1 = a curve through both, 2 = it stands until just before that one, 3 = a curve that stays between both (it ran into something), 0 = not known) }:
+ * replay-page.js draws that (wayAt).
+ */
+function otherWays(places) {
+  const ids = [], at = [0], ms = [], v = [];
+  for (const [obj, all] of places) {
+    let l = [];
+    // (two at the same time: the later one counts, but not a guessed one over one read for certain)
+    for (const x of all) { const a = l[l.length - 1]; if (x.cut) { if (a) a.end = true; } else if (a && !a.end && x.ms - a.ms < 5) { if (!x.guess || a.guess) l[l.length - 1] = x; } else l.push(x); }
+    // (not places at all, something else that looked like some: far from the one before, and soon there's one near that again)
+    const real = [];
+    l.forEach((x, i) => { const a = real[real.length - 1]; if (!a || a.end || x.end || away(a, x) < 2500 || !l.slice(i + 1, i + 7).some((y) => away(a, y) < 2500)) real.push(x); });
+    l = real;
+    if (l.length < 2) continue;
+    // (two that end up at the same moment: the later one)
+    l = rightTimes(l).filter((x, i, all) => x.end || !all[i + 1] || all[i + 1].ms - x.ms >= 5);
+    if (l.length < 2) continue;
+    let last = null;
+    l.forEach((x, i) => {
+      const b = l[i + 1], h = b ? (b.ms - x.ms) / 1000 : 0;
+      let q = quatOf(x.rot);
+      if (last && q.reduce((s, y, k) => s + y * last[k], 0) < 0) q = q.map((y) => -y);
+      last = q;
+      const [w, i_, j, k] = q, [X, Y, Z] = x.spin, turn = [-X * i_ - Y * j - Z * k, X * w + Y * k - Z * j, Y * w + Z * i_ - X * k, Z * w + X * j - Y * i_].map((y) => y / 2);
+      // (driving, the next one comes soon and is where it can have got to: 1. Standing it says so every few seconds only: 2, no curve through that, its speeds times
+      // so many seconds would take it far away and back)
+      // (miss: how far the two speeds are from the way between them. Much = it ran into something on the way, the ground after a fall, a wall, a tank: 3, a curve
+      // that never leaves what's between both places; with those speeds it went on through the ground for a moment and came back, every dip of more than 20 units had > 60)
+      const miss = b ? Math.hypot(...x.pos.map((y, n) => b.pos[n] - y - ((x.vel[n] + b.vel[n]) / 2) * h)) : 0;
+      const known = !b || x.end ? 0 : h < 0.8 ? (miss < HIT ? 1 : miss < 300 ? 3 : 0) : away(x, b) < 20 && Math.hypot(...x.vel) < 60 ? 2 : 0;
+      ms.push(x.ms); v.push(...x.pos, ...x.vel, ...q, ...turn, known);
+    });
+    const id = BigInt(`0x${obj}`);
+    ids.push([id, id >> 32n].map((y) => Number(BigInt.asIntN(32, y))).join());
+    at.push(ms.length);
+  }
+  return { ids, at: Uint32Array.from(at), ms: Float64Array.from(ms), v: Float32Array.from(v) };
+}
+
+/**
+ * After a jump the game has a tank that stands since before the last seconds only from the last place it sent. It turns its own tank there for a moment (~2.5 s) and
+ * gives up: far off before, the hull stays off (seen: 53 and 131 degrees), and with it the turret, which holds its direction on the map. Told the same place again
+ * on the way, it gets there (replay-page.js runTo). -> { ms (when it was sent), to (ms: up to there it's the tank's newest and the tank wasn't killed or back),
+ * who (index into ids), ids ("low,high"), at (at[i] .. at[i + 1] = its packet), bytes }: every place that stays the newest for more than `least` ms, as a packet
+ * of its own, which is what the server sends for one place (5 bits, the first one set, the alias, 23 bytes: 2,018 of them in two recordings).
+ */
+function placedAgain(places, least = 15000) {
+  const ms = [], to = [], who = [], ids = [], parts = [];
+  for (const [obj, all] of places) {
+    const id = BigInt(`0x${obj}`), k = ids.push([id, id >> 32n].map((y) => Number(BigInt.asIntN(32, y))).join()) - 1;
+    all.forEach((x, i) => {
+      const end = all[i + 1] ? all[i + 1].ms : Infinity;
+      if (!x.raw || end - x.ms <= least) return;
+      ms.push(x.ms); to.push(end); who.push(k); parts.push(frame(5, Buffer.from([0x80]), x.raw));
+    });
+  }
+  const at = new Uint32Array(parts.length + 1);
+  parts.forEach((p, i) => { at[i + 1] = at[i] + p.length; });
+  return { ms: Float64Array.from(ms), to: Float64Array.from(to), who: Uint32Array.from(who), ids, at, bytes: new Uint8Array(Buffer.concat(parts)) };
+}
+
+/**
+ * Who was killed when, and by whom (the 8 bytes behind KILLED: the killer, in every one of 56 looked at) -> { ids ("low,high"), ms, who, by (index into ids; -1: by nobody
+ * else) }: the auto switch looks ahead with it (replay-page.js autoNext).
+ */
+function fights(list) {
+  const ids = [], at = new Map(), ms = [], who = [], by = [];
+  const k = (hex) => { if (!at.has(hex)) { const id = BigInt(`0x${hex}`); at.set(hex, ids.push([id, id >> 32n].map((y) => Number(BigInt.asIntN(32, y))).join()) - 1); } return at.get(hex); };
+  let packet = null;
+  for (const x of list) {
+    if (x.kind === 0) packet = x;
+    if (x.kind !== 2 || x.method !== KILLED || !/^[0-9a-f]{16}$/.test(x.obj)) continue;
+    const d = packet && packet.data, killer = d && x.at >= 0 && x.at + 8 <= d.length ? ID(d, x.at) : '';
+    ms.push(x.ms); who.push(k(x.obj)); by.push(killer && killer !== x.obj && !/^0+$/.test(killer) ? k(killer) : -1);
+  }
+  return { ids, ms: Float64Array.from(ms), who: Uint32Array.from(who), by: Int32Array.from(by) };
 }
 
 /**
@@ -171,8 +324,9 @@ function madeDot(camMs, cam, way) {
 
 /**
  * -> { space (the battle's id, 8 bytes), ms / kind / at (one per step, at[i] .. at[i + 1] = its bytes; kind 0 = a packet for the game, 1 = wait for its
- * "loaded" with the number in these 4 bytes, 2 = Shaft's scope: 0 = being opened, 1 = shot through it), light (1 = movement only: a jump leaves the old ones out), bytes, camMs, cam (6 per camera: x y z, pitch roll yaw), tankMs, tank (9: x y z, rotation w x y z, turret
- * angle, barrel), zoomMs, zoom (1: field of view), fillMs, fill (1: the reload bar, 0 - 1), aimMs, aim (3: Shaft's reticle), dotMs, dot (1: the dot's height, 0 - 1), from (ms: where the round begins), end (ms) }.
+ * "loaded" with the number in these 4 bytes, 2 = Shaft's scope: 0 = being opened, 1 = shot through it), light (1 = movement only: a jump leaves the old ones out), until (ms: up to
+ * there it has a tank's newest place, turret or tracks, so a jump to before that keeps it), bytes, camMs, cam (6 per camera: x y z, pitch roll yaw), tankMs, tank (9: x y z, rotation w x y z, turret
+ * angle, barrel), tankCuts (ms: the own tank was killed, came back), ways (the other tanks', otherWays), again (places a jump tells the game once more, placedAgain), kills (who was killed when, by whom: fights), zoomMs, zoom (1: field of view), fillMs, fill (1: the reload bar, 0 - 1), aimMs, aim (3: Shaft's reticle), dotMs, dot (1: the dot's height, 0 - 1), from (ms: where the round begins), end (ms) }.
  * list: records(), meta: the file's. Throws when there's no battle in it.
  */
 function tape(list, meta = {}) {
@@ -180,13 +334,28 @@ function tape(list, meta = {}) {
   if (!first || first.data.length !== 41 || first.data[0] !== 3 || ins < 2) throw new Error('no battle in it');
   const move = list.find((x) => x.kind === 1 && x !== first && x.data.length >= 16 && ID(x.data, 8) === MOVE);
   const me = move ? Buffer.from(move.data.subarray(0, 8)) : null;
-  const ms = [], kind = [], light = [], parts = [], camMs = [], cam = [], zoomMs = [], zoom = [], fillMs = [], fill = [], aimMs = [], aim = [], dotMs = [], dot = [];
+  const ms = [], kind = [], light = [], until = [], parts = [], camMs = [], cam = [], zoomMs = [], zoom = [], fillMs = [], fill = [], aimMs = [], aim = [], dotMs = [], dot = [];
   let way = [];
-  const add = (t, k, b, l = 0) => { ms.push(t); kind.push(k); light.push(l); parts.push(b); };
+  const add = (t, k, b, l = 0) => { ms.push(t); kind.push(k); light.push(l); until.push(0); parts.push(b); };
+  /*
+   * A jump leaves old movement out, but not what a tank said last: one that has stood somewhere for a minute would be where it came into the battle, its turret straight on.
+   * The step just added says these things ([object, method]): each one's step before it is the newest until now.
+   */
+  const newest = new Map();
+  const says = (l) => {
+    const s = ms.length - 1;
+    for (const [obj, m] of l || []) {
+      if (!STATE.has(m)) continue;
+      const was = newest.get(obj + m);
+      if (was != null) until[was] = Math.max(until[was], ms[s]);
+      newest.set(obj + m, s);
+    }
+  };
+  const { places, sure } = placesOf(list);
   let got = 0;
   for (const [i, x] of list.entries()) {
     // (the recorder lists every command that isn't movement behind its packet: none there = movement only)
-    if (x.kind === 0) add(x.ms, 0, frame(x.bits, x.map, x.data), ++got > 2 && !(list[i + 1] && list[i + 1].kind === 2) ? 1 : 0);
+    if (x.kind === 0) { add(x.ms, 0, frame(x.bits, x.map, x.data), ++got > 2 && !(list[i + 1] && list[i + 1].kind === 2) ? 1 : 0); says(sure.get(i)); }
     else if (x.kind === 3) { camMs.push(x.ms); cam.push(...x.pos, ...x.rot); }
     else if (x.kind === 4) way.push([x.ms, ...x.pos, ...x.quat, ...x.turret]);
     else if (x.kind === 5) { zoomMs.push(x.ms); zoom.push(x.fov); }
@@ -199,9 +368,12 @@ function tape(list, meta = {}) {
       if (what === SHAFT.open) add(x.ms, 2, Buffer.from([0]));
       if (what === SHAFT.aimed) add(x.ms, 2, Buffer.from([1]));
       const m = ownMessage(x, me);
-      if (m) add(x.ms, 0, frame(...m), OWN[what] ? 1 : 0);
+      if (m) { add(x.ms, 0, frame(...m), OWN[what] ? 1 : 0); if (OWN[what]) says([[ID(x.data, 0), OWN[what][0]]]); }
     }
   }
+  for (const s of newest.values()) until[s] = Infinity;
+  // (the own tank's deaths and returns: nothing is written of it in between)
+  const mine = me ? me.toString('hex') : '', tankCuts = list.filter((x) => x.kind === 2 && x.obj === mine && (x.method === KILLED || x.method === SPAWNED)).map((x) => x.ms);
   if (!way.length) way = ownWay(list);
   if (!dot.length) for (const [t, h] of madeDot(camMs, cam, way)) { dotMs.push(t); dot.push(h); }
   const at = new Uint32Array(parts.length + 1);
@@ -210,8 +382,8 @@ function tape(list, meta = {}) {
   // (a later round's file begins with what built the battle; its first camera = the round before it was over)
   const round = Number.isFinite(meta.from) && Number.isFinite(meta.start) ? meta.from - meta.start : -1;
   const from = round >= 0 && round < end ? Math.max(cam0, round) : cam0;
-  return { space: new Uint8Array(first.data.subarray(33, 41)), ms: Float64Array.from(ms), kind: Uint8Array.from(kind), light: Uint8Array.from(light), at, bytes: new Uint8Array(Buffer.concat(parts)),
-    camMs: Float64Array.from(camMs), cam: Float32Array.from(cam), tankMs: Float64Array.from(way, (x) => x[0]), tank: Float32Array.from(way.flatMap((x) => x.slice(1))),
+  return { space: new Uint8Array(first.data.subarray(33, 41)), ms: Float64Array.from(ms), kind: Uint8Array.from(kind), light: Uint8Array.from(light), until: Float64Array.from(until), at, bytes: new Uint8Array(Buffer.concat(parts)),
+    camMs: Float64Array.from(camMs), cam: Float32Array.from(cam), tankMs: Float64Array.from(way, (x) => x[0]), tank: Float32Array.from(way.flatMap((x) => x.slice(1))), tankCuts: Float64Array.from(tankCuts), ways: otherWays(places), again: placedAgain(places), kills: fights(list),
     zoomMs: Float64Array.from(zoomMs), zoom: Float32Array.from(zoom), fillMs: Float64Array.from(fillMs), fill: Float32Array.from(fill),
     aimMs: Float64Array.from(aimMs), aim: Float32Array.from(aim), dotMs: Float64Array.from(dotMs), dot: Float32Array.from(dot), from, end, ...whose(meta) };
 }
@@ -248,4 +420,4 @@ function maxPeople(list, map) {
   return 0;
 }
 
-module.exports = { tape, maxPeople, frame, LOADED, OWN, SHOTS, FIRE, SHAFT, SCOPE };
+module.exports = { tape, maxPeople, frame, LOADED, OWN, SHOTS, FIRE, SHAFT, SCOPE, MOVES, ALIAS, KILLED, SPAWNED };
