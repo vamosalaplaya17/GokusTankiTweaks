@@ -126,6 +126,7 @@ const DEFAULT_SETTINGS = {
   endShot: true,          // end screen: screenshot button next to the results (saves to Pictures\Goku's Tanki Tweaks)
   flashAway: true,        // taskbar button flashes when a battle starts / an invitation comes while the client is in the background
   muteAway: false,        // game sound off while the game window isn't in front
+  mouseJumps: true,       // the camera's jumps with the game's mouse acceleration on are taken out (235-mouse-jumps, 0.3.1)
   bgDim: '0.3',           // own background picture (userData/background.jpg): how much darker it's drawn ('0' | '0.3' | '0.55')
   menuKeys: [{ code: 'F8' }, null, null], // keys that open the client menu (game's Controls settings)
   odFormat: 'pct',        // overdrive text: 'pct' | 'mmss' | 'sec'

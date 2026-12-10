@@ -356,6 +356,33 @@ test('main menu parts under a game layer (170 coverLook): darkened as much as th
   assert.deepEqual(part.style, { visibility: '', opacity: '', filter: '', pointerEvents: '' });
 });
 
+test('mouse jumps (235 jumpStep / jumpMove): the recorded jumps go, a hand\'s movement stays whatever its size', () => {
+  const { jumpNew, jumpMove } = preloadFns(['JUMP_PART', 'JUMP_GAP', 'JUMP_BACK_MS', 'jumpNew', 'jumpStep', 'jumpMove']);
+  // (samples as recorded 2026-12-10: [dx, dy, ms behind the one before]; jumpMove wants times)
+  const run = (w, h, list, s = jumpNew()) => { let t = 1000; return jumpMove(s, list.map(([x, y, gap]) => [x, y, (t += gap)]), w, h); };
+  // 1280x720, 1000 reports a second: the same jump twice (35 % of the width = 448), Windows' own 0,0 between them
+  assert.deepEqual(run(1280, 720, [[0, 1, 0.5], [6, 0, 0.5], [5, 0, 0.7], [449, 254, 0.2], [0, 0, 0.1], [449, 254, 0], [0, 0, 0.1], [6, 1, 0.8]]), { x: 17, y: 2, n: 2 });
+  // 1600x900: over the bottom edge zone only (35 % of the height = 315)
+  assert.deepEqual(run(1600, 900, [[0, 1, 0.2], [0, 2, 0.3], [92, 319, 0.1], [0, 1, 0.1], [1, 1, 0.5]]), { x: 1, y: 5, n: 1 });
+  // a jump that lands outside the edge zone comes straight back: both go, the hand's -1 of the way back stays
+  assert.deepEqual(run(1600, 900, [[0, 1, 0.4], [0, 1, 0.3], [-312, 314, 0.3], [311, -314, 0.4], [-6, 1, 0.2]]), { x: -7, y: 3, n: 2 });
+  // the way back in the next move (the jump's state is kept between moves)
+  const s = jumpNew();
+  assert.deepEqual(run(1600, 900, [[0, 1, 0.4], [-312, 314, 0.3]], s), { x: 0, y: 1, n: 1 });
+  assert.deepEqual(run(1600, 900, [[311, -314, 0.4], [-6, 1, 0.2]], s), { x: -7, y: 1, n: 1 });
+  // three in a row with the hand's samples between them
+  assert.deepEqual(run(1600, 900, [[-3, 1, 0.4], [-359, 317, 0.4], [0, 1, 0.1], [-359, 316, 0.2], [-6, 1, 0.3], [-355, 316, 0.3]]), { x: -9, y: 3, n: 3 });
+  // a hand's movement: after a hitch one big sample (far behind the one before), a flick with a slow mouse (8 ms apart)
+  assert.equal(run(1280, 720, [[3, 0, 1], [600, 40, 40], [4, 0, 1]]), null);
+  assert.equal(run(1280, 720, [[300, 10, 8], [420, 12, 8], [450, 9, 8], [380, 0, 8]]), null);
+  // fast, but small against the window: 1000 reports a second, 120 px each
+  assert.equal(run(1920, 1080, [[120, 5, 1], [120, 5, 1], [120, 5, 1]]), null);
+  // nothing waits for a way back for long: the same way in the other direction 150 ms later is the hand's
+  const late = jumpNew();
+  assert.deepEqual(run(1600, 900, [[0, 1, 0.4], [-312, 314, 0.3]], late), { x: 0, y: 1, n: 1 });
+  assert.equal(run(1600, 900, [[311, -314, 150]], late), null);
+});
+
 test('screenshot name (240 endShotName): battle, mode and time, also without a battle', () => {
   class FixedDate extends Date { constructor() { super(2026, 11, 6, 9, 4, 5); } }
   const name = (snap) => preloadFns(['endShotName'], { Date: FixedDate, window: { __tkNav: { matchSnap: () => snap } }, lobbyStore: () => ({}), modeShort: (m) => ({ CTF: 'CTF' }[m] || '') }).endShotName();

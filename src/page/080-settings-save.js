@@ -105,6 +105,7 @@ function savePayload() {
       endShot: settings.endShot !== false,
       flashAway: settings.flashAway !== false,
       muteAway: settings.muteAway === true,
+      mouseJumps: settings.mouseJumps !== false,
       bgDim: ['0', '0.3', '0.55'].includes(settings.bgDim) ? settings.bgDim : '0.3',
       menuKeys: settings.menuKeys,
       odFormat: settings.odFormat || 'pct',

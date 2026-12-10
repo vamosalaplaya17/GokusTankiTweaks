@@ -168,6 +168,9 @@ const MENU_AREAS = [
     { title: 'Teams', icon: 'tanks', items: [
       { feature: 'legacyTeams', label: 'Legacy Team Colors', hint: 'like Flash: team Alfa red, Bravo blue', patches: ['legacyTeams'] },
     ] },
+    { title: 'Mouse', icon: 'battle', items: [
+      { feature: 'mouseJumps', label: 'No camera jumps', hint: 'mouse controls with mouse acceleration: the camera sometimes jumps by itself; those jumps are taken out' },
+    ] },
   ] },
   { id: 'menu', title: 'Main menu', icon: 'home', sections: [
     { title: 'Main menu', icon: 'home', items: [
