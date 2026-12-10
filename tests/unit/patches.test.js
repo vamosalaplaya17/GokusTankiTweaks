@@ -147,7 +147,7 @@ test('patches on the current game script', async (t) => {
     // asked "on?" / "anything?" (no = the game as it is) or no answer taken: undefined is right
     const NONE = ['accountsInPause', 'barOut', 'battleScreen', 'cam', 'chatColorInt', 'chatFont', 'chatStore', 'createInline', 'ctfBlink', 'devicesCentered', 'dmgOut', 'drawn',
       'endBodies', 'endChat', 'engineDir', 'flagFormat', 'flagMs', 'flagText', 'gameStore', 'keepBattle', 'keepHangar', 'laidOut', 'legacyTeams', 'listFooterOn', 'logoutAsk',
-      'menuBattle', 'msgMs', 'myAlive', 'myHp', 'mySpawn', 'odCharge', 'onHudCreate', 'onScale', 'openAccountsMid', 'openBattleList', 'pauseKey', 'protTake', 'recAim', 'recCommand', 'recDot', 'recPacket', 'recReload', 'recTank', 'rememberOff',
+      'menuBattle', 'msgMs', 'myAlive', 'myHp', 'mySpawn', 'odCharge', 'onHudCreate', 'onScale', 'openAccountsMid', 'openBattleList', 'pauseKey', 'protTake', 'recAim', 'recCommand', 'recDot', 'recOther', 'recPacket', 'recReload', 'recTank', 'recWho', 'rememberOff',
       'selfExtras', 'selfMenu', 'settingsAction', 'subKeep', 'supCount', 'tabAway', 'titlesOff', 'warn'];
     assert.deepStrictEqual([...called].sort(), [...Object.keys(HOOK_ELSE), ...NONE].sort(), 'a new hook: into HOOK_ELSE (100-hud-runtime.js), or here when undefined is right');
     const boom = (name) => perfHook(name, () => { throw new Error('boom'); });
@@ -171,7 +171,9 @@ test('patches on the current game script', async (t) => {
 
   await t.test('every window.__tk* part the page reads is set somewhere', () => {
     const reads = new Set([...PRELOAD.matchAll(/window\.(__tk\w+)/g)].map((m) => m[1]));
-    const set = new Set([...PRELOAD.matchAll(/window\.(__tk\w+)\s*=[^=]/g), ...first.code.matchAll(/window\.(__tk\w+)\s*=[^=]/g)].map((m) => m[1]));
+    // (the client's page code also runs in the replay window: what only that window's own script sets (__tkRpSkip: a jump, nothing is drawn) counts too)
+    const replay = fs.readFileSync(path.join(__dirname, '../../src/replay-page.js'), 'utf8');
+    const set = new Set([...PRELOAD.matchAll(/window\.(__tk\w+)\s*=[^=]/g), ...first.code.matchAll(/window\.(__tk\w+)\s*=[^=]/g), ...replay.matchAll(/window\.(__tkRp\w+)\s*=[^=]/g)].map((m) => m[1]));
     assert.deepStrictEqual([...reads].filter((n) => !set.has(n)), []);
   });
 });

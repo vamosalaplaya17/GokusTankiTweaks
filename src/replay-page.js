@@ -75,13 +75,24 @@ function frames() {
   frameAt = vNow();
   for (const f of q.values()) { try { f(frameAt); } catch (e) { oops('frame', e); } }
 }
-const pump = () => { try { autoStep(); fly(); } catch (e) { oops('fly', e); } if (!running) { drew = false; frames(); } try { if (!running && !look) shoot(); look = false; measure(); filmStep(); } catch (e) { oops('film', e); } try { draw(); } catch (e) { oops('bar', e); } real.raf(pump); };
+const pump = () => { hitch(); try { autoStep(); fly(); } catch (e) { oops('fly', e); } if (!running) { drew = false; frames(); } try { if (!running && !look) shoot(); look = false; measure(); filmStep(); } catch (e) { oops('film', e); } try { draw(); } catch (e) { oops('bar', e); } real.raf(pump); };
+// (frames that came late while it plays, into the log: where a replay stutters on his PC. slowTold: lines so far, also for long waits in step())
+let pumpAt = 0, slowTold = 0;
+function hitch() {
+  const r = real.now(), gap = r - pumpAt;
+  pumpAt = r;
+  if (gap >= 60 && gap < 5000 && playing && !over && !running && !jumping && rate > 0 && !document.hidden && ++slowTold <= 20) say('slow', `frame after ${Math.round(gap)} ms at ${barTime(pos())}`);
+}
+/** The bar's time of a moment of the tape (m:ss.s). */
+const barTime = (ms) => { const s = Math.max(0, (ms - tape.from) / 1000); return `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`; };
 real.raf(pump);
 // (nothing is drawn while it jumps: the game skips its whole picture, patch replayDraw; what's drawn elsewhere goes nowhere)
 window.__tkRpSkip = () => running;
 // (patch replayLook: the game's frame limit counts the replay's time)
 let look = false; // (the camera moved while it stands still: this frame is drawn anyway)
 window.__tkRpLook = () => look || (!running && rate > 0 && rate < 1);
+// (patch replayPlate: it stands still, a name plate switched on or off by another view is there / gone at once instead of fading by the replay's time)
+window.__tkRpStill = () => !running && rate === 0;
 for (const C of [window.WebGL2RenderingContext, window.WebGLRenderingContext]) {
   for (const k of ['clear', 'clearBufferfv', 'clearBufferiv', 'clearBufferuiv', 'clearBufferfi', 'blitFramebuffer', 'drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements']) {
     const f = C && C.prototype[k];
@@ -97,9 +108,41 @@ for (const C of [window.WebGL2RenderingContext, window.WebGLRenderingContext]) {
 }
 
 // (sounds that begin while it jumps: over at once, else all of them are heard together afterwards. Loops, a tank's motor, go on)
+// The sounds go by the replay's clock (his question 2026-12-10, before: silent below 1x, as they are above): each one as much longer and lower, or shorter and higher, as the
+// picture is slower or faster. The game gives a sound its speed once, before it starts ("createBufferSource", playbackRate.value), so it's that times the replay's.
+// The game's second kind of sound, a file played as it comes in ("new Audio"), gets the same (streams).
+const sounds = new Map(), streams = new Set(); // a sound that plays -> the speed the game gave it; the files that play
+let tune = 1;
+function tuneStream(m) { m.preservesPitch = false; m.defaultPlaybackRate = tune; m.playbackRate = tune; } // (default: a file that's still to load begins with that one)
+function setTune(x) {
+  x = x > 0 ? x : 1;
+  if (x === tune) return;
+  tune = x;
+  for (const [n, r] of sounds) { try { n.playbackRate.value = r * x; } catch { sounds.delete(n); } }
+  for (const m of streams) { try { tuneStream(m); } catch { streams.delete(m); } }
+}
+if (window.HTMLMediaElement) {
+  const f = window.HTMLMediaElement.prototype.play;
+  window.HTMLMediaElement.prototype.play = function (...a) {
+    try {
+      if (!streams.has(this)) { streams.add(this); for (const k of ['pause', 'ended']) this.addEventListener(k, () => streams.delete(this)); }
+      tuneStream(this);
+    } catch { /* plays as it is */ }
+    return f.apply(this, a);
+  };
+}
 if (window.AudioBufferSourceNode) {
   const f = window.AudioBufferSourceNode.prototype.start;
-  window.AudioBufferSourceNode.prototype.start = function (...a) { f.apply(this, a); if (running && !this.loop) this.stop(); };
+  window.AudioBufferSourceNode.prototype.start = function (...a) {
+    f.apply(this, a);
+    if (running && !this.loop) { this.stop(); return; }
+    try {
+      const r = this.playbackRate.value;
+      sounds.set(this, r);
+      this.addEventListener('ended', () => sounds.delete(this), { once: true });
+      if (tune !== 1) this.playbackRate.value = r * tune;
+    } catch { /* plays as it is */ }
+  };
 }
 
 // ------------------------------------------------------------------- how much may stay in memory
@@ -178,7 +221,10 @@ if (window.BaseAudioContext) {
 const LOADED = [0x19, 0x36, 0x8b, 0x1c, 0x6a, 0xca, 0x58, 0x14];
 const loaded = new Map(); // number -> the game's answers not used yet (the numbers start again with every player)
 let battle = null, next = 0, started = null, stood = null, standAt = 0, playing = false, over = false;
-const pos = () => (started == null ? 0 : vNow() - started);
+// (the tape stands, waiting for the game: its time stands from that moment on, also for frames drawn before step() comes again and puts `started` on; else
+// they went on for a few ms and the next one jumped back)
+const atStand = (v) => (stood != null ? Math.min(v, stood) : v);
+const pos = () => (started == null ? 0 : atStand(vNow()) - started);
 const bytesOf = (i) => tape.bytes.slice(tape.at[i], tape.at[i + 1]);
 const num = (b, at = 0) => b[at] * 16777216 + b[at + 1] * 65536 + b[at + 2] * 256 + b[at + 3];
 function give(sock, buf) { try { sock.onmessage({ data: buf }); } catch (e) { oops('packet', e); } }
@@ -208,8 +254,11 @@ function step() {
     const now = vNow();
     if (stood != null) started += now - stood;
     stood = null;
-    if (feed()) standAt = 0;
-    else {
+    if (feed()) {
+      // (a long wait shows: everything stands meanwhile)
+      if (standAt && real.now() - standAt >= 100 && playing && ++slowTold <= 20) say('waited', `${Math.round(real.now() - standAt)} ms for the game at ${barTime(pos())}`);
+      standAt = 0;
+    } else {
       stood = now; standAt = standAt || real.now();
       if (real.now() - standAt > 30000) { stuck(); return; }
     }
@@ -239,6 +288,20 @@ real.timeout(begins, 5000);
 const SPEEDS = [0.25, 0.5, 1, 1.5, 2], KEEP = 15000, LAST = 2000, DRAWN = 16; // (ms before a jump's goal: movement counts, small steps, drawn)
 // (ms a step is long before that. 4000 took twice as long; with 16000 a few more old flag messages are on the screen at the goal, for their seconds: his choice 2026-12-08)
 const FAR = 16000;
+const REBORN = tape.reborn || [], REBORN_OF = tape.rebornOf || []; // (ms: a tank was killed that came back later, and which tank)
+/**
+ * Where a jump's far steps have to end: 1 ms after each tank's LAST kill before `limit` (where the small steps begin). The game switches a tank's turret off when it
+ * dies and on when it's back, whatever was before: only the last time has to come out right. (Every kill on the way: a Railgun Master battle has hundreds, his
+ * later round of one took 7 s for a jump back instead of 4.)
+ */
+function lastKills(limit) {
+  const seen = new Set(), l = [];
+  for (let i = REBORN.length - 1; i >= 0; i--) {
+    if (REBORN[i] >= limit || seen.has(REBORN_OF[i])) continue;
+    seen.add(REBORN_OF[i]); l.push(REBORN[i]);
+  }
+  return l.reverse();
+}
 const AGAIN = [12000, 9000, 6000, 3000]; // (ms before a jump's goal: what a tank that stands said last, once more each time)
 let speed = 1, paused = false, dead = false, goal = null, jumping = false, hush = false, skipped = false, built = null, heard = null, fxOff = false;
 // (patch replayFx: no smoke, dust or sparks are born for what nobody sees. Every shot's and hit's were most of a long jump's frames, and none lives as long as the last KEEP ms, which get all of theirs)
@@ -247,9 +310,9 @@ window.__tkRpFx = () => running && fxOff;
 const tick = () => setRate(paused || over || dead || view ? 0 : speed);
 /** Where the player is: at a kept picture, on the way to a jump's goal, or where the game is. */
 const here = () => (view ? view.f.t : goal == null ? pos() : goal);
-/** Sounds aren't on the replay's clock: only heard while it plays, not slowed down. */
+/** Sounds are heard while the game itself plays (as fast as it does: setTune). */
 function sound() {
-  const on = playing && !jumping && !paused && !over && !view && speed >= 1;
+  const on = playing && !jumping && !paused && !over && !view;
   if (on !== heard) { heard = on; say('sound', on ? 'on' : 'off'); }
 }
 /** Play / pause; at the end: from the start again. */
@@ -257,7 +320,7 @@ function toggle() {
   if (dead || !playing) return;
   if (view) {
     paused = !paused;
-    if (!paused) { view.t = view.f.t; if (speed >= 1 && pos() - view.t > FILM.quiet) jump(view.t); } // (long without sound: rather the game itself)
+    if (!paused) { view.t = view.f.t; if (pos() - view.t > FILM.quiet) jump(view.t); } // (long without sound: rather the game itself)
     return;
   }
   paused = !over && !paused;
@@ -265,7 +328,7 @@ function toggle() {
   if (!jumping) tick();
   sound();
 }
-function setSpeed(x) { speed = x; if (!jumping) tick(); sound(); }
+function setSpeed(x) { speed = x; setTune(x); if (!jumping) tick(); sound(); }
 /** One frame on or back; playing: pause first. */
 function nudge(ms) {
   if (dead || !playing) return;
@@ -343,7 +406,7 @@ async function runTo() {
   // (the game's own work in between: it builds tanks in the background)
   const turn = () => new Promise((r) => { go = r; ch.port2.postMessage(0); });
   const t = real.now(), p0 = pos();
-  let was = Infinity; // (ms left before the last step)
+  let was = Infinity, cuts = [], cutsFor = null; // (was: ms left before the last step; cuts: lastKills of this goal)
   running = true; over = false; stood = null;
   setRate(0);
   while (goal != null && pos() < goal - 0.5) {
@@ -364,7 +427,14 @@ async function runTo() {
       }
     }
     was = left;
-    vBase += left > KEEP + 1 ? Math.min(FAR, left - KEEP) : left > LAST + 1 ? Math.min(500, left - LAST) : left > last + 1 ? Math.min(33, left - last) : left > DRAWN + 1 ? Math.min(1000 / 60, left - DRAWN) : Math.min(DRAWN / 2, left);
+    let step = left > KEEP + 1 ? Math.min(FAR, left - KEEP) : left > LAST + 1 ? Math.min(500, left - LAST) : left > last + 1 ? Math.min(33, left - last) : left > DRAWN + 1 ? Math.min(1000 / 60, left - DRAWN) : Math.min(DRAWN / 2, left);
+    // (a kill somewhere in a far step: that tank, once back, sometimes had no turret and no name for good (his report 2026-12-09; the game's flag for its turret stayed off). The step ends 1 ms after it: lastKills)
+    if (left > KEEP + 1) {
+      if (cutsFor !== goal) { cutsFor = goal; cuts = lastKills(goal - KEEP); }
+      const p = pos();
+      for (const k of cuts) if (k + 1 > p + 0.5 && k + 1 < p + step) { step = k + 1 - p; break; }
+    }
+    vBase += step;
     if (left > KEEP) skipped = true;
     const since = real.now(), from = goal - KEEP;
     while (!feed(from)) {
@@ -382,6 +452,8 @@ async function runTo() {
   goal = null;
   running = false;
   ch.port1.close();
+  // (the client's HUD left things out on the way: flag messages' icons)
+  try { const H = window.__tkHud; if (H && H.afterRun) H.afterRun(); } catch (e) { oops('after run', e); }
 }
 
 // ------------------------------------------------------------------- the last seconds as pictures
@@ -673,21 +745,113 @@ function track(M, C, w, angle = () => false, place = true, cuts = null) {
   f.knows = (t) => { f(t); return n > 0 && t >= M[0] && !(i + 1 < n && t > M[i] + 60 && far(i, i + 1)); };
   return f;
 }
-const camAt = track(tape.camMs, tape.cam, 6, (j) => j > 2);
+const camOwn = track(tape.camMs, tape.cam, 6, (j) => j > 2);
 const zoomAt = track(tape.zoomMs, tape.zoom, 1, undefined, false);
 const fillAt = track(tape.fillMs, tape.fill, 1, undefined, false);
 const aimAt = track(tape.aimMs, tape.aim, 3, undefined, false);
 const dotAt = track(tape.dotMs, tape.dot, 1, undefined, false);
 const tankAt = track(tape.tankMs, tape.tank, 9, (j) => j > 6, true, tape.tankCuts);
-const now = () => (started == null ? null : frameAt - started);
+/*
+ * The camera goes ROUND his tank (it follows the turret): seen from the tank, turned with the camera, it stands almost still. A fast turn is up to 44 degrees between two points
+ * (his flick at 1:43.3 of the matchmaking file, his report 2026-12-09 "the camera is somehow turning in a glitchy way"): a curve through the places cut across the circle
+ * (90 units inside it) while the direction turned on its own, and the tank swung on the screen. So where his tank is known: the place as the tank's + that one, turned.
+ */
+/** His usual field of view (the zoom most often recorded): another player's eyes and the spectator's have it, not his scope's or his zoom. null: none recorded, the game's. */
+const FOV = (() => {
+  const n = new Map();
+  for (const z of tape.zoom) if (z > 0.5 && z < 3) { const k = Math.round(z * 100) / 100; n.set(k, (n.get(k) || 0) + 1); }
+  let best = null;
+  for (const [k, c] of n) if (best == null || c > n.get(best)) best = k;
+  return best;
+})();
+const turnZ = (x, y, a) => [x * Math.cos(a) - y * Math.sin(a), x * Math.sin(a) + y * Math.cos(a)];
+const camRel = (() => {
+  const n = tape.camMs.length, c = tape.cam, out = new Float32Array(n * 3).fill(NaN);
+  for (let k = 0; k < n; k++) {
+    const t = tape.camMs[k];
+    if (!tankAt.knows(t)) continue;
+    const p = tankAt(t), [x, y] = turnZ(c[k * 6] - p[0], c[k * 6 + 1] - p[1], -c[k * 6 + 5]);
+    out.set([x, y, c[k * 6 + 2] - p[2]], k * 3);
+  }
+  return track(tape.camMs, out, 3, undefined, false);
+})();
+function camAt(t) {
+  const c = camOwn(t);
+  if (!c || !tankAt.knows(t)) return c;
+  const o = camRel(t);
+  if (!o || !o.every(Number.isFinite)) return c; // (no tank at one of the points it's made of)
+  const p = tankAt(t), [x, y] = turnZ(o[0], o[1], c[5]);
+  return [p[0] + x, p[1] + y, p[2] + o[2], c[3], c[4], c[5]];
+}
+const now = () => (started == null ? null : atStand(frameAt) - started);
 /*
  * The other tanks: the game guesses on from each place it gets and jumps at the next one, 3 times a second. Here the next one is known (tape.ways): a curve through both, with
  * their speeds. Not known (dead, no place for long): the game's own, from one to the other within 0.2 s.
  */
 const WAY = { late: 30, soft: 200, far: 400 }; // (late: ms, so much later a tank is drawn than it sends its place, in its own game)
-const ways = new Map(((tape && tape.ways && tape.ways.ids) || []).map((id, k) => [id, { i: tape.ways.at[k], from: tape.ways.at[k], to: tape.ways.at[k + 1], t: NaN, on: false, off: null, k: 0, last: null }]));
+const ways = new Map(((tape && tape.ways && tape.ways.ids) || []).map((id, k) => [id, { i: tape.ways.at[k], from: tape.ways.at[k], to: tape.ways.at[k + 1], t: NaN, on: 0, off: null, k: 0, last: null, seen: null, gun: null, aims: null }]));
+/*
+ * A file recorded since 2026-12-09 has them as the recorder's game drew them, 20 times a second like his own (tape.seen). His game moved them with its physics between the
+ * places it got: the recoil of a shot, the way a hull rocks, a turret as it turned. But WHERE it had them is a guess that drifts and is put right once a second (he: "now they are
+ * a little like boats and they jump around more as well"), so the two are put together: where a tank is and which way it points = the curve through what was sent, how its
+ * hull leans (forward / back, to a side: lean()) and its turret = as drawn. No place sent for long: all of it as drawn. Nothing drawn: the curve alone, as in an older file.
+ */
+for (const [k, id] of ((tape && tape.seen && tape.seen.ids) || []).entries()) {
+  const S = tape.seen, a = S.at[k], b = S.at[k + 1];
+  if (!ways.has(id)) ways.set(id, { i: 0, from: 0, to: 0, t: NaN, on: 0, off: null, k: 0, last: null, seen: null, gun: null, aims: null });
+  ways.get(id).seen = track(S.ms.subarray(a, b), S.v.subarray(a * 9, b * 9), 9, (j) => j > 6, true, S.cuts.subarray(S.cutAt[k], S.cutAt[k + 1]));
+}
+/*
+ * A Railgun's barrel at its shot: his game's guess of another turret was 4 degrees beside the beam half the time ("it looks like horizontal aimbot"), but the shot says where
+ * it went (tape.aims). So the drawn turret is turned onto that point for the moment of the shot: there over the AIM.before ms before it, back to what was drawn over the
+ * AIM.after ms after it. Only where the turret is a recorded one (what it shows at the shot is known beforehand), not further off than AIM.most (something else is wrong then).
+ */
+const AIM = { before: 300, after: 500, most: 0.8, near: 150 };
+for (const [k, id] of ((tape && tape.aims && tape.aims.ids) || []).entries()) { const w = ways.get(id); if (w) w.aims = { i: tape.aims.at[k], from: tape.aims.at[k], to: tape.aims.at[k + 1], off: new Map() }; }
+/** How far the turret of w is to be turned at t (radians), for the shots around it. */
+function shotTurn(w, t) {
+  const A = w.aims, M = tape.aims.ms;
+  if (!A || A.to <= A.from) return 0;
+  if (M[A.i] > t + AIM.before) A.i = A.from;
+  while (A.i + 1 < A.to && M[A.i] < t - AIM.after) A.i++;
+  let sum = 0;
+  for (let n = A.i; n < A.to && M[n] <= t + AIM.before; n++) {
+    const ts = M[n];
+    if (ts < t - AIM.after) continue;
+    if (!A.off.has(n)) {
+      // (what the replay draws at the shot: the hull as drive() makes it, the turret as it was drawn)
+      const s = seenAt(w, ts), far = s && wayAt({ i: w.i, from: w.from, to: w.to }, ts - WAY.late), way = far && far.mix == null ? far : null;
+      let d = 0;
+      if (s) {
+        const q = way ? lean(way.q, s.q) : s.q, p = way ? way.p : s.p, on = w.mount ? turned(q, w.mount) : [0, 0, 0], a = s.gun[0], b = turned(q, [-Math.sin(a), Math.cos(a), 0]);
+        const to = [0, 1].map((j) => tape.aims.to[n * 3 + j] - p[j] - on[j]); // (from where the turret sits on the hull)
+        if (Math.hypot(...to) > AIM.near && Math.hypot(b[0], b[1]) > 0.3) d = Math.atan2(-to[0], to[1]) - Math.atan2(-b[0], b[1]);
+        d -= 2 * Math.PI * Math.round(d / (2 * Math.PI));
+        if (!(Math.abs(d) <= AIM.most)) d = 0;
+      }
+      A.off.set(n, d);
+    }
+    const u = t < ts ? 1 - (ts - t) / AIM.before : 1 - (t - ts) / AIM.after;
+    sum += A.off.get(n) * u * u * (3 - 2 * u);
+  }
+  return sum;
+}
+/** The rotation that points where `way` points (around the world's up) and leans like `as`. One of them on its side or upside down (no way it points): `way` as it is. */
+function lean(way, as) {
+  const yaw = (q) => { const f = turned(q, [0, 1, 0]); return Math.hypot(f[0], f[1]) > 0.3 ? Math.atan2(-f[0], f[1]) : null; }, a = yaw(way), b = yaw(as);
+  if (a == null || b == null) return way;
+  const q = times([Math.cos((a - b) / 2), 0, 0, Math.sin((a - b) / 2)], as), n = Math.hypot(...q);
+  return q.map((x) => x / n);
+}
+/** A tank as it was drawn at t: { p, q, gun: [turret, barrel] }, or null: not known then. */
+function seenAt(w, t) {
+  if (!w.seen || !w.seen.knows(t)) return null;
+  const s = w.seen(t), n = Math.hypot(s[3], s[4], s[5], s[6]);
+  return n > 0.5 && s.every(Number.isFinite) ? { p: s.slice(0, 3), q: s.slice(3, 7).map((x) => x / n), gun: [s[7], s[8]] } : null;
+}
 function wayAt(w, t) {
   const { ms: M, v } = tape.ways, N = 15;
+  if (w.to <= w.from) return null;
   if (M[w.i] > t) w.i = w.from;
   while (w.i + 1 < w.to && M[w.i + 1] <= t) w.i++;
   const a = w.i * N, b = a + N;
@@ -705,7 +869,7 @@ function wayAt(w, t) {
   const s = (t - from) / 1000 / h, s2 = s * s, s3 = s2 * s, A = 2 * s3 - 3 * s2 + 1, B = (s3 - 2 * s2 + s) * h, C = 3 * s2 - 2 * s3, D = (s3 - s2) * h;
   // (x: which numbers, x + by: how fast they change. From standing: it begins at rest and never goes the other way first or too far. Stopped on the way (3: it landed,
   // ran into a wall or a tank, its speed at the first place isn't what brought it to the second): never beyond the two either, or it would dip into the ground and come back)
-  const held = v[a + 14] === 3;
+  const long = v[a + 14] === 4, held = v[a + 14] === 3 || long;
   const part = (x, n, by) => Array.from({ length: n }, (_y, j) => {
     const p = v[a + x + j], to = v[b + x + j], end = v[b + x + by + j];
     if (!still && !held) return A * p + B * v[a + x + by + j] + C * to + D * end;
@@ -713,7 +877,8 @@ function wayAt(w, t) {
     return p + C * d + (still ? 0 : (s3 - 2 * s2 + s) * most(v[a + x + by + j] * h)) + (s3 - s2) * most(end * h);
   });
   const q = part(6, 4, 4), l = Math.hypot(...q);
-  return l > 0.5 ? { p: part(0, 3, 3), q: q.map((y) => y / l) } : null;
+  // (mix: 4, nothing was said on this way: so much of it counts, the rest is the game's own, drive())
+  return l > 0.5 ? { p: part(0, 3, 3), q: q.map((y) => y / l), mix: long ? Math.max(0, Math.min(1, s)) : null } : null;
 }
 /**
  * Their turrets turn on their own in the game (keys: on and on, mouse: after a direction), as they did; only when a message says where one really is it jumps there. That jump
@@ -733,13 +898,43 @@ function swing(id, a, t) {
   return a + g.off[0];
 }
 const times = ([a, b, c, d], [e, f, g, h]) => [a * e - b * f - c * g - d * h, a * f + b * e + c * h - d * g, a * g - b * h + c * e + d * f, a * h + b * g - c * f + d * e];
+/*
+ * Where a tank is the game's own (no way known: just back, nothing said for a while, a wreck) the game takes the next place it's told in ONE frame (his report 2026-12-09,
+ * "tanks are sometimes still jumping around a little"; a minute of his 19 players: 9 such frames, 20 - 45 units, all right at a place, .cache/replay/jumpswho.js). The way
+ * through that place begins WAY.late after it, so the jump was drawn first. far: units a frame's step is beside what the step before it says, turn: radians more than
+ * the frame before turned: that's no driving, it's taken like a change of what is drawn (below): from where it was drawn to where it is, over WAY.soft.
+ */
+const PUT = { far: 12, turn: 0.1 };
+function putRight(w, game, ms, on) {
+  const was = w.raw, between = ([a, b, c, d], [e, f, g, h]) => 2 * Math.acos(Math.min(1, Math.abs(a * e + b * f + c * g + d * h)));
+  if (on !== 0) { w.raw = null; return false; }
+  if (was && ms === 0) return false; // (asked twice in a frame)
+  w.raw = { p: game.p.slice(), q: game.q.slice(), v: null, turn: 0 };
+  if (!was || !(ms > 0 && ms < 250)) return false;
+  const step = game.p.map((x, i) => x - was.p[i]), turn = between(game.q, was.q);
+  w.raw.v = step.map((x) => x / ms); w.raw.turn = turn / ms;
+  if (!was.v) return false;
+  const put = Math.hypot(...step.map((x, i) => x - was.v[i] * ms)) > PUT.far || turn - was.turn * ms > PUT.turn;
+  if (put) { w.raw.v = was.v; w.raw.turn = was.turn; } // (how it drove before counts on, not the jump)
+  return put;
+}
 /** Where the tank is drawn { p, q }; game: where the game has it. */
 function drive(w, t, game) {
-  const c = wayAt(w, t - WAY.late), to = c || game, ms = t - w.t, on = !!c;
+  // (3: the curve, leaning as it was drawn, 2: all as it was drawn, 1: the curve, 0: the game's own, 4: the game's own turning into the curve (nothing was said for a
+  // while; where it was drawn then, that counts: 2))
+  const s = seenAt(w, t), far = wayAt(w, t - WAY.late), way = far && far.mix != null && s ? null : far, mix = way && way.mix != null;
+  let c = way && s ? { p: way.p, q: lean(way.q, s.q) } : way || s;
+  if (mix) {
+    const k = way.mix * way.mix * (3 - 2 * way.mix), side = game.q.reduce((sum, x, i) => sum + x * way.q[i], 0) < 0 ? -1 : 1, q = game.q.map((x, i) => x + (side * way.q[i] - x) * k), n = Math.hypot(...q);
+    c = n > 0.5 && game.p.every(Number.isFinite) ? { p: game.p.map((x, i) => x + (way.p[i] - x) * k), q: q.map((x) => x / n) } : way;
+  }
+  const to = c || game, ms = t - w.t, on = way ? (mix ? 4 : s ? 3 : 1) : s ? 2 : 0;
+  w.gun = s ? s.gun : null;
+  const put = putRight(w, game, ms, on);
   if (!(ms >= 0 && ms < 250)) w.off = null; // (a jump)
-  else if (on !== w.on && w.last) {
-    // (from one to the other: what's between them gets less and less)
-    const p = w.last.p.map((x, i) => x - to.p[i]);
+  else if ((on !== w.on || put) && w.last) {
+    // (from one to the other: what's between them gets less and less. From where it would be now, driving on as it did: from where it was, it stood for this frame)
+    const p = w.last.p.map((x, i) => x + (w.vel ? w.vel[i] * ms : 0) - to.p[i]);
     w.off = Math.hypot(...p) < WAY.far ? { p, q: times(w.last.q, [to.q[0], -to.q[1], -to.q[2], -to.q[3]]) } : null;
     if (w.off && w.off.q[0] < 0) w.off.q = w.off.q.map((x) => -x);
     w.k = 1;
@@ -750,6 +945,7 @@ function drive(w, t, game) {
     const k = w.k * w.k * (3 - 2 * w.k), q = times(w.off.q.map((x, i) => (i ? x * k : 1 + (x - 1) * k)), to.q), n = Math.hypot(...q);
     d = { p: to.p.map((x, i) => x + w.off.p[i] * k), q: q.map((x) => x / n) };
   }
+  w.vel = w.last && ms > 0 && ms < 250 ? d.p.map((x, i) => (x - w.last.p[i]) / ms) : null;
   w.last = d;
   return d;
 }
@@ -786,13 +982,23 @@ window.__tkHud = Object.assign(window.__tkHud || {}, {
   // (the HUD is built anew. Standing still it has to be drawn at once: built twice without a frame in between, the game breaks for good)
   onHudCreate: ((f) => (g) => { fresh = 3; if (f) f(g); })(window.__tkHud && window.__tkHud.onHudCreate),
   // (patch replayScope: seen from outside?)
-  away: () => eyes === 2 || !!who,
+  // (a followed player without a tank (dead, not there yet): his own camera, so his own view, also in the scope)
+  away: () => eyes === 2 || (!!who && chasing),
+  // (patch replayHud, every frame for every name plate: shown? null = as the game does)
+  plate: (mine, ally, far) => plateSeen(mine, ally, far),
+  // (patch replayBars, every frame for every name plate: its HP bar shown? mate = the recorder has one over that tank)
+  bar: (id, mate) => barSeen(idOf(id), mate),
+  // (the same for its reload bar: how full (0 - 1), null = none)
+  gunBar: (id, mate) => gunSeen(idOf(id), mate),
   // (patch endCamera: every frame, after the game wrote its own)
   cam(p, r, all, fov) {
     const V = window.__tkVec, t = now(), c = V && t != null ? camAt(t) : null;
-    if (V && spot) { for (let i = 0; i < 3; i++) { p[V[i]] = spot.p[i]; r[V[i]] = spot.r[i]; } return; }
+    // (another player's eyes, the spectator's: not zoomed like his scope or his zoom)
+    const wide = () => { if (FOV && fov != null) all[fov] = FOV; };
+    if (V && spot) { for (let i = 0; i < 3; i++) { p[V[i]] = spot.p[i]; r[V[i]] = spot.r[i]; } wide(); return; }
     const b = who && V && t != null ? behind(t) : null;
-    if (b) { seen = b; for (let i = 0; i < 3; i++) { p[V[i]] = b.p[i]; r[V[i]] = b.r[i]; } return; }
+    if (!!b !== chasing) { chasing = !!b; seenAs(); }
+    if (b) { seen = b; for (let i = 0; i < 3; i++) { p[V[i]] = b.p[i]; r[V[i]] = b.r[i]; } wide(); return; }
     if (V && !c) seen = { p: V.map((k) => p[k]), r: V.map((k) => r[k]) };
     if (!c) return;
     for (let i = 0; i < 3; i++) { p[V[i]] = c[i]; r[V[i]] = c[i + 3]; }
@@ -828,7 +1034,9 @@ window.__tkHud = Object.assign(window.__tkHud || {}, {
     const t = now();
     if (id == null || t == null) return;
     const V = window.__tkVec, F = window.__tkTank, xyz = (o) => V.map((k) => o[k]), mine = !!tape.me && idOf(id) === tape.me.join();
-    if (!mine && Number.isFinite(gun[F.turn])) gun[F.turn] = swing(idOf(id), gun[F.turn], t);
+    // (as it was drawn, where the hull is too: drive() just said so; else the game's own, its jumps spread)
+    const w = mine ? null : ways.get(idOf(id)), drawn = w && w.t === t ? w.gun : null;
+    if (drawn) { w.mount = w.mount || xyz(hull[F.mount]); gun[F.turn] = drawn[0] + shotTurn(w, t); gun[F.up] = drawn[1]; } else if (!mine && Number.isFinite(gun[F.turn])) gun[F.turn] = swing(idOf(id), gun[F.turn], t);
     const q = F.quat.map((k) => hull[F.rot][k]), at = xyz(hull[F.pos]), on = turned(q, xyz(hull[F.mount])), a = gun[F.turn], d = turned(q, [-Math.sin(a), Math.cos(a), 0]);
     const p = at.map((x, i) => x + on[i]);
     p[2] += CHASE.over;
@@ -843,8 +1051,9 @@ window.__tkHud = Object.assign(window.__tkHud || {}, {
 
 // ------------------------------------------------------------------- behind another player's tank
 // The game's own camera for that ("followCamera"), which only knows the own tank: behind the turret, so high as the recorder had his; closer when a wall is in the way. By the replay's clock
-const CHASE = { over: 20, room: 150, turn: 4.0142574, slack: Math.PI / 180, less: Math.PI / 18, flat: Math.PI / 36, soft: 8, softAt: 10, path: [[545, 145], [1395, 930], [1565, 2245], [760, 3105]] }; // (path: how far behind / above, from the lowest to the highest camera)
-let who = null, alive = null, chase = null, high = 0.175; // (who: the player's id, null = the recorder, his own camera. chase: the camera behind his tank. alive: any tank of this moment, to ask about walls)
+const CHASE = { over: 20, room: 150, turn: 4.0142574, slack: Math.PI / 180, less: Math.PI / 18, flat: Math.PI / 36, soft: 8, softAt: 10, rise: 0.8, path: [[545, 145], [1395, 930], [1565, 2245], [760, 3105]] }; // (path: how far behind / above, from the lowest to the highest camera; rise: of that way per second while Q / E is held)
+let who = null, alive = null, chase = null, high = 0.175, highSet = false, chasing = false; // (highSet: he chose the height himself, Q / E: it stays for whoever is followed)
+// (who: the player's id, null = the recorder, his own camera. chase: the camera behind his tank. alive: any tank of this moment, to ask about walls. chasing: the camera is behind him now)
 const tanks = new Map(); // (by player: where his tank was drawn last)
 const idOf = (v) => (v && typeof v === 'object' ? Object.values(v).filter((x) => typeof x === 'number').map((x) => x | 0).join() : String(v));
 const turned = ([w, x, y, z], [a, b, c]) => {
@@ -908,6 +1117,91 @@ function players(anew = false) {
   l.sort((a, b) => (b.team === mine) - (a.team === mine) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
   asked = { at: real.now(), l };
   return l;
+}
+/**
+ * Name plates as the one whose view it is would see them (his wish 2026-12-09: "behaving how it would in the normal game"): his teammates' always, enemies' only within
+ * ENEMY_NAMES of the camera (the game's own number for a player), HP bars over his team only. That's what the bars' settings start with (SEE, below).
+ * The recorder's tank: his own HUD in his view, the plate others see in anybody else's and as the spectator (F2: a tank like every other, his wish 2026-12-10). No teams (deathmatch): as the game does.
+ */
+const ENEMY_NAMES = 7000;
+/** Whose view: 'me' (the recorder's), 'mate' / 'foe' (a followed teammate / enemy of his), null (the spectator's, or no teams). */
+function viewer() {
+  if (eyes !== 1) return null;
+  if (!who || !chasing) return 'me';
+  const l = players(), me = l.find((p) => p.me), him = l.find((p) => p.id === who);
+  return me && him && /_[AB]$/.test(me.team) ? (him.team === me.team ? 'mate' : 'foe') : null;
+}
+/*
+ * The bars' settings (his wish 2026-12-09, in replays only; the button in the bar, a table: a row for each, a switch for "Your team" and one for "Enemy team"):
+ * hp = the plate's HP bar, gun = its reload bar (the game's own second bar, never shown to a player), far = the plate at any distance instead of within ENEMY_NAMES.
+ * Each [the viewer's team, his enemies]: whoever is followed, his side is "Your team" (the spectator, F2: the recorder's); no teams: everybody is an enemy.
+ * What they start with is the game. Kept for the next replay until the client is closed (say 'see').
+ * hide (his wish 2026-12-10, two single switches under the table, kept the same way): [the chat, the short texts at the top ("tooltips": who is followed, what a key turned on)].
+ * Not everything is known: health of the recorder's team always, of its enemies only where the file gave it (tape.rail.ok: a Railgun Master battle, replay-tape.js
+ * railHealth); how far a turret has reloaded for his own (recorded: tape.fill) and for the others in such a battle, out of their shots (tape.rail.guns).
+ */
+const SEE = { hp: [true, false], gun: [false, false], far: [true, false], hide: [false, false] }, SEE0 = JSON.stringify(SEE);
+for (const k of Object.keys(SEE)) { const v = T && T.see && T.see[k]; if (Array.isArray(v) && v.length === 2) SEE[k] = v.map((x) => x === true); }
+const RAIL = !!(tape && tape.rail && tape.rail.ok), ME = tape.me ? tape.me.join() : '';
+const GUNS = new Map(RAIL && tape.rail.guns ? tape.rail.guns.ids.map((id, i) => [id, i]) : []);
+function setSee(k, s, on) {
+  if (!(k in SEE) || (s !== 0 && s !== 1)) return;
+  SEE[k][s] = !!on; say('see', JSON.stringify(SEE));
+  // (the chat: the kept pictures have it as it was, like V; the texts: the one that's up goes)
+  if (k === 'hide' && !s) { seenAs(); if (view) quietly(view.f.t); else if (!jumping) cut(); }
+  if (k === 'hide' && s && on && hinted) hinted.host.toggleAttribute('on', false);
+  fresh = Math.max(fresh, 2);
+}
+/** Another player's view (followed, and his tank is there). */
+const other = () => eyes === 1 && !!who && chasing;
+/** The recorder's tank has the plate others see: in another player's view and as the spectator, for whom it is a tank like every other. */
+const plated = () => eyes === 2 || other();
+function teamed() { const me = players().find((p) => p.me); return !!me && /_[AB]$/.test(me.team); }
+/** The side a tank is on for the viewer: 0 his team, 1 his enemies. mate: the recorder has an HP bar over it (his team). */
+function sideOf(id, mate) {
+  if (!teamed()) return 1;
+  return (viewer() === 'foe') !== (mate || id === ME) ? 0 : 1;
+}
+/** Can this switch do anything in this view? (The menu shows the others pale.) */
+function seeCan(k, s) {
+  if (k === 'hide') return true;
+  const teams = teamed(), all = teams || s === 1;
+  if (k === 'far' || RAIL) return all;
+  const his = teams ? (viewer() === 'foe' ? 1 : 0) : -1, mine = plated() ? Math.max(his, 1 - teams) : -1; // (the side of the recorder's team, and of his own tank where it has a plate)
+  return k === 'hp' ? s === his || s === mine : !!tape.fill.length && s === mine;
+}
+function plateSeen(mine, ally, far) {
+  const v = viewer(), teams = ally != null && teamed();
+  if (mine) return plated() ? (teams ? SEE.far[v === 'foe' ? 1 : 0] || far < ENEMY_NAMES : SEE.far[1] || null) : false;
+  if (!teams) return SEE.far[1] || null;
+  const s = (v === 'foe') !== ally ? 0 : 1;
+  // (the spectator: as the game does where nothing else is set)
+  return SEE.far[s] || (v || !s ? far < ENEMY_NAMES : null);
+}
+/** A plate's HP bar: as set for its side, never where the health isn't known. The followed player's own tank: always, as he has it himself. */
+function barSeen(id, mate) {
+  if (!(mate || id === ME || RAIL)) return false;
+  return (other() && id === who) || SEE.hp[sideOf(id, mate)];
+}
+/** A plate's reload bar: how full, null = none (the same way). */
+function gunSeen(id, mate) {
+  const t = now(), mine = id === ME;
+  if (t == null || (mine ? !tape.fill.length : !GUNS.has(id))) return null;
+  if (!(other() && id === who) && !SEE.gun[sideOf(id, mate)]) return null;
+  return mine ? Math.min(1, Math.max(0, fillAt(t)[0])) : gunAt(GUNS.get(id), t);
+}
+/**
+ * How far somebody's Railgun has reloaded, as the own bar goes (seen in his recordings): it runs empty while the shot charges and fills again from the shot on.
+ * Out of what he did last: 0 came into the battle, 1 began to charge, 2 shot.
+ */
+function gunAt(n, t) {
+  const G = tape.rail.guns;
+  let a = G.at[n], b = G.at[n + 1];
+  if (a === b || G.ms[a] > t) return 1;
+  while (b - a > 1) { const m = (a + b) >> 1; if (G.ms[m] <= t) a = m; else b = m; }
+  const dt = t - G.ms[a], k = G.kind[a];
+  // (charged and no shot came: it died meanwhile, or the shot is missing)
+  return k === 2 ? Math.min(1, dt / G.reload[n]) : k === 1 && dt < G.charge[n] + 600 ? Math.max(0, 1 - dt / G.charge[n]) : 1;
 }
 /** Follow this one (the recorder: what he saw). Chosen by hand: the auto switch is off. */
 function follow(p, tell = true, byHand = true) {
@@ -995,9 +1289,10 @@ const tabOpen = () => document.querySelector('.BattleTabStatisticComponentStyle-
 // that hangs on the replay's clock, it would stand still with it and crawl in slow motion. Its numbers are the game's ("FreeCamera", "SpectatorCamera"): units and seconds
 const FLY = { speed: 10000, push: 14000, brake: 4, stop: 0.35, look: (0.1 * Math.PI) / 180, steep: 1.5393804, softTurn: 0.1, softGo: 0.22 }; // (softTurn, softGo: the smooth camera, s each of its two steps takes; push: speeding up; brake: the other way round it's so much harder; stop: s until it stands; look: per pixel of the mouse)
 const WAYS = { KeyW: [0, 1], KeyS: [0, -1], KeyD: [1, 1], KeyA: [1, -1], ControlLeft: [2, 1], ShiftLeft: [2, -1] }; // (0 = where it looks, 1 = to the right, 2 = up)
-const PACES = [0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1, 1.25, 1.5, 2, 2.5, 3, 4]; // (the mouse wheel: how fast he flies)
+const PACES = [0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1, 1.25, 1.5, 2, 2.5, 3, 4]; // (the right mouse button or Alt + the mouse wheel: how fast he flies)
+const RATES = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]; // (the mouse wheel: how fast the replay plays; his wish 2026-12-10, before: the wheel = how fast he flies)
 const held = new Set(); // (keys)
-let pace = PACES.includes(T && T.flying && T.flying.pace) ? T.flying.pace : 1, smooth = !!(T && T.flying && T.flying.smooth), wheel = 0;
+let pace = PACES.includes(T && T.flying && T.flying.pace) ? T.flying.pace : 1, smooth = !!(T && T.flying && T.flying.smooth), wheel = 0, wheelFly = false;
 let hudOff = false, eyes = 1, spot = null, seen = null, turn = null, turnEnd = 0, flewAt = 0, fresh = 0; // (fresh: frames to draw although it stands still; spot: the spectator's camera, spotAt; seen: the last one of the player's; turn: the mouse turns the view { x, y: what's not used yet, cx, cy: where it was last, way: how far, down: the button is held, from: way when it was pressed, locked: the window has the mouse, until Esc })
 /** The spectator's camera standing there: p = x y z, r = pitch roll yaw, v = its speed (on, side, up), aim = where the mouse points (pitch, yaw); half, vHalf = the smooth camera's first step. */
 function spotAt({ p, r }) {
@@ -1013,6 +1308,12 @@ function soften(now, half, to, dt, time, near) {
   });
 }
 const keepFlying = () => say('flying', `${pace} ${smooth}`);
+/** The next speed up or down from where it is (the slider may stand between two). */
+function stepSpeed(by) {
+  const to = by > 0 ? RATES.find((x) => x > speed + 1e-9) : [...RATES].reverse().find((x) => x < speed - 1e-9);
+  if (to != null) setSpeed(to);
+  hint(`Speed ${speed}x`);
+}
 function setPace(by) { pace = PACES[Math.max(0, Math.min(PACES.length - 1, PACES.indexOf(pace) + by))]; keepFlying(); hint(`Flight speed ${pace}x`); }
 function setSmooth(on) {
   smooth = on; keepFlying();
@@ -1024,15 +1325,37 @@ function setView(n, player) {
   const from = view ? view.f.t : null;
   const c = view && camAt(view.f.t);
   if (view && view.f.eye) seen = view.f.eye; else if (c && n === 2) seen = { p: c.slice(0, 3), r: c.slice(3) };
-  if (n === 2) { if (eyes !== 2) spot = spotAt(seen); } else spot = null;
+  if (n === 2) { if (eyes !== 2) spot = spotAt(outside(seen)); } else spot = null;
   eyes = n;
-  if (player !== who) { who = player; chase = null; const t = now(); if (t != null && tape.dot.length) high = Math.min(1, Math.max(0, dotAt(t)[0])); }
+  if (player !== who) { who = player; chase = null; chasing = !!player && tanks.has(player); const t = now(); if (t != null && tape.dot.length && !highSet) high = Math.min(1, Math.max(0, dotAt(t)[0])); }
   wheel = 0;
   if (n === 1) endTurn();
-  const H = window.__tkHud;
-  H._away = H.away() ? new Set(['aimDot']) : null;
-  try { if (H.applyVisibility) H.applyVisibility('aimDot'); if (window.__tkRpFade) window.__tkRpFade(); } catch (e) { oops('view', e); }
-  if (from != null) quietly(from); else { if (!jumping) cut(); fresh = 1; }
+  seenAs();
+  if (from != null) quietly(from); else { if (!jumping) cut(); fresh = Math.max(fresh, 1); }
+}
+/**
+ * Whose view it is now (away(): from outside), told to the HUD: in another player's view his own bars and effect icons go (his tank has the plate others see then), the scope's look.
+ * The spectator is nobody's view: what belongs to the recorder goes too, his supplies, overdrive, the buttons beside them (his wish 2026-12-09), his radar and the mark on his row
+ * in Tab (data-tk-rp-spec, the style below), and his tank has the plate others see (plated()): "not see anything that belongs to the recorder, and have the recorder be treated
+ * just like another player" (2026-12-10). The radar goes at once: its place is asked every frame (the client's anchor hook). NO rebuild of the HUD for it: any rebuild in a
+ * replay shows the chat lines twice (seen 2026-12-10, a window resize does it too; cause open).
+ */
+const SPEC = ['aimDot', 'ownBars', 'effects', 'supplies', 'overdrive', 'sideButtons', 'emoteButton', 'radar'];
+let seeSet = false;
+function seenAs() {
+  const H = window.__tkHud, d = document.documentElement;
+  // (the chat hidden with its switch: its lines are a part of the HUD like the others, its box is HTML: the style below)
+  const l = [...(H.away() ? (eyes === 1 ? ['aimDot', 'ownBars', 'effects'] : SPEC) : []), ...(SEE.hide[0] ? ['chatHistory'] : [])];
+  H._away = l.length ? new Set(l) : null;
+  if (d && d.toggleAttribute) { d.toggleAttribute('data-tk-rp-spec', eyes === 2); d.toggleAttribute('data-tk-rp-nochat', SEE.hide[0]); }
+  try { if (H.applyVisibility) { H.applyVisibility('aimDot'); H.applyVisibility('ownBars'); } if (window.__tkRpFade) window.__tkRpFade(); } catch (e) { oops('view', e); }
+  fresh = Math.max(fresh, 2); // (standing still: drawn again with it)
+}
+/** The spectator starts where the player looked; from inside his turret (Shaft's scope) behind and above his tank instead, as the camera usually is (seen in his recordings). */
+function outside(s) {
+  if (!s || !own || Math.hypot(s.p[0] - own[0], s.p[1] - own[1], s.p[2] - own[2]) > 400) return s;
+  const [x, y] = turnZ(0, -1100, s.r[2]);
+  return { p: [own[0] + x, own[1] + y, own[2] + 1500], r: [-0.6, 0, s.r[2]] };
 }
 /** The spectator's view (2), back to the followed player's (1); from that one: the recorder's. */
 function setEyes(n) { auto = null; setView(n, n === 1 && eyes === 1 ? null : who); }
@@ -1042,6 +1365,7 @@ function quietly(to) { if (!jumping) hush = true; jump(to, true); }
 function fly() {
   const r = real.now(), dt = Math.min(0.1, (r - flewAt) / 1000);
   flewAt = r;
+  if (!seeSet) { seeSet = true; if (SEE.hide[0]) { try { seenAs(); } catch (e) { oops('view', e); } } } // (the chat was hidden in the last replay)
   if (turn && jumping && !hush) turn.x = turn.y = 0;
   if (jumping || running) return;
   // (V: the kept pictures have the HUD as it was)
@@ -1076,6 +1400,15 @@ function fly() {
     s.p[1] += cos * flat * on + sin * side;
     s.p[2] += Math.sin(s.r[0]) * on + up;
     moves = moves || faces || s.v.some(Boolean);
+  }
+  // (Q / E: the camera behind another player higher / lower, as the game's keys do for the own tank; his wish 2026-12-09)
+  if (!spot && who && dt > 0) {
+    const by = (held.has('KeyQ') ? 1 : 0) - (held.has('KeyE') ? 1 : 0), to = Math.min(1, Math.max(0, high + by * CHASE.rise * dt));
+    if (to !== high) {
+      if (view) { quietly(view.f.t); return; } // (a kept picture can't be looked at from elsewhere)
+      high = to; highSet = true; moves = true;
+      if (!rate && chase) chase.to = wanted(chase.at.map((x) => x[0]), chase.yaw).map((x) => [x, 0]); // (paused: no time goes by in which it would get there)
+    }
   }
   // (it stands still: the game draws again, what's kept was seen from elsewhere. A hair of time goes by: it divides by it)
   if (!moves || view || rate) return;
@@ -1147,7 +1480,8 @@ function key(e) {
   if (e.code === 'F4') { if (!e.repeat && !e.altKey && playing && !dead) { const on = !auto; setAuto(on); hint(`Auto switch ${on ? 'on' : 'off'}`); } return; }
   if (e.code === 'F6' || e.code === 'F7') { next_(e.code === 'F6' ? -1 : 1); return; }
   if (e.code === 'F3') { if (spot && !e.repeat) { setSmooth(!smooth); hint(`Smooth camera ${smooth ? 'on' : 'off'}`); } return; }
-  if (WAYS[e.code]) { if (!e.altKey && !e.metaKey) held.add(e.code); return; }
+  if (e.code === 'KeyT') { if (!e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey) toggleBar(); return; }
+  if (WAYS[e.code] || e.code === 'KeyQ' || e.code === 'KeyE') { if (!e.metaKey) held.add(e.code); return; } // (with Alt held too: Alt + the wheel is the flight speed, his report 2026-12-10)
   if (!KEY[e.code] || (e.ctrlKey && !(spot && held.has('ControlLeft'))) || e.altKey || e.metaKey || (e.repeat && e.code === 'Space')) return;
   KEY[e.code]();
   wake();
@@ -1181,19 +1515,24 @@ svg { width: 16px; height: 16px; fill: currentColor; pointer-events: none }
 .line .done { background: linear-gradient(90deg, #39c46a, #76ff33); width: 0 }
 .line b { position: absolute; top: 9px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: #fff; box-shadow: 0 1px 5px rgba(0,0,0,.5); transform: scale(.7); transition: transform .12s }
 .line:hover i, .line.held i { top: 13px; height: 6px } .line:hover b, .line.held b { transform: none }
-[data-do=cam], [data-do=players] { width: 32px; height: 32px; margin-left: -4px; border-radius: 50% }
-[data-do=cam] svg, [data-do=players] svg { width: 18px; height: 18px }
+/* (the time under the mouse: a little label whose point stands just over the timeline, half out of the bar; the bar's hide tab steps aside meanwhile) */
+.line s { position: absolute; z-index: 2; bottom: calc(100% - 3px); padding: 4px 9px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 12px; letter-spacing: .02em; font-variant-numeric: tabular-nums; white-space: nowrap; color: #fff; background: rgb(14,34,48); border: 1px solid rgba(160,205,235,.24); box-shadow: 0 6px 18px rgba(0,0,0,.5); transform: translate(-50%, 3px); pointer-events: none; opacity: 0; transition: opacity .12s, transform .12s }
+.line s::after { content: ''; position: absolute; left: 50%; bottom: -5px; width: 8px; height: 8px; margin-left: -5px; background: inherit; border: solid rgba(160,205,235,.24); border-width: 0 1px 1px 0; transform: rotate(45deg) }
+.line s.on { opacity: 1; transform: translate(-50%, 0) }
+.bar.tip [data-do=hide] { opacity: 0; pointer-events: none }
+[data-do=cam], [data-do=players], [data-do=set] { width: 32px; height: 32px; margin-left: -4px; border-radius: 50% }
+[data-do=cam] svg, [data-do=players] svg, [data-do=set] svg { width: 18px; height: 18px }
 [data-do=menu] { gap: 6px; width: 78px; box-sizing: border-box; height: 32px; border-radius: 16px; font-variant-numeric: tabular-nums }
 [data-do=menu] svg { width: 18px; height: 18px }
-[data-do=menu] svg, [data-do=cam] svg, [data-do=players] svg, [data-do=hide] svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round }
+[data-do=menu] svg, [data-do=cam] svg, [data-do=players] svg, [data-do=set] svg, [data-do=hide] svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round }
 /* (a small tab on the bar's upper edge, in its middle; a bit more than what's seen can be clicked) */
-[data-do=hide] { position: absolute; left: 50%; bottom: 100%; width: 40px; height: 17px; margin-left: -20px; border-radius: 10px 10px 0 0; background: rgba(16,38,54,.86); border: 1px solid rgba(160,205,235,.16); border-bottom: 0; box-sizing: border-box; transform-origin: bottom }
+[data-do=hide] { position: absolute; left: 50%; bottom: 100%; width: 50px; height: 17px; margin-left: -25px; border-radius: 10px 10px 0 0; background: rgba(16,38,54,.86); border: 1px solid rgba(160,205,235,.16); border-bottom: 0; box-sizing: border-box; transform-origin: bottom }
 [data-do=hide]:hover { background: rgba(44,74,94,.95) } [data-do=hide]::before { content: ''; position: absolute; inset: -6px -6px 0 }
-[data-do=hide] svg { width: 14px; height: 14px }
+[data-do=hide] svg { width: 14px; height: 14px } [data-do=hide] u { text-decoration: none; margin: 1px 0 0 3px; font-size: 10px; font-weight: 600; line-height: 1 }
 [data-do=menu] span { min-width: 34px; text-align: center }
-[data-do=menu].on, [data-do=cam].on, [data-do=players].on { color: #fff; background: rgba(160,205,235,.15) } [data-do=menu].other, [data-do=cam].other, [data-do=players].other { color: #76ff33 }
-/* (its middle over the button's: 12 + 2 x (32 + 6) + 78 / 2 - 264 / 2; a narrow window: 8 px from its edge) */
-.menu { position: absolute; right: max(-5px, 8px - max(16px, (100vw - 860px) / 2)); bottom: 62px; width: 264px; box-sizing: border-box; padding: 14px 16px; border-radius: 16px; opacity: 0; visibility: hidden; transform: translateY(6px); transition: opacity .15s, transform .15s, visibility 0s .15s }
+[data-do=menu].on, [data-do=cam].on, [data-do=players].on, [data-do=set].on { color: #fff; background: rgba(160,205,235,.15) } [data-do=menu].other, [data-do=cam].other, [data-do=players].other, [data-do=set].other { color: #76ff33 }
+/* (its middle over the button's: 12 + 3 x (32 + 6) + 78 / 2 - 264 / 2; a narrow window: 8 px from its edge) */
+.menu { position: absolute; right: max(33px, 8px - max(16px, (100vw - 860px) / 2)); bottom: 62px; width: 264px; box-sizing: border-box; padding: 14px 16px; border-radius: 16px; opacity: 0; visibility: hidden; transform: translateY(6px); transition: opacity .15s, transform .15s, visibility 0s .15s }
 .menu.on { opacity: 1; visibility: visible; transform: none; transition: opacity .15s, transform .15s }
 .now { text-align: center; font-size: 18px; font-variant-numeric: tabular-nums }
 .ends span { flex: 1; text-align: center } .ends span:first-child { text-align: left } .ends span:last-child { text-align: right }
@@ -1202,8 +1541,8 @@ svg { width: 16px; height: 16px; fill: currentColor; pointer-events: none }
 .speeds { display: flex; gap: 6px }
 [data-do=speed] { flex: 1; height: 28px; border-radius: 8px; font-size: 12px; background: rgba(160,205,235,.08) }
 [data-do=speed].on { color: #06141f; background: #76ff33 }
-/* (12 + 32 + 6 + 32 / 2 - 212 / 2) */
-.menu.views { right: max(-40px, 8px - max(16px, (100vw - 860px) / 2)); width: 212px; padding: 8px }
+/* (12 + 2 x (32 + 6) + 32 / 2 - 212 / 2) */
+.menu.views { right: max(-2px, 8px - max(16px, (100vw - 860px) / 2)); width: 212px; padding: 8px }
 [data-do=view] { justify-content: space-between; height: 36px; padding: 0 8px 0 12px; border-radius: 10px }
 [data-do=view].on { color: #76ff33 }
 [data-do=view] u, [data-do=smooth] u, [data-do=auto] u { text-decoration: none; min-width: 28px; box-sizing: border-box; padding: 2px 6px; border-radius: 6px; text-align: center; font-size: 11px; color: #c9dfec; background: rgba(160,205,235,.14) }
@@ -1213,9 +1552,29 @@ svg { width: 16px; height: 16px; fill: currentColor; pointer-events: none }
 .menu em { width: 26px; height: 14px; border-radius: 7px; background: rgba(160,205,235,.22); position: relative; transition: background .15s }
 .menu em::after { content: ''; position: absolute; left: 2px; top: 2px; width: 10px; height: 10px; border-radius: 50%; background: #fff; transition: transform .15s }
 .menu .on em { background: #4fce2c } .menu .on em::after { transform: translateX(12px) }
-.how { padding: 6px 12px 4px; font-size: 11px; line-height: 1.55; color: #8fb2c6 }
-/* (12 + 32 / 2 - 240 / 2) */
-.menu.players { right: max(-92px, 8px - max(16px, (100vw - 860px) / 2)); width: 240px; padding: 8px }
+.how { padding: 6px 12px 4px; font-size: 11px; line-height: 1.55; color: #8fb2c6 } .menu.speed .how { padding: 10px 0 0; text-align: center }
+/* (12 + 32 + 6 + 32 / 2 - 240 / 2) */
+.menu.players { right: max(-54px, 8px - max(16px, (100vw - 860px) / 2)); width: 240px; padding: 8px }
+/* (12 + 32 / 2 - 400 / 2; a table: what, your team, enemy team; the teams in the colours their plates have) */
+.menu.see { right: max(-172px, 8px - max(16px, (100vw - 860px) / 2)); width: 400px; padding: 14px 12px 12px }
+.grid { display: grid; grid-template-columns: 1fr 94px 94px; align-items: center }
+.grid b { padding-bottom: 10px; font-weight: 600; font-size: 10px; letter-spacing: .09em; text-transform: uppercase; text-align: center; color: #7db4ff } .grid b + b { color: #ff8873 }
+.grid span, [data-do=see] { height: 40px; box-sizing: border-box; border-top: 1px solid rgba(160,205,235,.1) }
+.grid span { display: flex; align-items: center; gap: 10px; padding-left: 8px; white-space: nowrap } .grid span:first-child { height: auto; border: 0 }
+/* (what a row is about: the bar as it is over a tank, an eye) */
+.grid span i { flex: none; width: 18px; height: 5px; border-radius: 3px; background: linear-gradient(90deg, #e8f2f8 62%, rgba(160,205,235,.25) 62%) } .grid span i.gun { background: linear-gradient(90deg, #ffdd2c 62%, rgba(160,205,235,.25) 62%) }
+.grid span svg { flex: none; width: 18px; height: 18px; fill: none; stroke: #9fc3da; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round }
+[data-do=see]:hover { background: none } [data-do=see]:active { transform: none }
+[data-do=see] em { width: 30px; height: 16px; border-radius: 8px; transition: background .15s, box-shadow .15s } [data-do=see] em::after { width: 12px; height: 12px } .menu [data-do=see].on em::after { transform: translateX(14px) }
+[data-do=see]:hover em { box-shadow: 0 0 0 4px rgba(160,205,235,.14) }
+[data-do=see].no { opacity: .3 }
+/* (what isn't about a team: under the table, two tiles side by side, each a switch; his picture 2026-12-10: single switches between the table's columns looked lost) */
+.more { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding-top: 10px; border-top: 1px solid rgba(160,205,235,.1) }
+.more [data-do=see] { display: flex; align-items: center; justify-content: flex-start; gap: 9px; height: 38px; padding: 0 10px 0 11px; border: 0; border-radius: 10px; white-space: nowrap; color: inherit; background: rgba(160,205,235,.07) }
+.more [data-do=see]:hover { color: inherit; background: rgba(160,205,235,.13) } .more [data-do=see]:hover em { box-shadow: none }
+.more svg { flex: none; width: 18px; height: 18px; fill: none; stroke: #9fc3da; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round }
+.more em { margin-left: auto }
+.menu.see .how { display: none } .menu.see.no .how { display: block; padding: 9px 8px 4px; border-top: 1px solid rgba(160,205,235,.1) }
 .menu input { width: 100%; box-sizing: border-box; height: 34px; padding: 0 12px; border: 1px solid transparent; border-radius: 10px; outline: 0; font: inherit; color: #fff; background: rgba(160,205,235,.1); user-select: text }
 .menu input:focus { border-color: rgba(118,255,51,.45) } .menu input::placeholder { color: #8fb2c6 }
 .list { margin-top: 6px; max-height: min(360px, calc(100vh - 250px)); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(160,205,235,.3) transparent }
@@ -1230,6 +1589,10 @@ svg { width: 16px; height: 16px; fill: currentColor; pointer-events: none }
 const ICON = { play: 'M5 2.6c0-.7.8-1.1 1.4-.8l7.4 5.3c.5.4.5 1.1 0 1.5l-7.4 5.5c-.6.4-1.4 0-1.4-.7z', pause: 'M4.5 2h1.4c.6 0 1 .4 1 1v10c0 .6-.4 1-1 1H4.500c-.6 0-1-.4-1-1V3c0-.6.4-1 1-1zM10.100 2h1.4c.6 0 1 .4 1 1v10c0 .6-.4 1-1 1h-1.400c-.6 0-1-.4-1-1V3c0-.6.4-1 1-1z',
   start: 'M2.500 2.500h1.800v11H2.500zM13.500 3.300v9.400c0 .6-.7 1-1.200.6L5.700 8.600c-.4-.3-.4-.9 0-1.200l6.600-4.700c.5-.4 1.200 0 1.200.6z', hide: 'M3.5 6l4.5 4.5L12.5 6', speed: 'M3.200 13.200a6.500 6.500 0 1 1 9.600 0M8 9l2.800-3.400',
   cam: 'M2.900 4h6.200c.8 0 1.400.6 1.400 1.400v5.200c0 .8-.6 1.400-1.400 1.400H2.900c-.8 0-1.400-.6-1.400-1.400V5.400C1.500 4.600 2.100 4 2.900 4zM10.500 7.100l3.100-1.900c.4-.2.9 0 .9.500v4.600c0 .5-.5.7-.9.500l-3.100-1.900' };
+ICON.set = 'M2.500 4.800h5.300M11.200 4.800h2.300M2.500 11.200h2.300M8.200 11.200h5.300M9.500 6.500a1.700 1.700 0 1 0 0-3.400a1.700 1.700 0 0 0 0 3.400zM6.500 12.900a1.700 1.700 0 1 0 0-3.400a1.700 1.700 0 0 0 0 3.400z';
+ICON.far = 'M1.500 8s2.400-4.300 6.500-4.300S14.500 8 14.500 8s-2.400 4.300-6.500 4.300S1.500 8 1.500 8zM8 6.100a1.900 1.900 0 1 0 0 3.800a1.900 1.900 0 0 0 0-3.800z';
+ICON.chat = 'M3.500 3h9c.8 0 1.500.7 1.500 1.500v5c0 .8-.7 1.500-1.500 1.500H7.600l-3.100 2.500V11h-1C2.700 11 2 10.300 2 9.500v-5C2 3.700 2.700 3 3.500 3z';
+ICON.tip = 'M4.500 5.500h7a2.500 2.500 0 0 1 0 5h-7a2.500 2.500 0 0 1 0-5zM5.500 8h5';
 ICON.players = 'M8 7.600a2.800 2.800 0 1 0 0-5.600a2.800 2.800 0 0 0 0 5.600zM2.800 14c0-2.600 2.300-4.200 5.200-4.200s5.200 1.600 5.200 4.200';
 const svg = (n, cls = '') => `<svg class="${cls}" viewBox="0 0 16 16"><path d="${ICON[n]}"/></svg>`;
 // the picture it jumps from, over everything but the bar: after a moment (not for short ones) it turns grey, with three dots
@@ -1252,8 +1615,8 @@ function coverOn() {
     cover = { host, pic: root.querySelector('canvas') };
     document.documentElement.append(host);
   }
-  // (what the game drew is only there right after it drew, and it only draws when time goes by)
-  if (!view) { running = false; vBase += 1; frames(); }
+  // (what the game drew is only there right after it drew, and it only draws when time goes by. Paused, 1 ms is under its frame limit: look = drawn anyway)
+  if (!view || !view.pic) { running = false; look = true; drew = false; vBase += 1; frames(); }
   cover.pic.width = c.width; cover.pic.height = c.height;
   cover.pic.getContext('2d').drawImage(c, 0, 0);
   cover.host.toggleAttribute('on', true);
@@ -1262,7 +1625,8 @@ function coverOn() {
 function coverOff() { if (cover) real.raf(() => real.raf(() => { if (!jumping) cover.host.toggleAttribute('on', false); })); }
 
 let pressed = false; // (the mouse button went down on the picture, not on the bar)
-let bar = null, drag = null, slide = false, menu = '', awake = 0, inside = false, shown = '', moved = 0, arrow = true, gone = null; // (gone: put away by its button { x, y, lx, ly: where the mouse was last, at: when, off: it's off the button and lay still there })
+let hover = null; // (the time the mouse is over on the timeline, for its label)
+let bar = null, drag = null, slide = false, menu = '', awake = 0, inside = false, shown = '', moved = 0, arrow = true, pinned = false, barUp = false, mouseAt = [0, 0], gone = null; // (gone: put away by its button { x, y, lx, ly: where the mouse was last, at: when, off: it's off the button and lay still there })
 const clock = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 // (the slider: 1x in its middle, 0.1x on the left, 2x on the right, in steps of 0.05)
 const speedOf = (f) => (Math.abs(f - 0.5) < 0.03 ? 1 : Math.round((f < 0.5 ? 0.1 + 1.8 * f : 2 * f) * 20) / 20);
@@ -1271,14 +1635,15 @@ function buildBar() {
   if (!document.documentElement || bar) return;
   const host = document.createElement('div'), root = host.attachShadow({ mode: 'open' });
   root.innerHTML = `<style>${CSS}</style><div class="bar"><div data-do="play">${svg('pause', 'a')}${svg('play', 'b')}</div><div data-do="start">${svg('start')}</div>
-<div class="time at"></div><div class="line way"><i></i><i class="done"></i><b></b></div><div class="time all"></div><div data-do="menu">${svg('speed')}<span></span></div><div data-do="cam">${svg('cam')}</div><div data-do="players">${svg('players')}</div><div data-do="hide">${svg('hide')}</div>
-<div class="menu views"><div data-do="view" data-n="1">Player's view<u>F1</u></div><div data-do="view" data-n="2">Spectator<u>F2</u></div><div data-do="smooth"><span>Smooth camera</span><em></em><u>F3</u></div><div class="how">W A S D to fly<br>Left Ctrl up, left Shift down<br>Mouse wheel for the speed<br>Drag to look around, Esc to stop</div></div>
+<div class="time at"></div><div class="line way"><i></i><i class="done"></i><b></b><s></s></div><div class="time all"></div><div data-do="menu">${svg('speed')}<span></span></div><div data-do="cam">${svg('cam')}</div><div data-do="players">${svg('players')}</div><div data-do="set">${svg('set')}</div><div data-do="hide">${svg('hide')}<u>T</u></div>
+<div class="menu views"><div data-do="view" data-n="1">Player's view<u>F1</u></div><div data-do="view" data-n="2">Spectator<u>F2</u></div><div data-do="smooth"><span>Smooth camera</span><em></em><u>F3</u></div><div class="how">W A S D to fly<br>Left Ctrl up, left Shift down<br>Right mouse button + wheel for the speed<br>Drag to look around, Esc to stop</div></div>
 <div class="menu players"><input type="text" placeholder="Search" maxlength="40" spellcheck="false" autocomplete="off"><div class="list"></div><div data-do="auto"><span>Auto switch</span><em></em><u>F4</u></div><div class="keys"><span>Previous / next</span><u>F6</u><u>F7</u></div></div>
+<div class="menu see${RAIL ? '' : ' no'}"><div class="grid"><span></span><b>Your team</b><b>Enemy team</b>${[['hp', 'HP bar'], ['gun', 'Reload bar'], ['far', 'Unlimited draw distance']].map(([k, text]) => `<span>${k === 'far' ? svg('far') : `<i class="${k}"></i>`}${text}</span><div data-do="see" data-k="${k}" data-s="0"><em></em></div><div data-do="see" data-k="${k}" data-s="1"><em></em></div>`).join('')}</div><div class="how">Enemies' HP, others' reload: Railgun Master only</div><div class="more">${[['chat', 'Hide chat'], ['tip', 'Hide tooltips']].map(([n, text], s) => `<div data-do="see" data-k="hide" data-s="${s}">${svg(n)}${text}<em></em></div>`).join('')}</div></div>
 <div class="menu speed"><div class="now"></div><div class="line slide"><i></i><i class="done"></i><b></b></div><div class="ends"><span>0.1x</span><span>1x</span><span>2x</span></div>
-<div class="speeds">${SPEEDS.map((x) => `<div data-do="speed" data-x="${x}">${x}x</div>`).join('')}</div></div></div>`;
+<div class="speeds">${SPEEDS.map((x) => `<div data-do="speed" data-x="${x}">${x}x</div>`).join('')}</div><div class="how">Or the mouse wheel</div></div></div>`;
   const q = (s) => root.querySelector(s);
-  bar = { host, root, who: q('[data-do=players]'), people: q('.menu.players'), search: q('input'), list: q('.list'), auto: q('[data-do=auto]'), listed: '', found: [], play: q('[data-do=play]'), at: q('.at'), all: q('.all'), line: q('.way'), done: q('.way .done'), knob: q('.way b'), button: q('[data-do=menu]'), label: q('[data-do=menu] span'),
-    menu: q('.menu.speed'), cam: q('[data-do=cam]'), views: q('.menu.views'), view: [...root.querySelectorAll('[data-do=view]')], smooth: q('[data-do=smooth]'), now: q('.now'), slide: q('.slide'), slideDone: q('.slide .done'), slideKnob: q('.slide b'), speeds: [...root.querySelectorAll('[data-do=speed]')] };
+  bar = { host, root, box: q('.bar'), who: q('[data-do=players]'), people: q('.menu.players'), search: q('input'), list: q('.list'), auto: q('[data-do=auto]'), listed: '', found: [], play: q('[data-do=play]'), at: q('.at'), all: q('.all'), line: q('.way'), done: q('.way .done'), knob: q('.way b'), tip: q('.way s'), button: q('[data-do=menu]'), label: q('[data-do=menu] span'),
+    menu: q('.menu.speed'), gear: q('[data-do=set]'), see: q('.menu.see'), sees: [...root.querySelectorAll('[data-do=see]')], cam: q('[data-do=cam]'), views: q('.menu.views'), view: [...root.querySelectorAll('[data-do=view]')], smooth: q('[data-do=smooth]'), now: q('.now'), slide: q('.slide'), slideDone: q('.slide .done'), slideKnob: q('.slide b'), speeds: [...root.querySelectorAll('[data-do=speed]')] };
   document.documentElement.append(host);
 }
 /** The players' menu: whoever fits what's typed, by team. Only made anew when something changed. */
@@ -1309,8 +1674,11 @@ const HINT = `:host { position: fixed; z-index: 2147483647; left: 0; right: 0; t
 .k { padding: 4px 9px 3px; border-radius: 7px; font-size: 12px; line-height: 15px; color: #fff; background: linear-gradient(180deg, rgba(160,205,235,.3), rgba(160,205,235,.16)); box-shadow: 0 2px 0 rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.22) }
 .left { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: linear-gradient(90deg, #39c46a, #76ff33); transform-origin: left; animation: left linear both }
 @keyframes left { to { transform: scaleX(0) } }`;
-let hinted = null, toldEsc = false;
+let hinted = null, toldEsc = false, told = '';
+/** A short text at the top. Hidden with the settings' switch, but not the one that asks (left: Esc again closes the replay). */
 function hint(text, ms = 1000, left = false) {
+  if (SEE.hide[1] && !left) return;
+  told = text;
   if (!document.documentElement) return;
   if (!hinted) {
     const host = document.createElement('div'), root = host.attachShadow({ mode: 'open' });
@@ -1328,13 +1696,19 @@ function hint(text, ms = 1000, left = false) {
   hinted.host.toggleAttribute('on', true);
   real.timeout(() => { if (hinted.n === n) hinted.host.toggleAttribute('on', false); }, ms);
 }
-/** The speed's menu, the views', the players' ('speed', 'views', 'players', '' = none). */
+/** The speed's menu, the views', the players', the bars' settings ('speed', 'views', 'players', 'see', '' = none). */
 function openMenu(which) { if (menu !== which) { menu = which; tellEsc(); } }
 let escMine = false;
 /** Whose is Esc: the page's (a menu is open, the mouse turns the view) or the window's, which closes with the second one? */
 function tellEsc() { const on = !!menu || !!(turn && turn.locked); if (on !== escMine) { escMine = on; say('esc', on ? 'on' : 'off'); } }
 /** Seen for a while again. */
 function wake() { gone = null; awake = real.now(); }
+/** T (his wish 2026-12-10): the bar up, and it stays until T again or its own button; up already: away, until the mouse moves again. */
+function toggleBar() {
+  if (!bar || !playing || dead) return;
+  if (barUp) { pinned = false; inside = false; openMenu(''); gone = { x: mouseAt[0], y: mouseAt[1], lx: mouseAt[0], ly: mouseAt[1], at: real.now(), off: true }; }
+  else { pinned = true; wake(); }
+}
 /** Put away: the mouse on its way off the button doesn't bring it back, however late it goes; only once it lay still somewhere else and moves again. */
 function stays(e) {
   if (!gone) return false;
@@ -1360,28 +1734,30 @@ function mouse(k, e) {
   // (it goes on without the button, until Esc. A click that didn't move it is still one)
   if (k === 'pointerup' && turn) { turn.down = false; if (turn.way - turn.from > 4) pressed = false; if (!turn.locked) endTurn(); }
   if ((k === 'mousemove' || k === 'pointermove') && real.now() - turnEnd < 150) return;
-  if (k === 'mousemove' || k === 'pointermove' || k === 'click') moved = real.now();
+  if (k === 'mousemove' || k === 'pointermove' || k === 'click') { moved = real.now(); mouseAt = [e.clientX, e.clientY]; }
   const way = e.composedPath ? e.composedPath() : [], tab = playing && !dead && bar && !way.includes(bar.host) && tabOpen();
   if (k === 'mousemove' || k === 'pointermove') { if (stays(e) || tab) return; wake(); } // (Tab: the bar would be over its last rows)
   if (!bar || !playing || dead) return;
   if (tab) { if (k === 'pointerdown') { pressed = false; openMenu(''); } if (k === 'click' && way.includes(tab)) follow(tabRow(way)); if (k !== 'pointerup') return; }
   if (menu === 'players' && (way.includes(bar.list) || way.includes(bar.search)) && ['wheel', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'mousemove', 'pointermove'].includes(k)) { inside = true; pressed = false; return true; }
   if (k === 'wheel') {
-    const by = e.deltaY || (e.shiftKey ? e.deltaX : 0); // (with Shift held, on the way down, it scrolls sideways)
-    if (!spot || way.includes(bar.host) || !by) return;
-    if (wheel * by < 0) wheel = 0;
+    const by = e.deltaY || (e.shiftKey ? e.deltaX : 0), fly = !!e.altKey || !!(e.buttons & 2); // (with Shift held, on the way down, it scrolls sideways; fly: the right mouse button or Alt held = how fast he flies)
+    if (!by || (fly && !spot)) return;
+    if (wheel * by < 0 || fly !== wheelFly) wheel = 0;
+    wheelFly = fly;
     wheel += e.deltaMode ? Math.sign(by) * 100 : by; // (a touchpad: many small ones)
-    if (Math.abs(wheel) >= 60) { setPace(wheel < 0 ? 1 : -1); wheel = 0; }
+    if (Math.abs(wheel) >= 60) { const up = wheel < 0 ? 1 : -1; wheel = 0; if (fly) setPace(up); else stepSpeed(up); }
     return;
   }
   if (k === 'pointermove') {
     inside = way.includes(bar.host);
     if (drag != null) drag = timeAt(e);
+    hover = drag == null && !slide && way.includes(bar.line) ? timeAt(e) : null;
     if (slide) setSpeed(speedOf(part(bar.slide, e)));
   }
   if (k === 'pointerdown') {
     pressed = !menu && !way.includes(bar.host); // (with the menu open a click beside it only closes that)
-    if (menu && !way.includes(bar.menu) && !way.includes(bar.button) && !way.includes(bar.views) && !way.includes(bar.cam) && !way.includes(bar.people) && !way.includes(bar.who)) openMenu('');
+    if (menu && !way.includes(bar.menu) && !way.includes(bar.button) && !way.includes(bar.views) && !way.includes(bar.cam) && !way.includes(bar.people) && !way.includes(bar.who) && !way.includes(bar.see) && !way.includes(bar.gear)) openMenu('');
     if (turn) { turn.down = true; turn.from = turn.way; } else if (pressed && spot) turn = { down: true, from: 0, x: 0, y: 0, cx: e.clientX, cy: e.clientY, way: 0, locked: false };
     if (e.button !== 0) return;
     const l = way.find((x) => x === bar.line || x === bar.slide);
@@ -1398,28 +1774,36 @@ function mouse(k, e) {
   if (b.dataset.do === 'menu') openMenu(menu === 'speed' ? '' : 'speed');
   if (b.dataset.do === 'cam') openMenu(menu === 'views' ? '' : 'views');
   if (b.dataset.do === 'players') openMenu(menu === 'players' ? '' : 'players');
+  if (b.dataset.do === 'set') openMenu(menu === 'see' ? '' : 'see');
+  if (b.dataset.do === 'see') { const k = b.dataset.k, s = Number(b.dataset.s); if (SEE[k]) setSee(k, s, !SEE[k][s]); }
   if (b.dataset.do === 'who') follow(players().find((p) => p.id === b.dataset.id), false);
   if (b.dataset.do === 'view') setEyes(Number(b.dataset.n));
   if (b.dataset.do === 'smooth') setSmooth(!smooth);
   if (b.dataset.do === 'auto') setAuto(!auto);
-  if (b.dataset.do === 'hide') { inside = false; gone = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, at: real.now(), off: false }; }
+  if (b.dataset.do === 'hide') { inside = false; pinned = false; gone = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, at: real.now(), off: false }; }
   if (b.dataset.do === 'speed') setSpeed(Number(b.dataset.x));
 }
-window.addEventListener('mouseout', (e) => { if (!e.relatedTarget) inside = false; }); // (out of the window)
+window.addEventListener('mouseout', (e) => { if (!e.relatedTarget) { inside = false; hover = null; } }); // (out of the window)
 /** Every frame: the bar as things are. Only what changed, and no element is made anew: one that's gone between press and release gets no click. */
 function draw() {
   if (!bar) return;
-  const on = playing && !dead && !gone && ((over && !view) || drag != null || slide || inside || menu === 'players' || (jumping && !hush) || real.now() - awake < 2500);
+  // (held up with T: not over Tab's last rows)
+  const on = playing && !dead && !gone && ((over && !view) || drag != null || slide || inside || menu === 'players' || (jumping && !hush) || real.now() - awake < 2500 || (pinned && !tabOpen()));
+  barUp = on;
   if (on !== bar.host.hasAttribute('on')) bar.host.toggleAttribute('on', on);
   // (the mouse pointer: with the bar, and without it (put away) as long as the mouse moves)
   const see = on || !playing || dead || real.now() - moved < 2500;
   if (see !== arrow) { arrow = see; document.documentElement.style.cursor = see ? '' : 'none'; }
-  if (!on) { openMenu(''); bar.menu.classList.remove('on'); bar.views.classList.remove('on'); bar.people.classList.remove('on'); if (bar.root.activeElement) bar.root.activeElement.blur(); shown = ''; return; }
+  if (!on) { hover = null; openMenu(''); bar.menu.classList.remove('on'); bar.views.classList.remove('on'); bar.people.classList.remove('on'); bar.see.classList.remove('on'); if (bar.root.activeElement) bar.root.activeElement.blur(); shown = ''; return; }
   if (menu === 'players') drawPlayers();
   const len = tape.end - tape.from || 1, at = Math.min(len, Math.max(0, (view ? view.f.t : pos()) - tape.from)), stands = paused || (over && !view), to = Math.min(len, drag != null ? drag - tape.from : goal != null ? goal - tape.from : at);
-  const now_ = [Math.round((at / len) * 2000), Math.round((to / len) * 2000), clock(to), stands, speed, menu, eyes, who, !!auto, smooth, drag != null, slide].join();
+  const tip = drag != null ? drag : hover, tipAt = tip == null ? null : Math.min(len, Math.max(0, tip - tape.from));
+  const now_ = [Math.round((at / len) * 2000), Math.round((to / len) * 2000), clock(to), stands, speed, menu, eyes, who, !!auto, smooth, drag != null, slide, tipAt == null ? '' : Math.round((tipAt / len) * 2000), JSON.stringify(SEE), menu === 'see' ? bar.sees.map((x) => +seeCan(x.dataset.k, Number(x.dataset.s))).join('') : ''].join();
   if (now_ === shown) return;
   shown = now_;
+  bar.tip.classList.toggle('on', tipAt != null);
+  bar.box.classList.toggle('tip', tipAt != null);
+  if (tipAt != null) { bar.tip.style.left = `${(tipAt / len) * 100}%`; bar.tip.textContent = clock(tipAt); }
   bar.done.style.width = `${(at / len) * 100}%`;
   bar.knob.style.left = `${(to / len) * 100}%`;
   bar.at.textContent = clock(to);
@@ -1436,6 +1820,10 @@ function draw() {
   bar.who.classList.toggle('on', menu === 'players');
   bar.who.classList.toggle('other', !!who || !!auto);
   bar.auto.classList.toggle('on', !!auto);
+  bar.gear.classList.toggle('on', menu === 'see');
+  bar.gear.classList.toggle('other', JSON.stringify(SEE) !== SEE0);
+  bar.see.classList.toggle('on', menu === 'see');
+  for (const x of bar.sees) { x.classList.toggle('on', SEE[x.dataset.k][x.dataset.s]); x.classList.toggle('no', !seeCan(x.dataset.k, Number(x.dataset.s))); }
   if ((menu === 'players') !== bar.people.classList.contains('on')) {
     bar.people.classList.toggle('on', menu === 'players');
     if (menu === 'players') { bar.search.value = ''; bar.listed = ''; players(true); drawPlayers(); bar.search.focus(); } else bar.search.blur();
@@ -1509,12 +1897,14 @@ new MutationObserver((_l, o) => {
   if (!document.documentElement) return;
   o.disconnect();
   const s = document.createElement('style');
-  s.textContent = `${HIDE} { display: none !important; } [data-tk-live] { opacity: 0 !important; } [data-tk-film], [data-tk-film] * { animation: none !important; transition: none !important; }`;
+  s.textContent = `${HIDE} { display: none !important; } [data-tk-live] { opacity: 0 !important; } [data-tk-film], [data-tk-film] * { animation: none !important; transition: none !important; }
+    html[data-tk-rp-spec] .BattleTabStatisticComponentStyle-selectedRowBackGround { background-color: var(--row-background-color) !important; }
+    html[data-tk-rp-nochat] .BattleChatComponentStyle-rootDesktop { display: none !important; }`; // (the spectator's Tab: the recorder's row like the others, seenAs())
   document.documentElement.append(s);
   buildLoad();
   buildBar();
 }).observe(document, { childList: true });
 window.addEventListener('error', (e) => oops('page', e.error || e.message));
 window.addEventListener('unhandledrejection', (e) => oops('promise', e.reason));
-window.__tkReplay = () => ({ pos: Math.round(view ? view.f.t : pos()), film: film.length ? { n: film.length, from: Math.round(film[0].t), to: Math.round(film[film.length - 1].t), mb: Math.round(reel.bytes / 1e6), view: !!view, seen: !!view && view.seen === view.f } : null, next, of: tape.ms.length, from: tape.from, end: tape.end, playing, over, paused, speed, eyes, who, auto: !!auto, chase: chase && chase.cam, spot, pace, smooth, bar: !!bar && bar.host.hasAttribute('on'), jumping, standing: stood != null, errors, room: { of: ROOM.indexOf(limits), files: Math.round((limits.files - FILES.raw) / 1e6), decoded: Math.round((limits.decoded - FILES.made) / 1e6), off: FILM.off }, cam: started == null ? null : camAt(pos()), tank: own });
-Object.assign(window.__tkReplay, { setEyes, follow, players, bar: () => bar, jump, setSpeed, speedOf, placeOf, film: () => film.map((f) => f.t) }); // (tests)
+window.__tkReplay = () => ({ pos: Math.round(view ? view.f.t : pos()), film: film.length ? { n: film.length, from: Math.round(film[0].t), to: Math.round(film[film.length - 1].t), mb: Math.round(reel.bytes / 1e6), view: !!view, seen: !!view && view.seen === view.f } : null, next, of: tape.ms.length, from: tape.from, end: tape.end, playing, over, paused, speed, eyes, who, auto: !!auto, chase: chase && chase.cam, spot, pace, smooth, bar: !!bar && bar.host.hasAttribute('on'), up: barUp, pinned, tune, sounds: [sounds.size, streams.size], jumping, standing: stood != null, errors, room: { of: ROOM.indexOf(limits), files: Math.round((limits.files - FILES.raw) / 1e6), decoded: Math.round((limits.decoded - FILES.made) / 1e6), off: FILM.off }, cam: started == null ? null : camAt(pos()), tank: own });
+Object.assign(window.__tkReplay, { setEyes, follow, players, setSee, told: () => told, see: () => JSON.parse(JSON.stringify(SEE)), seeCan, bar: () => bar, jump, setSpeed, speedOf, placeOf, film: () => film.map((f) => f.t) }); // (tests)

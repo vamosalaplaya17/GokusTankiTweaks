@@ -129,6 +129,7 @@ function matchTick() {
   else if (Date.now() - cur._saved > 15000) histPut(cur);
 }
 
+const PLAY_ICON = '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M8.500 5.500v13l10-6.500z"/></svg>';
 const TRASH_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
   + '<path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v6M14 11v6"/></svg>';
 const HIST_ICON = '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
@@ -213,6 +214,19 @@ function historyButton() {
       for (const p of ['mask-image', '-webkit-mask-image', 'background-image']) pic.style.setProperty(p, 'none', 'important');
       pic.style.setProperty('background-color', 'transparent', 'important');
       pic.style.setProperty('color', color, 'important');
+      // (the game's hover: its ring round the box, cut away by its mask, and the colour it paints turns white:
+      // no ring here, and our drawing takes the colour the game would paint now)
+      pic.style.setProperty('box-shadow', 'none', 'important');
+      if (masked) {
+        pic.style.setProperty('transition', 'none', 'important');
+        const tint = () => {
+          pic.style.removeProperty('background-color');
+          const c = getComputedStyle(pic).backgroundColor;
+          pic.style.setProperty('background-color', 'transparent', 'important');
+          if (c && c !== 'rgba(0, 0, 0, 0)') pic.style.setProperty('color', c, 'important');
+        };
+        for (const t of ['mouseover', 'mouseout']) item.addEventListener(t, () => requestAnimationFrame(tint));
+      }
       pic.style.setProperty('display', 'flex', 'important');
       pic.style.setProperty('align-items', 'center', 'important');
       pic.style.setProperty('justify-content', 'center', 'important');
@@ -305,12 +319,6 @@ button.tkh-chip:hover, button.tkh-chip.on { border-color: rgba(255,255,255,.25);
 .tkh-stat .l { font-size: 10px; letter-spacing: .1em; color: rgba(255,255,255,.4); font-weight: 700; }
 .tkh-stat .v { font-size: 15px; font-weight: 700; white-space: nowrap; }
 .tkh-stat .v small { font-size: 12px; color: rgba(255,255,255,.45); font-weight: 400; }
-.tkh-top { display: flex; align-items: center; gap: 8px; }
-.tkh-top .tkh-map { min-width: 0; }
-.tkh-play { flex: none; padding: 2px 8px; border: 1px solid rgba(191,213,255,.3); border-radius: 6px; background: rgba(191,213,255,.1); color: rgb(191,213,255);
-  font: inherit; font-size: 11px; line-height: 1.2; cursor: pointer; }
-.tkh-play:hover { background: rgba(191,213,255,.25); color: #fff; }
-.tkh-play:disabled { opacity: .5; cursor: default; }
 .tkh-chev { color: rgba(255,255,255,.35); transition: transform .15s; font-size: 12px; }
 .tkh-card.open .tkh-chev { transform: rotate(90deg); }
 .tkh-board { display: flex; gap: 14px; padding: 4px 16px 16px 18px; flex-wrap: wrap; }
@@ -335,10 +343,16 @@ button.tkh-chip:hover, button.tkh-chip.on { border-color: rgba(255,255,255,.25);
 .tkh-tr.fr .nm i { color: rgba(255,221,44,.6); }
 .tkh-tr .pn:hover { text-decoration: underline; }
 .tkh-note { flex-basis: 100%; font-size: 12px; color: rgba(255,255,255,.45); }
-.tkh-del { flex: none; width: 34px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+/* (to the right of a battle: its replay (green, only where there's a file; an empty place where there's none, as long as any battle has one) and the bin) */
+.tkh-side { flex: none; display: flex; gap: 6px; }
+.tkh-del, .tkh-play { flex: none; width: 34px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
   box-sizing: border-box; padding: 0; border-radius: 7px; border: 1px solid rgba(255,102,102,.35); background: rgba(220,60,60,.22);
   color: rgb(255,120,120); cursor: pointer; transition: background .12s, color .12s, border-color .12s; font: 9px RubikRegular, sans-serif; }
-.tkh-del svg { width: 16px; height: 16px; }
+.tkh-del svg, .tkh-play svg { width: 16px; height: 16px; }
+.tkh-play { border-color: rgba(118,255,51,.32); background: rgba(118,255,51,.13); color: rgb(140,255,85); }
+.tkh-play:hover { background: rgba(118,255,51,.3); border-color: rgba(118,255,51,.6); color: #fff; }
+.tkh-play:disabled { opacity: .5; cursor: default; }
+.tkh-play.none { visibility: hidden; }
 .tkh-del:hover { background: rgba(220,60,60,.42); border-color: rgba(255,102,102,.6); color: rgb(255,170,170); }
 .tkh-del.armed { background: rgb(220,60,60); border-color: rgb(220,60,60); color: #fff; }
 .tkh-mine { flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 10px 2.2em; padding: 10px 16px;
@@ -683,7 +697,7 @@ function histType(e) {
   return [e.formatName && e.formatId !== 'NO_FORMAT' ? e.formatName : null, e.mm ? 'Matchmaking' : null, own].filter(Boolean).join(' · ');
 }
 /**
- * The bins: as tall as their row minus a little, centred on it; the row's height changes with the window: followed. ONE observer, its heights taken from
+ * The bins (with the replay button beside them, .tkh-side): as tall as their row minus a little, centred on it; the row's height changes with the window: followed. ONE observer, its heights taken from
  * what it reports: a bin measuring its own row (offsetHeight) had the whole list laid out again for each of 300 rows, 3 s every time it was drawn.
  */
 const histFit = new ResizeObserver((all) => {
@@ -724,7 +738,7 @@ function historyRow(e) {
   const row = document.createElement('div');
   row.className = 'tkh-row';
   row.innerHTML = `<div class="tkh-res">${look.text}</div>`
-    + `<div><div class="tkh-top"><div class="tkh-map">${histEsc(String(e.map || 'Battle').trim())} <span>${histEsc(modeShort(e.mode))}</span></div>${hud._histReplays.has(e.key) ? '<button type="button" class="tkh-play">▶ Replay</button>' : ''}</div>`
+    + `<div><div class="tkh-map">${histEsc(String(e.map || 'Battle').trim())} <span>${histEsc(modeShort(e.mode))}</span></div>`
     + `<div class="tkh-sub">${histEsc(type ? `${type} · ${when}` : when)}</div></div>`
     + `<div class="tkh-score">${score}</div>`
     // (the five numbers in one group: columns of the row when it's wide, a line of their own when narrow)
@@ -735,9 +749,13 @@ function historyRow(e) {
     + stat('CRYSTALS', me && me.cr != null ? `${CRYSTAL_ICON} ${me.cr.toLocaleString()}` : '–')
     + stat('TIME', fmtDur((e.end || e.start) - e.start))
     + '</div><div class="tkh-chev">▶</div>';
-  // its replay, in a window of its own (main.js tk:replay-play, replay-window.js)
-  const play = row.querySelector('.tkh-play');
+  // its replay, in a window of its own (main.js tk:replay-play, replay-window.js): a green button beside the bin
+  const play = hud._histReplays.has(e.key) ? document.createElement('button') : null;
   if (play) {
+    play.type = 'button';
+    play.className = 'tkh-play';
+    play.innerHTML = PLAY_ICON;
+    for (const t of ['mousedown', 'pointerdown']) play.addEventListener(t, (ev) => ev.stopPropagation());
     play.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       if (play.disabled) return;
@@ -782,9 +800,14 @@ function historyRow(e) {
   });
   item.addEventListener('mouseleave', disarm);
   for (const t of ['mousedown', 'pointerdown']) del.addEventListener(t, (ev) => ev.stopPropagation());
-  row._tkDel = del;
+  // (both as tall as the bin was: histFit sets their box)
+  const side = document.createElement('div');
+  side.className = 'tkh-side';
+  if (play) side.append(play); else if (hud._histReplays.size) side.append(Object.assign(document.createElement('span'), { className: 'tkh-play none' }));
+  side.append(del);
+  row._tkDel = side;
   histFit.observe(row);
-  item.append(card, del);
+  item.append(card, side);
   if (hud._histExpanded.has(e.key)) { card.append(historyBoard(e)); card.classList.add('open'); }
   return item;
 }

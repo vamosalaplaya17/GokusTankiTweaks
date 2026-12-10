@@ -35,6 +35,7 @@ function allowed(method, url) {
 }
 
 let flying = { pace: 1, smooth: false }; // (how he flies as the spectator: the same in the next replay, until the client is closed)
+let see = {}; // (the bars' settings of a replay, replay-page.js SEE: kept the same way; each a pair of switches)
 let win = null, job = null; // job = { script, tape, game, log, code (promise) }
 let sealed = null;
 const ANY = { 'access-control-allow-origin': '*' };
@@ -109,6 +110,8 @@ async function open(o) {
   prepare();
   const code = o.script(name);
   job = { tape: t, game: o.game || {}, log: o.log, code };
+  o.log('replay window:', t.rail.says);
+  if (t.trim) o.log('replay window:', t.trim);
   const mine = job;
   code.catch(() => {}); // (heard below)
   try { await ses.clearStorageData(); } catch { /* as it is */ }
@@ -135,13 +138,14 @@ async function open(o) {
   const stop = (text, why) => { plays = false; o.log('replay window:', why || text); if (!me.isDestroyed()) wc.loadURL(NOTE(text)).catch(() => {}); };
   wc.setAudioMuted(true); // (until it plays: a later round is run up to first)
   const cl = o.client;
-  wc.ipc.on('tk:rp-tape', (ev) => { ev.returnValue = { about, flying, ram: { all: os.totalmem(), free: os.freemem() }, tape: mine.tape, game: mine.game, client: cl ? { code: cl.code, settings: { ...cl.settings, ...NOT_HERE }, version: cl.version } : null }; });
+  wc.ipc.on('tk:rp-tape', (ev) => { ev.returnValue = { about, flying, see, ram: { all: os.totalmem(), free: os.freemem() }, tape: mine.tape, game: mine.game, client: cl ? { code: cl.code, settings: { ...cl.settings, ...NOT_HERE }, version: cl.version } : null }; });
   wc.ipc.handle('tk:rp-font', (_ev, name) => (cl && cl.font && typeof name === 'string' ? cl.font(name) : null));
   wc.ipc.on('tk:rp-say', (_ev, what, text) => {
     if (what === 'esc') { esc = text === 'on'; return; }
     if (what === 'playing') plays = true;
     if (what === 'stuck') plays = false;
     if (what === 'flying') { const [pace, smooth] = String(text).split(' '); flying = { pace: Number(pace) || 1, smooth: smooth === 'true' }; return; }
+    if (what === 'see') { try { const o = JSON.parse(String(text)); see = Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).filter(([k, v]) => /^[a-zA-Z]{1,12}$/.test(k) && Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === 'boolean')).slice(0, 8)); } catch { /* as it was */ } return; }
     if (what === 'sound') { wc.setAudioMuted(text !== 'on'); return; } // (off: paused, jumping, slow)
     o.log(`replay window: ${String(what).slice(0, 20)} ${String(text).slice(0, 600)}`.trim());
   });

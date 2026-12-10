@@ -1,6 +1,6 @@
 /* ------------------------------------------------------------------ replays: the recorder (0.3.1, stage 1 of notes/replay.md)
  * With the setting "replays" on, every battle is recorded: the packets its connection brings, what your own tank sends (the server doesn't
- * send that back to you), your camera and zoom, your reload bar, and your tank as you saw it. Only reading: nothing is sent, asked for or changed. One file per round = per match history entry,
+ * send that back to you), your camera and zoom, your reload bar, and your tank and the others' as you saw them. Only reading: nothing is sent, asked for or changed. One file per round = per match history entry,
  * from joining to leaving, or to 10 s after the results came; main.js writes it (src/replays.js: the file format).
  *
  * - Which connection: each one opens with a packet of its own ([3, session hash, id]); a battle's has the battlefield model's id in the first
@@ -9,7 +9,7 @@
  *   the battle itself: chat, pings, your graphics card and settings: not for a file that can be shared.
  * - A later round needs what built the battle (players, tanks, flags): everything but movement is kept since you joined (base) and starts its file.
  */
-const REC = { by: new WeakMap(), cur: null, tank: null, fill: null, aim: null, dot: null }; // (tank: your hull and turret, drawn in this frame; fill: your reload bar, 0 - 1; aim: Shaft's reticle in the scope; dot: how high the one in the middle stands, 0 - 1)
+const REC = { by: new WeakMap(), cur: null, tank: null, fill: null, aim: null, dot: null, who: new WeakMap(), others: new Map() }; // (tank: your hull and turret, drawn in this frame; fill: your reload bar, 0 - 1; aim: Shaft's reticle in the scope; dot: how high the one in the middle stands, 0 - 1)
 // (ids of the game's protocol: the same in every game version so far, a unit test looks for them in the script. Movement: not in base)
 const REC_MOVE = new Set(['513e03aef8d44344', '1b097f994d858f42', '7c8ee3ef8df4715b', '6e9c40477fdfadcc', '0bde1279d5073770', '313e2d3c89ad6cb1', // in (the last one: ping's answer)
   '44eb92059fda7def', '711e4f0028314036', '7e58df31d0eab62d', '6852c2c4158e67ff', '1e6f085027515223']); // out
@@ -17,8 +17,9 @@ const REC_LOADED = '19368b1c6aca5814';
 const REC_RESULT_MS = 10000, REC_SEND_MS = 5000, REC_MAX = 40e6, REC_BASE_MAX = 16e6;
 
 /* a growing list of records; last = its last record's time (ms since the connection opened), had = its last camera (3), tank (4), zoom (5), reload bar (6), Shaft's reticle (7) */
-function recWriter() { return { buf: new Uint8Array(8192), n: 0, last: 0, had: { 3: [0, 0, 0, 0, 0, 0], 4: [0, 0, 0, 0, 0, 0, 0, 0, 0], 5: [0], 6: [0], 7: [0, 0, 0], 8: [0] } }; }
-function recCopy(w) { return { buf: w.buf.slice(0, Math.max(8192, w.n)), n: w.n, last: w.last, had: { ...w.had } }; }
+function recWriter() { return { buf: new Uint8Array(8192), n: 0, last: 0, had: { 3: [0, 0, 0, 0, 0, 0], 4: [0, 0, 0, 0, 0, 0, 0, 0, 0], 5: [0], 6: [0], 7: [0, 0, 0], 8: [0] }, who: new Map() }; }
+// (who: the other tanks this list has named: their player's id (hex) -> { n: its number, had: its last numbers })
+function recCopy(w) { return { buf: w.buf.slice(0, Math.max(8192, w.n)), n: w.n, last: w.last, had: { ...w.had }, who: new Map([...w.who].map(([k, o]) => [k, { n: o.n, had: o.had }])) }; }
 function recRoom(w, k) {
   if (w.n + k <= w.buf.length) return;
   const b = new Uint8Array(Math.max(w.buf.length * 2, w.n + k));
@@ -49,7 +50,7 @@ function recWrite(w, p) {
 const recHex = (b, at) => { let s = ''; for (let i = at; i < at + 8; i++) s += (b[i] < 16 ? '0' : '') + b[i].toString(16); return s; };
 const recOn = () => settings.replays === true && settings.matchHistory !== false;
 const recEach = (c, f) => { f(c.out); if (c.next) f(c.next); };
-const recDrop = (c) => { c.off = true; c.out = c.next = c.base = c.pend = null; if (REC.cur === c) REC.cur = null; };
+const recDrop = (c) => { c.off = true; c.out = c.next = c.base = c.pend = null; if (REC.cur === c) { REC.cur = null; REC.others.clear(); } };
 /** The packets since the last one that came in, now that its commands are known (what the game sends while it reads one waits behind it). */
 function recCommit(c) {
   const l = c.pend;
@@ -124,6 +125,33 @@ hud.recCommand = function recCommand(object, method, e) {
 };
 /** Patch recTank: your tank as it's drawn in this frame (every frame, before the camera; not called while there is none). */
 hud.recTank = function recTank(hull, turret) { if (REC.cur) REC.tank = [hull, turret]; };
+/** Patch recWho: a tank comes into the battle; id = its player's (a Long: two halves). */
+hud.recWho = function recWho(id, tank) { if (tank && typeof tank === 'object') REC.who.set(tank, id); };
+/** Patch recTank: another player's tank as it's drawn in this frame (who: the tank recWho named; the main menu's and the garage's have no name). */
+hud.recOther = function recOther(who, hull, turret) {
+  if (!REC.cur || !hull || typeof hull !== 'object') return;
+  let e = REC.others.get(hull);
+  if (!e) {
+    const l = REC.who.get(who), p = l && typeof l === 'object' ? Object.values(l).filter((x) => typeof x === 'number') : [];
+    if (p.length !== 2) return;
+    const id = new Uint8Array(8);
+    new DataView(id.buffer).setInt32(0, p[1]); new DataView(id.buffer).setInt32(4, p[0]);
+    REC.others.set(hull, e = { id, key: recHex(id, 0), turret, seen: false, idle: 0, quat: null });
+  }
+  e.turret = turret; e.seen = true;
+};
+/** Another tank's numbers (kind 9) as the difference to its last ones in this list; nothing when they're the same. The first time: its id. */
+function recOtherWrite(w, ms, e, v) {
+  let o = w.who.get(e.key);
+  const fresh = !o;
+  if (fresh) w.who.set(e.key, o = { n: w.who.size, had: [0, 0, 0, 0, 0, 0, 0, 0, 0] });
+  else if (o.had.every((x, i) => x === v[i])) return;
+  recHead(w, 9, ms);
+  recNum(w, o.n);
+  if (fresh) recBytes(w, e.id);
+  v.forEach((x, i) => { const d = x - o.had[i]; recNum(w, d < 0 ? -d * 2 - 1 : d * 2); });
+  o.had = v;
+}
 /** Patch recReload: how full your reload bar is, every frame it's handed to the HUD. */
 hud.recReload = function recReload(v) { if (REC.cur) REC.fill = v; };
 /** Patch recAim: how far Shaft's outer reticle is beside the middle (radians), does the turret move; every frame in the scope. */
@@ -138,7 +166,7 @@ function recNumbers(w, kind, ms, v) {
   v.forEach((x, i) => { const d = x - had[i]; recNum(w, d < 0 ? -d * 2 - 1 : d * 2); });
   w.had[kind] = v;
 }
-/** Your camera, its zoom, your reload bar and your tank, 20 times a second, all from the same frame (hud.cam: every frame, after the game and the client's end screen camera wrote it).
+/** Your camera, its zoom, your reload bar, your tank and the others', 20 times a second, all from the same frame (hud.cam: every frame, after the game and the client's end screen camera wrote it).
  * view = the 3D world's own camera object. The main menu's tank has a world too: after leaving, its camera came in until recTick saw that the battle is gone. Only the one your tank is drawn in counts. */
 function recCam(pos, rot, fov, view) {
   const c = REC.cur, now = performance.now(), V = window.__tkVec, F = window.__tkTank, own = REC.tank;
@@ -158,9 +186,21 @@ function recCam(pos, rot, fov, view) {
     c.quat = q.reduce((s, x, i) => s + x * last[i], 0) < 0 ? q.map((x) => -x) : q;
     all.push([4, [...whole(xyz(own[0][F.pos]), 4), ...c.quat, ...whole([own[1][F.turn], own[1][F.up]], 4000)]]);
   }
+  // (the others drawn since the last time; one that hasn't been for 5 s is gone: left, or its battle is over)
+  const others = [];
+  for (const [hull, e] of F ? REC.others : []) {
+    if (!e.seen) { if (++e.idle > 100) REC.others.delete(hull); continue; }
+    e.seen = false; e.idle = 0;
+    try {
+      const q = whole(F.quat.map((k) => hull[F.rot][k]), 10000), last = e.quat || q;
+      e.quat = q.reduce((s, x, i) => s + x * last[i], 0) < 0 ? q.map((x) => -x) : q;
+      others.push([e, [...whole(xyz(hull[F.pos]), 4), ...e.quat, ...whole([e.turret[F.turn], e.turret[F.up]], 4000)]]);
+    } catch (err) { REC.others.delete(hull); }
+  }
   recCommit(c);
   if (c.off) return;
   for (const [kind, v] of all) if (v.every(Number.isFinite)) recEach(c, (w) => recNumbers(w, kind, Math.round(now - c.t0), v));
+  for (const [e, v] of others) if (v.every(Number.isFinite)) recEach(c, (w) => recOtherWrite(w, Math.round(now - c.t0), e, v));
 }
 
 /** What's new goes to main.js (over: the recording ends with it). */

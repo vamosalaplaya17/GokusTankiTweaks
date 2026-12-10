@@ -181,7 +181,7 @@ function placesOf(list) {
     if (front && front.length) sure.set(packet, front.map((c) => [c[0], c[1]]));
     listed.forEach((c, i) => {
       if (c.method === ALIAS && c.at + 17 <= d.length) alias.set(d[c.at], [ID(d, c.at + 1), ID(d, c.at + 9)]);
-      if (c.method === KILLED || c.method === SPAWNED) put(c.obj, { ms, cut: true });
+      if (c.method === KILLED || c.method === SPAWNED) put(c.obj, { ms, cut: true, dead: c.method === KILLED });
       // (where a listed one ends isn't known: the first place from which on there's nothing but movement)
       const end = i + 1 < starts.length ? starts[i + 1] : d.length;
       for (let e = c.at; e < end; e++) { const l = run(d, e, end); if (l) { add(l, true); break; } }
@@ -214,9 +214,13 @@ function rightTimes(l) {
 // (gap: ms between two that came in, more = not one way; took: ms the tank needed at most; off: so far apart the two may be; most: a time is moved by this at most)
 const LATE = { gap: 1000, took: 600, off: 400, most: 350 };
 const HIT = 60; // (units: two places' speeds so far from the way between them = something stopped the tank on the way)
+// (most: s without a place of a tank that drove, up to which the way to the next one is still drawn (4); fast: units a second it can have made in that time)
+const LONG = { most: 3, fast: 1800 };
 /**
  * -> { ids (one per tank, the game's numbers: "low,high"), at (at[i] .. at[i + 1] = its places), ms, v (15 each: x y z, speed, rotation w x y z, how that changes per second,
- * its way to the next place: 1 = a curve through both, 2 = it stands until just before that one, 3 = a curve that stays between both (it ran into something), 0 = not known) }:
+ * its way to the next place: 1 = a curve through both, 2 = it stands until just before that one, 3 = a curve that stays between both (it ran into something), 4 = nothing
+ * said for up to LONG.most s while it moved (his report 2026-12-09, "doing quite the leap": 1.6 s without a place, the game drove it on by itself and was 190 units off when
+ * the next one came): the game's own way, turning more and more into the curve to the next place, 0 = not known) }:
  * replay-page.js draws that (wayAt).
  */
 function otherWays(places) {
@@ -224,7 +228,11 @@ function otherWays(places) {
   for (const [obj, all] of places) {
     let l = [];
     // (two at the same time: the later one counts, but not a guessed one over one read for certain)
-    for (const x of all) { const a = l[l.length - 1]; if (x.cut) { if (a) a.end = true; } else if (a && !a.end && x.ms - a.ms < 5) { if (!x.guess || a.guess) l[l.length - 1] = x; } else l.push(x); }
+    // (a way ends where the tank comes back, somewhere else. Not where it's killed: its wreck is the same thing flying on, and the tank goes on saying where it is, a few
+    // times until it's back. His report 2026-12-09, "the dead tank ... is glitching around a little": with the way ended at the kill the wreck was the game's own until
+    // its next place 0.1 s later, which the game takes in one frame: 34 units and 24 degrees at once (window/j-deadser.js). Without any way through a wreck's places the
+    // game does that at each of them (tried: two such frames, 34 and 78 units))
+    for (const x of all) { const a = l[l.length - 1]; if (x.cut) { if (a && !x.dead) a.end = true; } else if (a && !a.end && x.ms - a.ms < 5) { if (!x.guess || a.guess) l[l.length - 1] = x; } else l.push(x); }
     // (not places at all, something else that looked like some: far from the one before, and soon there's one near that again)
     const real = [];
     l.forEach((x, i) => { const a = real[real.length - 1]; if (!a || a.end || x.end || away(a, x) < 2500 || !l.slice(i + 1, i + 7).some((y) => away(a, y) < 2500)) real.push(x); });
@@ -245,7 +253,7 @@ function otherWays(places) {
       // (miss: how far the two speeds are from the way between them. Much = it ran into something on the way, the ground after a fall, a wall, a tank: 3, a curve
       // that never leaves what's between both places; with those speeds it went on through the ground for a moment and came back, every dip of more than 20 units had > 60)
       const miss = b ? Math.hypot(...x.pos.map((y, n) => b.pos[n] - y - ((x.vel[n] + b.vel[n]) / 2) * h)) : 0;
-      const known = !b || x.end ? 0 : h < 0.8 ? (miss < HIT ? 1 : miss < 300 ? 3 : 0) : away(x, b) < 20 && Math.hypot(...x.vel) < 60 ? 2 : 0;
+      const known = !b || x.end ? 0 : h < 0.8 ? (miss < HIT ? 1 : miss < 300 ? 3 : 0) : away(x, b) < 20 && Math.hypot(...x.vel) < 60 ? 2 : h < LONG.most && away(x, b) < LONG.fast * h ? 4 : 0;
       ms.push(x.ms); v.push(...x.pos, ...x.vel, ...q, ...turn, known);
     });
     const id = BigInt(`0x${obj}`);
@@ -294,6 +302,145 @@ function fights(list) {
   return { ids, ms: Float64Array.from(ms), who: Uint32Array.from(who), by: Int32Array.from(by) };
 }
 
+/*
+ * Enemies' health in a Railgun Master battle (his wish 2026-12-09; notes/replay.md "ENEMIES' HP IN A RAILGUN-ONLY BATTLE"). The server never sends an enemy's health,
+ * but there everything that changes it is in the file:
+ * - a tank's full health comes with its spawn (u16 behind team, place, direction), enemies' too
+ * - a Railgun's shot (on the turret's object) names the tanks it went through, in order; an entry can be empty (most likely a wreck). Critical = TankCrit on the tank hit,
+ *   in the same packet. Normal 610, critical 1110; a normal shot loses the shooter's factor for every place before the tank (teammates of the shooter and, assumed,
+ *   empty entries count as places): the factor is RailgunCC's weakeningCoeff, sent with each tank (0.70741 - 0.93651 by the turret's Mk), behind RAIL_CC in the load
+ * - the recorder's own shots don't come back, their damage numbers do (DamageIndicator: critical 1, damage float, 4 bytes, killed 1, target 8)
+ * - a kill
+ * Nothing is taken on trust: what's worked out is compared with what IS known (the sent health of the recorder's team, his own damage numbers, every kill), and only a
+ * file where that fits (`ok`) gets the enemies' health, as health messages of its own (tape()). Any other battle (other turrets, supplies, upgrades) fails that at once.
+ * -> { ok, good, bad, hits, at: Map: a packet's number in list -> [[tank (hex), health]], says: the numbers for the log, guns }
+ * guns = the other players' reload bars (his wish 2026-12-09): { ids ("low,high"), at (at[i] .. at[i + 1] = its moments), ms, kind (0 = back in the battle: full, 1 = it starts charging:
+ * the bar runs empty in `charge` ms, 2 = the shot: it fills in `reload` ms), charge, reload (ms per tank) }. The recorder's own bar was recorded and looks like that: empty 1.12 s
+ * after "charging", full 2.62 s after the shot. Charging time = the int in front of the factor, reload = ShotCC's reloadMsec behind SHOT_CC, a few bytes on (2600 for every Mk seen).
+ */
+const HEALTH = '297d8dcfcab30f91', CRIT = '0978d52a126ef183', DAMAGES = '162aba28333e3558', RAIL_CC = hex('171562dd6e76ff2f'), SHOT_CC = hex('6add17c90ddcf9bf');
+const CHARGING = '1db76ecf1c560691', NO_HIT = '114630e913eae172'; // (a Railgun starts charging; its shot that hit nothing at all)
+// (factor, charge, reload: for a turret whose own aren't in the file; near: so close counts as the same health)
+const RAIL = { normal: 610, critical: 1110, factor: 0.93651, charge: 1100, reload: 2600, near: 1 };
+function railHealth(list, me) {
+  const mine = me ? me.toString('hex') : '', none = /^0+$/;
+  // the packets with their commands; the tanks, whose health is sent, the turrets that shot
+  const packets = [], tanks = new Set(), sent = new Set(), turrets = new Set(), shots = new Map(), gunOf = new Map(); // (shots: tank -> [[ms, kind]])
+  const at = (who, ms, kind) => { if (!shots.has(who)) shots.set(who, []); shots.get(who).push([ms, kind]); };
+  for (let n = 0; n < list.length; n++) {
+    if (list[n].kind !== 0) continue;
+    const p = { n, d: Buffer.from(list[n].data), cmds: [] };
+    while (list[n + 1] && list[n + 1].kind === 2) p.cmds.push(list[++n]);
+    for (const c of p.cmds) {
+      if (c.method === SPAWNED) { tanks.add(c.obj); at(c.obj, list[p.n].ms, 0); } else if (c.method === HEALTH) sent.add(c.obj);
+      else if ((c.method === FIRE[1] || c.method === CHARGING || c.method === NO_HIT) && c.at + 8 <= p.d.length) { turrets.add(c.obj); const by = ID(p.d, c.at); gunOf.set(by, c.obj); at(by, list[p.n].ms, c.method === CHARGING ? 1 : 2); }
+    }
+    packets.push(p);
+  }
+  const shot = list.find((x) => x.kind === 1 && x.data.length >= 16 && ID(x.data, 8) === FIRE[0]), myTurret = shot ? ID(shot.data, 0) : '';
+  if (myTurret) turrets.add(myTurret);
+  // each turret's factor: the RailgunCC behind the turret's id in what loaded its tank
+  const factor = new Map(), times = new Map(), ids = [...turrets].map((t) => [t, hex(t)]);
+  if (ids.length) {
+    for (const { d } of packets) {
+      for (let i = d.indexOf(RAIL_CC); i >= 0 && i + 16 <= d.length; i = d.indexOf(RAIL_CC, i + 8)) {
+        const f = d.readFloatBE(i + 12);
+        if (!(f > 0 && f <= 1)) continue;
+        let best = -1, whose = '';
+        for (const [t, b] of ids) { const at = d.subarray(0, i).lastIndexOf(b); if (at > best) { best = at; whose = t; } }
+        if (!whose) continue;
+        factor.set(whose, f);
+        const charge = d.readInt32BE(i + 8), s = d.subarray(i + 16, i + 216).indexOf(SHOT_CC), reload = s >= 0 && i + 28 + s <= d.length ? d.readInt32BE(i + 24 + s) : 0;
+        times.set(whose, [charge >= 100 && charge <= 20000 ? charge : RAIL.charge, reload >= 100 && reload <= 60000 ? reload : RAIL.reload]);
+      }
+    }
+  }
+  const myFactor = factor.get(myTurret) || RAIL.factor;
+  /** The tanks a shot names, in order ('' = an empty entry), or null: shooter 8, the hit point on the map 12 (optional), count + 8 each, the same count + 12 each. */
+  const named = (d, at) => {
+    for (const skip of [12, 0]) {
+      const p = at + 8 + skip, n = d[p];
+      if (!(n >= 1 && n <= 12) || p + 2 + n * 8 > d.length || d[p + 1 + n * 8] !== n) continue;
+      const l = []; for (let i = 0; i < n; i++) l.push(ID(d, p + 1 + i * 8));
+      if (l.every((x) => tanks.has(x) || none.test(x))) return l.map((x) => (none.test(x) ? '' : x));
+    }
+    return null;
+  };
+  const run = (friendly) => {
+    const s = { ok: false, good: 0, bad: 0, hits: 0, own: 0, mates: [0, 0], guessed: 0, empty: 0, at: new Map() };
+    const tank = new Map(); // tank -> { hp, team, alive }
+    for (const { n, d, cmds } of packets) {
+      const crit = new Set(), killed = new Map(), touched = new Set();
+      for (const c of cmds) {
+        if (c.method === CRIT) crit.add(c.obj);
+        else if (c.method === KILLED) killed.set(c.obj, c.at + 8 <= d.length ? ID(d, c.at) : '');
+        else if (c.method === SPAWNED && c.at + 30 <= d.length) tank.set(c.obj, { hp: d.readUInt16BE(c.at + 28), team: d.readInt32BE(c.at), alive: true });
+      }
+      for (const c of cmds) {
+        if (c.method !== FIRE[1] || c.at + 8 > d.length) continue;
+        const l = named(d, c.at), by = tank.get(ID(d, c.at));
+        if (!l) continue;
+        if (!factor.has(c.obj) && l.length > 1) s.guessed++;
+        const f = factor.get(c.obj) || RAIL.factor;
+        l.forEach((id, k) => {
+          const t = id && tank.get(id);
+          if (!id) s.empty++;
+          if (!t || !t.alive) return;
+          if (by && by !== t && by.team === t.team) { // (a teammate of the shooter: no damage unless the battle has friendly fire, seen where the health is sent)
+            if (sent.has(id)) s.mates[cmds.some((x) => x.method === HEALTH && x.obj === id) ? 1 : 0]++;
+            if (!friendly) return;
+          }
+          s.hits++;
+          t.hp -= crit.has(id) ? RAIL.critical : RAIL.normal * f ** k;
+          touched.add(id);
+        });
+      }
+      for (const c of cmds) {
+        if (c.method === DAMAGES) {
+          const count = d[c.at];
+          for (let k = 0; k < count && c.at + 19 + k * 18 <= d.length; k++) {
+            const e = d.subarray(c.at + 1 + k * 18, c.at + 19 + k * 18), id = ID(e, 10), v = e.readFloatBE(1), t = tank.get(id);
+            s.own++;
+            // (is it this format's damage: the critical one, or the normal one behind 0 - 4 places with his turret's factor)
+            const fits = e[0] ? Math.abs(v - RAIL.critical) < RAIL.near : [0, 1, 2, 3, 4].some((p) => Math.abs(v - RAIL.normal * myFactor ** p) < RAIL.near);
+            if (fits) s.good++; else s.bad++;
+            if (t && t.alive) { t.hp -= v; touched.add(id); }
+          }
+        } else if (c.method === HEALTH && c.at + 4 <= d.length) {
+          const t = tank.get(c.obj), real = d.readFloatBE(c.at);
+          if (!t) continue;
+          if (Math.abs(Math.max(0, t.hp) - real) < RAIL.near) s.good++; else s.bad++;
+          t.hp = real;
+        }
+      }
+      for (const [id, by] of killed) {
+        const t = tank.get(id);
+        if (!t) continue;
+        // (worked out health left at a kill by somebody else's shot = damage that wasn't seen. His own kills: the number comes after the kill)
+        if (!sent.has(id) && t.alive && by !== mine && by !== id && tanks.has(by)) { if (t.hp <= RAIL.near) s.good++; else s.bad++; }
+        t.alive = false; t.hp = 0;
+      }
+      const tell = [];
+      for (const id of touched) {
+        const t = tank.get(id);
+        if (!t.alive || sent.has(id) || id === mine) continue;
+        if (t.hp <= RAIL.near) { s.bad++; t.hp = 1; } // (it would be dead and isn't: too much was taken off somewhere. A sliver until its next spawn)
+        tell.push([id, t.hp]);
+      }
+      if (tell.length) s.at.set(n, tell);
+    }
+    return s;
+  };
+  let s = run(false);
+  if (s.mates[1] > s.mates[0]) s = run(true);
+  s.ok = s.good >= 3 && s.bad * 50 <= s.good;
+  const who = [...shots.keys()].filter((id) => id !== mine && tanks.has(id)), all = who.flatMap((id) => shots.get(id)), n = who.map((id) => shots.get(id).length);
+  s.guns = { ids: who.map((id) => { const v = BigInt(`0x${id}`); return [v, v >> 32n].map((y) => Number(BigInt.asIntN(32, y))).join(); }), at: Uint32Array.from([0, ...n.map(((sum) => (x) => (sum += x))(0))]),
+    ms: Float64Array.from(all, (x) => x[0]), kind: Uint8Array.from(all, (x) => x[1]), charge: who.map((id) => (times.get(gunOf.get(id)) || [RAIL.charge])[0]), reload: who.map((id) => (times.get(gunOf.get(id)) || [0, RAIL.reload])[1]) };
+  s.says = `health ${s.ok ? 'worked out' : 'not worked out'}: fits ${s.good}, doesn't ${s.bad}, Railgun hits ${s.hits}, own numbers ${s.own}, turrets with a factor ${factor.size} of ${turrets.size}${s.guessed ? `, shots without one ${s.guessed}` : ''}, empty entries ${s.empty}${s.mates[1] > s.mates[0] ? ', friendly fire' : ''}`;
+  return s;
+}
+
 /**
  * How high the dot in the middle stood, for files without it -> [[ms, 0 - 1]]: it follows the camera's height (0 - 1), which is worked out of how far the camera looked
  * down: the game moves it along this curve (behind the tank, over it) and looks 10 degrees higher than the tank. The view needs 0.25 s to get there, the dot only 0.2 s.
@@ -322,20 +469,193 @@ function madeDot(camMs, cam, way) {
   return all.filter((x) => !x.out).map((x) => [Math.max(0, x.ms - AHEAD), x.h]);
 }
 
+/*
+ * What his game drew of another tank is its own guess between the places the server sends, and it puts the guess right in ONE frame: a jump (his file of 2026-12-09, 7 tanks:
+ * over 30 units once a second per tank, over 8 units twice; his own tank: 99 % under 4. His words: "in the real game, the tanks look pretty laggy as well ... they often don't
+ * drive forwards, but just jump slightly ... in the replay, it's definitely more extreme": a curve through samples 55 ms apart makes a lurch of 0.15 s out of one frame).
+ * A replay knows what comes: where a step can't be a change of speed (its speed isn't between the one before and the one after, by more than `least`), the part that's too
+ * much is taken out of the step and put into the way around it, over `span` ms, the part `after` of them behind the jump (a smooth step; up to a gap where one is nearer).
+ * Around it, not before it (the first try: all of it over the 350 ms before; his look: "a little like boats and they jump around more"): what the jumps are, measured in his
+ * file (.cache/replay/jumpshape.js, fastjump.js, wobble.js): two of three come within 75 ms of a place, nearly all along the hull; a tank at full, even speed is put on
+ * or back by about 39 units (33 ms of its way) at every second place, back a little more often than on: when a place arrives, not another speed. Spread before each jump
+ * that was a surge each time (its speed over 0.15 s against over 0.7 s: half the time 52 units a second off, his own tank 11); spread 0.6 s to both sides, pushes on and
+ * back take each other away (26). The same
+ * for the hull's rotation and the turret's angle. Everything a change of speed does explain stays: driving off, braking, running into something, the recoil of a shot;
+ * so does a step of more than `most` (it was put somewhere else).
+ * l: one tank's samples [ms, x y z, w x y z, turret, barrel], changed in place; gaps of `hold` ms or more (it stood, or wasn't drawn) are never looked across.
+ */
+const STEADY = { place: 3, turn: 0.02, gun: 0.01, most: [400, 1, 1], span: 1200, after: 0.5, hold: 120, rounds: 3 };
+function steady(l) {
+  const turns = (x) => x - 2 * Math.PI * Math.round(x / (2 * Math.PI));
+  // (c beside the line from a to b: what's too much)
+  const beside = (a, b, c) => {
+    const ab = b.map((x, i) => x - a[i]), ac = c.map((x, i) => x - a[i]), n = ab.reduce((s, x) => s + x * x, 0), k = n ? Math.max(0, Math.min(1, ac.reduce((s, x, i) => s + x * ab[i], 0) / n)) : 0;
+    return ac.map((x, i) => x - k * ab[i]);
+  };
+  const times = ([a, b, c, d], [e, f, g, h]) => [a * e - b * f - c * g - d * h, a * f + b * e + c * h - d * g, a * g - b * h + c * e + d * f, a * h + b * g - c * f + d * e];
+  // (the turn from sample j - 1 to j as a vector, seen from the hull)
+  const turn = (j) => { const p = l[j - 1], q = times([p[4], -p[5], -p[6], -p[7]], l[j].slice(4, 8)), s = q[0] < 0 ? -2 : 2; return [q[1] * s, q[2] * s, q[3] * s]; };
+  const kinds = [
+    { least: STEADY.place, most: STEADY.most[0], step: (j) => [l[j][1] - l[j - 1][1], l[j][2] - l[j - 1][2], l[j][3] - l[j - 1][3]], add: (s, d, w) => { for (let n = 0; n < 3; n++) s[1 + n] += d[n] * w; } },
+    { least: STEADY.turn, most: STEADY.most[1], step: turn, add: (s, d, w) => { const q = times(s.slice(4, 8), [1, d[0] * w / 2, d[1] * w / 2, d[2] * w / 2]), n = Math.hypot(...q) || 1; for (let m = 0; m < 4; m++) s[4 + m] = q[m] / n; } },
+    { least: STEADY.gun, most: STEADY.most[2], step: (j) => [turns(l[j][8] - l[j - 1][8])], add: (s, d, w) => { s[8] += d[0] * w; } },
+  ];
+  let taken = 0;
+  for (let round = 0; round < STEADY.rounds; round++) {
+    let some = 0;
+    for (let i = 2; i + 1 < l.length; i++) {
+      const dt = [l[i - 1][0] - l[i - 2][0], l[i][0] - l[i - 1][0], l[i + 1][0] - l[i][0]];
+      if (dt.some((x) => !(x > 0 && x < STEADY.hold))) continue;
+      for (const k of kinds) {
+        const per = (j, n) => k.step(j).map((x) => x / dt[n]), d = beside(per(i - 1, 0), per(i + 1, 2), per(i, 1)).map((x) => x * dt[1]);
+        if (!(Math.hypot(...d) > k.least) || Math.hypot(...d) > k.most) continue;
+        // (into the way around it: the samples before it go towards where it leads, those after it come from where it began; never across a gap, up to it instead)
+        const at = (l[i - 1][0] + l[i][0]) / 2, near = (x, y) => l[y][0] - l[x][0] < STEADY.hold;
+        let a = i - 1, b = i, from = at - STEADY.span * (1 - STEADY.after), to = at + STEADY.span * STEADY.after;
+        while (a > 0 && l[a - 1][0] >= from && near(a - 1, a)) a--;
+        while (b + 1 < l.length && l[b + 1][0] <= to && near(b, b + 1)) b++;
+        if (!(a > 0 && near(a - 1, a))) from = Math.max(from, l[a][0]);
+        if (!(b + 1 < l.length && near(b, b + 1))) to = Math.min(to, l[b][0]);
+        for (let j = a; j <= b; j++) { const u = Math.max(0, Math.min(1, (l[j][0] - from) / (to - from))), g = u * u * (3 - 2 * u); k.add(l[j], d, j < i ? g : g - 1); }
+        some++;
+      }
+    }
+    taken += some;
+    if (!some) break;
+  }
+  return taken;
+}
+
+/**
+ * The other tanks as the recorder's game drew them (kind 9, his wish 2026-12-09: "why can't other tanks be as accurate?"; files recorded from then on): what the server
+ * sends of a tank is its place 3 times a second, but his game moved it with its own physics in between, with the recoil of its shots and the way it rocks; the jumps where his
+ * game put its guess right are taken out (steady()). by: id (hex)
+ * -> [[ms, x y z, rotation w x y z, turret, barrel]]. -> { ids ("low,high"), at (at[i] .. at[i + 1] = its samples), ms, v (9 each, like tank), cutAt, cuts (ms: it was
+ * killed / came back, cutAt[i] .. cutAt[i + 1]) }; a file without them: no ids. Where a tank has none (dead, far before the first one) the curve through what was sent stays.
+ */
+function drawnTanks(by, list) {
+  const ids = [], at = [0], ms = [], v = [], cutAt = [0], cuts = [], died = new Map([...by.keys()].map((k) => [k, []]));
+  for (const x of list) if (x.kind === 2 && (x.method === KILLED || x.method === SPAWNED) && died.has(x.obj)) died.get(x.obj).push(x.ms);
+  for (const [hex, l] of by) {
+    if (!/^[0-9a-f]{16}$/.test(hex)) continue;
+    const id = BigInt(`0x${hex}`);
+    ids.push([id, id >> 32n].map((y) => Number(BigInt.asIntN(32, y))).join());
+    steady(l);
+    for (const s of l) { ms.push(s[0]); v.push(...s.slice(1)); }
+    at.push(ms.length); cuts.push(...died.get(hex)); cutAt.push(cuts.length);
+  }
+  return { ids, at: Uint32Array.from(at), ms: Float64Array.from(ms), v: Float32Array.from(v), cutAt: Uint32Array.from(cutAt), cuts: Float64Array.from(cuts) };
+}
+
+/**
+ * Where the other players' Railgun shots went (his picture 2026-12-09, "it looks like horizontal aimbot": the barrel beside its own beam). What a game knows of another turret
+ * is a guess between a few messages; in his file his own game had the barrel 4 degrees beside the shot half the time, over 15 for every tenth one, and the replay drew that.
+ * The shot itself says where it went: fire = shooter 8, [the point in the world where the beam ended, 3 floats], [targets: how many, 8 each, how many again, a point on each
+ * (seen from that tank)]. A shot that hit nothing at all has the shooter only, and what follows it in the packet (movement) isn't a point: the three floats count when they're
+ * a place on a map (within 30 000 units, 5 000 up or down, no number that's almost nothing: what isn't a point reads as 1e-38 or so, a beam into the floor has -0.0002 as its
+ * height; his file: 295 of 327). replay-page.js still leaves a barrel alone that would have to turn far.
+ * -> { ids ("low,high": the shooters), at (at[i] .. at[i + 1] = its shots), ms, to (3 each) }: replay-page.js gun() turns the barrel onto it for that moment.
+ */
+function shotAims(list) {
+  const by = new Map(), sane = (v) => v.every((x) => Number.isFinite(x) && (x === 0 || Math.abs(x) > 1e-5)) && Math.abs(v[0]) < 30000 && Math.abs(v[1]) < 30000 && Math.abs(v[2]) < 5000 && v.some((x) => Math.abs(x) > 50);
+  let d = null;
+  for (const x of list) {
+    if (x.kind === 0) d = Buffer.from(x.data);
+    if (x.kind !== 2 || x.method !== FIRE[1] || !d || !(x.at >= 0) || x.at + 20 > d.length) continue;
+    const to = [0, 4, 8].map((o) => d.readFloatBE(x.at + 8 + o)), who = ID(d, x.at);
+    if (!sane(to) || /^0+$/.test(who)) continue;
+    if (!by.has(who)) by.set(who, []);
+    by.get(who).push([x.ms, ...to]);
+  }
+  const ids = [], at = [0], ms = [], to = [];
+  for (const [hex, l] of by) {
+    const id = BigInt(`0x${hex}`);
+    ids.push([id, id >> 32n].map((y) => Number(BigInt.asIntN(32, y))).join());
+    for (const s of l) { ms.push(s[0]); to.push(s[1], s[2], s[3]); }
+    at.push(ms.length);
+  }
+  return { ids, at: Uint32Array.from(at), ms: Float64Array.from(ms), to: Float32Array.from(to) };
+}
+
+/*
+ * A LATER ROUND (he stayed in the battle and it began again; his question 2026-12-09: "why can't every round simply be treated as a new round?"). Its file begins with
+ * everything but movement since he joined, because some of it still counts: who is there, with what tank, the chat. Most of it doesn't: an hour of kills, shots and
+ * tanks coming back, and the game went through all of it before the replay opened and at every jump back (his 4th round: 4321 s, 11 421 packets in front of the round).
+ * So what belongs to ONE LIFE of a tank is left out up to the last fighting before the round: a new round puts every tank in again and counts from nothing. And the
+ * time between what's left is closed to `gap`. A packet can only go whole (its optional map is for all its commands), so it goes when all of its commands are of
+ * that kind; one command not in LIFE keeps it. Nothing after the last fighting is touched: the round's end, the results, what begins the new round (the numbers set
+ * back, 0.3 s before it in his files, the fighting ended 30 s before).
+ * LIFE, from the game's script (.cache/replay/weapons.js <script> 0 99999999: each model's messages), what goes to
+ * - a tank: spawn + what gets it ready, its speeds (sent with every spawn), active, health, kill, push, self-destruct, temperature, critical hit, damage numbers, who hit
+ *   it; its effects (on, off, all off: the server sends "all off" with a death) and their look
+ * - an effect's own object: on, off
+ * - a turret: every shot / aiming / on - off message of every turret (what they get: SHOTS' and Shaft's too)
+ * - the battle: the numbers that change with a kill (all of them come again when a round begins), the flag a killed tank lets go of
+ * NOT in it, so it stays: tanks coming and going, equipment, flags taken / returned / brought home, points, mines, boxes, overdrive charge, drones, chat, anything unknown.
+ * SEEN only with Railgun (his three later rounds, flags): the same picture 5 minutes into the round with and without, 0 errors. Other turrets, supplies: from the script.
+ * -> { list, meta (from moved by what was closed), says ('' = not a later round) }. list's records are new objects where their time changed.
+ */
+const TANK_LIFE = [SPAWNED, '6dc63e0a4209b5c9', '7ef6b246525cb3ee', '437b3755b6cb856a', '297d8dcfcab30f91', KILLED, '30a02c53285f5af9', '5876abc036af71a1', '7bcaf340e9dfccdd',
+  '0978d52a126ef183', '162aba28333e3558', '4eac34910a67150a', '6cadc1e034bd55c1', '576db4e75892a588', '21ac80433d363f71', '7b2060c1b0b9f7e1', '0097100b089139a5', '3976765ab738bd1e',
+  '518df28bdc089bfa', '25e45c90d72c2a59', '08ec278bb74b69a3'];
+const BATTLE_LIFE = ['78db3b4f82912593', '5835cf9eafb37b61', '5e4542cfc696c7f1', '3607ed1cf926ad3d'];
+// (turrets, beside SHOTS / FIRE / SHAFT / SCOPE: Isida, laser pointer, Tesla + its ball, Magnum, Hammer, rockets, Vulcan, Gauss, Ricochet, Tsunami, Terminator, Bonk)
+const GUN_LIFE = [...Object.values(SHOTS).map((x) => x[0]), FIRE[1], SHAFT.fire, ...Object.values(SCOPE), '16cd0c1c2e4a29d6',
+  '17165d6b6c5197ef', '550865f5d815bbbe', '344abb86421f7d00', '17166b6ba84d85f9', '7c67f4d0a0f264f3', '3efa7a134f73b5dd', '67bb7025f857cf05', '3ba407fb1d120390',
+  '65cbd5be0e7df0d2', '63916dda4ea9859d', '573111fb4c9fab6b', '5415d458f4daef46', '68a475054bc189f6', '77b55cfa65611d7a', '23d6855d3eb49304',
+  '4f826a4f49669f70', '05b178710ee1fcc5', '2e825c9a2430e563', '6356e25a91357d85', '13ef196836b2448e', '01c90b6a9fcd58b0', '103721cb119b2ae9', '7509bb991bda9d92',
+  '2f8290480efd628d', '1b522c39864ea676', '30a1d1a638217a22', '7b29698408562091', '57a847913623a09b', '24f35ad039521aeb', '203068d5ae6af6fb',
+  '48f238ff8e58e5d8', '26efeda52ce0b2fc', '61d73a6606d6171e', '68a1088ab44800a8', '68a1088ab444b7a0', '166423faf4a4f4d2', '4384d49f1e2ba4fa', '1664219ae80261c4', '79c35e11ed329800'];
+const LIFE = new Set([...TANK_LIFE, ...BATTLE_LIFE, ...GUN_LIFE]), FOUGHT = new Set([KILLED, SPAWNED, ...GUN_LIFE]);
+// (least: a round that begins later than this into the file is a later one; before: fighting counts up to this long before the round, what sets the numbers back comes right before it)
+const ROUND = { least: 120000, gap: 1000, before: 3000 };
+function laterRound(list, meta = {}) {
+  const same = { list, meta, says: '' };
+  const round = Number.isFinite(meta.from) && Number.isFinite(meta.start) ? meta.from - meta.start : -1;
+  if (!list.length || round < ROUND.least || round >= list[list.length - 1].ms) return same;
+  let last = -1;
+  for (const x of list) { if (x.ms >= round - ROUND.before) break; if (x.kind === 2 && FOUGHT.has(x.method)) last = x.ms; }
+  if (last < 0) return same;
+  const first = list.find((x) => x.kind === 1), kept = [];
+  let gone = false, ins = 0, packets = 0, bytes = 0;
+  for (const [i, x] of list.entries()) {
+    if (x.ms > last) { kept.push(x); continue; }
+    if (x.kind === 0) {
+      // (its commands are listed right behind it; none = movement only, but for the first two, which build the battle)
+      let all = true;
+      for (let j = i + 1; all && j < list.length && list[j].kind === 2; j++) all = LIFE.has(list[j].method);
+      gone = ++ins > 2 && all;
+    } else if (x.kind === 1) gone = x !== first && !(x.data.length >= 20 && ID(x.data, 8) === LOADED); // (his own: only the answers the game waits for)
+    else if (x.kind !== 2) gone = false;
+    if (!gone) kept.push(x); else if (x.kind < 2) { packets++; bytes += x.data.length; }
+  }
+  if (!packets) return same;
+  let cut = 0, was = null;
+  const out = kept.map((x) => {
+    if (was != null && x.ms - was > ROUND.gap) cut += x.ms - was - ROUND.gap;
+    was = x.ms <= last ? x.ms : null;
+    return cut ? { ...x, ms: x.ms - cut } : x;
+  });
+  const s = (ms) => Math.round(ms / 1000);
+  return { list: out, meta: { ...meta, from: meta.from - cut }, says: `a later round: ${packets} packets (${Math.round(bytes / 1024)} KB) of the fighting before it left out, ${s(cut)} s closed: it begins ${s(round - cut)} s into the file instead of ${s(round)} s` };
+}
+
 /**
  * -> { space (the battle's id, 8 bytes), ms / kind / at (one per step, at[i] .. at[i + 1] = its bytes; kind 0 = a packet for the game, 1 = wait for its
  * "loaded" with the number in these 4 bytes, 2 = Shaft's scope: 0 = being opened, 1 = shot through it), light (1 = movement only: a jump leaves the old ones out), until (ms: up to
  * there it has a tank's newest place, turret or tracks, so a jump to before that keeps it), bytes, camMs, cam (6 per camera: x y z, pitch roll yaw), tankMs, tank (9: x y z, rotation w x y z, turret
- * angle, barrel), tankCuts (ms: the own tank was killed, came back), ways (the other tanks', otherWays), again (places a jump tells the game once more, placedAgain), kills (who was killed when, by whom: fights), zoomMs, zoom (1: field of view), fillMs, fill (1: the reload bar, 0 - 1), aimMs, aim (3: Shaft's reticle), dotMs, dot (1: the dot's height, 0 - 1), from (ms: where the round begins), end (ms) }.
+ * angle, barrel), tankCuts (ms: the own tank was killed, came back), reborn (ms: a tank was killed that came back later) + rebornOf (which tank, a number each), ways (the other tanks', otherWays), again (places a jump tells the game once more, placedAgain), kills (who was killed when, by whom: fights), seen (the other tanks as drawn, drawnTanks), aims (where their Railgun shots went, shotAims), zoomMs, zoom (1: field of view), fillMs, fill (1: the reload bar, 0 - 1), aimMs, aim (3: Shaft's reticle), dotMs, dot (1: the dot's height, 0 - 1), from (ms: where the round begins), end (ms), trim (a later round: what was left out, for the log; else '') }.
  * list: records(), meta: the file's. Throws when there's no battle in it.
  */
-function tape(list, meta = {}) {
+function tape(all, about = {}) {
+  const { list, meta, says: trim } = laterRound(all, about);
   const first = list.find((x) => x.kind === 1), ins = list.filter((x) => x.kind === 0).length;
   if (!first || first.data.length !== 41 || first.data[0] !== 3 || ins < 2) throw new Error('no battle in it');
-  const move = list.find((x) => x.kind === 1 && x !== first && x.data.length >= 16 && ID(x.data, 8) === MOVE);
+  const move = all.find((x) => x.kind === 1 && x !== first && x.data.length >= 16 && ID(x.data, 8) === MOVE); // (all: his driving before a later round isn't in list)
   const me = move ? Buffer.from(move.data.subarray(0, 8)) : null;
   const ms = [], kind = [], light = [], until = [], parts = [], camMs = [], cam = [], zoomMs = [], zoom = [], fillMs = [], fill = [], aimMs = [], aim = [], dotMs = [], dot = [];
   let way = [];
+  const drawn = new Map();
   const add = (t, k, b, l = 0) => { ms.push(t); kind.push(k); light.push(l); until.push(0); parts.push(b); };
   /*
    * A jump leaves old movement out, but not what a tank said last: one that has stood somewhere for a minute would be where it came into the battle, its turret straight on.
@@ -352,16 +672,21 @@ function tape(list, meta = {}) {
     }
   };
   const { places, sure } = placesOf(list);
+  const rail = railHealth(list, me), f32 = (v) => { const b = Buffer.alloc(4); b.writeFloatBE(v); return b; };
   let got = 0;
   for (const [i, x] of list.entries()) {
     // (the recorder lists every command that isn't movement behind its packet: none there = movement only)
-    if (x.kind === 0) { add(x.ms, 0, frame(x.bits, x.map, x.data), ++got > 2 && !(list[i + 1] && list[i + 1].kind === 2) ? 1 : 0); says(sure.get(i)); }
+    if (x.kind === 0) { add(x.ms, 0, frame(x.bits, x.map, x.data), ++got > 2 && !(list[i + 1] && list[i + 1].kind === 2) ? 1 : 0); says(sure.get(i));
+      // (an enemy's health after this packet's shots, as the server would say it: a bit for "written out", the tank, the method, a float)
+      if (rail.ok) for (const [obj, hp] of rail.at.get(i) || []) add(x.ms, 0, frame(1, Buffer.from([0]), Buffer.concat([hex(obj), hex(HEALTH), f32(hp)])));
+    }
     else if (x.kind === 3) { camMs.push(x.ms); cam.push(...x.pos, ...x.rot); }
     else if (x.kind === 4) way.push([x.ms, ...x.pos, ...x.quat, ...x.turret]);
     else if (x.kind === 5) { zoomMs.push(x.ms); zoom.push(x.fov); }
     else if (x.kind === 6) { fillMs.push(x.ms); fill.push(x.fill); }
     else if (x.kind === 7) { aimMs.push(x.ms); aim.push(...x.aim); }
     else if (x.kind === 8) { dotMs.push(x.ms); dot.push(x.dot); }
+    else if (x.kind === 9) { if (!drawn.has(x.id)) drawn.set(x.id, []); drawn.get(x.id).push([x.ms, ...x.pos, ...x.quat, ...x.turret]); }
     else if (x.kind === 1 && x !== first) {
       if (x.data.length >= 20 && ID(x.data, 8) === LOADED) { add(x.ms, 1, x.data.subarray(16, 20)); continue; }
       const what = x.data.length >= 16 ? ID(x.data, 8) : '';
@@ -374,6 +699,17 @@ function tape(list, meta = {}) {
   for (const s of newest.values()) until[s] = Infinity;
   // (the own tank's deaths and returns: nothing is written of it in between)
   const mine = me ? me.toString('hex') : '', tankCuts = list.filter((x) => x.kind === 2 && x.obj === mine && (x.method === KILLED || x.method === SPAWNED)).map((x) => x.ms);
+  // (kills of tanks that came back, and whose: a jump's far step ends right after a tank's last one. Some far steps with a kill somewhere in them left the tank, once back, without its turret and name for good)
+  const dead = new Map(), reborn = [], nth = new Map();
+  for (const x of list) {
+    if (x.kind !== 2) continue;
+    if (x.method === KILLED) dead.set(x.obj, x.ms);
+    else if (x.method === SPAWNED && dead.has(x.obj)) {
+      if (!nth.has(x.obj)) nth.set(x.obj, nth.size);
+      reborn.push([dead.get(x.obj), nth.get(x.obj)]); dead.delete(x.obj);
+    }
+  }
+  reborn.sort((a, b) => a[0] - b[0]);
   if (!way.length) way = ownWay(list);
   if (!dot.length) for (const [t, h] of madeDot(camMs, cam, way)) { dotMs.push(t); dot.push(h); }
   const at = new Uint32Array(parts.length + 1);
@@ -383,9 +719,9 @@ function tape(list, meta = {}) {
   const round = Number.isFinite(meta.from) && Number.isFinite(meta.start) ? meta.from - meta.start : -1;
   const from = round >= 0 && round < end ? Math.max(cam0, round) : cam0;
   return { space: new Uint8Array(first.data.subarray(33, 41)), ms: Float64Array.from(ms), kind: Uint8Array.from(kind), light: Uint8Array.from(light), until: Float64Array.from(until), at, bytes: new Uint8Array(Buffer.concat(parts)),
-    camMs: Float64Array.from(camMs), cam: Float32Array.from(cam), tankMs: Float64Array.from(way, (x) => x[0]), tank: Float32Array.from(way.flatMap((x) => x.slice(1))), tankCuts: Float64Array.from(tankCuts), ways: otherWays(places), again: placedAgain(places), kills: fights(list),
+    camMs: Float64Array.from(camMs), cam: Float32Array.from(cam), tankMs: Float64Array.from(way, (x) => x[0]), tank: Float32Array.from(way.flatMap((x) => x.slice(1))), tankCuts: Float64Array.from(tankCuts), reborn: Float64Array.from(reborn, (x) => x[0]), rebornOf: Uint16Array.from(reborn, (x) => x[1]), ways: otherWays(places), again: placedAgain(places), kills: fights(list), seen: drawnTanks(drawn, list), aims: shotAims(list),
     zoomMs: Float64Array.from(zoomMs), zoom: Float32Array.from(zoom), fillMs: Float64Array.from(fillMs), fill: Float32Array.from(fill),
-    aimMs: Float64Array.from(aimMs), aim: Float32Array.from(aim), dotMs: Float64Array.from(dotMs), dot: Float32Array.from(dot), from, end, ...whose(meta) };
+    aimMs: Float64Array.from(aimMs), aim: Float32Array.from(aim), dotMs: Float64Array.from(dotMs), dot: Float32Array.from(dot), from, end, trim, rail: { ok: rail.ok, says: rail.says, guns: rail.ok ? rail.guns : null }, ...whose(meta) };
 }
 /** The recorder's own numbers of the battle (its match history entry), only numbers: they're written into the page. */
 function numbers(my) {
@@ -420,4 +756,4 @@ function maxPeople(list, map) {
   return 0;
 }
 
-module.exports = { tape, maxPeople, frame, LOADED, OWN, SHOTS, FIRE, SHAFT, SCOPE, MOVES, ALIAS, KILLED, SPAWNED };
+module.exports = { tape, laterRound, ROUND, steady, STEADY, maxPeople, railHealth, frame, LOADED, OWN, SHOTS, FIRE, SHAFT, SCOPE, MOVES, ALIAS, KILLED, SPAWNED };

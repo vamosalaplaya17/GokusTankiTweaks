@@ -18,7 +18,9 @@
  *   kind 6 = how full the reload bar is in 1/1000, the difference
  *   kind 7 = Shaft's outer reticle beside the middle (to the side, up / down) in 1/20000 rad, is the turret moving (0 / 1), differences; only in the scope
  *   kind 8 = how high the dot in the middle of the screen stands (0 = lowest) in 1/10000, the difference
- *   3 - 8 come 20 times a second, each only when it changed
+ *   kind 9 = another player's tank as the recorder's game drew it: its number in this file (number; the first time: + its player's id, 8 bytes like in the
+ *            packets), then kind 4's nine numbers, the differences to that tank's last ones
+ *   3 - 9 come 20 times a second, each only when it changed
  * Nothing in here runs or trusts what a file says: read() checks every length (files can come from someone else).
  */
 
@@ -79,7 +81,8 @@ function records(raw, cut = false) {
   const out = [], END = {};
   let at = 0, ms = 0;
   const had = { 3: [0, 0, 0, 0, 0, 0], 4: [0, 0, 0, 0, 0, 0, 0, 0, 0], 5: [0], 6: [0], 7: [0, 0, 0], 8: [0] };
-  const differ = (kind) => had[kind] = had[kind].map((x) => { const z = num(); return x + (z % 2 ? -(z + 1) / 2 : z / 2); });
+  const who = []; // (kind 9: the tanks by their number, { id, had })
+  const next = (l) => l.map((x) => { const z = num(); return x + (z % 2 ? -(z + 1) / 2 : z / 2); }), differ = (kind) => had[kind] = next(had[kind]);
   const take = (n) => { if (at + n > raw.length) throw END; const b = raw.subarray(at, at + n); at += n; return b; };
   const num = () => { let v = 0, k = 1; for (let i = 0; i < 6; i++) { const b = take(1)[0]; v += (b & 127) * k; if (b < 128) return v; k *= 128; } throw new Error('damaged'); };
   try {
@@ -93,6 +96,13 @@ function records(raw, cut = false) {
       else if (kind === 6) out.push({ kind, ms, fill: differ(6)[0] / 1000 });
       else if (kind === 7) { const v = differ(7); out.push({ kind, ms, aim: [v[0] / 20000, v[1] / 20000, v[2]] }); }
       else if (kind === 8) out.push({ kind, ms, dot: differ(8)[0] / 10000 });
+      else if (kind === 9) {
+        const n = num();
+        if (n > who.length || n > 4095) throw new Error('damaged');
+        if (n === who.length) who.push({ id: take(8).toString('hex'), had: [0, 0, 0, 0, 0, 0, 0, 0, 0] });
+        const o = who[n], v = o.had = next(o.had);
+        out.push({ kind, ms, id: o.id, pos: v.slice(0, 3).map((x) => x / 4), quat: v.slice(3, 7).map((x) => x / 10000), turret: v.slice(7).map((x) => x / 4000) });
+      }
       else throw new Error('damaged');
     }
   } catch (e) { if (e !== END) throw e; if (!cut) throw new Error('damaged'); }

@@ -9,7 +9,7 @@ const path = require('path');
 const { load } = require('./sandbox.js');
 const { gameScript } = require('./game-script.js');
 const patcher = require('../../src/patcher.js');
-const { tape, frame, OWN, SHOTS, FIRE: RAIL, SHAFT, SCOPE, MOVES, ALIAS, KILLED, SPAWNED } = require('../../src/replay-tape.js');
+const { tape, laterRound, steady, frame, OWN, SHOTS, FIRE: RAIL, SHAFT, SCOPE, MOVES, ALIAS, KILLED, SPAWNED } = require('../../src/replay-tape.js');
 
 const read = (f) => fs.readFileSync(path.join(__dirname, '..', '..', f), 'utf8');
 const bytes = (...x) => Buffer.concat(x.map((y) => (typeof y === 'string' ? Buffer.from(y, 'hex') : Buffer.from(y))));
@@ -141,7 +141,37 @@ test('tape: where the round begins; a file without a battle throws', () => {
   for (const bad of [[], [inn(1, [1])], START.slice(0, 2), [out(0, bytes([4], Buffer.alloc(40))), inn(1, [1]), inn(2, [1])]]) assert.throws(() => tape(bad), /no battle/);
 });
 
+test('tape: a later round: the fighting before it is left out, what builds the battle stays, the time in between is closed; a first round is untouched', () => {
+  const JOINED = '6a09fce46efe601a', CHAT = '4b951e0598455a81', NUMBERS = '5835cf9eafb37b61', ALL_NUMBERS = '517bdaa79a867e55';
+  const one = (ms, obj, method) => [inn(ms, bytes(obj, method, [0])), { kind: 2, ms, obj, method, at: 16 }];
+  const two = (ms, a, b) => [inn(ms, bytes(...a, [0], ...b, [0])), { kind: 2, ms, obj: a[0], method: a[1], at: 16 }, { kind: 2, ms, obj: b[0], method: b[1], at: 33 }];
+  const list = [...START, ...one(2000, SPACE, JOINED), out(2500, bytes(SPACE, LOADED, [0, 0, 0, 1])), out(3000, bytes(TANK, MOVE, Buffer.alloc(30))),
+    ...one(5000, TARGET, SPAWNED), ...one(6000, GUN, RAIL[1]), ...two(7000, [TARGET, KILLED], [SPACE, NUMBERS]), inn(8000, [0xee]),
+    ...two(9000, [TARGET, KILLED], [SPACE, CHAT]), ...one(60000, SPACE, CHAT), ...one(200000, TARGET, SPAWNED),
+    ...one(210000, SPACE, ALL_NUMBERS), ...one(239700, SPACE, NUMBERS), ...one(239800, TARGET, SPAWNED), cam(240000), ...one(246000, TARGET, SPAWNED), inn(250000, [0xee]), cam(250000)];
+  const meta = { start: 1e6, from: 1e6 + 240000, key: 'k' }, c = laterRound(list, meta);
+  const packets = (l) => l.filter((x) => x.kind < 2).map((x) => x.ms);
+  // (gone: his driving, a spawn, a shot, a kill with its numbers, movement, the last spawn. Stays: a kill with a chat line in its packet, and all from the last fighting on)
+  assert.deepEqual(packets(c.list), [0, 10, 1000, 2000, 2500, 3500, 4500, 5500, 35200, 35300, 41500, 45500]);
+  assert.deepEqual(c.list.filter((x) => x.kind === 2).map((x) => [x.ms, x.method]), [[2000, JOINED], [3500, KILLED], [3500, CHAT], [4500, CHAT], [5500, ALL_NUMBERS], [35200, NUMBERS], [35300, SPAWNED], [41500, SPAWNED]]);
+  assert.deepEqual(c.list.filter((x) => x.kind === 3).map((x) => x.ms), [35500, 45500]);
+  assert.deepEqual(c.meta, { start: 1e6, from: 1e6 + 35500, key: 'k' });
+  assert.match(c.says, /^a later round: 6 packets .* 205 s closed: it begins 36 s into the file instead of 240 s$/);
+  assert.equal(list.find((x) => x.kind === 3).ms, 240000, 'the list it got is as it was');
+  const t = tape(list, meta), all = steps(t).filter((s) => s.kind === 0).map((s) => s.b.toString('hex'));
+  assert.equal(t.from, 35500);
+  assert.equal(t.trim, c.says);
+  assert.equal(all.filter((b) => b.includes(KILLED)).length, 1);
+  assert.ok(!all.some((b) => b.includes(RAIL[1])));
+  // not a later round: it begins in the first two minutes, nothing says where, no fighting before it, nothing but fighting kept by something else in its packet
+  for (const m of [{ start: 1e6, from: 1e6 + 100000 }, {}, { start: 1e6 }, { start: 1e6, from: 1e6 + 9e6 }]) { const x = laterRound(list, m); assert.equal(x.list, list, JSON.stringify(m)); assert.equal(x.says, ''); }
+  const quiet = list.filter((x) => x.ms > 200000 || x.ms < 2600 || x.ms === 9000 || x.ms === 60000);
+  assert.equal(laterRound(quiet, meta).list, quiet);
+  assert.equal(tape(list, { start: 1e6, from: 1e6 + 100000 }).trim, '');
+});
+
 /** src/replay-page.js with a made-up window; run(ms) lets the time go by. */
+let nextSee; // (what the last replay left of the settings' switches)
 function page(t, client = null, more = null) {
   const P = { now: 0, jobs: [], said: [], sent: [], hears: {}, got: [] };
   const performance = { now: () => P.now, timeOrigin: 1.7e12 };
@@ -150,7 +180,7 @@ function page(t, client = null, more = null) {
   const window = { setTimeout: (f, ms) => { P.jobs.push({ at: P.now + (ms || 0), f }); return 1; }, requestAnimationFrame: (f) => { raf = f; return 1; }, addEventListener: (n, f) => { (P.hears[n] = P.hears[n] || []).push(f); }, __tkVec: ['x', 'y', 'z'] };
   const localStorage = { clear: () => { for (const k of Object.keys(store)) delete store[k]; }, setItem: (k, v) => { store[k] = v; } };
   class MutationObserver { constructor(f) { (P.watchers = P.watchers || []).push(() => f([], this)); } observe() {} disconnect() {} takeRecords() { return []; } }
-  const ipcRenderer = { sendSync: (ch) => (ch === 'tk:rp-tape' ? { tape: t, ram: P.ram, game: { 'settings.graphics.fog': 'false' }, client } : null), send: (ch, ...a) => { P.sent.push(ch); P.said.push(a); }, invoke: async (ch, ...a) => { P.sent.push(ch); return a[0]; } };
+  const ipcRenderer = { sendSync: (ch) => (ch === 'tk:rp-tape' ? { tape: t, ram: P.ram, see: nextSee, game: { 'settings.graphics.fog': 'false' }, client } : null), send: (ch, ...a) => { P.sent.push(ch); P.said.push(a); }, invoke: async (ch, ...a) => { P.sent.push(ch); return a[0]; } };
   const navigator = { sendBeacon: () => true, serviceWorker: { register: () => 'real' } };
   P.document = { documentElement: null };
   if (more) more(window, P.document, P);
@@ -189,14 +219,18 @@ test('replay page: a made-up server; the battle comes at its recorded times and 
   say(P, 1);
   await P.run(400);
   assert.deepEqual(P.got.map((x) => x[1]), ['010203', '0405']);
-  await P.run(6000);
+  await P.run(3000);
+  const a = P.window.__tkReplay().pos;
+  await P.run(3000);
   assert.equal(P.got.length, 2, 'stands at the recorded "loaded"');
+  assert.equal(P.window.__tkReplay().pos, a, 'its time stands too, also between its looks at the game (else frames went on and the next one jumped back)');
+  assert.ok(a >= 1500 && a < 1520, `at ${a}`);
   say(P, 2);
   await P.run(2500);
   assert.deepEqual(P.got.slice(2).map((x) => x[1]), ['06', '07']);
   assert.ok(Math.abs(P.got[3][0] - 2000) < 12, `at ${P.got[3][0]}`);
   assert.ok(P.window.__tkReplay().over, 'the end');
-  assert.deepEqual(P.said.map((x) => x.join(' ')), ['playing ', 'sound on', 'sound off', 'over 0 errors']);
+  assert.deepEqual(P.said.map((x) => x.join(' ')), ['playing ', 'sound on', 'waited 5900 ms for the game at 0:01.5', 'sound off', 'over 0 errors'], 'a long wait goes into the log');
 });
 
 test('replay page: a game that never loads what the recording did: says so instead of standing there', async () => {
@@ -251,6 +285,22 @@ test('replay page: the own tank goes its recorded way, turret and zoom too; wher
   assert.ok(at(2025).x > 8990);
   assert.equal(at(1300).fov, 1.05, 'the game\'s own zoom');
   assert.ok(at(1425).fov < 1 && at(1425).fov > 0.5 && Math.abs(at(1600).fov - 0.5) < 1e-6);
+});
+
+test('replay page: a fast turn goes round the tank, not across the circle (his flick: 44 degrees between two points, the tank swung on the screen)', async () => {
+  const step = (40 * Math.PI) / 180, list = [];
+  for (let k = 0; k < 8; k++) {
+    const ms = 1000 + k * 50, a = k * step;
+    list.push({ kind: 3, ms, pos: [Math.sin(a) * 1000, -Math.cos(a) * 1000, 1500], rot: [-0.6, 0, a] }, tank(ms, 0));
+  }
+  const P = page(tape([...START, ...list, inn(5000, [1])].sort((a, b) => a.ms - b.ms)));
+  await connect(P); say(P, 1);
+  const got = [];
+  for (let i = 0; i < 300; i++) { await P.run(2); const p = { x: 0, y: 0, z: 0 }, r = { x: 0, y: 0, z: 0 }; P.window.__tkHud.cam(p, r); got.push([P.window.__tkReplay().pos, Math.hypot(p.x, p.y), r.z]); }
+  const mid = got.filter(([t]) => t > 1060 && t < 1290);
+  assert.ok(mid.length > 50);
+  for (const [t, far, yaw] of mid) assert.ok(Math.abs(far - 1000) < 2, `${t}: ${far.toFixed(1)} from the tank (on the circle: 1000)`);
+  assert.ok(mid.some(([, , yaw]) => Math.abs(yaw - 2.5 * step) < 0.05), 'and it turns in between');
 });
 
 test('replay page: the reload bar as recorded, between 0 and 1; none in a file without it', async () => {
@@ -362,6 +412,124 @@ test('replay page: another tank drives as steadily as it did, though its places 
   assert.ok(some(0, 1900).every((x) => x[1] === 77) && P.window.__tkReplay().errors === 0);
 });
 
+test('tape: another tank as drawn: the jump where the recorder\'s game put its guess right is taken out, into the way around it (0.6 s before, 0.6 s after); braking, a hit, a gap, a tank put somewhere else stay as they are', () => {
+  // 600 units a second along x, a sample every 50 ms; at sample 20 the game puts it 40 units further and turns hull and turret by 0.2; at 40 it runs into a wall; for 5 s it isn't drawn and is 500 units on then
+  const make = () => Array.from({ length: 80 }, (_x, i) => {
+    const x = (i < 40 ? i * 30 : 1200) + (i >= 20 ? 40 : 0) + (i >= 50 ? 500 : 0), a = i >= 20 ? 0.2 : 0;
+    return [1000 + i * 50 + (i >= 50 ? 5000 : 0), x, 7, 200, Math.cos(a / 2), 0, 0, Math.sin(a / 2), 1 + a, 0.05];
+  });
+  const raw = make(), l = make(), n = steady(l);
+  assert.equal(n, 3, 'place, hull, turret: once each');
+  const step = (s, i) => s[i][1] - s[i - 1][1], yaw = (s) => 2 * Math.atan2(s[7], s[4]);
+  assert.equal(step(raw, 20), 70);
+  for (let i = 1; i < 40; i++) assert.ok(Math.abs(step(l, i) - 30) < 3, `${i}: ${step(l, i)} units in its step`);
+  for (let i = 1; i < 50; i++) assert.ok(Math.abs(yaw(l[i]) - yaw(l[i - 1])) < 0.015 && Math.abs(l[i][8] - l[i - 1][8]) < 0.015, `${i}: turning`);
+  const half = 40 * 0.4686; // (smoothstep 25 ms before the middle of 1.2 s)
+  assert.ok(Math.abs(l[19][1] - raw[19][1] - half) < 0.01 && Math.abs(l[20][1] - raw[20][1] + half) < 0.01, 'half of it before the jump, half after');
+  assert.ok(Math.abs(yaw(l[19]) - 0.2 * 0.4686) < 2e-3 && Math.abs(yaw(l[20]) - 0.2 * 0.5314) < 2e-3 && Math.abs(l[19][8] - 1 - 0.2 * 0.4686) < 1e-4 && Math.abs(l[20][8] - 1 - 0.2 * 0.5314) < 1e-4, 'hull and turret the same way');
+  for (const i of [0, 5, 7, 32, 39, 40, 41, 49, 50, 60, 79]) assert.deepEqual(l[i], raw[i], `${i}: untouched (more than 0.6 s from it, the wall, the gap)`);
+  assert.ok(l.every((s) => Math.abs(Math.hypot(s[4], s[5], s[6], s[7]) - 1) < 1e-9 && s[2] === 7 && s[9] === 0.05));
+  assert.equal(steady(l), 0, 'nothing left');
+  // (a jump 0.2 s after the first sample and 0.1 s before a gap: only as far as the samples go, none of them beyond; 1000 units at once = it was put somewhere else)
+  const short = () => Array.from({ length: 30 }, (_x, i) => [1000 + i * 50 + (i >= 7 ? 3000 : 0), i * 30 + (i >= 5 ? 40 : 0) + (i >= 20 ? 1000 : 0), 7, 200, 1, 0, 0, 0, 1, 0.05]), s0 = short(), s1 = short();
+  assert.equal(steady(s1), 1);
+  assert.deepEqual([s1[0], s1[6], s1[7], s1[19], s1[20]], [s0[0], s0[6], s0[7], s0[19], s0[20]], 'the first one, the last before the gap, behind it, the put one');
+  for (let i = 1; i < 7; i++) assert.ok(step(s1, i) > 30 && step(s1, i) < 45, `${i}: ${step(s1, i)}`);
+  assert.equal(step(s1, 20), 1030);
+  // (through tape(): the samples it hands on are the steady ones)
+  const T = tape([...START, cam(900), ...raw.map((s) => ({ kind: 9, ms: s[0], id: TARGET, pos: s.slice(1, 4), quat: s.slice(4, 8), turret: s.slice(8) })), inn(9000, [1])]);
+  assert.ok(Math.abs(T.seen.v[19 * 9] - l[19][1]) < 0.01 && Math.abs(T.seen.v[19 * 9] - raw[19][1]) > 18);
+});
+test('replay page: another tank in a new file: where it is and which way it points = the curve through what was sent, how it leans and its turret = as the recorder\'s game drew it; no place sent: all as drawn', async () => {
+  // sent: along x at 1200 a second, pointing straight. Drawn: 50 units to the side, turned by 0.3, leaning back by 0.1, 20 times a second, the turret turning; killed at 4000, back at 6000 somewhere else
+  const tilted = [Math.cos(0.15) * Math.cos(0.05), Math.cos(0.15) * Math.sin(0.05), Math.sin(0.15) * Math.sin(0.05), Math.sin(0.15) * Math.cos(0.05)]; // (around z by 0.3, then x by 0.1)
+  const l = [], seenAs = (ms, x, y, turn) => ({ kind: 9, ms, id: TARGET, pos: [x, y, 200], quat: tilted, turret: [turn, 0.05] });
+  for (let i = 0; i < 7; i++) { const t = 2000 + i * 300; l.push(inn(t, bytes(TARGET, PLACE, placed(((t - 2000) / 1000) * 1200, 1200)))); }
+  for (let t = 2500; t <= 3900; t += 50) l.push(seenAs(t, ((t - 2000) / 1000) * 1200, 50, (t - 2500) / 1000));
+  l.push(inn(4000, bytes(TARGET, KILLED, [0])), cmd(4000, TARGET, KILLED, 16), inn(6000, bytes(TARGET, SPAWNED, [0])), cmd(6000, TARGET, SPAWNED, 16));
+  // (killed, it goes on saying where its wreck is: slower, then standing, until it's back)
+  l.push(inn(4200, bytes(TARGET, PLACE, placed(2500, 300))), inn(4500, bytes(TARGET, PLACE, placed(2590, 300))), inn(5000, bytes(TARGET, PLACE, placed(2600))), inn(5800, bytes(TARGET, PLACE, placed(2600))));
+  for (let t = 6100; t <= 6500; t += 50) l.push(seenAs(t, -3000, 0, 1));
+  l.push(seenAs(7500, -3000, 0, 1), seenAs(7550, -2990, 0, 1), inn(9000, [1]));
+  const T = tape([...START, cam(1200), ...l].sort((a, b) => a.ms - b.ms));
+  assert.deepEqual([T.seen.ids, [...T.seen.at], [...T.seen.cuts], [...T.seen.cutAt]], [['22136,0'], [0, 40], [4000, 6000], [0, 2]]);
+  assert.deepEqual([T.ways.ids, [...T.ways.v].filter((_x, i) => i % 15 === 14).slice(5)], [['22136,0'], [1, 1, 1, 3, 2, 0]], 'the way goes on through the kill (3500, 3800, wreck: 4200, 4500, 5000, 5800) and ends where it comes back');
+  const P = page(T);
+  P.window.__tkTank = { quat: ['w', 'x', 'y', 'z'], pos: 'pos', rot: 'rot', mount: 'mount', turn: 'turn', up: 'up' };
+  await connect(P); say(P, 1);
+  const seen = [], id = { lo: 0x5678, hi: 0 };
+  const f = () => {
+    const hull = { pos: { x: 77, y: 5, z: 6 }, rot: { w: 1, x: 0, y: 0, z: 0 }, mount: { x: 0, y: 0, z: 0 } }, gun = { turn: -2, up: 0 };
+    P.window.__tkHud.hull(id, hull.pos, hull.rot); P.window.__tkHud.gun(id, gun, hull);
+    seen.push([P.window.__tkReplay().pos, hull.pos.x, hull.pos.y, gun.turn, gun.up, hull.rot.w, hull.rot.x, hull.rot.y, hull.rot.z]); P.window.requestAnimationFrame(f);
+  };
+  f();
+  await P.run(8500, 8);
+  assert.equal(P.window.__tkReplay().errors, 0);
+  const some = (a, b) => seen.filter((x) => x[0] > a && x[0] < b), d = some(2800, 3880), on = some(2800, 3700);
+  assert.ok(on.length > 80 && on.every((x) => Math.abs(x[1] - ((x[0] - 30 - 2000) / 1000) * 1200) < 12 && Math.abs(x[2]) < 0.5), 'on the curve, not where it was drawn beside it');
+  assert.ok(on.every((x) => Math.abs(x[5] - Math.cos(0.05)) < 1e-3 && Math.abs(x[6] - Math.sin(0.05)) < 1e-3 && Math.abs(x[7]) < 1e-3 && Math.abs(x[8]) < 1e-3), 'pointing as the curve does, leaning back as it was drawn');
+  assert.ok(d.every((x) => Math.abs(x[3] - (x[0] - 2500) / 1000) < 0.01 && Math.abs(x[4] - 0.05) < 1e-6), 'its turret and barrel too');
+  assert.ok(some(2300, 2490).every((x) => Math.abs(x[2]) < 1 && x[1] !== 77 && Math.abs(x[6]) < 1e-6), 'before the first one: the curve alone');
+  const over = some(2500, 2800).map((x) => x[6]);
+  assert.ok(over.every((y, i) => !i || y >= over[i - 1] - 1e-6) && over[0] < 0.02, 'it begins to lean without a jump');
+  assert.ok(some(3900, 3950).every((x) => Math.abs(x[2]) < 1), 'the last sample before it is killed: still on the curve, which goes on');
+  const dying = some(3700, 4600);
+  assert.ok(dying.length > 80 && dying.every((x, i) => !i || (x[1] - dying[i - 1][1] > -0.5 && x[1] - dying[i - 1][1] < 20)), 'killed: the wreck goes on along the way, no jump');
+  assert.ok(some(4250, 4480).every((x) => x[1] > 2480 && x[1] < 2600) && some(5100, 5750).every((x) => Math.abs(x[1] - 2600) < 3), 'where the wreck says it is');
+  assert.ok(some(5830, 5990).length > 10 && some(5880, 5990).every((x) => x[1] === 77 && x[3] === -2), 'nothing said any more: the game\'s own');
+  assert.ok(some(6350, 6500).every((x) => x[1] === -3000 && x[3] === 1), 'back');
+  assert.ok(some(6600, 7400).every((x) => x[1] === -3000 && x[3] === 1), 'it stood: nothing written, still there');
+  // (an old file: no such samples, the curve as ever)
+  assert.deepEqual(tape([...START, cam(1200), ...l.filter((x) => x.kind !== 9)]).seen.ids, []);
+});
+test('replay page: a tank that is the game\'s own (no way known) and is put right by the game in one frame: drawn from where it was to where it is over 0.2 s; driving on, the game\'s own untouched', async () => {
+  // two places, then nothing is said: the game's own. It drives 4 units a frame; at frame 150 the game puts it 40 units on, at 300 it turns it by 0.5; at 450 it's back somewhere else
+  const P = page(tape([...START, cam(1200), inn(2000, bytes(TARGET, PLACE, placed(0, 0))), inn(2300, bytes(TARGET, PLACE, placed(0, 0))), inn(9000, [1])]));
+  P.window.__tkTank = { quat: ['w', 'x', 'y', 'z'], pos: 'pos', rot: 'rot', mount: 'mount', turn: 'turn', up: 'up' };
+  await connect(P); say(P, 1);
+  const seen = [], id = { lo: 0x5678, hi: 0 }; let n = -1;
+  const f = () => {
+    if (P.window.__tkReplay().pos > 2700) n++;
+    const a = n >= 300 ? 0.5 : 0, x = 1000 + Math.max(0, n) * 4 + (n >= 150 ? 40 : 0) + (n >= 450 ? 5000 : 0), hull = { pos: { x, y: 5, z: 6 }, rot: { w: Math.cos(a / 2), x: 0, y: 0, z: Math.sin(a / 2) } };
+    P.window.__tkHud.hull(id, hull.pos, hull.rot);
+    if (n >= 0) seen.push([n, hull.pos.x, x, 2 * Math.atan2(hull.rot.z, hull.rot.w), a]);
+    P.window.requestAnimationFrame(f);
+  };
+  f();
+  await P.run(7500, 8);
+  assert.ok(seen.length > 500 && P.window.__tkReplay().errors === 0);
+  const of = (a, b) => seen.filter((x) => x[0] >= a && x[0] < b), step = (l, j) => l.slice(1).map((x, i) => x[j] - l[i][j]);
+  assert.ok(of(2, 150).every((x) => x[1] === x[2] && x[3] === 0), 'driving: the game\'s own');
+  assert.ok(step(of(140, 200), 1).every((d) => d > -1e-9 && d < 7), 'put 40 units on: no frame with more than 7');
+  assert.ok(Math.abs(of(150, 151)[0][1] - of(150, 151)[0][2] + 40) < 4.5 && of(180, 300).every((x) => x[1] === x[2]), 'from where it was, there after 0.2 s');
+  assert.ok(step(of(290, 350), 3).every((d) => d > -1e-9 && d < 0.04) && of(330, 450).every((x) => Math.abs(x[3] - 0.5) < 1e-9 && x[1] === x[2]), 'turned by 0.5: the same');
+  assert.ok(of(450, 500).every((x) => x[1] === x[2]), 'back somewhere else: there at once');
+});
+test('replay page: nothing said of a driving tank for 1.5 s: the game\'s own way turns into the way to its next place, no leap when that comes; over 3 s, or it can\'t have got there: the game\'s own', async () => {
+  // 1000 a second along x; places at 2000 and 2300, the next one only at 3800 and 150 units to the side, where the game didn't have it
+  const l = [[2000, 0, 0], [2300, 300, 0], [3800, 1800, 150], [4100, 2100, 150]].map(([t, x, y]) => inn(t, bytes(TARGET, PLACE, placed(x, 1000, 0, 0, y))));
+  const T = tape([...START, cam(1200), ...l, inn(9000, [1])]), kinds = (t) => [...t.ways.v].filter((_x, i) => i % 15 === 14);
+  assert.deepEqual(kinds(T), [1, 4, 1, 0]);
+  const far = (t, x) => tape([...START, cam(1200), ...[[2000, 0], [2300, 300], [t, x], [t + 300, x + 300]].map(([ms, at]) => inn(ms, bytes(TARGET, PLACE, placed(at, 1000)))), inn(9000, [1])]);
+  assert.deepEqual([kinds(far(5400, 3400)), kinds(far(3300, 2400))], [[1, 0, 1, 0], [1, 0, 1, 0]], '3.1 s; 2100 units in a second');
+  const P = page(T);
+  P.window.__tkTank = { quat: ['w', 'x', 'y', 'z'], pos: 'pos', rot: 'rot', mount: 'mount', turn: 'turn', up: 'up' };
+  await connect(P); say(P, 1);
+  const seen = [], id = { lo: 0x5678, hi: 0 };
+  const f = () => {
+    // (the game: straight on, and at once where the place says when it comes)
+    const t = P.window.__tkReplay().pos, hull = { pos: { x: t - 2000, y: t >= 3800 ? 150 : 0, z: 200 }, rot: { w: 1, x: 0, y: 0, z: 0 } };
+    P.window.__tkHud.hull(id, hull.pos, hull.rot);
+    seen.push([t, hull.pos.x, hull.pos.y]); P.window.requestAnimationFrame(f);
+  };
+  f();
+  await P.run(4500, 8);
+  const of = (a, b) => seen.filter((x) => x[0] > a && x[0] < b), all = of(2100, 4400), step = (j) => all.slice(1).map((x, i) => x[j] - all[i][j]);
+  assert.ok(all.length > 250 && P.window.__tkReplay().errors === 0);
+  assert.ok(step(1).every((d) => d > 4 && d < 12) && step(2).every((d) => d > -0.01 && d < 2.5), 'no frame with a leap, forwards or to the side');
+  assert.ok(of(2400, 2600).every((x) => Math.abs(x[2]) < 5) && of(3000, 3100).every((x) => x[2] > 15 && x[2] < 80) && of(3790, 4400).every((x) => Math.abs(x[2] - 150) < 2), 'the game\'s own at first, at the next place when it comes');
+});
 test('replay page: another turret: where a message puts it right it doesn\'t jump', async () => {
   const { P, S } = await following(), seen = [];
   const gun = { turn: 0 }, hull = { pos: { x: 0, y: 0, z: 0 }, rot: { w: 1, x: 0, y: 0, z: 0 }, mount: { x: 0, y: 0, z: 0 } };
@@ -468,6 +636,24 @@ test('replay page: a long jump: far before its goal the game makes no particles 
   seen.length = 0;
   await P.run(200);
   assert.ok(seen.length > 20 && seen.every((x) => !x[1]), 'playing again');
+});
+
+test('a long jump: a far step ends 1 ms after a tank was killed that comes back (some steps over it left it without turret and name for good), its last time only; not after one that doesn\'t', async () => {
+  const died = (ms, back) => [inn(ms, bytes(TARGET, KILLED, [0])), cmd(ms, TARGET, KILLED, 16), inn(back, bytes(TARGET, SPAWNED, [0])), cmd(back, TARGET, SPAWNED, 16)];
+  const gone = [inn(11000, bytes(OTHER, KILLED, [0])), cmd(11000, OTHER, KILLED, 16)];
+  const T = tape([...LONG(), ...died(5000, 7000), ...died(9000, 12000), ...gone].sort((x, y) => x.ms - y.ms));
+  assert.deepEqual([[...T.reborn], [...T.rebornOf]], [[5000, 9000], [0, 0]]);
+  const P = page(T), seen = [];
+  await connect(P); say(P, 1);
+  await P.run(3000);
+  const f = () => { seen.push(P.window.__tkReplay().pos); P.window.requestAnimationFrame(f); };
+  f();
+  for (let i = 0; i < 6; i++) for (const g of P.hears.keydown) g({ type: 'keydown', code: 'ArrowRight', cancelable: true, preventDefault() {}, stopImmediatePropagation() {} });
+  await press(P, 'F1', 0);
+  const goal = P.window.__tkReplay().pos, far = seen.filter((x) => x > 3500 && x <= goal - 15000 + 1);
+  assert.ok(far.some((x) => x >= 9000 && x <= 9002), `steps: ${far}`);
+  assert.ok(!far.some((x) => x >= 11000 && x <= 11002) && far.length <= 4, `steps: ${far}`);
+  assert.ok(!far.some((x) => x >= 5000 && x <= 5002), `an earlier time it died: the last one sets it right (hundreds of kills on the way cost seconds): ${far}`);
 });
 
 test('tape: a place that stays a tank\'s newest for more than 15 s is kept as a packet of its own, up to its next place, its death or its return', () => {
@@ -837,13 +1023,13 @@ test('replay page: standing still it draws again for the HUD\'s key, a HUD built
   assert.ok(S().paused && S().errors === 0);
 });
 
-test('replay page: the spectator: the mouse wheel changes how fast he flies, F3 the smooth camera; neither moves the player\'s view', async () => {
+test('replay page: the spectator: the right mouse button or Alt + the mouse wheel changes how fast he flies, keys pressed with Alt held fly too, F3 the smooth camera; neither moves the player\'s view', async () => {
   const P = page(tape([...LONG(), cam(1400, 50, 0.6)].sort((x, y) => x.ms - y.ms)), null, filmed), S = () => P.window.__tkReplay(), way = { composedPath: () => [], button: 0 };
   await connect(P); say(P, 1);
   for (const f of P.watchers) f();
   await P.run(4000, 8);
   camNow(P);
-  const wheel = (n, y = 100) => { for (let i = 0; i < Math.abs(n); i++) hit(P, 'wheel', { ...way, deltaY: -Math.sign(n) * y, deltaMode: 0 }); };
+  const wheel = (n, y = 100) => { for (let i = 0; i < Math.abs(n); i++) hit(P, 'wheel', { ...way, altKey: true, deltaY: -Math.sign(n) * y, deltaMode: 0 }); };
   wheel(3); hit(P, 'keydown', { code: 'F3' });
   assert.deepEqual([S().pace, S().smooth], [1, false], 'only as the spectator');
   hit(P, 'keydown', { code: 'F2' });
@@ -853,7 +1039,7 @@ test('replay page: the spectator: the mouse wheel changes how fast he flies, F3 
   const one = await up();
   wheel(-3);
   assert.equal(S().pace, 0.5);
-  hit(P, 'wheel', { ...way, deltaX: -100, deltaY: 0, deltaMode: 0, shiftKey: true });
+  hit(P, 'wheel', { ...way, altKey: true, deltaX: -100, deltaY: 0, deltaMode: 0, shiftKey: true });
   assert.equal(S().pace, 0.6, 'on the way down: Shift makes it scroll sideways');
   wheel(-1);
   const half = await up();
@@ -861,6 +1047,13 @@ test('replay page: the spectator: the mouse wheel changes how fast he flies, F3 
   wheel(2, 10); assert.equal(S().pace, 0.5, 'a touchpad: not with every bit');
   wheel(50); assert.equal(S().pace, 4); wheel(-50); assert.equal(S().pace, 0.05); wheel(9);
   assert.equal(S().pace, 1);
+  hit(P, 'wheel', { ...way, buttons: 2, deltaY: -100, deltaMode: 0 });
+  assert.deepEqual([S().pace, S().speed], [1.25, 1], 'the right mouse button held: the same, the replay as fast as before');
+  hit(P, 'wheel', { ...way, buttons: 2, deltaY: 100, deltaMode: 0 });
+  const z = camNow(P)[0][2];
+  hit(P, 'keydown', { code: 'ControlLeft', altKey: true }); await P.run(400, 8); hit(P, 'keyup', { code: 'ControlLeft', altKey: true });
+  assert.ok(camNow(P)[0][2] > z, 'a key pressed while Alt is held flies (his report 2026-12-10: it did not)');
+  await P.run(2000, 8);
   hit(P, 'keydown', { code: 'F3' });
   assert.ok(S().smooth && P.said.at(-1).join(' ') === 'flying 1 true', 'kept for the next replay');
   const soft = await up();
@@ -872,6 +1065,48 @@ test('replay page: the spectator: the mouse wheel changes how fast he flies, F3 
   const soon = (was - yaw()) / (200 * px);
   hit(P, 'pointerup', { ...way }); await P.run(2500, 8);
   assert.ok(soon > 0 && soon < 0.3 && Math.abs(was - yaw() - 200 * px) < 1e-6, `${soon}, then ${was - yaw()}`);
+  assert.equal(S().errors, 0);
+});
+test('replay page: the mouse wheel changes how fast the replay plays, in every view, step by step from wherever the slider stands; T holds the bar up and puts it away', async () => {
+  const P = page(tape([...LONG(), cam(1400, 50, 0.6)].sort((x, y) => x.ms - y.ms)), null, filmed), S = () => P.window.__tkReplay(), R = P.window.__tkReplay, way = { composedPath: () => [], button: 0 };
+  await connect(P); say(P, 1);
+  for (const f of P.watchers) f();
+  await P.run(4000, 8);
+  const wheel = (n, more = {}) => { for (let i = 0; i < Math.abs(n); i++) hit(P, 'wheel', { ...way, deltaY: -Math.sign(n) * 100, deltaMode: 0, ...more }); };
+  wheel(1);
+  assert.deepEqual([S().speed, S().pace, R.told()], [1.25, 1, 'Speed 1.25x'], 'his own view: a step up');
+  wheel(9);
+  assert.deepEqual([S().speed, R.told()], [2, 'Speed 2x'], 'no further than the slider goes');
+  wheel(-3); assert.equal(S().speed, 1.25);
+  R.setSpeed(0.6); wheel(1); assert.equal(S().speed, 0.75, 'from between two steps: the next one');
+  R.setSpeed(0.6); wheel(-1); assert.equal(S().speed, 0.5);
+  wheel(-9); assert.equal(S().speed, 0.1);
+  hit(P, 'wheel', { ...way, deltaY: -10, deltaMode: 0 }); assert.equal(S().speed, 0.1, 'a touchpad: not with every bit');
+  wheel(1, { altKey: true }); wheel(1, { buttons: 2 });
+  assert.deepEqual([S().speed, S().pace], [0.1, 1], 'with Alt or the right mouse button: nothing in his own view');
+  hit(P, 'keydown', { code: 'F2' });
+  wheel(4);
+  assert.deepEqual([S().speed, S().pace], [1, 1], 'the spectator: the same, flying as fast as before');
+  const a = S().pos; await P.run(1000, 8);
+  R.setSpeed(0.5); const b = S().pos; await P.run(1000, 8);
+  assert.ok(Math.abs(b - a - 1000) < 20 && Math.abs(S().pos - b - 500) < 20, 'and it plays so');
+  R.setSpeed(1);
+  // T
+  await P.run(4000, 8);
+  assert.deepEqual([S().up, S().pinned], [false, false], 'nothing moved: no bar');
+  hit(P, 'keydown', { code: 'KeyT' }); await P.run(6000, 8);
+  assert.deepEqual([S().up, S().pinned], [true, true], 'T: up, and it stays');
+  hit(P, 'keydown', { code: 'KeyT', repeat: true }); hit(P, 'keydown', { code: 'KeyT', ctrlKey: true }); await P.run(16, 8);
+  assert.equal(S().up, true, 'not held down, not with Ctrl');
+  hit(P, 'keydown', { code: 'KeyT' }); await P.run(16, 8);
+  assert.deepEqual([S().up, S().pinned], [false, false], 'T again: away');
+  hit(P, 'pointermove', { ...way, clientX: 300, clientY: 300 }); await P.run(16, 8);
+  assert.equal(S().up, true, 'the mouse brings it back as before');
+  await P.run(3000, 8);
+  assert.equal(S().up, false, 'for a while');
+  hit(P, 'pointermove', { ...way, clientX: 320, clientY: 300 }); await P.run(16, 8);
+  hit(P, 'keydown', { code: 'KeyT' }); await P.run(16, 8);
+  assert.deepEqual([S().up, S().pinned], [false, false], 'up by the mouse: T puts it away');
   assert.equal(S().errors, 0);
 });
 
@@ -889,8 +1124,8 @@ function followed(w, d, P) {
   P.tank = (name, x, y, hull = 0, turn = 0) => { if (x == null) at.delete(name); else at.set(name, [{ pos: vec(x, y, 100), rot: { w: Math.cos(hull / 2), x: 0, y: 0, z: Math.sin(hull / 2) }, mount: vec(0, 0, 50) }, { turn }]); };
   P.draws = () => { const f = () => { for (const [n, [hull, gun]] of at) w.__tkHud.gun({ lo: ids[n], hi: 7 }, { ...gun }, hull); P.cam = camNow(P); w.requestAnimationFrame(f); }; f(); };
 }
-const following = async (more = []) => {
-  const P = page(tape([...LONG(), cam(1400, 50, 0.6), ...more].sort((x, y) => x.ms - y.ms)), null, followed), S = () => P.window.__tkReplay();
+const following = async (more = [], meta = undefined) => {
+  const P = page(tape([...LONG(), cam(1400, 50, 0.6), ...more].sort((x, y) => x.ms - y.ms), meta), null, followed), S = () => P.window.__tkReplay();
   const who = () => { const p = P.window.__tkReplay.players().find((x) => x.id === S().who); return p ? p.name : S().who; };
   await connect(P); say(P, 1);
   for (const f of P.watchers) f();
@@ -908,6 +1143,7 @@ test('replay page: F6 / F7 = another player, from behind his turret; F2 starts t
   const [p, r] = P.cam;
   assert.ok(near([p[0], r[1], r[2]], [5000, 0, 0]) && p[1] < -700 && p[1] > -1100 && p[2] > 400 && r[0] < -0.2, `behind and above it, looking down: ${p} ${r}`);
   assert.ok(P.window.__tkHud.away() && !S().bar, 'from outside; the bar stays away');
+  assert.deepEqual([...P.window.__tkHud._away].sort(), ['aimDot', 'effects', 'ownBars'], 'another player\'s view: the recorder\'s bars and effect icons go');
   K('F6'); await P.run(16, 8);
   assert.equal(who(), 'Zed', 'round the end');
   assert.ok(near([P.cam[1][2]], [Math.PI / 2], 1e-3) && P.cam[0][0] > 700 && Math.abs(P.cam[0][1] - 9000) < 1, `its hull turned to the left: ${P.cam[0]}`);
@@ -922,14 +1158,42 @@ test('replay page: F6 / F7 = another player, from behind his turret; F2 starts t
   const stood = P.cam;
   await P.run(500, 8);
   assert.ok(near([...P.cam[0], ...P.cam[1]], [...stood[0], ...stood[1]], 0.01));
+  let built = 0;
+  P.window.__tkHud.requestRebuild = () => { built++; return true; };
   K('F2');
   assert.ok(near(S().spot.p, stood[0], 0.01) && who() === 'Anna');
+  assert.deepEqual([...P.window.__tkHud._away].sort(), ['aimDot', 'effects', 'emoteButton', 'overdrive', 'ownBars', 'radar', 'sideButtons', 'supplies'], 'the spectator: nothing of the recorder\'s on the HUD, his radar neither');
   K('KeyW'); await P.run(400, 8); hit(P, 'keyup', { code: 'KeyW' }); await P.run(800, 8);
   assert.ok(Math.hypot(...P.cam[0].map((x, i) => x - stood[0][i])) > 500);
   K('F1'); await P.run(30, 8);
   assert.ok(S().eyes === 1 && who() === 'Anna' && near(P.cam[0], stood[0], 0.1), 'the same player');
+  assert.equal(built, 0, 'the HUD is never built anew for it (that shows the chat lines twice)');
   K('F1'); await P.run(30, 8);
-  assert.deepEqual([S().who, P.cam[0], P.window.__tkHud.away()], [null, mine[0], false], 'what the recorder saw');
+  assert.deepEqual([S().who, P.cam[0], P.window.__tkHud.away(), P.window.__tkHud._away], [null, mine[0], false, null], 'what the recorder saw, with his HUD');
+  assert.equal(S().errors, 0);
+});
+test('replay page: behind another player, Q lifts the camera and E lowers it while held, paused too; it stays so for the next player; in the recorder\'s own view the keys do nothing', async () => {
+  const { P, S, who } = await following(), mine = P.cam, K = (code) => hit(P, 'keydown', { code }), up = (code) => hit(P, 'keyup', { code }), high = () => P.cam[0][2];
+  K('KeyQ'); await P.run(600, 8); up('KeyQ'); await P.run(600, 8);
+  assert.deepEqual([S().who, P.cam[0]], [null, mine[0]], 'his own camera is the recorded one');
+  K('F6'); await P.run(1500, 8);
+  const was = high();
+  K('KeyQ'); await P.run(500, 8); up('KeyQ');
+  const rising = high();
+  await P.run(1500, 8);
+  assert.ok(who() === 'Anna' && rising > was + 50 && high() > was + 500, `up: ${was} -> ${rising} -> ${high()}`);
+  const top = high();
+  await P.run(500, 8);
+  assert.ok(Math.abs(high() - top) < 5, 'let go: it stays');
+  K('KeyE'); await P.run(2000, 8); up('KeyE'); await P.run(1500, 8);
+  const low = high();
+  assert.ok(low < was - 100 && low > 100, `down to the lowest: ${low}`);
+  K('F6'); await P.run(1500, 8);
+  assert.ok(who() === 'Zed' && Math.abs(high() - low) < 20, `the next player from as low: ${high()}`);
+  await press(P, 'Space', 8);
+  const stood = high();
+  K('KeyQ'); await P.run(400, 8); up('KeyQ'); await P.run(100, 8);
+  assert.ok(S().paused && high() > stood + 300, `paused: ${stood} -> ${high()}`);
   assert.equal(S().errors, 0);
 });
 
@@ -990,6 +1254,190 @@ test('tape: who was killed when and by whom', () => {
   const k = tape([...START, ...kill(3000, ANNA, GOKU), ...kill(5000, BERT, ZED), ...kill(7000, BERT, BERT), ...kill(8000, GOKU, '0000000000000000'), inn(9000, [1])]).kills;
   assert.deepEqual([[...k.ms], [...k.who].map((i) => k.ids[i]), [...k.by].map((i) => k.ids[i] || null)], [[3000, 5000, 7000, 8000], ['2,7', '4,7', '4,7', '1,7'], ['1,7', '3,7', null, null]]);
   assert.deepEqual([...tape([...START, inn(9000, [1])]).kills.ms], []);
+});
+
+// A Railgun Master battle, made up: Goku (the recorder) and Anna against Zed and bert. A packet = its commands one after the other ([tank or turret, method, what it says]).
+const HEALTH = '297d8dcfcab30f91', CRIT = '0978d52a126ef183', NUMBERS = '162aba28333e3558', RAIL_CC = '171562dd6e76ff2f', CHARGING = '1db76ecf1c560691';
+const f32 = (v) => { const b = Buffer.alloc(4); b.writeFloatBE(v); return b; };
+const pack = (ms, ...cmds) => { let at = 0; const l = []; for (const [obj, m, says] of cmds) { l.push(cmd(ms, obj, m, at + 16)); at += 16 + bytes(says).length; } return [inn(ms, bytes(...cmds.flatMap(([obj, m, says]) => [obj, m, says]))), ...l]; };
+const born = (who, team, full) => [who, SPAWNED, bytes([0, 0, 0, team], Buffer.alloc(24), [full >> 8, full & 255], [0, 1])];
+const shot = (gun, by, ...at) => [gun, RAIL[1], bytes(by, Buffer.alloc(12), [at.length], ...at, [at.length], Buffer.alloc(12 * at.length))];
+const GUNS = { [ZED]: 'ffffffff80000003', [BERT]: 'ffffffff80000004', [ANNA]: 'ffffffff80000002' };
+/** Zed's Railgun loses half behind a tank, bert's and Anna's have no factor in the file. mate: what Anna's health says after Zed's shot through her into Goku. */
+const railBattle = (mate = 590) => [...START, out(1100, bytes(GOKU, MOVE, Buffer.alloc(29))),
+  inn(1200, bytes([1, 2], GUNS[ZED], [9, 9, 9], RAIL_CC, [0, 0, 4, 0x4c], f32(0.5), [7])),
+  ...pack(2000, born(GOKU, 1, 1200), born(ANNA, 1, 1200), born(ZED, 0, 1200), born(BERT, 0, 1300)),
+  // Zed through Anna into Goku, a normal shot: 610, and half of it behind her. Both are the recorder's team: their health is sent
+  ...pack(3000, shot(GUNS[ZED], ZED, ANNA, GOKU), [ANNA, HEALTH, f32(mate)], [GOKU, HEALTH, f32(895)]),
+  // Anna hits Zed, critical: nobody says his health
+  ...pack(4000, shot(GUNS[ANNA], ANNA, ZED), [ZED, CRIT, []]),
+  // Goku's own shot doesn't come back, its number does: 610 on bert
+  ...pack(5000, [GOKU, NUMBERS, bytes([1], [0], f32(610), [0, 0, 0, 0], [0], BERT)]),
+  // bert through Zed (his teammate: no damage, but a place) and an empty entry into Anna: his factor isn't in the file
+  ...pack(6000, shot(GUNS[BERT], BERT, ZED, '0000000000000000', ANNA), [ANNA, HEALTH, f32(mate - 610 * 0.93651 ** 2)]),
+  // Anna on bert again, then she kills him
+  ...pack(7000, shot(GUNS[ANNA], ANNA, BERT)),
+  ...pack(8000, shot(GUNS[ANNA], ANNA, BERT), [BERT, KILLED, bytes(ANNA, [0, 0, 0x17, 0x70])]),
+  inn(9000, [1])];
+test('tape: Railgun Master: the enemies\' health worked out of spawns, shots, criticals, the shooter\'s factor and the own numbers, told as the server would', () => {
+  const t = tape(railBattle()), told = steps(t).map((s) => ({ ms: s.ms, ...unframe(s.b) })).filter((s) => s.data.length === 20 && s.data.subarray(8, 16).toString('hex') === HEALTH && !s.data.subarray(0, 8).equals(Buffer.from(ANNA, 'hex')) && !s.data.subarray(0, 8).equals(Buffer.from(GOKU, 'hex')));
+  assert.ok(t.rail.ok, t.rail.says);
+  assert.match(t.rail.says, /fits 5, doesn't 0, .* turrets with a factor 1 of 3, shots without one 1, empty entries 1$/);
+  assert.deepEqual(told.map((s) => [s.ms, s.data.subarray(0, 8).toString('hex'), Math.round(s.data.readFloatBE(16) * 10) / 10, [...s.map]]),
+    [[4000, ZED, 90, [0]], [5000, BERT, 690, [0]], [7000, BERT, 80, [0]]], 'after each hit, behind its packet; none for a dead tank or for those whose health is sent');
+  const at = steps(t).findIndex((s) => s.ms === 4000);
+  assert.equal(steps(t)[at + 1].ms, 4000, 'right behind the shot\'s packet');
+});
+test('tape: a battle where the worked out health doesn\'t fit what\'s sent gets none of it', () => {
+  const t = tape(railBattle(500)), n = steps(tape(railBattle())).length;
+  assert.ok(!t.rail.ok && /doesn't [1-9]/.test(t.rail.says), t.rail.says);
+  assert.equal(steps(t).length, n - 3, 'nothing is told');
+  assert.ok(!tape([...START, inn(9000, [1])]).rail.ok, 'no Railgun at all');
+});
+test('tape: Railgun Master: what every other player\'s Railgun did when (came in, began to charge, shot) and how long it charges and reloads, for their reload bars', () => {
+  const g = tape([...railBattle().slice(0, -1), ...pack(8500, [GUNS[ZED], CHARGING, bytes(ZED)]), inn(9000, [1])]).rail.guns, of = (n) => [...g.ms.subarray(g.at[n], g.at[n + 1])].map((ms, i) => [ms, g.kind[g.at[n] + i]]);
+  assert.deepEqual(g.ids, ['2,7', '3,7', '4,7'], 'not the recorder: his bar is recorded');
+  assert.deepEqual([of(0), of(1), of(2)], [[[2000, 0], [4000, 2], [7000, 2], [8000, 2]], [[2000, 0], [3000, 2], [8500, 1]], [[2000, 0], [6000, 2]]]);
+  assert.deepEqual([g.charge, g.reload], [[1100, 1100, 1100], [2600, 2600, 2600]], 'the file\'s times, the usual ones where it has none');
+  assert.equal(tape(railBattle(500)).rail.guns, null, 'none where the battle isn\'t understood');
+});
+test('tape: where each Railgun shot of another player went, out of its message: with tanks hit or without, down on the floor too; none in it, or no shooter: left out', () => {
+  const to = (x, y, z) => bytes(f32(x), f32(y), f32(z)), G = GUNS[ZED];
+  const a = tape([...START,
+    ...pack(2000, [G, RAIL[1], bytes(ZED, to(1500, -2500.5, 300), [1], ANNA, [1], Buffer.alloc(12))]), // (through Anna, on to a wall)
+    ...pack(3000, [G, RAIL[1], bytes(ZED, to(-800, 40, 120))]), // (nobody hit)
+    ...pack(4000, [G, RAIL[1], bytes(ZED, to(7000, 9000, -0.000192))], [ANNA, HEALTH, f32(500)]), // (into the floor)
+    ...pack(5000, [G, RAIL[1], bytes(ZED, [1], ANNA, [1], to(20, 30, 40))]), // (no point in it: the tanks hit come first)
+    ...pack(6000, [G, RAIL[1], bytes(ZED)]), // (nothing but the shooter, the packet ends)
+    ...pack(7000, [G, RAIL[1], bytes('0000000000000000', to(100, 200, 300))]),
+    ...pack(8000, [GUNS[BERT], RAIL[1], bytes(BERT, to(0, 0, 0))], [GUNS[BERT], RAIL[1], bytes(BERT, to(60, 0, 0))]),
+    inn(9000, [1])]).aims;
+  assert.deepEqual([a.ids, [...a.at], [...a.ms]], [['3,7', '4,7'], [0, 3, 4], [2000, 3000, 4000, 8000]]);
+  assert.deepEqual([...a.to].map((x) => Math.round(x * 1e4) / 1e4), [1500, -2500.5, 300, -800, 40, 120, 7000, 9000, -0.0002, 60, 0, 0]);
+  assert.deepEqual(tape(railBattle()).aims.ids, [], 'a file whose shots say no place');
+});
+test('replay page: another player\'s Railgun: when it fires, its barrel points where the shot went, turned there before and back after; too far beside it, too near, a turret that isn\'t recorded: as it was', async () => {
+  // sent: along x at 1200 a second, heading 0. Drawn 20 times a second: the hull upright, the turret at 0.1. Shots: 3200 at 0.3 from where it is then (2000 units off), 4500 at 1.1, 5500 at 0.3 but 100 units off
+  const xAt = (t) => ((t - 30 - 2000) / 1000) * 1200, to = (t, a, far) => bytes(TARGET, f32(xAt(t) - Math.sin(a) * far), f32(Math.cos(a) * far), f32(300));
+  const l = [];
+  for (let i = 0; i < 20; i++) { const t = 2000 + i * 300; l.push(inn(t, bytes(TARGET, PLACE, placed(((t - 2000) / 1000) * 1200, 1200)))); }
+  for (let t = 2500; t <= 7000; t += 50) l.push({ kind: 9, ms: t, id: TARGET, pos: [((t - 2000) / 1000) * 1200, 0, 200], quat: [1, 0, 0, 0], turret: [0.1, 0.05] });
+  l.push(...pack(3200, ['ffffffff80000009', RAIL[1], to(3200, 0.3, 2000)]), ...pack(4500, ['ffffffff80000009', RAIL[1], to(4500, 1.1, 2000)]), ...pack(5500, ['ffffffff80000009', RAIL[1], to(5500, 0.3, 100)]), inn(9000, [1]));
+  const watch = async (list) => {
+    const T = tape([...START, cam(1200), ...list].sort((a, b) => a.ms - b.ms)), P = page(T), seen = [], id = { lo: 0x5678, hi: 0 };
+    P.window.__tkTank = { quat: ['w', 'x', 'y', 'z'], pos: 'pos', rot: 'rot', mount: 'mount', turn: 'turn', up: 'up' };
+    await connect(P); say(P, 1);
+    const f = () => {
+      const hull = { pos: { x: 77, y: 5, z: 6 }, rot: { w: 1, x: 0, y: 0, z: 0 }, mount: { x: 0, y: 0, z: 0 } }, gun = { turn: -2, up: 0 };
+      P.window.__tkHud.hull(id, hull.pos, hull.rot); P.window.__tkHud.gun(id, gun, hull);
+      seen.push([P.window.__tkReplay().pos, gun.turn, gun.up]); P.window.requestAnimationFrame(f);
+    };
+    f();
+    await P.run(7200, 8);
+    assert.equal(P.window.__tkReplay().errors, 0);
+    return { T, some: (a, b) => seen.filter((x) => x[0] > a && x[0] < b) };
+  };
+  const { T, some } = await watch(l);
+  assert.deepEqual([T.aims.ids, [...T.aims.ms]], [['22136,0'], [3200, 4500, 5500]]);
+  const soft = (u) => (u <= 0 ? 0 : u * u * (3 - 2 * u)), want = (t) => 0.1 + 0.2 * soft(t < 3200 ? 1 - (3200 - t) / 300 : 1 - (t - 3200) / 500), near = some(2700, 3900);
+  assert.ok(near.length > 100 && near.every((x) => Math.abs(x[1] - want(x[0])) < 0.012 && Math.abs(x[2] - 0.05) < 1e-6), 'there over 0.3 s, back over 0.5 s; the barrel\'s height as drawn');
+  assert.ok(some(3190, 3210).length > 0 && some(3190, 3210).every((x) => Math.abs(x[1] - 0.3) < 0.012), 'on the shot when it fires');
+  assert.ok(some(2600, 2900).concat(some(3700, 4100)).every((x) => Math.abs(x[1] - 0.1) < 1e-6), 'before and after: as drawn');
+  assert.ok(some(4100, 6900).length > 200 && some(4100, 6900).every((x) => Math.abs(x[1] - 0.1) < 1e-6), '1 rad beside the shot, or the point nearly in the tank: something else is wrong, left alone');
+  // (an old file: the turret isn't recorded, so nothing says where it points at the shot)
+  const old = (await watch(l.filter((x) => x.kind !== 9))).some(2700, 3900);
+  assert.ok(old.length > 100 && old.every((x) => x[1] === old[0][1]), 'no recorded turret: nothing turned');
+});
+test('replay page: the settings\' two single switches: "Hide chat" takes the chat\'s lines away in every view, "Hide tooltips" the short texts at the top but not the one that asks for Esc again; both are kept for the next replay', async () => {
+  const K = (P, code) => hit(P, 'keydown', { code });
+  const { P, S } = await following(), H = P.window.__tkHud, R = P.window.__tkReplay;
+  assert.deepEqual([H._away == null, R.seeCan('hide', 0), R.seeCan('hide', 1)], [true, true, true]);
+  R.setSee('hide', 0, true);
+  assert.deepEqual([[...H._away], P.said.at(-1).join(' ')], [['chatHistory'], 'see {"hp":[true,false],"gun":[false,false],"far":[true,false],"hide":[true,false]}'], 'his own view: only the chat is away');
+  K(P, 'F2'); await P.run(16, 8);
+  assert.ok(H._away.has('chatHistory') && H._away.has('radar') && H._away.size === 9, 'the spectator: with the rest');
+  K(P, 'F1'); await P.run(16, 8);
+  R.setSee('hide', 0, false);
+  assert.equal(H._away, null, 'back');
+  K(P, 'F4'); await P.run(16, 4);
+  assert.equal(R.told(), 'Auto switch on');
+  K(P, 'F4'); await P.run(16, 4);
+  assert.equal(R.told(), 'Auto switch off');
+  R.setSee('hide', 1, true);
+  K(P, 'F4'); await P.run(16, 4);
+  assert.deepEqual([R.told(), S().auto], ['Auto switch off', true], 'the key works, nothing is said');
+  K(P, 'F4'); await P.run(16, 4);
+  hit(P, 'keydown', { code: 'Escape', key: 'Escape' }); await P.run(16, 4);
+  assert.equal(R.told(), 'Esc again to close the replay', 'what asks is still said');
+  R.setSee('hide', 1, false);
+  K(P, 'F4'); await P.run(16, 4);
+  assert.equal(R.told(), 'Auto switch on');
+  assert.equal(S().errors, 0);
+  // the next replay starts with what was set
+  nextSee = { hide: [true, true] };
+  const next = await following(), H2 = next.P.window.__tkHud;
+  nextSee = undefined;
+  await next.P.run(16, 8);
+  assert.deepEqual([[...H2._away], next.P.window.__tkReplay.see().hide], [['chatHistory'], [true, true]]);
+  K(next.P, 'F4'); await next.P.run(16, 4);
+  assert.deepEqual([next.P.window.__tkReplay.told(), next.S().errors], ['', 0]);
+});
+test('replay page: the bars\' settings, a switch for the viewer\'s team and one for his enemies: HP bars only where the health is known, reload bars out of the shots, plates at any distance', async () => {
+  const id = (n) => ({ lo: n, hi: 7 }), K = (P, code) => hit(P, 'keydown', { code }), ME = { entry: { acc: GOKU } }, near = (x, y) => typeof x === 'number' && Math.abs(x - y) < 0.05;
+  const cans = (R) => ['hp', 'gun', 'far'].map((k) => [R.seeCan(k, 0), R.seeCan(k, 1)].map(Number).join('')).join(' ');
+  // a battle without a Railgun: an enemy's health isn't known, whatever is set (Goku 1 and Anna 2 against Zed 3 and bert 4)
+  {
+    const { P, S, who } = await following([], ME), H = P.window.__tkHud, R = P.window.__tkReplay;
+    assert.deepEqual(R.see(), { hp: [true, false], gun: [false, false], far: [true, false], hide: [false, false] }, 'as the game is');
+    assert.deepEqual([H.bar(id(2), true), H.bar(id(3), false), H.gunBar(id(2), true)], [true, false, null], 'his view: his team\'s HP, no enemy\'s');
+    R.setSee('hp', 1, true); R.setSee('gun', 0, true); R.setSee('gun', 1, true);
+    assert.deepEqual([H.bar(id(3), false), H.gunBar(id(2), true), H.gunBar(id(3), false), cans(R)], [false, null, null, '10 00 11'], 'nothing that isn\'t known, and the menu says which switch does something');
+    K(P, 'F6'); await P.run(16, 8); K(P, 'F6'); await P.run(16, 8);
+    assert.deepEqual([who(), H.bar(id(2), true), H.bar(id(1), false), H.bar(id(4), false), H.bar(id(3), false), cans(R)], ['Zed', true, true, false, false, '01 00 11'], 'an enemy\'s view: over his enemies with the switch, his own team\'s health isn\'t known');
+    R.setSee('hp', 1, false);
+    assert.deepEqual([H.bar(id(2), true), H.bar(id(1), false)], [false, false], 'without it: as he had it');
+    assert.ok(H._away.has('ownBars') && H.plate(true, true, 9000) === false && H.plate(false, true, 9000) === false && H.plate(false, true, 100), 'the recorder\'s own bars are gone there, far plates of that one\'s enemies too');
+    R.setSee('far', 1, true);
+    assert.ok(H.plate(true, true, 9000) && H.plate(false, true, 9000), 'at any distance with the switch');
+    K(P, 'F2'); await P.run(16, 8);
+    assert.deepEqual([H.bar(id(2), true), H.bar(id(3), false), H.plate(false, false, 9000), H.plate(false, true, 9000)], [true, false, true, true], 'the spectator: the recorder\'s sides');
+    assert.deepEqual([H.plate(true, true, 9000), H.bar(id(1), false), cans(R)], [true, true, '10 00 11'], 'the recorder\'s tank is one like the others there: the plate and HP bar his teammates have');
+    R.setSee('far', 1, false); R.setSee('far', 0, false);
+    assert.deepEqual([H.plate(false, false, 9000), H.plate(false, true, 9000), H.plate(false, true, 100)], [null, false, true], 'as the game does where nothing is set');
+    assert.deepEqual([H.plate(true, true, 9000), H.plate(true, true, 100)], [false, true], 'his too');
+    K(P, 'F1'); await P.run(16, 8); K(P, 'F1'); await P.run(16, 8);
+    assert.deepEqual([S().who, H.plate(true, true, 100)], [null, false], 'his own view again: no plate over his tank, his own bars');
+    assert.equal(S().errors, 0);
+  }
+  // a Railgun Master battle: it is. Zed begins to charge at 9.8 s and never shoots; the recorder's own bar is half full
+  const more = [...railBattle().slice(START.length, -1), ...pack(9500, [GUNS[ZED], CHARGING, bytes(ZED)])].map((x) => ({ ...x, ms: x.ms + 300 }));
+  const { P, S, who } = await following([...more, { kind: 6, ms: 1000, fill: 0.5 }, { kind: 6, ms: 38000, fill: 0.5 }], ME), H = P.window.__tkHud, R = P.window.__tkReplay;
+  assert.deepEqual([H.bar(id(2), true), H.bar(id(3), false), H.plate(false, false, 9000), H.gunBar(id(4), false), cans(R)], [true, false, false, null, '11 11 11'], 'his view: as he had it');
+  R.setSee('hp', 1, true);
+  assert.deepEqual([H.bar(id(3), false), H.plate(false, false, 9000), P.said.at(-1).join(' ')], [true, false, 'see {"hp":[true,true],"gun":[false,false],"far":[true,false],"hide":[false,false]}'], 'enemies\' bars, on their plates; kept for the next replay');
+  R.setSee('hp', 1, false); R.setSee('gun', 1, true);
+  // bert shot at 6.3 s: 2.6 s to reload. Zed: full again long after his shot, running empty in 1.1 s from 9.8 s on, full again when no shot came
+  while (S().pos < 6900) await P.run(8, 8);
+  assert.ok(near(H.gunBar(id(4), false), (S().pos - 6300) / 2600), `${H.gunBar(id(4), false)} at ${S().pos}`);
+  assert.deepEqual([H.gunBar(id(3), false), H.gunBar(id(2), true)], [1, null], 'only the side that\'s on');
+  while (S().pos < 10300) await P.run(8, 8);
+  assert.ok(near(H.gunBar(id(3), false), 1 - (S().pos - 9800) / 1100), `${H.gunBar(id(3), false)} at ${S().pos}`);
+  while (S().pos < 11600) await P.run(8, 8);
+  assert.equal(H.gunBar(id(3), false), 1);
+  R.setSee('gun', 1, false);
+  K(P, 'F6'); await P.run(16, 8); K(P, 'F6'); await P.run(16, 8);
+  assert.deepEqual([who(), H.bar(id(4), false), H.bar(id(2), true), H.bar(id(1), false), H._away.has('ownBars')], ['Zed', true, false, false, true], 'an enemy\'s view: his teammates\' bars as he had them, none over his enemies, the recorder\'s own bars gone');
+  assert.deepEqual([H.bar(id(3), false), H.gunBar(id(3), false), H.gunBar(id(4), false), H.gunBar(id(1), false)], [true, 1, null, null], 'his own tank has both bars, as he had them himself');
+  R.setSee('hp', 1, true); R.setSee('gun', 1, true);
+  assert.deepEqual([H.bar(id(2), true), H.bar(id(1), false), H.gunBar(id(2), true), H.gunBar(id(1), false), H.gunBar(id(4), false)], [true, true, 1, 0.5, null], 'with the switches: over his enemies too, the recorder\'s tank with the reload bar he had');
+  K(P, 'F7'); await P.run(16, 8);
+  assert.deepEqual([who(), H._away.has('ownBars'), H.gunBar(id(1), false), H.gunBar(id(4), false), H.bar(id(4), false)], ['Anna', true, null, 1, true], 'a teammate\'s view: the sides are hers');
+  R.setSee('gun', 0, true);
+  assert.equal(H.gunBar(id(1), false), 0.5);
+  K(P, 'F2'); await P.run(16, 8);
+  assert.deepEqual([H.bar(id(3), false), H.bar(id(2), true), H.gunBar(id(2), true), H.gunBar(id(3), false)], [true, true, 1, 1], 'the spectator: everybody\'s with the switches');
+  assert.deepEqual([H.plate(true, true, 100), H.bar(id(1), false), H.gunBar(id(1), false), cans(R)], [true, true, 0.5, '11 11 11'], 'the recorder\'s too, with the reload bar he had');
+  assert.equal(S().errors, 0);
 });
 
 test('replay page: the auto switch knows what comes: not to somebody who dies in the next seconds, and it stays with one who goes on killing', async () => {
@@ -1053,18 +1501,40 @@ test('replay page: another view on a kept picture: the game goes there itself, w
   assert.ok(S().jumping && S().eyes === 1);
 });
 
-test('replay page: the speed slider: 1x in the middle, 0.1x and 2x at its ends, there and back', async () => {
+test('replay page: the speed slider: 1x in the middle, 0.1x and 2x at its ends, there and back; the sounds are as much slower or faster', async () => {
   const { speedOf, placeOf } = page(tape(START)).window.__tkReplay;
   assert.deepEqual([0, 0.25, 0.48, 0.5, 0.52, 0.75, 1].map(speedOf), [0.1, 0.55, 1, 1, 1, 1.5, 2]);
   for (const x of [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2]) assert.equal(speedOf(placeOf(x)), x);
-  const P = page(tape(LONG()));
+  // (a sound as the game makes one: its speed set before it starts)
+  class Sound { constructor(rate) { this.playbackRate = { value: rate }; this.loop = false; } start() {} stop() { this.end(); } addEventListener(k, f) { if (k === 'ended') this.end = f; } }
+  // (and a file played as it comes in)
+  class Stream { constructor() { this.playbackRate = 1; this.defaultPlaybackRate = 1; this.preservesPitch = true; this.on = {}; } play() { return 'plays'; } pause() { this.on.pause(); } addEventListener(k, f) { this.on[k] = f; } }
+  const P = page(tape(LONG()), null, (w) => { w.AudioBufferSourceNode = Sound; w.HTMLMediaElement = Stream; });
   await connect(P); say(P, 1);
   await P.run(3000);
+  const one = new Sound(1.2); one.start();
+  assert.equal(one.playbackRate.value, 1.2);
   P.window.__tkReplay.setSpeed(0.5);
   const a = P.window.__tkReplay().pos;
   await P.run(2000);
   assert.ok(Math.abs(P.window.__tkReplay().pos - a - 1000) < 10);
-  assert.equal(P.said.at(-1).join(' '), 'sound off', 'slow: no sound');
+  assert.equal(P.said.at(-1).join(' '), 'sound on', 'slow: heard too (his question 2026-12-10)');
+  const two = new Sound(1); two.start();
+  assert.deepEqual([one.playbackRate.value, two.playbackRate.value], [0.6, 0.5], 'the one that plays and the next one: half as fast');
+  const file = new Stream(), old = new Stream();
+  assert.equal(file.play(), 'plays'); old.play();
+  assert.deepEqual([file.playbackRate, file.defaultPlaybackRate, file.preservesPitch], [0.5, 0.5, false], 'a file too, lower like the others');
+  old.pause();
+  P.window.__tkReplay.setSpeed(0.25);
+  assert.deepEqual([one.playbackRate.value, two.playbackRate.value], [0.3, 0.25]);
+  two.stop();
+  P.window.__tkReplay.setSpeed(2);
+  assert.deepEqual([one.playbackRate.value, two.playbackRate.value], [2.4, 0.25], 'faster than 1x too (his report 2026-12-10); one that is over is left alone');
+  assert.deepEqual([file.playbackRate, old.playbackRate], [2, 0.5]);
+  const three = new Sound(1); three.start();
+  assert.equal(three.playbackRate.value, 2);
+  P.window.__tkReplay.setSpeed(1);
+  assert.deepEqual([one.playbackRate.value, three.playbackRate.value, file.playbackRate, P.window.__tkReplay().sounds], [1.2, 1, 1, [2, 1]]);
 });
 
 test('replay page: keys and clicks don\'t reach the game, but for Tab', () => {
@@ -1099,13 +1569,19 @@ test('the replay window\'s patches: each found once in today\'s script, the resu
   assert.equal(r.code.split('(window.__tkRpAlfa?').length - 1, 15, 'the recorder\'s team in every place of it');
   assert.equal(r.code.split('&&!window.__tkRpMe').length - 1, 1, 'a player to Tab and the kill feed');
   assert.equal(r.code.split('||window.__tkRpSkip&&window.__tkRpSkip())return ').length - 1, 1, 'nothing is drawn in a jump');
-  assert.equal(r.code.split('("ReplayTank")||t.').length - 1, 1, 'the own tank has no name plate, not an empty one either (its effect icons flew around)');
+  assert.equal(r.code.split('("ReplayTank")||t.').length - 1, 0, 'the own tank has both halves of the name plate, never one alone (its effect icons flew around)');
+  assert.equal(r.code.split('("ReplayTank")&&t.').length - 1, 1, 'its plate as well as the HUD\'s parts');
+  assert.equal(r.code.split('var tkV=window.__tkHud.plate?window.__tkHud.plate(').length - 1, 1, 'which plates are seen: asked every frame');
+  assert.equal(r.code.split(/&&\(window\.__tkHud\.bar\?window\.__tkHud\.bar\(t\.[\w$]+\(\)\.tkId,!!t\.tkBar\):!!t\.tkBar\)/).length - 1, 1, 'a plate\'s HP bar: the replay page decides, for every tank');
+  assert.equal(r.code.split(/\(null!=\(t\.tkGun=window\.__tkHud\.gunBar\?window\.__tkHud\.gunBar\(t\.[\w$]+\(\)\.tkId,!!t\.tkBar\):null\)\)/).length - 1, 1, 'its reload bar too: shown when the page gives a number');
+  assert.equal(r.code.split(/;else if\(null!=this\.tkGun\)[\w$]+\.[\w$]+\(this\.tkGun\);else\{/).length - 1, 1,'and filled with that number');
   assert.ok(r.code.includes(';(window.__tkRpAgain||!(') && r.code.split('window.__tkRpAgain?0:').length === 2, 'a jump back leaves the battle from every screen, the results too (else: a white screen)');
-  for (const x of ['recReload', 'recAim', 'recDot']) assert.ok(!r.code.includes(x) && game.includes(`window.__tkHud.${x}(`), x);
+  for (const x of ['recReload', 'recAim', 'recDot', 'recOther', 'recWho']) assert.ok(!r.code.includes(x) && game.includes(`window.__tkHud.${x}(`), x);
   assert.equal(r.code.split('{if(window.__tkRpFx&&window.__tkRpFx())return null;var n=this.').length - 1, 1, 'no particles are born far before a jump\'s goal');
   assert.deepEqual([r.failed, r.slow], [[], []]);
   assert.equal(r.code.split('window.__tkRpLook&&window.__tkRpLook()||').length - 1, 1, 'no frame limit for a camera that moves while it stands');
-  assert.equal(r.code.split('window.__tkHud.away()').length - 1, 5, 'from outside: no reticle, no faded tank, its bars over it or gone, none of the player\'s own sounds');
+  assert.equal(r.code.split('window.__tkHud.away()').length - 1, 6, 'from outside: no reticle, no faded tank, its bars over it or gone, none of the player\'s own sounds, none of his damage numbers');
+  assert.equal(r.code.split('titlesOff())||window.__tkHud.away())),n.').length - 1, 1, 'his damage numbers: hidden with V and from outside');
   assert.equal(r.code.split(',{tkSelf:!0})').length - 1, 2, 'the scope\'s two sounds are his own');
   for (const x of ['ReplayTank', '__tkRp', 'tkOver', 'tkSelf', '__tkHud.away', 'tkOwn', 'tkId', '__tkCast', '__tkHud.hull', '__tkHud.gun', 'tkTold', 'tkMost', '__tkHud.reload']) assert.ok(!game.includes(x), `${x} only in a replay`);
   const ids = patcher.ALL_PATCHES().map((p) => p.id);
@@ -1113,8 +1589,8 @@ test('the replay window\'s patches: each found once in today\'s script, the resu
   // (a second copy of a place: nothing is guessed)
   const twice = code + code;
   assert.deepEqual(patcher.REPLAY_PATCHES.filter((p) => { try { return (p.apply(twice) || {}).code; } catch { return false; } }).map((p) => p.id), []);
-  assert.deepEqual(patcher.replayScript('').slow, ['replayFx'], 'what only makes it faster doesn\'t stop a replay when it no longer fits');
-  assert.deepEqual(patcher.replayScript('').failed, ['endCamera', 'replayWatch', 'replayTank', 'replayFollow', 'replayPrefs', 'replayMe', 'replayTeam', 'replayBars', 'replayScore', 'replayHud', 'replayParts', 'replayDot', 'replayScope', 'replaySound', 'replayNoUser', 'replayStay', 'replayDraw', 'replayLook', 'replayAgain']);
+  assert.deepEqual(patcher.replayScript('').slow, ['replayFx', 'replayPlate'], 'what only makes it faster doesn\'t stop a replay when it no longer fits');
+  assert.deepEqual(patcher.replayScript('').failed, ['endCamera', 'replayWatch', 'replayTank', 'replayFollow', 'replayPrefs', 'replayMe', 'replayTeam', 'replayBars', 'replayNumbers', 'replayScore', 'replayHud', 'replayParts', 'replayDot', 'replayScope', 'replaySound', 'replayNoUser', 'replayStay', 'replayDraw', 'replayLook', 'replayAgain']);
   const names = patcher.pageNames(read('src/replay-page.js'));
   assert.ok(Object.keys(names.classes).length >= 5);
   assert.deepEqual(patcher.checkNames(code, names).gone, [], 'what it hides is still called so');

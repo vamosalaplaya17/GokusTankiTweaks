@@ -159,6 +159,53 @@ test('recorder: your tank as it was drawn and the zoom, with the camera; not whi
   assert.ok(tanks.every((x) => cams.has(x.ms)), 'camera and tank of the same moment');
 });
 
+test('recorder: the other tanks as they were drawn, each named once per file by its player\'s id; only tanks the battle named, only when drawn, nothing when one stands', () => {
+  const { rec, sec, file } = play();
+  const battle = {}, A = {}, B = {}, menu = {};
+  rec.open(battle, ID); rec.packetIn(battle, bytes(BATTLE));
+  const m = rec.hud._match = { key: KEY, id: HEX, start: 1, result: null };
+  sec();
+  rec.hud.recWho({ lo: 0x5678, hi: 0x1d1 }, A); rec.hud.recWho({ lo: -2, hi: 0 }, B); rec.hud.recWho({ lo: 1, hi: 1 }, null);
+  const tank = () => [{ pos: { x: 0, y: 70.1, z: 200 }, rot: { w: 1, x: 0, y: 0, z: 0 } }, { turn: 0.5, up: 0.1 }], a = tank(), b = tank(), other = tank();
+  let n = 0;
+  const frame = (drawB = true) => {
+    rec.clock.now += 50; n++;
+    a[0].pos.x = n * 25; a[1].turn = n * 0.01; a[0].rot = n % 2 ? { w: 0.6, x: 0, y: 0, z: 0.8 } : { w: -0.6, x: 0, y: 0, z: -0.8 }; // (the same rotation)
+    rec.hud.recOther(A, a[0], a[1]); if (drawB) rec.hud.recOther(B, b[0], b[1]);
+    rec.hud.recOther(menu, other[0], other[1]); rec.hud.recOther(undefined, tank()[0], other[1]);
+    rec.recCam({ x: n, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }, 1);
+  };
+  for (let i = 0; i < 4; i++) frame();
+  for (let i = 0; i < 3; i++) frame(false);
+  b[0].pos.x = 40; frame(); frame();
+  const of = (l, id) => l.filter((x) => x.kind === 9 && x.id === id), IDA = '000001d100005678', IDB = '00000000fffffffe';
+  // (the results: the next round's file begins, both get what comes)
+  m.result = 'win'; sec(); frame(); sec(11);
+  rec.hud._match = { key: KEY2, id: HEX, start: 2, result: null };
+  sec(); b[0].pos.x = 60; frame(); frame();
+  rec.hud._match = null; sec(20);
+  const l = file(KEY), one = of(l, IDA), two = of(l, IDB);
+  assert.equal(l.filter((x) => x.kind === 9).length, one.length + two.length, 'nobody else');
+  assert.deepEqual(one.map((x) => x.pos[0]), [25, 50, 75, 100, 125, 150, 175, 200, 225, 250]);
+  assert.ok(one.every((x, i) => Math.abs(x.turret[0] - (i + 1) * 0.01) < 0.0002 && x.turret[1] === 0.1 && x.pos[2] === 200 && Math.abs(x.pos[1] - 70.1) < 0.13));
+  assert.ok(one.every((x) => Math.abs(x.quat[0] - 0.6) < 1e-4 && Math.abs(x.quat[3] - 0.8) < 1e-4), 'its rotation never turns its signs round');
+  assert.deepEqual(two.map((x) => [x.pos[0], x.turret[0]]), [[0, 0.5], [40, 0.5]], 'standing: once');
+  const cams = new Set(l.filter((x) => x.kind === 3).map((x) => x.ms));
+  assert.ok(one.every((x) => cams.has(x.ms)), 'with the camera of the same frame');
+  const next = file(KEY2);
+  assert.deepEqual(of(next, IDA).map((x) => x.pos[0]), [250, 275, 300], 'the next file from the results on, with their ids again');
+  assert.deepEqual(of(next, IDB).map((x) => x.pos[0]), [40, 60]);
+  assert.equal(rec.REC.others.size, 0, 'out of the battle: nothing is held any more');
+});
+
+test('file: another tank\'s number must be the next one or one named before', () => {
+  const rec = (n, id) => Buffer.from([9, 0, n, ...(id ? Buffer.from(id, 'hex') : []), 2, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const l = R.records(Buffer.concat([rec(0, '0000000000001234'), rec(1, '0000000000005678'), rec(0)]));
+  assert.deepEqual(l.map((x) => [x.id, x.pos[0]]), [['0000000000001234', 0.25], ['0000000000005678', 0.25], ['0000000000001234', 0.5]]);
+  assert.throws(() => R.records(rec(1, '0000000000001234')), /damaged/);
+  assert.equal(R.records(Buffer.from([9, 0, 0, 1, 2, 3]), true).length, 0, 'cut in its id: left out');
+});
+
 test('recorder: only the camera of the world your tank is in; the one of the main menu after leaving does not count', () => {
   const { rec, sec, file } = play();
   const battle = {}, world = {}, menu = {};

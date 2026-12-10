@@ -528,7 +528,7 @@ const hud = {
   ctfBlink(box, v, bg, text, field, mode, names, state) {
     try {
       let st = hud._blink.get(box);
-      const blinkOn = settings.ctfBlink !== false && v > 0.001;
+      const blinkOn = settings.ctfBlink !== false && v > 0.001 && !hud._allHidden; // (the whole HUD hidden: its layer over the score box too, his report 2026-12-09)
       // the game gave this box the other colour (Legacy Team Colors switched): its layer and colours anew
       if (st) {
         const cur = text[field];
@@ -579,12 +579,16 @@ const hud = {
       // where the game really draws the box (through its anchor: moved / resized panel); only when it's needed: blinking,
       // a return timer up, the HUD editor, not known yet (0.2.17: measured on all ~290 calls a second, two thirds of the
       // client's time in a CTF battle)
-      const vw = blinkOn || st.dropAt != null || editLayer || !st.rect ? viewNow() : null;
+      // (a replay's jump, window.__tkRpSkip: nothing is drawn on the way, so nothing is measured or painted here either, the flags' states go on. Measuring
+      // made the page lay itself out at every step: over a second of a 7 s jump back in a long CTF battle)
+      const skip = !!(window.__tkRpSkip && window.__tkRpSkip());
+      const vw = !skip && (blinkOn || st.dropAt != null || editLayer || !st.rect) ? viewNow() : null;
       if (vw) {
         const o = makeRect(names);
         bg[names.place]({ [names.w]: () => vw.W, [names.h]: () => vw.H }, o);
         st.rect = { x: vw.ox + o.x * vw.kx, y: vw.oy + o.y * vw.ky, w: o.w * vw.kx, h: o.h * vw.ky };
       }
+      if (skip) return;
       if (!blinkOn) {
         if (text[field] !== st.base) text[field] = st.base;
         st.el.style.opacity = '0';

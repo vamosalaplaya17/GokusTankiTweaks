@@ -263,7 +263,7 @@ module.exports = async function look(client) {
     await home(client);
     await page.evaluate(() => document.activeElement && document.activeElement.blur());
     await client.press('m');
-    const hist = page.locator('[data-tk-hist]:not([data-closing])'), play = hist.locator('.tkh-play').first();
+    const hist = page.locator('[data-tk-hist]:not([data-closing])'), play = hist.locator('button.tkh-play').first();
     await expect(hist).toBeVisible();
     await page.waitForTimeout(500);
     if (!(await play.count())) { console.log('  (no replay of this account: not checked)'); await client.press('m'); return; }

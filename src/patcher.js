@@ -1870,6 +1870,8 @@ const FRIEND_MENU_PATCHES = [{
   /*
    * Your own tank as it's drawn, for the replay (0.3.1): what your game sends to the others is only its place 3 times a second. Every frame, once hull
    * and turret are where they're drawn: window.__tkHud.recTank(hull, turret), only reading. window.__tkTank = their field names (tankSpots).
+   * The other tanks too, as your game draws them (its own physics between the places it gets: recoil, the way they rock): window.__tkHud.recOther(the tank, hull,
+   * turret); whose tank it is: patch recWho.
    */
   id: 'recTank',
   label: 'Your tank\'s movement in replays',
@@ -1877,8 +1879,21 @@ const FRIEND_MENU_PATCHES = [{
     if (code.includes('window.__tkTank=')) return { matches: 0 };
     const s = tankSpots(code);
     if (!s.f) return { matches: s.matches };
-    const hook = `window.__tkHud&&window.__tkHud.recTank&&${s.tagged('this', 'LocalTank')}&&window.__tkHud.recTank(${s.hull}(this),this),`;
+    const hook = `window.__tkHud&&window.__tkHud.recTank&&(${s.tagged('this', 'LocalTank')}?window.__tkHud.recTank(${s.hull}(this),this):window.__tkHud.recOther&&window.__tkHud.recOther(${s.whole('this')},${s.hull}(this),this)),`;
     return { matches: 1, code: `${code.slice(0, s.turretAt)}${hook}${code.slice(s.turretAt)}\n;window.__tkTank=${JSON.stringify(s.f)};` };
+  },
+}, {
+  /*
+   * Whose tank is it, for the other tanks in a replay (recTank's recOther): where the battle puts a tank into its list by its player's id (tankList):
+   * window.__tkHud.recWho(id, the tank), only reading.
+   */
+  id: 'recWho',
+  label: 'Other tanks\' movement in replays',
+  apply(code) {
+    if (code.includes('window.__tkHud.recWho')) return { matches: 0 };
+    const at = tankList(code);
+    if (at == null) return { matches: 0 };
+    return { matches: 1, code: `${code.slice(0, at)}window.__tkHud&&window.__tkHud.recWho&&window.__tkHud.recWho(t,n),${code.slice(at)}` };
   },
 }, {
   /*
@@ -3609,6 +3624,17 @@ function dotSpot(code) {
 }
 
 /**
+ * Where the battle keeps a tank by its player's id (recWho, replayFollow): the start of
+ * =function(t,n){ | <has>(this.<list>,n)||(this.<map>.<put>(t,n),this.<list>.<add>(n))},..=function(t){var n=this.<map>.<take>(t);null==n||this.<list>.<remove>(n)}
+ * (t = the id, n = the tank) -> its index, or null.
+ */
+function tankList(code) {
+  const W = '[\\w$]+';
+  const l = [...code.matchAll(new RegExp(`(?<==function\\(t,n\\)\\{)(?=${W}\\(this\\.(?<l>${W}),n\\)\\|\\|\\(this\\.(?<m>${W})\\.${W}\\(t,n\\),this\\.\\k<l>\\.${W}\\(n\\)\\)\\},${W}\\(${W}\\)\\.${W}=function\\(t\\)\\{var n=this\\.\\k<m>\\.${W}\\(t\\);null==n\\|\\|this\\.\\k<l>\\.${W}\\(n\\)\\})`, 'g'))];
+  return l.length === 1 ? l[0].index : null;
+}
+
+/**
  * Where a tank gets its drawn place every frame (recTank, replayTank) -> { matches } or:
  * - hullAt: in the hull's function, place and rotation are worked out between two physics steps, the matrix made of them comes next:
  *   t.<pos>.<mix>(i.<p>,r.<p>,n),t.<rot>.<mix>(i.<q>,r.<q>,n), | t.<matrix>.<set>(t.<rot>,t.<pos>)}
@@ -3699,12 +3725,12 @@ const REPLAY_PATCHES = [{
   apply(code) {
     const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
     const one = (re) => { const l = [...code.matchAll(new RegExp(re, 'g'))]; return l.length === 1 ? l[0] : null; };
-    const list = one(`(?<==function\\(t,n\\)\\{)(?=${W}\\(this\\.(?<l>${W}),n\\)\\|\\|\\(this\\.(?<m>${W})\\.${W}\\(t,n\\),this\\.\\k<l>\\.${W}\\(n\\)\\)\\},${W}\\(${W}\\)\\.${W}=function\\(t\\)\\{var n=this\\.\\k<m>\\.${W}\\(t\\);null==n\\|\\|this\\.\\k<l>\\.${W}\\(n\\)\\})`);
+    const list = tankList(code);
     const free = one(`(?<=\\})(?=function (?<f>${W})\\(t,n,i,r\\)\\{var e;if\\(t\\.(?<world>${W})\\(\\)\\.${W}\\(n,i,r,16,t\\.(?<hit>${W})\\)\\)\\{var u=t\\.\\k<hit>\\.${W}/r,s=50/\\(r\\*i\\.${W}\\(\\)\\);)`);
     const hit = free && one(`this\\.${esc(free.groups.hit)}=new (?<cls>${W})(?=[,;])`);
-    if (!list || !hit) return { matches: 0, missing: `list ${!!list}, free ${!!free}, hit ${!!hit}` };
+    if (list == null || !hit) return { matches: 0, missing: `list ${list != null}, free ${!!free}, hit ${!!hit}` };
     const { f, world, hit: h } = free.groups;
-    const edits = [[list.index, 'n.tkId=t,'], [free.index, `window.__tkCast=function(c,n,i,r){return ${f}({${world}:function(){return c.${world}()},${h}:new ${hit.groups.cls}},n,i,r)};`]];
+    const edits = [[list, 'n.tkId=t,'], [free.index, `window.__tkCast=function(c,n,i,r){return ${f}({${world}:function(){return c.${world}()},${h}:new ${hit.groups.cls}},n,i,r)};`]];
     for (const [at, x] of edits.sort((a, b) => b[0] - a[0])) code = code.slice(0, at) + x + code.slice(at);
     return { matches: 1, code };
   },
@@ -3779,7 +3805,12 @@ const REPLAY_PATCHES = [{
 }, {
   /*
    * HP bars over other tanks: a spectator gets one over everybody (its setting, written every frame), but an enemy's health was never sent to the player: the bar stayed
-   * full until it died. So only where the player has one: what the plate was set up with ("configureBars") counts as well.
+   * full until it died. So only where the player has one: what the plate was set up with ("configureBars") is kept (t.tkBar), and replay-page.js decides for every
+   * plate, every frame: window.__tkHud.bar(whose tank (replayFollow), has the recorder a bar over it) -> shown? (whose view it is, his settings there, an enemy's
+   * health only where the file gave it: replay-tape.js railHealth). <ent>: the plate's tank, as where it listens for "configureBars".
+   * The plate's second bar (yellow, under the HP bar: the turret's reload) is there too but never shown to a player (the same line: <show>(!1)), and filled from a part
+   * of the tank other players' tanks don't have: shown when window.__tkHud.gunBar(whose tank, has the recorder an HP bar over it) gives a number (0 - 1, kept as
+   * t.tkGun), which is what it's filled with then (his settings; other players' reload is worked out of their shots: replay-tape.js railHealth, guns).
    */
   id: 'replayBars',
   apply(code) {
@@ -3787,11 +3818,32 @@ const REPLAY_PATCHES = [{
     const set = [...code.matchAll(new RegExp(`var (?<e>${W})=t\\.(?<bar>${W});null==\\k<e>\\|\\|\\k<e>\\.(?<show>${W})\\((?<own>n\\.${W}\\.${W})\\);var (?<u>${W})=t\\.(?<other>${W});null==\\k<u>\\|\\|\\k<u>\\.\\k<show>\\(n\\.${W}\\.${W}\\)\\}\\(t,n\\),${W}\\};return n\\.callableName="configureBars"`, 'g'))];
     if (set.length !== 1) return { matches: set.length };
     const g = set[0].groups;
-    const each = [...code.matchAll(new RegExp(`(?<head>var (?<o>${W})=t\\.${esc(g.bar)};null==\\k<o>\\|\\|\\k<o>\\.${esc(g.show)}\\()(?<all>t\\.${W}\\.${W})(?=\\);var (?<x>${W})=t\\.${esc(g.other)};null==\\k<x>\\|\\|\\k<x>\\.${esc(g.show)}\\(!1\\))`, 'g'))];
+    const each = [...code.matchAll(new RegExp(`(?<head>var (?<o>${W})=t\\.${esc(g.bar)};null==\\k<o>\\|\\|\\k<o>\\.${esc(g.show)}\\()(?<all>t\\.${W}\\.${W})(?<mid>\\);var (?<x>${W})=t\\.${esc(g.other)};null==\\k<x>\\|\\|\\k<x>\\.${esc(g.show)}\\()!1\\)`, 'g'))];
     if (each.length !== 1) return { matches: each.length };
-    const at = set[0].index + set[0][0].indexOf(g.own);
-    for (const [i, n, x] of [[at, g.own.length, `t.tkBar=${g.own}`], [each[0].index + each[0].groups.head.length, each[0].groups.all.length, `${each[0].groups.all}&&!!t.tkBar`]].sort((a, b) => b[0] - a[0])) code = code.slice(0, i) + x + code.slice(i + n);
+    const ent = [...code.matchAll(new RegExp(`var ${W}=this\\.(?<ent>${W})\\(\\),${W}=function\\(t\\)\\{var n=function\\(n\\)\\{return function\\(t,n\\)\\{null==t\\.${esc(g.bar)}&&`, 'g'))];
+    if (ent.length !== 1) return { matches: ent.length };
+    const val = [...code.matchAll(new RegExp(`(?<head>var (?<i>${W})=this\\.${esc(g.other)};if\\(null==\\k<i>\\);else)\\{var (?<r>${W})=this\\.${W};null!=\\k<r>&&\\k<i>\\.(?<set>${W})\\(\\k<r>\\.${W}\\(\\)\\)\\}`, 'g'))];
+    if (val.length !== 1) return { matches: val.length };
+    const at = set[0].index + set[0][0].indexOf(g.own), e = each[0].groups, v = val[0].groups, tank = `t.${ent[0].groups.ent}().tkId`;
+    const edits = [[at, g.own.length, `t.tkBar=${g.own}`],
+      [each[0].index + e.head.length, e.all.length, `${e.all}&&(window.__tkHud.bar?window.__tkHud.bar(${tank},!!t.tkBar):!!t.tkBar)`],
+      [each[0].index + e.head.length + e.all.length + e.mid.length, 2, `null!=(t.tkGun=window.__tkHud.gunBar?window.__tkHud.gunBar(${tank},!!t.tkBar):null)`],
+      [val[0].index + v.head.length, 0, ` if(null!=this.tkGun)${v.i}.${v.set}(this.tkGun);else`]];
+    for (const [i, n, x] of edits.sort((a, b) => b[0] - a[0])) code = code.slice(0, i) + x + code.slice(i + n);
     return { matches: 1, code };
+  },
+}, {
+  /*
+   * Damage and healing numbers are the player's own hits: from outside (another player's eyes, the spectator's: window.__tkHud.away()) none. Found as patch hideNumbers
+   * finds them, with or without it ((show)(!0) / (show)(!<hide HUD>)).
+   */
+  id: 'replayNumbers',
+  apply(code) {
+    const W = '[\\w$]+';
+    const l = [...code.matchAll(new RegExp(`(?<=function\\(t,n,i\\)\\{${W}\\(this\\)\\.${W}\\()!(?:0|\\(window\\.__tkHud&&window\\.__tkHud\\.titlesOff\\(\\)\\))(?=\\),n\\.${W}\\(this\\.${W},)`, 'g'))];
+    if (l.length !== 1) return { matches: l.length };
+    const m = l[0], off = m[0] === '!0' ? '' : `${m[0].slice(1)}||`;
+    return { matches: 1, code: `${code.slice(0, m.index)}!(${off}window.__tkHud.away())${code.slice(m.index + m[0].length)}` };
   },
 }, {
   /*
@@ -3812,8 +3864,10 @@ const REPLAY_PATCHES = [{
 }, {
   /*
    * The HUD of the player's own tank (HP bar, radar, effect icons): its parts wait for the tank tagged "LocalTank" and for what that one tells them. The
-   * recorder's tank (tag "ReplayTank", patch replayTank) is found as well, and gets the two parts that tell the HUD (spawned, died, effects) instead of a name over it.
-   * Both halves of that go: the one that draws it, alone, never hears where the tank is and moves 200 units towards the camera every frame (effect icons flying around).
+   * recorder's tank (tag "ReplayTank", patch replayTank) is found as well, and gets the two parts that tell the HUD (spawned, died, effects).
+   * It keeps the name plate others see over it (both halves: the one that draws it, alone, never hears where the tank is and moves 200 units towards the camera every frame,
+   * effect icons flying around). Which plates are seen: window.__tkHud.plate(his tank?, an ally of the recorder? (null: no teams), how far from the camera) -> true / false /
+   * null = as the game does (replay-page.js: as the followed player would see them, his tank's only then).
    */
   id: 'replayHud',
   apply(code) {
@@ -3836,9 +3890,12 @@ const REPLAY_PATCHES = [{
     const add = (c) => `(?<add>t\\.${W}\\(${W}\\()${esc(c)}\\),!1,`;
     const own = [teller, effects].map((x) => one(`${add(x.groups.cls)}null\\)`)), other = one(`${add(plate.groups.cls)}${W}\\)`);
     if (!own[0] || !own[1] || !other) return { matches: 0, missing: 'their tank' };
-    // the plate's other half, added right before: it draws the plate and its effect icons, the one above only tells it what and where
-    const draws = one(`(?<=;)t\\.${W}\\(${W}\\(${W}\\),!1,${W}\\)(?=;var ${W}=function\\(t\\)\\{return function\\(n\\)\\{return n\\.${W}\\(t\\.${W}\\),${W}\\}\\}\\(this\\);${add(plate.groups.cls)})`);
-    if (!draws) return { matches: 0, missing: 'name plate' };
+    // the plate, told its name: <entity>; what it is to the player (<rel>: <ally>() or not), shown or not (<vis>(t, on))
+    const conf = one(`var t=this\\.(?<ent>${W})\\(\\),n=function\\(t\\)\\{var n=function\\(n\\)\\{var i,r;return r=n,\\(i=t\\)\\.${W}=r\\.${W},(?<fn>${W})\\(i\\),${W}\\};return n\\.callableName="configureRemoteUserTitle"`);
+    const rel = conf && one(`function ${esc(conf.groups.fn)}\\(t\\)\\{if\\(t\\.(?<rel>${W})=function\\(t\\)\\{[^]{0,300}?\\}\\(t\\),${W}\\(t\\)\\)\\{var n=${W}\\(t\\.\\k<rel>\\);(?<vis>${W})\\(t,n\\.equals\\((?<ally>${W})\\(\\)\\)\\)`);
+    // its every frame: a spectator's by its distance setting, a player's enemies only within 7000 (<dist>: from the camera)
+    const each = rel && one(`=function\\(t,n\\)\\{!function\\(t\\)\\{(?=if\\(${W}\\(${W}\\(t\\)\\.${W}\\)\\)\\{var n,i=(?<dist>${W}\\(t\\)\\.${W}\\(\\)\\.${W}\\.${W}\\(t\\.${W}\\(\\)\\.${W}\\.${W}\\)),r=t\\.${W}\\.${W};${esc(rel.groups.vis)}\\(t,[^;]{0,60}\\}else if\\([^{}]{0,80}\\)\\{var e=\\k<dist>;e>=7e3\\?${esc(rel.groups.vis)}\\(t,!1\\))`);
+    if (!each) return { matches: 0, missing: `name plate ${!!conf} ${!!rel}` };
     // the HUD is built again with its parts once the own tank is there (its object kept, "here it is" sent), not for a spectator: <spec>()||<no tank>||<tank's parts>
     const cc = one(`var t="TankCC \\[";return[^;}]*?"local = "\\+this\\.(?<local>${W})\\+`), L = cc ? esc(cc.groups.local) : '';
     const here = cc && one(`(?<=function ${W}\\(t\\)\\{)(?<cc>t\\.${W}\\(\\))\\.${L}(?=&&\\()`);
@@ -3850,8 +3907,9 @@ const REPLAY_PATCHES = [{
     const edits = [
       [find.index + find[0].length, 0, `||${find.groups.get}"ReplayTank")`],
       [tell.index + tell[0].length, 0, `t.tkTold||!${is.replace(/^t\./, `${tank}.`)}||(t.tkTold=!0,${tell.groups.hud}(t).${tell.groups.send}(${tell.groups.here})),`],
-      [draws.index, 0, `${is}||`],
-      [other.index, other[0].length, `(${is}?(${own[0][0]},${own[1][0]}):${other[0]})`],
+      // (and its plate too: seen when another player is followed, window.__tkHud.plate decides)
+      [other.index, other[0].length, `(${is}&&${other[0]},${is}?(${own[0][0]},${own[1][0]}):${other[0]})`],
+      [each.index + each[0].length, 0, `var tkV=window.__tkHud.plate?window.__tkHud.plate(${is.replace(/^t\./, `t.${conf.groups.ent}().`)},null==t.${rel.groups.rel}?null:t.${rel.groups.rel}.equals(${rel.groups.ally}()),${each.groups.dist}):null;if(null!=tkV)return ${rel.groups.vis}(t,tkV);`],
       [here.index, here[0].length, `(${here[0]}||${here.groups.cc}.tkOwn)`],
       [must.index, must[0].length, `${must[0]}&&!${must.groups.cc}.tkOwn`],
       [watch.index, watch[0].length, ''],
@@ -4104,6 +4162,23 @@ const REPLAY_PATCHES = [{
   },
 }, {
   /*
+   * A name plate fades in and out in half a second of the game's time: while a replay stands still, one switched on never showed and one switched off stayed (another
+   * view while it's paused: the recorder's tank has no name as the spectator, seen 2026-12-10). window.__tkRpStill() (replay-page.js) = it stands: there at once.
+   * function <fade>(t,n){if(t.<to>!==t.<now>){t.<now>=<towards>(t.<now>,t.<to>,<by>(n,(<init>(),<half a second>))),t.<plate>.<alpha>(t.<now>);
+   * optional: without it replays play all the same, the plates fade as before.
+   */
+  id: 'replayPlate',
+  optional: true,
+  apply(code) {
+    const W = '[\\w$]+';
+    // (no look-behind: a back reference in one is read before its group)
+    const l = [...code.matchAll(new RegExp(`(function ${W}\\(t,n\\)\\{if\\(t\\.(${W})!==t\\.(${W})\\)\\{t\\.\\3=${W}\\(t\\.\\3,t\\.\\2,)${W}\\(n,\\(${W}\\(\\),${W}\\)\\)\\),t\\.${W}\\.${W}\\(t\\.\\3\\);`, 'g'))];
+    if (l.length !== 1) return { matches: l.length };
+    const at = l[0].index + l[0][1].length;
+    return { matches: 1, code: `${code.slice(0, at)}window.__tkRpStill&&window.__tkRpStill()?1:${code.slice(at)}` };
+  },
+}, {
+  /*
    * Going back in a replay = the same battle again in the running game (replay-page.js again()): its connection ends, the game takes the battle down, then a new
    * one opens and is set up as usual. For that (window.__tkRpAgain):
    * - when the battle goes the game leaves it (its picture goes, the next battle gets a new one), but not for the lobby: that waits for the lobby's data under a
@@ -4150,7 +4225,7 @@ function replayScript(original) {
     if (!failed.length && !compiles(code)) failed.push('script');
     return { code, failed, slow, hud: !skip.includes('all') };
   };
-  const full = build(['replayRec', 'recTank', 'recReload', 'recAim', 'recDot']);
+  const full = build(['replayRec', 'recTank', 'recWho', 'recReload', 'recAim', 'recDot']);
   return full.failed.length ? build(['all']) : full;
 }
 

@@ -44,10 +44,13 @@ function flagIcons() {
 function flagIconsWatch() {
   const box = document.querySelector('.BattleMessagesComponentStyle-container');
   if (!box || box._tkFlagWatch) return;
-  box._tkFlagWatch = new MutationObserver(() => { try { flagIcons(); } catch (e) { /* the messages go on */ } });
+  // (a replay's jump writes hundreds of messages nobody sees: none of them is looked at, the ones left at its end are (hud.afterRun, replay-page.js runTo))
+  box._tkFlagWatch = new MutationObserver(() => { if (window.__tkRpSkip && window.__tkRpSkip()) return; try { flagIcons(); } catch (e) { /* the messages go on */ } });
   box._tkFlagWatch.observe(box, { subtree: true, childList: true, characterData: true });
   flagIcons();
 }
+/** A replay's jump is over (replay-page.js): what was left out on the way. */
+hud.afterRun = () => { try { flagIcons(); } catch (e) { /* the messages go on */ } };
 /** A plain white battle message (the game's own when available). */
 function battleMessage(store, text) {
   if (window.__tkMsg && window.__tkMsg(store, text)) return;
