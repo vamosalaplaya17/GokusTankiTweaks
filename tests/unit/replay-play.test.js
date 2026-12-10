@@ -9,7 +9,7 @@ const path = require('path');
 const { load } = require('./sandbox.js');
 const { gameScript } = require('./game-script.js');
 const patcher = require('../../src/patcher.js');
-const { tape, laterRound, steady, frame, OWN, SHOTS, FIRE: RAIL, SHAFT, SCOPE, MOVES, ALIAS, KILLED, SPAWNED } = require('../../src/replay-tape.js');
+const { tape, laterRound, steady, frame, OWN, SHOTS, FIRE: RAIL, SHAFT, SCOPE, MOVES, ALIAS, KILLED, SPAWNED, MARK, FLAG, GOLD, FINISH, PEOPLE, teamsFull } = require('../../src/replay-tape.js');
 
 const read = (f) => fs.readFileSync(path.join(__dirname, '..', '..', f), 'utf8');
 const bytes = (...x) => Buffer.concat(x.map((y) => (typeof y === 'string' ? Buffer.from(y, 'hex') : Buffer.from(y))));
@@ -127,7 +127,7 @@ test('replay page: Shaft\'s scope steps go to the scope, not to the game; withou
 test('tape: the messages it knows are in the game\'s script', async () => {
   const { code } = await gameScript();
   const num = (n) => { const m = /^(-?\d+?)(0{3,})$/.exec(String(n)); return m ? `(?:${n}|${m[1]}e${m[2].length})` : String(n); };
-  const gone = [...Object.entries(OWN).flatMap(([a, b]) => [a, b[0]]), ...Object.entries(SHOTS).flatMap(([a, b]) => [a, b[0]]), ...RAIL, ...Object.values(SHAFT), ...Object.entries(SCOPE).flat(), ...Object.keys(MOVES), ALIAS, KILLED, SPAWNED]
+  const gone = [...Object.entries(OWN).flatMap(([a, b]) => [a, b[0]]), ...Object.entries(SHOTS).flatMap(([a, b]) => [a, b[0]]), ...RAIL, ...Object.values(SHAFT), ...Object.entries(SCOPE).flat(), ...Object.keys(MOVES), ALIAS, KILLED, SPAWNED, ...Object.values(FLAG), GOLD, FINISH]
     .filter((h) => !new RegExp(`\\(${num(parseInt(h.slice(8), 16) | 0)},${num(parseInt(h.slice(0, 8), 16) | 0)}\\)`).test(code));
   assert.deepEqual(gone, []);
 });
@@ -171,7 +171,7 @@ test('tape: a later round: the fighting before it is left out, what builds the b
 });
 
 /** src/replay-page.js with a made-up window; run(ms) lets the time go by. */
-let nextSee; // (what the last replay left of the settings' switches)
+let nextSee, nextMarks; // (what the last replay left of the settings' switches, of the highlights')
 function page(t, client = null, more = null) {
   const P = { now: 0, jobs: [], said: [], sent: [], hears: {}, got: [] };
   const performance = { now: () => P.now, timeOrigin: 1.7e12 };
@@ -180,7 +180,7 @@ function page(t, client = null, more = null) {
   const window = { setTimeout: (f, ms) => { P.jobs.push({ at: P.now + (ms || 0), f }); return 1; }, requestAnimationFrame: (f) => { raf = f; return 1; }, addEventListener: (n, f) => { (P.hears[n] = P.hears[n] || []).push(f); }, __tkVec: ['x', 'y', 'z'] };
   const localStorage = { clear: () => { for (const k of Object.keys(store)) delete store[k]; }, setItem: (k, v) => { store[k] = v; } };
   class MutationObserver { constructor(f) { (P.watchers = P.watchers || []).push(() => f([], this)); } observe() {} disconnect() {} takeRecords() { return []; } }
-  const ipcRenderer = { sendSync: (ch) => (ch === 'tk:rp-tape' ? { tape: t, ram: P.ram, see: nextSee, game: { 'settings.graphics.fog': 'false' }, client } : null), send: (ch, ...a) => { P.sent.push(ch); P.said.push(a); }, invoke: async (ch, ...a) => { P.sent.push(ch); return a[0]; } };
+  const ipcRenderer = { sendSync: (ch) => (ch === 'tk:rp-tape' ? { tape: t, ram: P.ram, see: nextSee, marks: nextMarks, game: { 'settings.graphics.fog': 'false' }, client } : null), send: (ch, ...a) => { P.sent.push(ch); P.said.push(a); }, invoke: async (ch, ...a) => { P.sent.push(ch); return a[0]; } };
   const navigator = { sendBeacon: () => true, serviceWorker: { register: () => 'real' } };
   P.document = { documentElement: null };
   if (more) more(window, P.document, P);
@@ -1143,7 +1143,7 @@ test('replay page: F6 / F7 = another player, from behind his turret; F2 starts t
   const [p, r] = P.cam;
   assert.ok(near([p[0], r[1], r[2]], [5000, 0, 0]) && p[1] < -700 && p[1] > -1100 && p[2] > 400 && r[0] < -0.2, `behind and above it, looking down: ${p} ${r}`);
   assert.ok(P.window.__tkHud.away() && !S().bar, 'from outside; the bar stays away');
-  assert.deepEqual([...P.window.__tkHud._away].sort(), ['aimDot', 'effects', 'ownBars'], 'another player\'s view: the recorder\'s bars and effect icons go');
+  assert.deepEqual([...P.window.__tkHud._away].sort(), ['aimDot', 'effects', 'emoteButton', 'overdrive', 'ownBars', 'radar', 'sideButtons', 'supplies'], 'another player\'s view: nothing of the recorder\'s (his radar neither: this script can\'t put its middle elsewhere)');
   K('F6'); await P.run(16, 8);
   assert.equal(who(), 'Zed', 'round the end');
   assert.ok(near([P.cam[1][2]], [Math.PI / 2], 1e-3) && P.cam[0][0] > 700 && Math.abs(P.cam[0][1] - 9000) < 1, `its hull turned to the left: ${P.cam[0]}`);
@@ -1170,6 +1170,41 @@ test('replay page: F6 / F7 = another player, from behind his turret; F2 starts t
   assert.equal(built, 0, 'the HUD is never built anew for it (that shows the chat lines twice)');
   K('F1'); await P.run(30, 8);
   assert.deepEqual([S().who, P.cam[0], P.window.__tkHud.away(), P.window.__tkHud._away], [null, mine[0], false, null], 'what the recorder saw, with his HUD');
+  assert.equal(S().errors, 0);
+});
+test('replay page: the radar is the watched one\'s: another player\'s centred on his tank in his team\'s colours (Legacy Team Colors: the same in every view), the spectator\'s on him, each with its switch; team chat only through the recorder\'s team\'s eyes', async () => {
+  const { P, S, who } = await following(), H = P.window.__tkHud, R = P.window.__tkReplay, K = (code) => hit(P, 'keydown', { code });
+  class V3 { constructor(x, y, z) { Object.assign(this, { x, y, z }); } }
+  const v = new V3(1, 2, 3), tank = (lo) => ({ tkId: { lo, hi: 7 } }), mine = tank(1), xyz = (o) => [o.x, o.y, o.z];
+  const away = () => (H._away ? [...H._away].sort() : []), REST = ['aimDot', 'effects', 'emoteButton', 'overdrive', 'ownBars', 'sideButtons', 'supplies'];
+  P.window.__tkRpRadar = 1;
+  assert.deepEqual([R.see().radar, H.radarAt(v) === v, H.radarAt(v, tank(2), mine) === v, xyz(H.radarAt(v, mine, mine))[0], H.teamLine()], [[true, true], true, true, 1e9, true],
+    'his own view: the game\'s, his own tank without a mark as in the game; his team chat');
+  assert.equal(H.radarFoe(), false, 'his colours');
+  K('F6'); await P.run(16, 8);
+  assert.equal(who(), 'Anna');
+  const mid = H.radarAt(v);
+  assert.ok(mid instanceof V3 && mid !== v && xyz(v).join() === '1,2,3', 'a vector of the same kind, his left as it was');
+  assert.deepEqual([xyz(mid), xyz(H.radarAt(v, mine, mine)), xyz(H.radarAt(v, tank(2), mine))[0], away(), H.teamLine()], [[5000, 0, 100], [5000, 0, 100], 1e9, REST, true],
+    'Anna\'s view: her radar, centred on her tank, the recorder\'s with a mark, hers without; nothing else of his; his team\'s chat is hers too');
+  assert.equal(H.radarFoe(), false, 'a teammate\'s colours are the recorder\'s');
+  K('F6'); await P.run(16, 8);
+  assert.deepEqual([who(), xyz(H.radarAt(v)), H.teamLine(), H.radarFoe()], ['Zed', [0, 9000, 100], false, true], 'an enemy\'s: his radar in his colours (his team blue), not the recorder\'s team chat');
+  P.window.__tkTeamLegacy = () => true;
+  assert.equal(H.radarFoe(), false, 'Legacy Team Colors: Alfa red, Bravo blue whoever is watched');
+  delete P.window.__tkTeamLegacy;
+  R.setSee('radar', 0, false);
+  assert.deepEqual([away(), R.see().radar], [[...REST, 'radar'].sort(), [false, true]], 'switched off: no radar there');
+  K('F2');
+  assert.deepEqual([away(), H.teamLine(), H.radarFoe()], [REST, false, false], 'the spectator: a radar of his own (the recorder\'s colours), no team chat');
+  assert.deepEqual(xyz(H.radarAt(v)), [S().spot.p[0], S().spot.p[1], 100], 'centred on him, as high as the tank nearest to him');
+  assert.equal(xyz(H.radarAt(v, tank(2), mine))[0], S().spot.p[0], 'every tank has its mark');
+  R.setSee('radar', 1, false);
+  assert.deepEqual(away(), [...REST, 'radar'].sort(), 'switched off');
+  delete P.window.__tkRpRadar; R.setSee('radar', 1, true);
+  assert.ok(away().includes('radar'), 'a script that can\'t: never the recorder\'s radar in another view');
+  K('F1'); await P.run(30, 8); K('F1'); await P.run(30, 8);
+  assert.deepEqual([S().who, H._away, H.radarAt(v) === v, H.teamLine()], [null, null, true, true], 'back to the recorder: all his');
   assert.equal(S().errors, 0);
 });
 test('replay page: behind another player, Q lifts the camera and E lowers it while held, paused too; it stays so for the next player; in the recorder\'s own view the keys do nothing', async () => {
@@ -1316,6 +1351,155 @@ test('tape: where each Railgun shot of another player went, out of its message: 
   assert.deepEqual([...a.to].map((x) => Math.round(x * 1e4) / 1e4), [1500, -2500.5, 300, -800, 40, 120, 7000, 9000, -0.0002, 60, 0, 0]);
   assert.deepEqual(tape(railBattle()).aims.ids, [], 'a file whose shots say no place');
 });
+test('tape: the highlights: flags taken, dropped by whoever had it, back at the base (by a tank or by nobody, only with a message), brought home; the gold box, the round\'s end; multi hits: his numbers on 2+ enemies, another one\'s Railgun through 2+ living enemies', () => {
+  const B = (h) => (h ? Buffer.from(h, 'hex') : Buffer.alloc(0)), flag = (n) => [0, 0, 0, n], num = (who, v) => bytes([0], f32(v), [0, 0, 0, 0], [0], who);
+  const t = tape([...START, out(1100, bytes(GOKU, MOVE, Buffer.alloc(29))),
+    ...pack(2000, born(GOKU, 1, 1200), born(ANNA, 1, 1200), born(ZED, 0, 1200), born(BERT, 0, 1300)),
+    ...pack(3000, [SPACE, FLAG.taken, bytes(flag(0), ZED)]),
+    ...pack(4000, [SPACE, FLAG.dropped, bytes(flag(0), f32(1), f32(2), f32(3))]),
+    ...pack(5000, [SPACE, FLAG.back, bytes(flag(0), ANNA, [1])]),
+    ...pack(5500, [SPACE, FLAG.back, bytes(flag(1), [0])]),
+    ...pack(6000, [SPACE, FLAG.back, bytes(flag(0), [1])]),
+    ...pack(7000, [SPACE, FLAG.taken, bytes(flag(1), GOKU)]),
+    ...pack(8000, [SPACE, FLAG.home, bytes(flag(1), flag(1), GOKU)]),
+    ...pack(8500, ['ffffffff80000671', GOLD, B(ANNA)]),
+    ...pack(9000, [GOKU, NUMBERS, bytes([3], num(ZED, 610), num(BERT, 610), num(ANNA, 300))]),
+    ...pack(9200, [GOKU, NUMBERS, bytes([2], num(ZED, 610), num(ANNA, 300))]),
+    ...pack(9500, shot(GUNS[ZED], ZED, GOKU, BERT, ANNA)),
+    ...pack(9600, [ANNA, KILLED, bytes(BERT, [0, 0, 0x17, 0x70])]),
+    ...pack(9700, shot(GUNS[BERT], BERT, ANNA, GOKU)),
+    ...pack(10000, [SPACE, FINISH, bytes([1, 0])]), inn(11000, [1])], { entry: { acc: GOKU } });
+  const K = Object.fromEntries(Object.entries(MARK).map(([k, v]) => [v, k])), M = t.marks;
+  assert.deepEqual([...M.ms].map((ms, i) => [ms, K[M.kind[i]], M.who[i] >= 0 ? M.ids[M.who[i]] : null, M.n[i], M.side[i]]), [
+    [3000, 'taken', '3,7', 0, 2], [4000, 'dropped', '3,7', 0, 2], [5000, 'back', '2,7', 0, 1], [6000, 'back', null, 0, 1], [7000, 'taken', '1,7', 0, 1], [8000, 'home', '1,7', 0, 1],
+    [8500, 'gold', '2,7', 0, 1], [9000, 'hits', '1,7', 2, 1], [9500, 'hits', '3,7', 2, 2], [10000, 'round', null, 0, 0]]);
+  assert.deepEqual(tape([...START, inn(9000, [1])]).marks.ms.length, 0);
+});
+test('tape: Railgun Master: when both teams got full and when that was over; who was there at first from what builds the battle, then joins (with the team\'s count), leaves and a swap between rounds; nothing between a round\'s end and the next start, then only that they\'re full; other battles: none', () => {
+  const NEWB = '0000000700000009', team = (n) => [0, 0, 0, n];
+  const l = [...START,
+    inn(500, bytes([7], Buffer.from('Sandbox'), [0], [0, 0, 0, 2], [3], Buffer.from('CTF'), GOKU, ANNA, ZED)), // (what builds the battle: 2 a team, Goku, Anna, Zed there)
+    ...pack(2000, [SPACE, PEOPLE.join, bytes(BERT, [2], 'aa', ZED, 'bbbb', BERT, team(1))]), // (Bravo: 2 now)
+    ...pack(3000, [SPACE, PEOPLE.leave, bytes(ANNA)]),
+    ...pack(4000, [SPACE, PEOPLE.join, bytes(NEWB, [2], GOKU, 'cc', NEWB, team(0))], ['ffffffff80000671', GOLD, bytes(ZED)]), // (another command behind it)
+    ...pack(5000, [SPACE, PEOPLE.swap, bytes([2], 'dd', GOKU, 'ee', ZED, [1], 'ff', NEWB)]),
+    ...pack(6000, [SPACE, FINISH, bytes([1, 0])]), ...pack(6500, [SPACE, PEOPLE.join, bytes(ANNA, [2], NEWB, ANNA, team(1))]), // (full again after the round: not said then)
+    ...pack(7000, [SPACE, '78da1f38696374f4', bytes([0, 0, 0, 0])]), // (but when the next one starts)
+    ...pack(7500, [SPACE, FINISH, bytes([1, 0])]), ...pack(7600, [SPACE, PEOPLE.leave, bytes(ZED)]), ...pack(8000, [SPACE, '78da1f38696374f4', bytes([0, 0, 0, 0])]), // (short at the start: not said)
+    ...pack(8500, [SPACE, PEOPLE.join, bytes(ZED, [2], GOKU, ZED, team(0))]), // (full again: said)
+    inn(9000, [1])];
+  const players = [[GOKU, 'TEAM_A'], [ANNA, 'TEAM_A'], [ZED, 'TEAM_B'], [BERT, 'TEAM_B'], [NEWB, 'TEAM_A']].map(([id, t]) => ({ id: id.replace(/^0+/, ''), team: t }));
+  const meta = { entry: { acc: GOKU, map: 'Sandbox', mode: 'CTF', formatName: 'Railgun Master', players } };
+  assert.deepEqual(teamsFull(l, meta), [{ ms: 2000, full: true, a: 2, b: 2 }, { ms: 3000, full: false, a: 1, b: 2 }, { ms: 4000, full: true, a: 2, b: 2 }, { ms: 5000, full: false, a: 2, b: 1 }, { ms: 7000, full: true, a: 2, b: 2 }, { ms: 8500, full: true, a: 2, b: 2 }]);
+  const M = tape(l, meta).marks, K = Object.fromEntries(Object.entries(MARK).map(([k, v]) => [v, k]));
+  assert.deepEqual([...M.ms].map((ms, i) => [ms, K[M.kind[i]], M.n[i]]).filter((x) => x[1] === 'full' || x[1] === 'thin'), [[2000, 'full', 130], [3000, 'thin', 66], [4000, 'full', 130], [5000, 'thin', 129], [7000, 'full', 130], [8500, 'full', 130]]);
+  assert.deepEqual(teamsFull(l, { entry: { ...meta.entry, formatName: 'PRO battles' } }), [], 'Railgun Master only');
+  // (full where the replay starts: he joined at 2 v 1 and made it 2 v 2, or a later round that starts full: a marker there)
+  const joined = [...START, inn(500, bytes([7], Buffer.from('Sandbox'), [0], [0, 0, 0, 2], [3], Buffer.from('CTF'), GOKU, ANNA, ZED, BERT)), ...pack(2000, [SPACE, PEOPLE.leave, bytes(ZED)]), inn(9000, [1])];
+  assert.deepEqual(teamsFull(joined, meta, 600), [{ ms: 600, full: true, a: 2, b: 2 }, { ms: 2000, full: false, a: 2, b: 1 }]);
+  assert.deepEqual(teamsFull(l, meta, 4500).filter((c) => c.ms === 4500), [{ ms: 4500, full: true, a: 2, b: 2 }], 'a later start');
+  assert.deepEqual(teamsFull(l, meta, 2100).filter((c) => c.ms === 2100), [], 'not twice: "full" 0.1 s before it');
+});
+
+test('replay page: the highlights of the watched player (kills, deaths, multi kills) and everybody\'s on the timeline; Up / Down = 3 s before the one before / after; each kind switched off and on, kept for the next replay', async () => {
+  const more = [...kill(15000, ZED, GOKU), ...kill(17000, BERT, GOKU), ...kill(25000, GOKU, ANNA), ...kill(33000, ZED, GOKU), ...pack(37000, [SPACE, FINISH, bytes([1, 0])])];
+  nextMarks = { kills: true, deaths: true }; // (off at first since 2026-12-10)
+  const { P, S } = await following(more), R = P.window.__tkReplay, K = (code) => hit(P, 'keydown', { code }), l = () => R.marks().map((m) => [m.t, m.k]);
+  nextMarks = undefined;
+  assert.deepEqual(l(), [[15000, 'kills'], [15000, 'multi'], [17000, 'kills'], [25000, 'deaths'], [33000, 'kills'], [37000, 'round']]);
+  assert.deepEqual(R.marks().map(R.groupText), ['Double kill', 'Double kill', 'Killed bert', 'Killed by Anna', 'Killed Zed', 'Round over']);
+  // (a jump back: the game's side connects once more, as in "a jump back ends the connection")
+  P.control.onmessage = () => { const b = new P.window.WebSocket('wss://x'); b.onopen = () => b.send(new Uint8Array([3])); let n = 0; b.onmessage = () => { if (++n === 1) b.send(new Uint8Array([1])); }; };
+  const go = async (code) => { K(code); await P.run(400, 8); return [Math.round((S().pos - 300) / 500) * 500, R.told()]; }; // (a jump back takes a moment of it)
+  assert.ok(S().pos < 11000, `${S().pos}`);
+  assert.deepEqual(await go('ArrowDown'), [12000, 'Double kill']);
+  assert.deepEqual(await go('ArrowDown'), [14000, 'Killed bert']);
+  await P.run(2000, 8); // (still before bert's kill: Up = the one before it)
+  assert.deepEqual(await go('ArrowUp'), [12000, 'Double kill']);
+  assert.deepEqual(await go('ArrowUp'), [12500, 'No highlight before this']);
+  await P.run(6000, 8); // (past both: Up = the last one that's over, again)
+  assert.deepEqual(await go('ArrowUp'), [14000, 'Killed bert']);
+  R.setMark('kills', false); R.setMark('round', false);
+  assert.deepEqual(l(), [[15000, 'multi'], [25000, 'deaths']]);
+  assert.equal(P.said.at(-1).join(' '), 'marks {"deaths":true,"round":false}', 'only what differs from how it is at first');
+  K('F6'); await P.run(16, 8);
+  assert.deepEqual(l(), [], 'Anna\'s: her kill is switched off');
+  R.setMark('kills', true);
+  assert.deepEqual(l(), [[25000, 'kills']], 'Anna\'s');
+  assert.equal(S().errors, 0);
+  nextMarks = { kills: true, deaths: false, round: true };
+  const next = await following(more);
+  nextMarks = undefined;
+  assert.deepEqual(next.P.window.__tkReplay.marks().map((m) => m.k), ['kills', 'multi', 'kills', 'kills', 'round'], 'the next replay starts with what was set');
+});
+
+test('replay page: Railgun Master\'s full teams on the timeline, his team\'s count first', async () => {
+  const team = (n) => [0, 0, 0, n], players = [[GOKU, 'TEAM_B'], [ANNA, 'TEAM_B'], [ZED, 'TEAM_A'], [BERT, 'TEAM_A']].map(([id, t]) => ({ id: id.replace(/^0+/, ''), team: t }));
+  const more = [inn(500, bytes([7], Buffer.from('Sandbox'), [0], [0, 0, 0, 2], [3], Buffer.from('CTF'), GOKU, ANNA, ZED)),
+    ...pack(15000, [SPACE, PEOPLE.join, bytes(BERT, [2], ZED, BERT, team(0))]), ...pack(25000, [SPACE, PEOPLE.leave, bytes(ANNA)])];
+  const { P, S } = await following(more, { entry: { acc: GOKU, map: 'Sandbox', mode: 'CTF', formatName: 'Railgun Master', players } }), R = P.window.__tkReplay;
+  const l = R.marks().filter((m) => m.k === 'full' || m.k === 'thin');
+  assert.deepEqual(l.map((m) => [m.t, m.k, R.groupText(m)]), [[15000, 'full', 'Teams full  2 v 2'], [25000, 'thin', 'Teams no longer full  1 v 2']]);
+  R.setMark('thin', false);
+  assert.deepEqual(R.marks().filter((m) => m.k === 'thin'), []);
+  assert.equal(S().errors, 0);
+});
+
+test('replay page: snap to highlight is a switch, kept with the kinds\'; the timeline zooms in down to 20 s around a time, never out of the battle, all of it = not zoomed; it pages on when the time leaves at its right end, shows where a jump went, stays where he scrolled it', async () => {
+  const { P, S } = await following([inn(120000, [9])]), R = P.window.__tkReplay;
+  assert.equal(R.snap(), true);
+  R.setSnap(false);
+  assert.equal(P.said.at(-1).join(' '), 'marks {"snap":false}');
+  R.setMark('gold', false);
+  assert.match(P.said.at(-1).join(' '), /"gold":false.*"snap":false\}$/, 'one goes with the other');
+  const [from, end] = R.viewOf(), len = end - from, w = () => { const [a, b] = R.viewOf(); return b - a; };
+  assert.ok(len > 40000, `${len}`);
+  // (the mouse wheel: round the playhead, which stays where it is on the line)
+  const head = S().pos, share = () => { const [a, b] = R.viewOf(); return (head - a) / (b - a); }, s0 = share();
+  R.zoomWheelBy({ deltaY: -120, deltaX: 0, deltaMode: 0, altKey: true, ctrlKey: false }); R.zoomWheelBy({ deltaY: -120, deltaX: 0, deltaMode: 0, altKey: true, ctrlKey: false });
+  assert.ok(Math.abs(w() - len * 0.64) < 1 && Math.abs(share() - s0) < 1e-9, `${w()} ${share()} ${s0}`);
+  R.zoomBy(100, from);
+  R.zoomBy(0.5, from + len / 2);
+  assert.deepEqual(R.viewOf().map(Math.round), [Math.round(from + len / 4), Math.round(from + (len * 3) / 4)], 'the middle stays where it is');
+  R.zoomTo(from - 9000, from + 41000);
+  assert.deepEqual(R.viewOf(), [from, from + 50000], 'not before the start');
+  for (let i = 0; i < 30; i++) R.zoomBy(0.8, from + 10000);
+  assert.deepEqual(R.viewOf().map(Math.round), [from + 6000, from + 26000], 'no less than 20 s, the mouse\'s time where it was');
+  R.zoomTo(end - 5000, end + 15000);
+  assert.deepEqual(R.viewOf(), [end - 20000, end], 'not past the end');
+  R.zoomBy(100, end);
+  assert.deepEqual(R.viewOf(), [from, end], 'all of it');
+  // (following the time)
+  R.zoomTo(from, from + 20000); R.followView(from + 25000);
+  assert.deepEqual(R.viewOf(), [from, from + 20000], 'scrolled there by him: stays');
+  R.followView(from + 10000); R.followView(from + 20500);
+  assert.deepEqual(R.viewOf(), [from + 19500, from + 39500], 'the time left at the right end: a page on, the time near its left');
+  R.followView(from + 21000); R.zoomTo(from + 60000, from + 80000); R.followView(from + 21100);
+  assert.deepEqual(R.viewOf(), [from + 60000, from + 80000], 'scrolled away by him while it played: stays');
+  R.jump(from + 30000); R.followView(from + 30000);
+  assert.deepEqual(R.viewOf(), [from + 20000, from + 40000], 'a jump: where it went, in the middle');
+  await P.run(400, 8);
+  // (the marker: where the timeline was clicked; it stays, the wheel zooms round it, Backspace = back to it)
+  const K = (code) => hit(P, 'keydown', { code }), wheel = () => R.zoomWheelBy({ deltaY: -120, deltaX: 0, deltaMode: 0, altKey: true, ctrlKey: false });
+  R.zoomBy(100, from);
+  K('Backspace');
+  assert.deepEqual([R.told(), R.cue()], ['No marker yet: click on the timeline', null]);
+  R.setCue(from + 70000);
+  const c = (t) => { const [a, b] = R.viewOf(); return (t - a) / (b - a); };
+  wheel(); wheel();
+  assert.ok(Math.abs(c(from + 70000) - 0.5) < 1e-9 && Math.abs(w() - len * 0.64) < 1, `the marker in the middle: ${c(from + 70000)}`);
+  R.zoomTo(from, from + 20000); wheel();
+  assert.ok(Math.abs(c(from + 70000) - 0.5) < 1e-9, 'also from somewhere else');
+  R.setCue(from + 5000); wheel();
+  assert.deepEqual(R.viewOf(), [from, from + 20000], 'near the start: as near the middle as it goes');
+  await P.run(2000, 8);
+  assert.equal(R.cue(), from + 5000, 'it stays while the time goes on');
+  P.control.onmessage = () => { const b = new P.window.WebSocket('wss://x'); b.onopen = () => b.send(new Uint8Array([3])); let n = 0; b.onmessage = () => { if (++n === 1) b.send(new Uint8Array([1])); }; };
+  K('Backspace'); await P.run(600, 8);
+  assert.ok(Math.abs(S().pos - (from + 5000)) < 700 && R.told() === 'Back to the marker', `${S().pos}`);
+  assert.equal(S().errors, 0);
+});
+
 test('replay page: another player\'s Railgun: when it fires, its barrel points where the shot went, turned there before and back after; too far beside it, too near, a turret that isn\'t recorded: as it was', async () => {
   // sent: along x at 1200 a second, heading 0. Drawn 20 times a second: the hull upright, the turret at 0.1. Shots: 3200 at 0.3 from where it is then (2000 units off), 4500 at 1.1, 5500 at 0.3 but 100 units off
   const xAt = (t) => ((t - 30 - 2000) / 1000) * 1200, to = (t, a, far) => bytes(TARGET, f32(xAt(t) - Math.sin(a) * far), f32(Math.cos(a) * far), f32(300));
@@ -1353,7 +1537,7 @@ test('replay page: the settings\' two single switches: "Hide chat" takes the cha
   const { P, S } = await following(), H = P.window.__tkHud, R = P.window.__tkReplay;
   assert.deepEqual([H._away == null, R.seeCan('hide', 0), R.seeCan('hide', 1)], [true, true, true]);
   R.setSee('hide', 0, true);
-  assert.deepEqual([[...H._away], P.said.at(-1).join(' ')], [['chatHistory'], 'see {"hp":[true,false],"gun":[false,false],"far":[true,false],"hide":[true,false]}'], 'his own view: only the chat is away');
+  assert.deepEqual([[...H._away], P.said.at(-1).join(' ')], [['chatHistory'], 'see {"hp":[true,false],"gun":[false,false],"far":[true,false],"hide":[true,false],"radar":[true,true],"info":[true,true]}'], 'his own view: only the chat is away');
   K(P, 'F2'); await P.run(16, 8);
   assert.ok(H._away.has('chatHistory') && H._away.has('radar') && H._away.size === 9, 'the spectator: with the rest');
   K(P, 'F1'); await P.run(16, 8);
@@ -1388,7 +1572,7 @@ test('replay page: the bars\' settings, a switch for the viewer\'s team and one 
   // a battle without a Railgun: an enemy's health isn't known, whatever is set (Goku 1 and Anna 2 against Zed 3 and bert 4)
   {
     const { P, S, who } = await following([], ME), H = P.window.__tkHud, R = P.window.__tkReplay;
-    assert.deepEqual(R.see(), { hp: [true, false], gun: [false, false], far: [true, false], hide: [false, false] }, 'as the game is');
+    assert.deepEqual(R.see(), { hp: [true, false], gun: [false, false], far: [true, false], hide: [false, false], radar: [true, true], info: [true, true] }, 'as the game is');
     assert.deepEqual([H.bar(id(2), true), H.bar(id(3), false), H.gunBar(id(2), true)], [true, false, null], 'his view: his team\'s HP, no enemy\'s');
     R.setSee('hp', 1, true); R.setSee('gun', 0, true); R.setSee('gun', 1, true);
     assert.deepEqual([H.bar(id(3), false), H.gunBar(id(2), true), H.gunBar(id(3), false), cans(R)], [false, null, null, '10 00 11'], 'nothing that isn\'t known, and the menu says which switch does something');
@@ -1414,7 +1598,7 @@ test('replay page: the bars\' settings, a switch for the viewer\'s team and one 
   const { P, S, who } = await following([...more, { kind: 6, ms: 1000, fill: 0.5 }, { kind: 6, ms: 38000, fill: 0.5 }], ME), H = P.window.__tkHud, R = P.window.__tkReplay;
   assert.deepEqual([H.bar(id(2), true), H.bar(id(3), false), H.plate(false, false, 9000), H.gunBar(id(4), false), cans(R)], [true, false, false, null, '11 11 11'], 'his view: as he had it');
   R.setSee('hp', 1, true);
-  assert.deepEqual([H.bar(id(3), false), H.plate(false, false, 9000), P.said.at(-1).join(' ')], [true, false, 'see {"hp":[true,true],"gun":[false,false],"far":[true,false],"hide":[false,false]}'], 'enemies\' bars, on their plates; kept for the next replay');
+  assert.deepEqual([H.bar(id(3), false), H.plate(false, false, 9000), P.said.at(-1).join(' ')], [true, false, 'see {"hp":[true,true],"gun":[false,false],"far":[true,false],"hide":[false,false],"radar":[true,true],"info":[true,true]}'], 'enemies\' bars, on their plates; kept for the next replay');
   R.setSee('hp', 1, false); R.setSee('gun', 1, true);
   // bert shot at 6.3 s: 2.6 s to reload. Zed: full again long after his shot, running empty in 1.1 s from 9.8 s on, full again when no shot came
   while (S().pos < 6900) await P.run(8, 8);
@@ -1468,6 +1652,87 @@ test('replay page: a click on a Tab row beside the name follows him; none in Tab
   await click('nobody'); assert.equal(who(), 'Anna');
   await click('Goku'); assert.equal(S().who, null, 'the recorder: what he saw');
   assert.ok(!S().paused && S().errors === 0);
+});
+test('replay page: the recorder\'s rank and XP in the game\'s box at the top left, in his own view, with its switch; an older file: never', async () => {
+  function Bounds(a, b) { this.ib_1 = a; this.jb_1 = b; }
+  function User() { this.bq_1 = false; this.kq_1 = 1; this.lq_1 = new Bounds(0, 0); this.mq_1 = 0; this.uq_1 = ''; this.vq_1 = null; this.yq_1 = false; this.bw_1 = 1; }
+  // eslint-disable-next-line
+  User.prototype.toString = function(){return"User(isUserPropertiesLoaded="+this.bq_1+", rank="+this.kq_1+", rankBounds="+this.lq_1.toString()+", score="+this.mq_1+", uid="+this.uq_1+", clanTag="+Am(this.vq_1)+", hasPremium="+this.yq_1+", normalizedRank="+this.bw_1+")"}; // eslint-disable-line
+  const XP = [{ kind: 10, ms: 500, user: [1600123, 31, 1500000, 1700000, 1, 31] }, { kind: 10, ms: 20000, user: [1600250, 31, 1500000, 1700000, 1, 31] }];
+  const { P, S } = await following(XP), H = P.window.__tkHud, R = P.window.__tkReplay, K = (code) => hit(P, 'keydown', { code }), at = new Set();
+  P.document.documentElement = { hasAttribute: (a) => at.has(a), toggleAttribute: (a, on) => { if (on) at.add(a); else at.delete(a); }, append() {} };
+  const u = new User(), was = u.lq_1;
+  H._store.bas_1 = { aa_1: 1, eq_1: u };
+  await P.run(100, 8);
+  const box = () => [u.mq_1, u.kq_1, u.lq_1.ib_1, u.lq_1.jb_1, u.yq_1, u.bw_1, u.uq_1, u.vq_1, at.has('data-tk-rp-info')];
+  assert.deepEqual(box(), [1600123, 31, 1500000, 1700000, true, 31, 'Goku', null, true], 'his numbers, name and clan from the battle; shown');
+  assert.ok(u.lq_1 instanceof Bounds && u.lq_1 !== was && was.jb_1 === 0, 'bounds of the game\'s kind, its own');
+  assert.ok(S().pos < 20000);
+  while (S().pos < 20100) await P.run(100, 8);
+  assert.equal(u.mq_1, 1600250, 'XP as it went');
+  K('F6'); await P.run(100, 8);
+  assert.equal(at.has('data-tk-rp-info'), false, 'another player\'s view: not his');
+  K('F1'); await P.run(100, 8);
+  assert.equal(at.has('data-tk-rp-info'), true);
+  assert.deepEqual([R.seeCan('info', 0), R.seeCan('info', 1)], [true, false]);
+  R.setSee('info', 0, false); await P.run(100, 8);
+  assert.deepEqual([at.has('data-tk-rp-info'), S().errors], [false, 0], 'switched off');
+  // an older file: no numbers, never shown, the switch pale
+  const old = await following(), u2 = new User(), at2 = new Set();
+  old.P.document.documentElement = { hasAttribute: (a) => at2.has(a), toggleAttribute: (a, on) => { if (on) at2.add(a); else at2.delete(a); }, append() {} };
+  old.P.window.__tkHud._store.bas_1 = { eq_1: u2 };
+  await old.P.run(200, 8);
+  assert.deepEqual([u2.mq_1, u2.uq_1, at2.size, old.P.window.__tkReplay.seeCan('info', 0), old.S().errors], [0, '', 0, false, 0]);
+  assert.ok(read('src/replay-window.js').includes('html:not([data-tk-rp-info]) .UserInfoContainerStyle-userTitleContainer { display: none !important; }'));
+});
+test('replay page: the recorder\'s FPS and ping in the game\'s box, in his own view, with its switch; what the game writes there is his again at once; an older file: never', async () => {
+  const FP = [{ kind: 11, ms: 500, fps: [144, 31, 0x76ff33, 0x76ff33] }, { kind: 11, ms: 20000, fps: [38, -1, 0xffcc00, -1] }];
+  const box = (doc, at) => {
+    const field = () => ({ textContent: '0', style: { color: '' } }), l = [field(), field()], b = { querySelectorAll: (s) => (s === '.BattleHudFpsComponentStyle-value' ? l : []) }, find = doc.querySelector;
+    doc.querySelector = (s) => (s === '.BattleHudFpsComponentStyle-container' ? b : find(s));
+    doc.documentElement = { hasAttribute: (a) => at.has(a), toggleAttribute: (a, on) => { if (on) at.add(a); else at.delete(a); }, append() {} };
+    return l;
+  };
+  const { P, S } = await following(FP), R = P.window.__tkReplay, K = (code) => hit(P, 'keydown', { code }), at = new Set(), l = box(P.document, at);
+  await P.run(100, 8);
+  const seen = () => [l[0].textContent, l[1].textContent, l[0].style.color, l[1].style.color, at.has('data-tk-rp-fps')];
+  assert.deepEqual(seen(), ['144', '31', 'rgb(118, 255, 51)', 'rgb(118, 255, 51)', true], 'his numbers in his colours; shown');
+  l[0].textContent = '240'; l[0].style.color = 'red'; await P.run(16, 8);
+  assert.deepEqual(seen().slice(0, 3), ['144', '31', 'rgb(118, 255, 51)'], 'the replay window\'s own: written over');
+  while (S().pos < 20100) await P.run(100, 8);
+  assert.deepEqual(seen(), ['38', '31', 'rgb(255, 204, 0)', 'rgb(118, 255, 51)', true], 'as it went; no ping: the last one stays');
+  K('F6'); await P.run(100, 8);
+  assert.equal(at.has('data-tk-rp-fps'), false, 'another player\'s view: not his');
+  K('F2'); await P.run(100, 8);
+  assert.equal(at.has('data-tk-rp-fps'), false, 'the spectator: neither');
+  K('F1'); await P.run(100, 8); K('F1'); await P.run(100, 8);
+  assert.deepEqual([S().eyes, S().who, at.has('data-tk-rp-fps')], [1, null, true]);
+  assert.deepEqual([R.seeCan('info', 0), R.seeCan('info', 1)], [false, true], 'a file with FPS but no rank: only that switch');
+  R.setSee('info', 1, false); await P.run(100, 8);
+  assert.deepEqual([at.has('data-tk-rp-fps'), S().errors], [false, 0], 'switched off');
+  // an older file: never shown, the switch pale
+  const old = await following(), at2 = new Set(), l2 = box(old.P.document, at2);
+  await old.P.run(200, 8);
+  assert.deepEqual([l2[0].textContent, at2.size, old.P.window.__tkReplay.seeCan('info', 1), old.S().errors], ['0', 0, false, 0]);
+  assert.ok(read('src/replay-page.js').includes("html:not([data-tk-rp-fps]) .BattleHudFpsComponentStyle-container"));
+});
+test('replay page: in another player\'s view his Tab row is marked as the game marks the own one (his table\'s colour), the recorder\'s not; back in his view: his own again', async () => {
+  const { P, S, who } = await following(), find = P.document.querySelector, findAll = P.document.querySelectorAll, tab = {}, K = (code) => hit(P, 'keydown', { code });
+  const row = (text) => { const name = { textContent: text }, at = new Set(); return { text, tagName: 'TR', querySelector: (s) => (s === '.BattleTabStatisticComponentStyle-nicknameCell span' ? name : null), hasAttribute: (a) => at.has(a), toggleAttribute: (a, on) => { if (on) at.add(a); else at.delete(a); } }; };
+  const rows = ['Goku', 'Anna', '[CL] bert', 'Zed', 'xAnna'].map(row), marked = () => rows.filter((r) => r.hasAttribute('data-tk-rp-who')).map((r) => r.text);
+  P.document.querySelector = (s) => (s.startsWith('.BattleTabStatisticComponentStyle-container') ? tab : s === '[data-tk-rp-who]' ? (marked().length ? {} : null) : find(s));
+  P.document.querySelectorAll = (s) => (s === '.BattleTabStatisticComponentStyle-container tr' ? rows : findAll ? findAll(s) : []);
+  await P.run(300, 8);
+  assert.deepEqual(marked(), [], 'his own view: the game marks his row');
+  K('F6'); await P.run(300, 8);
+  assert.deepEqual([who(), marked()], ['Anna', ['Anna']], 'Anna\'s, nobody else whose name ends the same');
+  K('F6'); await P.run(300, 8);
+  assert.deepEqual([who(), marked()], ['Zed', ['Zed']], 'an enemy\'s: his row (his table gives the colour)');
+  K('F2'); await P.run(300, 8);
+  assert.deepEqual(marked(), [], 'the spectator: nobody\'s');
+  K('F1'); await P.run(300, 8); K('F1'); await P.run(300, 8);
+  assert.deepEqual([S().who, marked(), S().errors], [null, [], 0]);
+  assert.ok(read('src/replay-page.js').includes('html[data-tk-rp-spec] [data-tk-rp-who] { background-color: var(--selected-row-background-color) !important; }'), 'the colour the game gives his own row in that table');
 });
 
 test('replay page: the players\' search field: its letters are no keys of the replay or the HUD, Enter = the first one found', async () => {
@@ -1544,6 +1809,49 @@ test('replay page: keys and clicks don\'t reach the game, but for Tab', () => {
   assert.ok(!hit('keydown', 'Tab') && !hit('keyup', 'Tab'));
 });
 
+test('replay window: the HUD the battle was played with (the file\'s), not the one set now; an older file: the one set now; a file from someone else: only plain values', () => {
+  const m = load('src/main.js', { expose: ['hudNow'], stubs: { './spotify': { register() {}, watch() {} }, './updater': { register() {}, start() {} } } });
+  const mine = { hidden: { fund: true }, layout: { fps: { dx: 3, dy: -124, s: 1, ref: 'a' } }, radar: { x: 0, y: -70, size: 186.8 }, name: 'xpbp', base: 'centered' };
+  const now = { custom: true, preset: 'p2', presets: { normal: { hidden: {}, layout: {} }, p1: mine, p2: { hidden: {}, layout: {}, name: 'other' } }, chatFont: 'x' };
+  assert.deepEqual(m.fns.hudNow({ ...now, preset: 'p1' }), { custom: true, preset: 'p1', data: mine });
+  assert.deepEqual([m.fns.hudNow({ ...now, custom: false }), m.fns.hudNow({ ...now, preset: 'gone' }), m.fns.hudNow(null)], [{ custom: false }, { custom: false }, { custom: false }]);
+  assert.match(read('src/main.js'), /replays\.data\(id, d, \{ client: app\.getVersion\(\), script, hud: hudNow\(s\) \}\)/, 'into the file\'s first meta');
+  const { fns } = load('src/replay-window.js', { expose: ['hudOf'] }), hudOf = fns.hudOf;
+  const was = hudOf({ hud: { custom: true, preset: 'p1', data: mine } }, now);
+  assert.deepEqual([was.custom, was.preset, was.presets.p1, was.presets.p2.name, was.chatFont], [true, 'p1', mine, 'other', 'x'], 'his recorded preset, the rest as now');
+  assert.deepEqual(hudOf({ hud: { custom: true, preset: 'p9', data: mine } }, now).presets.p9, mine, 'a preset deleted since: as it was');
+  assert.equal(hudOf({ hud: { custom: false } }, now).custom, false, 'played without a custom HUD');
+  assert.equal(hudOf({}, now), now, 'an older file: as now');
+  const bad = hudOf({ hud: { custom: true, preset: 'p1', data: { layout: { fps: { dx: 'x;} body{display:none', dy: Infinity, s: 1, ['__proto__']: { a: 1 } } }, name: '<b>', deep: { a: { b: { c: { d: 1 } } } } } } }, now).presets.p1;
+  assert.deepEqual(JSON.parse(JSON.stringify(bad)), { layout: { fps: { s: 1 } }, deep: { a: { b: {} } } });
+  assert.equal(hudOf({ hud: { custom: true, preset: '__proto__', data: mine } }, now), now);
+});
+
+test('replay window: the replay\'s switches (flight, bars, chat / tooltips, highlights) are kept after a restart, only what each may be', () => {
+  const a = load('src/replay-window.js', { expose: ['readView', 'keepView', 'SWITCH', 'viewFile'] });
+  assert.deepEqual(a.fns.SWITCH.flying({ pace: '1.5', smooth: true }), { pace: 1.5, smooth: true });
+  assert.deepEqual(a.fns.SWITCH.flying({ pace: 'x' }), { pace: 1, smooth: false });
+  assert.deepEqual(a.fns.SWITCH.marks({ kills: false, flags: true, bad: 3, 'Not-ok': true }), { kills: false, flags: true });
+  assert.deepEqual(a.fns.SWITCH.see({ hp: [true, false], gun: [1, 0], hide: [false, true, false] }), { hp: [true, false] });
+  a.fns.readView();
+  assert.deepEqual(a.exports.view(), { flying: { pace: 1, smooth: false }, see: {}, marks: {} }, 'nothing kept yet');
+  a.exports.view({ flying: { pace: 2, smooth: true }, see: { hide: [true, false] }, marks: { flags: true, x: 'no' } });
+  a.fns.keepView(); a.flush();
+  const b = load('src/replay-window.js', { expose: ['readView'], fake: a.fake, dir: a.dir }); // (the client started again)
+  b.fns.readView();
+  assert.deepEqual(b.exports.view(), { flying: { pace: 2, smooth: true }, see: { hide: [true, false] }, marks: { flags: true } });
+  fs.writeFileSync(a.fns.viewFile(), '{"flying": {"pace": 99}, "see": 5, "marks": [1]}');
+  const c = load('src/replay-window.js', { expose: ['readView'], fake: a.fake, dir: a.dir });
+  c.fns.readView();
+  assert.deepEqual(c.exports.view(), { flying: { pace: 1, smooth: false }, see: {}, marks: {} }, 'what can\'t be: as at first');
+  // (a file from before 2026-12-10: every highlight switch in it; only what differed from how they were at first then is a choice)
+  fs.writeFileSync(a.fns.viewFile(), JSON.stringify({ marks: { kills: true, deaths: true, multi: true, hits: false, home: true, flags: true, gold: true, round: true, snap: true } }));
+  const o = load('src/replay-window.js', { expose: ['readView'], fake: a.fake, dir: a.dir });
+  o.fns.readView();
+  assert.deepEqual(o.exports.view().marks, { hits: false, flags: true });
+  a.cleanup();
+});
+
 test('replay window: only GETs of the game\'s page and static files leave it', () => {
   const { fns, cleanup } = load('src/replay-window.js', { expose: ['allowed'] });
   const ok = (u, m = 'GET') => fns.allowed(m, u);
@@ -1582,14 +1890,15 @@ test('the replay window\'s patches: each found once in today\'s script, the resu
   assert.equal(r.code.split('window.__tkRpLook&&window.__tkRpLook()||').length - 1, 1, 'no frame limit for a camera that moves while it stands');
   assert.equal(r.code.split('window.__tkHud.away()').length - 1, 6, 'from outside: no reticle, no faded tank, its bars over it or gone, none of the player\'s own sounds, none of his damage numbers');
   assert.equal(r.code.split('titlesOff())||window.__tkHud.away())),n.').length - 1, 1, 'his damage numbers: hidden with V and from outside');
+  assert.deepEqual(['window.__tkHud.radarAt?', 'window.__tkRpRadar=1', '!window.__tkHud.teamLine())return;', 'window.__tkHud.radarFoe()?i.equals('].map((x) => r.code.split(x).length - 1), [4, 1, 1, 1], 'the radar\'s middle, asked at both places and for each mark; team lines');
   assert.equal(r.code.split(',{tkSelf:!0})').length - 1, 2, 'the scope\'s two sounds are his own');
-  for (const x of ['ReplayTank', '__tkRp', 'tkOver', 'tkSelf', '__tkHud.away', 'tkOwn', 'tkId', '__tkCast', '__tkHud.hull', '__tkHud.gun', 'tkTold', 'tkMost', '__tkHud.reload']) assert.ok(!game.includes(x), `${x} only in a replay`);
+  for (const x of ['ReplayTank', '__tkRp', 'tkOver', 'tkSelf', '__tkHud.away', 'tkOwn', 'tkId', '__tkCast', '__tkHud.hull', '__tkHud.gun', 'tkTold', 'tkMost', '__tkHud.reload', 'radarAt', 'teamLine', 'radarFoe']) assert.ok(!game.includes(x), `${x} only in a replay`);
   const ids = patcher.ALL_PATCHES().map((p) => p.id);
   assert.deepEqual(ids.filter((id) => /^replay(?!Rec$)/.test(id)), []);
   // (a second copy of a place: nothing is guessed)
   const twice = code + code;
   assert.deepEqual(patcher.REPLAY_PATCHES.filter((p) => { try { return (p.apply(twice) || {}).code; } catch { return false; } }).map((p) => p.id), []);
-  assert.deepEqual(patcher.replayScript('').slow, ['replayFx', 'replayPlate'], 'what only makes it faster doesn\'t stop a replay when it no longer fits');
+  assert.deepEqual(patcher.replayScript('').slow, ['replayFx', 'replayPlate', 'replayRadar', 'replayTeamChat'], 'what only makes it faster doesn\'t stop a replay when it no longer fits');
   assert.deepEqual(patcher.replayScript('').failed, ['endCamera', 'replayWatch', 'replayTank', 'replayFollow', 'replayPrefs', 'replayMe', 'replayTeam', 'replayBars', 'replayNumbers', 'replayScore', 'replayHud', 'replayParts', 'replayDot', 'replayScope', 'replaySound', 'replayNoUser', 'replayStay', 'replayDraw', 'replayLook', 'replayAgain']);
   const names = patcher.pageNames(read('src/replay-page.js'));
   assert.ok(Object.keys(names.classes).length >= 5);
@@ -1831,4 +2140,9 @@ test('match history: searched by battle link: the whole link, its end, the id or
   const e = { id, key: `${id}-1796660374773` };
   assert.ok(histFound(e, id) && histFound(e, '65a67') && histFound({ key: e.key }, id));
   assert.ok(!histFound(e, '') && !histFound(e, '1234') && !histFound({ key: e.key }, '96660'), 'the time in the key is no id');
+});
+
+test('replay page: no two top-level functions with one name (the later one would silently replace the other, as the zoom\'s setView once did the views\')', () => {
+  const names = [...read('src/replay-page.js').matchAll(/^(?:async )?function ([\w$]+)/gm)].map((m) => m[1]);
+  assert.deepEqual(names.filter((n, i) => names.indexOf(n) !== i), []);
 });

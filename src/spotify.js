@@ -43,6 +43,10 @@ function loadAuth() {
     // with doesn't hide the setup steps after a restart, 0.2.25 his find)
     auth.clientId = (raw.used || raw.refresh) && raw.clientId ? raw.clientId : null;
     auth.scope = typeof raw.scope === 'string' ? raw.scope : null;
+    // (the waits Spotify set before the client was closed still count; at most a week, whatever the file says)
+    if (raw.blocked && typeof raw.blocked === 'object') {
+      for (const [k, t] of Object.entries(raw.blocked)) if (typeof t === 'number' && t > Date.now()) blockedAt.set(k, Math.min(t, Date.now() + 7 * 864e5));
+    }
     if (raw.refresh) auth.refresh = raw.enc ? safeStorage.decryptString(Buffer.from(raw.refresh, 'base64')) : raw.refresh;
   } catch { /* not logged in */ }
   return auth;
@@ -53,6 +57,8 @@ function saveAuth() {
   let enc = false;
   try { enc = safeStorage.isEncryptionAvailable(); } catch { enc = false; }
   const data = { clientId: auth.clientId || null, used: !!auth.clientId, enc: true, refresh: null, scope: auth.scope || null };
+  const waits = [...blockedAt].filter(([, t]) => t > Date.now());
+  if (waits.length) data.blocked = Object.fromEntries(waits);
   if (auth.refresh && enc) data.refresh = safeStorage.encryptString(auth.refresh).toString('base64');
   else if (auth.refresh) log('spotify: Windows encryption unavailable, the login is not saved');
   try { disk.write(authFile(), JSON.stringify(data)); } catch (err) { log('spotify: could not save login:', err && err.message); }
@@ -76,6 +82,34 @@ function logErr(what, msg) {
   log(`spotify: ${what}: ${msg}`);
 }
 const timedOut = (e) => !!e && (e.name === 'TimeoutError' || e.name === 'AbortError');
+
+/*
+ * Spotify says wait (429 with Retry-After; 0.3.1, his find: "retry after 49000 s" in the log). Since July 2026 an app in
+ * development mode has a quota (every request of all apps of one developer account counts, the numbers aren't published);
+ * used up, the answer carries reason QUOTA_EXCEEDED and a wait of hours, and Spotify's rule is: no more requests until
+ * then. Before, only the song watch waited: the panel asked again at every opening, the keys at every press. Now nothing
+ * goes out until the time is over (api() answers by itself).
+ * The quota is counted per group of requests, and the wait is for "the affected endpoints" only (his words: Spotify worked
+ * as before while that line was in the log, so it wasn't the player's requests; the heart's are the ones that fail without
+ * a word). So a wait of a minute or more, or one with QUOTA_EXCEEDED, stops only THAT request (method + path, ids left
+ * out), kept in the login's file for a restart of the client; a wait of seconds without a reason is the rate limit (all
+ * requests of the last 30 s) and stops everything. A login with another app starts fresh.
+ */
+let blockedUntil = 0; // (everything: the rate limit, seconds)
+const blockedAt = new Map(); // 'GET /me/library/contains' -> until (that request only: the quota, hours)
+const reqKey = (method, p) => `${method} ${p.split('?')[0].replace(/\/[A-Za-z0-9]{16,}(?=\/|$)/g, '/*')}`;
+const waitText = (ms) => {
+  const min = Math.max(1, Math.ceil(ms / 60000));
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ''}`;
+};
+/** Is this request blocked by Spotify right now: the answer it gets meanwhile ({ error, retryAfter: seconds left }), else null. */
+function limited(key) {
+  const at = blockedAt.get(key) || 0;
+  if (at && at <= Date.now()) blockedAt.delete(key);
+  const left = Math.max(blockedUntil, at) - Date.now();
+  if (left <= 0) return null;
+  return { error: left < 60000 ? 'Spotify says slow down a bit.' : `Too many requests: Spotify paused this for ${waitText(left)}.`, retryAfter: Math.ceil(left / 1000) };
+}
 
 async function tokenRequest(params) {
   const mine = auth;
@@ -168,6 +202,7 @@ async function login(id) {
         auth.clientId = use; // (kept by the token's save only when it works)
         await tokenRequest({ grant_type: 'authorization_code', code, redirect_uri: REDIRECT, code_verifier: verifier });
         ctxNames.clear(); // (names a login without the playlists permission couldn't read)
+        if (use !== prev && blockedAt.size) { blockedAt.clear(); saveAuth(); } // (another app: Spotify's waits were the old one's)
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(page('Logged in to Spotify', 'You can close this tab and go back to the game.'));
         finish({ ok: true });
@@ -212,6 +247,9 @@ async function api(method, p, retry = true, body = null) {
   loadAuth();
   // (a login made with the client's former built-in app (no Client ID saved): logged out, the panel asks for your own)
   if (!auth.refresh || !auth.clientId) return { loggedOut: true };
+  const key = reqKey(method, p);
+  const lim = limited(key);
+  if (lim) return lim;
   if (!auth.access || Date.now() > (auth.expires || 0) - 60000) {
     try { await refreshToken(); } catch (e) {
       if (e.code === 'gone') return auth.refresh && retry ? api(method, p, false, body) : { loggedOut: true };
@@ -235,8 +273,15 @@ async function api(method, p, retry = true, body = null) {
   }
   if (res.status === 401 && retry) { auth.access = null; return api(method, p, false, body); }
   if (res.status === 204 || res.status === 202) return { ok: true, empty: true };
-  if (res.status === 429) { logErr('rate limit', `retry after ${res.headers.get('retry-after') || '?'} s`); return { error: 'Spotify says slow down a bit.', retryAfter: +(res.headers.get('retry-after') || 2) }; }
   const json = await res.json().catch(() => null);
+  if (res.status === 429) {
+    const secs = Math.max(1, +res.headers.get('retry-after') || 2);
+    const quota = !!(json && json.error && json.error.reason === 'QUOTA_EXCEEDED');
+    // (which request, and which of Spotify's two limits: the line said neither, so the cause of his 49000 s stayed open)
+    logErr('rate limit', `${key}: ${quota ? 'the quota is used up, ' : ''}retry after ${secs} s`);
+    if (quota || secs >= 60) { blockedAt.set(key, Date.now() + secs * 1000); saveAuth(); } else blockedUntil = Date.now() + secs * 1000;
+    return limited(key);
+  }
   if (!res.ok) {
     const e = json && json.error;
     const reason = e && e.reason;
@@ -249,7 +294,9 @@ async function api(method, p, retry = true, body = null) {
   return { ok: true, data: json };
 }
 
-async function playerState() {
+// (full = the panel's: with the playlist's name and the heart. The song watch and the keys only show a note (title, artist,
+// cover): asked without, 0.3.1; the watch alone sent 4 heart requests a minute around the clock)
+async function playerState(full = true) {
   const r = await api('GET', '/me/player?additional_types=episode');
   if (r.loggedOut) return { loggedIn: false, clientId: loadAuth().clientId || '' };
   // (Spotify refuses accounts an app's owner didn't add (and, since Feb 2026, apps of owners without Premium): logged out
@@ -273,8 +320,8 @@ async function playerState() {
     cover: cover ? cover.url : null, shuffle: !!d.shuffle_state, repeat: d.repeat_state || 'off',
     volume: d.device ? d.device.volume_percent : null, canVolume: !!(d.device && d.device.supports_volume !== false),
     device: d.device ? d.device.name : null, id: it.id || it.uri || it.name,
-    context: await contextOf(d.context, it),
-    uri: it.uri || null, liked: await likedOf(it.uri), canLike: likeable(it.uri),
+    context: full ? await contextOf(d.context, it) : null,
+    uri: it.uri || null, liked: full ? await likedOf(it.uri) : null, canLike: likeable(it.uri),
   };
 }
 /*
@@ -346,7 +393,7 @@ async function playlists() {
   let total = null;
   // (every page, as many as there are (it stopped at 200 before, 0.2.25: a friend's list missed some); 100 000 = Spotify's own
   // highest offset, only a guard against a page that never ends)
-  for (let off = 0; off < 100000; off += 50) {
+  for (let off = 0; off < 100000;) {
     const r = await api('GET', `/me/playlists?limit=50&offset=${off}`);
     if (r.loggedOut) return { error: NOT_IN };
     if (r.status === 403 || r.status === 401) return { needLogin: true };
@@ -360,7 +407,11 @@ async function playlists() {
         cover: img ? img.url : null, owner: p.owner ? p.owner.display_name || p.owner.id || '' : '' });
     }
     total = r.data && typeof r.data.total === 'number' ? r.data.total : total;
-    if (items.length < 50) break;
+    // (the end: Spotify's own count reached, or an empty page; without a count, a page that isn't full. A page shorter than
+    // asked for used to end the list whatever Spotify said it had (0.3.1, his friend: only a part of many playlists): if
+    // Spotify hands out smaller pages than 50, that was the first one and nothing more)
+    off += items.length;
+    if (!items.length || (total != null ? off >= total : items.length < 50)) break;
   }
   // (for the log: what Spotify says it has vs what came; a friend missed her own playlists, 0.2.25)
   if (lastListLog !== `${out.length}/${total}`) { lastListLog = `${out.length}/${total}`; log(`spotify: playlists ${out.length} shown of ${total == null ? '?' : total}`); }
@@ -479,7 +530,7 @@ async function wakeDevice(play = true, progress = () => {}) {
   log('spotify: playing on', dev.type);
   // (what plays now, for the key's note right away; none yet: the key asks for it as before)
   let state = null;
-  if (launched) { try { const st = await playerState(); if (st && st.title) state = st; } catch (e) { /* asked later */ } }
+  if (launched) { try { const st = await playerState(false); if (st && st.title) state = st; } catch (e) { /* asked later */ } }
   return { ok: true, device: dev.name, state };
 }
 
@@ -527,7 +578,8 @@ async function songAfter(oldId = null, ms = 4000) {
   let st = null;
   do {
     await sleep(400);
-    st = await playerState();
+    st = await playerState(false);
+    if (st.retryAfter) return st; // (Spotify says wait: asking on changes nothing)
     if (st.title && (!oldId || st.id !== oldId)) return st;
   } while (Date.now() < until);
   return st;
@@ -538,7 +590,7 @@ async function hotkey(action, progress = () => {}) {
   keyAt = Date.now(); // (the song change this key makes isn't "autoplay": watch() stays quiet)
   try {
     if (action === 'toggle') {
-      const st = await playerState();
+      const st = await playerState(false);
       if (!st.loggedIn) return { error: NOT_IN };
       if (st.error) return { error: st.error };
       // (nothing active: this PC's Spotify plays, started first if it isn't running)
@@ -563,7 +615,7 @@ async function hotkey(action, progress = () => {}) {
       return { ok: true, playing: !st.playing, state: st };
     }
     if (action !== 'prev' && action !== 'next') return { error: 'unknown action' };
-    const before = await playerState();
+    const before = await playerState(false);
     if (!before.loggedIn) return { error: NOT_IN };
     // (nothing active: this PC's Spotify first, as with the play key, then the skip; 0.2.17, his wish)
     let oldId = before.title ? before.id : null;
@@ -610,16 +662,20 @@ async function hotkey(action, progress = () => {}) {
  * playing; the first song seen just counts as known. (0.2.9)
  */
 let keyAt = 0;
-function watch(onSong) {
+// (wanted(): does any window show the note at all? Spotify or its "Next song note" switched off: no request, looked again
+// every 30 s; it asked every 5 s around the clock before, for a note nobody got, 0.3.1)
+function watch(onSong, wanted = () => true) {
   let known = null;
   let atEnd = 0; // (asks made right after the song's expected end that still saw the old song)
   const tick = async () => {
     let wait = 5000;
     try {
       loadAuth();
-      if (!auth.refresh) { known = null; wait = 30000; } else {
-        const st = await playerState();
-        if (!st.loggedIn) { known = null; wait = 30000; } else if (st.retryAfter) wait = Math.max(5000, st.retryAfter * 1000);
+      if (!auth.refresh || !wanted()) { known = null; wait = 30000; } else {
+        const st = await playerState(false);
+        // (Spotify says wait: api() sends nothing until then; looked at again at least every hour, a timer of more than 24
+        // days would fire at once)
+        if (!st.loggedIn) { known = null; wait = 30000; } else if (st.retryAfter) wait = Math.min(3600000, Math.max(5000, st.retryAfter * 1000));
         else if (st.error) wait = 15000;
         else if (st.id) {
           if (known && st.id !== known && st.playing && Date.now() - keyAt > 5000) onSong(st);
@@ -628,9 +684,11 @@ function watch(onSong) {
           // (the next song noticed right when it starts, not up to 5 s later (0.2.12, his find): asked again just after
           // the playing song's end; Spotify switches a moment late, so then every 0.7 s a few times)
           const left = st.playing && st.duration > 0 ? st.duration - st.progress : Infinity;
+          // (still the old song after those: no second round for it, 0.3.1; a song shown as playing at its end for good
+          // (its device gone) was asked for 6 times every 4 s without an end)
           if (atEnd && same && atEnd < 6) { atEnd++; wait = 700; }
-          else if (left < 5300) { atEnd = 1; wait = Math.max(250, left + 250); }
-          else atEnd = 0;
+          else if (left < 5300 && !(atEnd && same)) { atEnd = 1; wait = Math.max(250, left + 250); }
+          else if (!(same && left < 5300)) atEnd = 0;
         }
       }
     } catch (e) { wait = 15000; }

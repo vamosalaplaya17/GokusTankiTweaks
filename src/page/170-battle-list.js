@@ -156,7 +156,7 @@ const menuLinkOn = () => settings.battleLink !== false && !!window.__tkNav && !!
 // (also the client's own windows and pop-ups: the match history's / presets' dark backdrop is no game
 // layer; taken for one, it faded the main menu parts on top of the backdrop's own dimming)
 const CLIENT_PARTS = '[data-tk-plank],[data-tk-lfstrip],[data-tk-colline],[data-tk-playrow],[data-tk-quickrow],[data-tk-fav],[data-tk-menulink],[data-tk-optall],[data-tk-presetbtn],[data-tk-paintbox],[data-tk-gbar],[data-tk-gsearch],[data-tk-toast],[data-tk-fb],#tk-hud-ui,'
-  + '[data-tk-hist],[data-tk-presets],[data-tk-acc],[data-tk-spotify],[data-tk-linkmenu],[data-tk-gsuggest],[data-tk-accnote],[data-tk-footer]';
+  + '[data-tk-hist],[data-tk-presets],[data-tk-acc],[data-tk-spotify],[data-tk-spdrop],[data-tk-linkmenu],[data-tk-gsuggest],[data-tk-accnote],[data-tk-footer]';
 /**
  * How the game covers `el`: 'free'; 'dim' (a see-through layer over the whole screen, e.g. the servers
  * restart notice: the client's parts dim along, like the game's own); 'hidden' (a window over it).

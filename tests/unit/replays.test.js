@@ -159,6 +159,42 @@ test('recorder: your tank as it was drawn and the zoom, with the camera; not whi
   assert.ok(tanks.every((x) => cams.has(x.ms)), 'camera and tank of the same moment');
 });
 
+test('recorder: your rank and XP from the game\'s state of the player, when they changed; not without that state', () => {
+  const { rec, sec, file } = play();
+  const battle = {};
+  rec.open(battle, ID); rec.packetIn(battle, bytes(BATTLE));
+  rec.hud._match = { key: KEY, id: HEX, start: 1, result: null };
+  sec(2);
+  // (the game's classes: what the box reads, by the names in its toString)
+  function Bounds(a, b) { this.ib_1 = a; this.jb_1 = b; }
+  function User() { this.bq_1 = true; this.kq_1 = 31; this.lq_1 = new Bounds(1500000, 1700000); this.mq_1 = 1600123; this.uq_1 = 'Someone'; this.vq_1 = 'CL'; this.yq_1 = true; this.bw_1 = 31; }
+  // eslint-disable-next-line
+  User.prototype.toString = function(){return"User(isUserPropertiesLoaded="+this.bq_1+", rank="+this.kq_1+", rankBounds="+this.lq_1.toString()+", score="+this.mq_1+", uid="+this.uq_1+", clanTag="+Am(this.vq_1)+", hasPremium="+this.yq_1+", normalizedRank="+this.bw_1+")"}; // eslint-disable-line
+  const u = new User();
+  rec.hud._store = { bas_1: { aa_1: 1, eq_1: u } };
+  sec(2);
+  u.mq_1 = 1600250; sec();
+  rec.hud._store = { bas_1: { aa_1: 1, xx_1: Object.assign(new User(), { mq_1: 1700010, kq_1: 32, lq_1: new Bounds(1700000, 1900000), yq_1: false }) } }; sec();
+  rec.hud._store = { bas_1: { aa_1: 1 } }; sec();
+  rec.hud._match = null; sec();
+  assert.deepEqual(file(KEY).filter((x) => x.kind === 10).map((x) => x.user), [[1600123, 31, 1500000, 1700000, 1, 31], [1600250, 31, 1500000, 1700000, 1, 31], [1700010, 32, 1700000, 1900000, 0, 31]]);
+});
+
+test('recorder: your FPS and ping as the game\'s box shows them, with their colours, when they changed; not without the box', () => {
+  const { rec, sec, file } = play();
+  const battle = {}, field = (text, color) => ({ textContent: text, style: { color } });
+  rec.open(battle, ID); rec.packetIn(battle, bytes(BATTLE));
+  rec.hud._match = { key: KEY, id: HEX, start: 1, result: null };
+  sec(2);
+  rec.document.fps = [field('144', 'rgb(118, 255, 51)'), field('31', 'rgb(118, 255, 51)')]; sec(2);
+  rec.document.fps = [field('38', 'rgb(255, 204, 0)'), field('180', 'rgb(255, 204, 0)')]; sec();
+  rec.document.fps = [field('60', ''), field('NaN', '')]; sec();
+  rec.document.fps = [field('0', 'rgb(1, 2, 3)')]; sec();
+  rec.document.fps = []; sec();
+  rec.hud._match = null; sec();
+  assert.deepEqual(file(KEY).filter((x) => x.kind === 11).map((x) => x.fps), [[144, 31, 0x76ff33, 0x76ff33], [38, 180, 0xffcc00, 0xffcc00], [60, -1, -1, -1]]);
+});
+
 test('recorder: the other tanks as they were drawn, each named once per file by its player\'s id; only tanks the battle named, only when drawn, nothing when one stands', () => {
   const { rec, sec, file } = play();
   const battle = {}, A = {}, B = {}, menu = {};

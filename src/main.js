@@ -1528,12 +1528,17 @@ const replays = replayFiles.store({
   limit: (id) => replayLimit.get(id) || 300e6,
 });
 const replayLimit = new Map(); // (webContents id -> bytes, its settings' as the recording began)
+/** The HUD a battle is played with, for its replay (replay-window.js hudOf): custom on / off, the active preset's id and the preset itself (~1 KB). */
+function hudNow(s) {
+  const p = s && s.presets && typeof s.preset === 'string' && Object.prototype.hasOwnProperty.call(s.presets, s.preset) ? s.presets[s.preset] : null;
+  return s && s.custom && p ? { custom: true, preset: s.preset, data: p } : { custom: false };
+}
 ipcMain.on('tk:replay-data', (e, d) => {
   if (!fromGame(e)) return;
   const s = settingsFor(e.sender), id = e.sender.id;
   replayLimit.set(id, ({ 100: 100e6, 300: 300e6, 1000: 1e9 })[s.replayMax] || 300e6);
   const script = ((patchReports.get(id) || [])[0] || {}).script || null;
-  replays.data(id, d, { client: app.getVersion(), script });
+  replays.data(id, d, { client: app.getVersion(), script, hud: hudNow(s) });
 });
 ipcMain.handle('tk:replay-info', (e) => (fromGame(e) ? replays.info() : null));
 // The match history: which battles have a replay (their keys), and its play button: -> '' or why it can't be played
@@ -1627,7 +1632,12 @@ spotify.watch((st) => {
     const wc = w.webContents;
     if (!wc.isDestroyed()) wc.send('tk:spotify-hotkey', 'auto', { ok: true, playing: true, state: st });
   }
-});
+}, () => BrowserWindow.getAllWindows().some((w) => {
+  // (asked from Spotify only while a game window shows that note: Spotify and its "Next song note" on)
+  if (w.isDestroyed() || w === profileWin || replayWindow.is(w)) return false;
+  const s = settingsFor(w.webContents);
+  return s.spotify !== false && s.spotifyAutoNote !== false;
+}));
 // (the login vault's storage per window: the main window's default session, an account window's partition)
 accounts.register(ipcMain, (...parts) => log(...parts), fromGame, openAccountWindow, (wc) => partOfWc.get(wc.id) || 'default');
 updater.register(ipcMain, (...parts) => log(...parts), fromGame);

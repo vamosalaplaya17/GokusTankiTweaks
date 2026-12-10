@@ -30,6 +30,7 @@ class FakeSpotify {
     this.appearAfter = o.appearAfter ?? 2; // (a started app shows in the devices after this many polls)
     this.never = !!o.never; // (a started app never shows up)
     this.refuse = !!o.refuse; // (an account the app's owner didn't add: 403 on everything)
+    this.pageMax = o.pageMax || 0;
     this.launches = [];
     this.calls = [];
     this.tokenBodies = [];
@@ -90,8 +91,9 @@ class FakeSpotify {
     if (method === 'PUT' && /^\/me\/player\/(shuffle|repeat|volume|seek)$/.test(p)) return dev() ? this.res(204) : noDev();
     if (method === 'GET' && p === '/me/playlists') {
       if (!this.scope.includes('playlist-read-private')) return this.res(403, { error: { status: 403, message: 'Insufficient client scope' } });
-      const off = +u.searchParams.get('offset') || 0, lim = +u.searchParams.get('limit') || 20;
-      return this.res(200, { items: this.playlists.slice(off, off + lim) });
+      // (pageMax: Spotify hands out smaller pages than asked for)
+      const off = +u.searchParams.get('offset') || 0, lim = Math.min(+u.searchParams.get('limit') || 20, this.pageMax || 50);
+      return this.res(200, { items: this.playlists.slice(off, off + lim), ...(this.pageMax ? { total: this.playlists.length } : {}) });
     }
     // (the library since Spotify's February 2026 change: URIs in the query)
     if (p === '/me/library' || p === '/me/library/contains') {
@@ -243,6 +245,14 @@ test('playlists: every page; an old login without the permission is asked to log
     assert.equal(r.list.length, 263);
     assert.equal(r.list[262].name, 'L262');
   } finally { t.s.cleanup(); }
+  // (Spotify gives 20 a page though 50 were asked for: still all of them; the list ended after the first 20 before 0.3.1)
+  t = spotify(new FakeSpotify({ devices: [PC], activeId: 'pc', playlists: lists, pageMax: 20 }));
+  try {
+    const r = await t.call('playlists');
+    assert.equal(r.list.length, 263);
+    assert.deepEqual(r.list.map((p) => p.name), lists.map((p) => p.name), 'each once, in order');
+    assert.ok(t.logs.some((l) => l.includes('playlists 263 shown of 263')), t.logs.join('\n'));
+  } finally { t.s.cleanup(); }
   t = spotify(new FakeSpotify({ devices: [PC], activeId: 'pc', playlists: lists, scope: 'user-read-playback-state user-modify-playback-state' }));
   try {
     assert.deepEqual(await t.call('playlists'), { needLogin: true });
@@ -329,6 +339,26 @@ test('the next song by itself: its note; none right after a key', async () => {
     await new Promise((r) => setTimeout(r, 150));
     assert.deepEqual(notes, ['Bravo']);
     await t.hotkey('next'); // (a key's song change: the key's own note, not this one)
+    await new Promise((r) => setTimeout(r, 150));
+    assert.deepEqual(notes, ['Bravo']);
+    // (the watch and the keys only show a note: the heart and the playlist's name are the panel's, not asked for here)
+    assert.deepEqual(sp.calls.filter((c) => c.includes('/me/library') || c.startsWith('GET /playlists/')), []);
+  } finally { t.s.cleanup(); }
+});
+
+test('the next song\'s note switched off (or Spotify off): Spotify isn\'t asked at all; switched on: it is', async () => {
+  const sp = new FakeSpotify({ devices: [PC], activeId: 'pc', playing: true });
+  const t = spotify(sp);
+  try {
+    let on = false;
+    const notes = [];
+    t.s.exports.watch((st) => notes.push(st.title), () => on);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual(sp.calls, [], 'nothing sent while nobody wants the note');
+    on = true;
+    await new Promise((r) => setTimeout(r, 450)); // (looked again after 30 s = 0.3 s here; the song then counts as known)
+    assert.ok(sp.calls.includes('GET /me/player?additional_types=episode'), sp.calls.join(', '));
+    sp.idx = 1;
     await new Promise((r) => setTimeout(r, 150));
     assert.deepEqual(notes, ['Bravo']);
   } finally { t.s.cleanup(); }

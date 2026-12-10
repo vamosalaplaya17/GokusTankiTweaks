@@ -12,9 +12,9 @@ function recorder({ settings = { replays: true, matchHistory: true }, send = () 
   const clock = { now: 1000 };
   const window = { addEventListener: (n, f) => { window[`on${n}`] = f; }, __tkVec: ['x', 'y', 'z'], __tkTank: { pos: 'pos', rot: 'rot', quat: ['w', 'x', 'y', 'z'], turn: 'turn', up: 'up' },
     __tkRec: { data: 'data', map: 'map', bits: 'bits', mask: 'mask', buffer: 'buffer', offset: 'offset', pos: 'pos', limit: 'limit', id: 'id', space: 'space', battle: BATTLE } };
-  const hud = { _match: null };
-  const fns = new Function('hud', 'settings', 'ipcRenderer', 'performance', 'window', `${fs.readFileSync(PART, 'utf8')}\nreturn { REC, recTick, recCam, REC_MOVE, REC_LOADED };`)(
-    hud, settings, { send: (ch, d) => send(ch, d) }, { now: () => clock.now, timeOrigin: 1.7e12 }, window);
+  const hud = { _match: null }, document = { fps: [], querySelectorAll: (s) => (s === '.BattleHudFpsComponentStyle-value' ? document.fps : []) }; // (document.fps: the FPS & ping box's two value fields)
+  const fns = new Function('hud', 'settings', 'ipcRenderer', 'performance', 'window', 'document', `${fs.readFileSync(PART, 'utf8')}\nreturn { REC, recTick, recCam, REC_MOVE, REC_LOADED };`)(
+    hud, settings, { send: (ch, d) => send(ch, d) }, { now: () => clock.now, timeOrigin: 1.7e12 }, window, document);
   const long = (hex) => ({ lo: parseInt(hex.slice(8), 16) | 0, hi: parseInt(hex.slice(0, 8), 16) | 0 });
   /** A packet as the game holds it (data sits somewhere inside a bigger buffer, like there). */
   const buffer = (data, bits = 0, map = []) => {
@@ -23,7 +23,7 @@ function recorder({ settings = { replays: true, matchHistory: true }, send = () 
     return { data: { buffer: b.buffer, offset: 12, pos: 4, limit: 4 + data.length }, map: { bits, mask } };
   };
   return {
-    ...fns, hud, settings, window, clock, BATTLE,
+    ...fns, hud, settings, window, document, clock, BATTLE,
     /** A packet in; cmds = its commands: [{ obj, method (hex), at (where its arguments start) }]. */
     packetIn(conn, data, cmds = [], bits, map) {
       const e = buffer(data, bits, map);

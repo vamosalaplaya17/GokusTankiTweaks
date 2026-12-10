@@ -12,10 +12,11 @@
  * It runs the game version the battle was recorded with (meta.script): old scripts stay on the game's static server for a while. Gone there = can't be played.
  */
 
-const { BrowserWindow, session } = require('electron');
+const { app, BrowserWindow, session } = require('electron');
 const os = require('os');
 const path = require('path');
 const replays = require('./replays');
+const disk = require('./disk');
 const { tape, maxPeople } = require('./replay-tape');
 
 const STORE = 'persist:tkreplay'; // (kept on the disk for the game's files alone: each replay would load them again)
@@ -34,8 +35,36 @@ function allowed(method, url) {
   return u.hostname === 'tankionline.com' && /^\/play(\/|$)/.test(u.pathname) ? (/\/static\/js\/main\.[^/]+\.js$/.test(u.pathname) ? 'script' : 'get') : null;
 }
 
-let flying = { pace: 1, smooth: false }; // (how he flies as the spectator: the same in the next replay, until the client is closed)
-let see = {}; // (the bars' settings of a replay, replay-page.js SEE: kept the same way; each a pair of switches)
+/*
+ * The replay's switches, the same in the next replay and after a restart (his words 2026-12-10: "the state of the replay's switches can be kept"; before: until the client
+ * closed): userData/replay-view.json. Only what each one may be is taken, from the page and from the file alike.
+ */
+let flying = { pace: 1, smooth: false }; // (how he flies as the spectator)
+let see = {}; // (the bars' settings of a replay, replay-page.js SEE; each a pair of switches)
+let marks = {}; // (which highlights are on the timeline, replay-page.js MARK_ON)
+const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
+const SWITCH = {
+  flying: (o) => ({ pace: Number.isFinite(Number(o && o.pace)) && Number(o.pace) >= 0.01 && Number(o.pace) <= 10 ? Number(o.pace) : 1, smooth: !!(o && o.smooth === true) }),
+  see: (o) => Object.fromEntries(Object.entries(isObj(o) ? o : {}).filter(([k, v]) => /^[a-zA-Z]{1,12}$/.test(k) && Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === 'boolean')).slice(0, 8)),
+  marks: (o) => Object.fromEntries(Object.entries(isObj(o) ? o : {}).filter(([k, v]) => /^[a-z]{1,8}$/.test(k) && typeof v === 'boolean').slice(0, 12)),
+};
+const viewFile = () => path.join(app.getPath('userData'), 'replay-view.json');
+let viewRead = false, viewTimer = null;
+function readView() {
+  if (viewRead) return;
+  viewRead = true;
+  const d = disk.read(viewFile(), isObj) || {};
+  // (a file from before 2026-12-10's change: the page wrote every highlight switch, the ones as they were at first too, and those were taken for his choice when that changed (kills / deaths
+  // off at first). Kept from it: only what differed from how it was at first then. Since then the page says only what differs)
+  if (isObj(d.marks) && Object.keys(MARKS_THEN).every((k) => k in d.marks)) d.marks = Object.fromEntries(Object.entries(d.marks).filter(([k, v]) => MARKS_THEN[k] !== v));
+  flying = SWITCH.flying(d.flying); see = SWITCH.see(d.see); marks = SWITCH.marks(d.marks);
+}
+const MARKS_THEN = { kills: true, deaths: true, multi: true, hits: true, home: true, flags: false, gold: true, round: true, snap: true };
+/** Written a moment after the last change (the mouse wheel changes the flight speed notch by notch). */
+function keepView(log) {
+  clearTimeout(viewTimer);
+  viewTimer = setTimeout(() => { try { disk.write(viewFile(), JSON.stringify({ flying, see, marks }), { sync: false }); } catch (err) { if (log) log('replay window: switches not kept:', String((err && err.message) || err)); } }, 500);
+}
 let win = null, job = null; // job = { script, tape, game, log, code (promise) }
 let sealed = null;
 const ANY = { 'access-control-allow-origin': '*' };
@@ -92,6 +121,31 @@ const NOTE = (text) => `data:text/html;charset=utf-8,${encodeURIComponent(`<body
 
 /** The client's features that have no place in a replay: it isn't recorded itself, no history, music, accounts, nothing to press on the results. */
 const NOT_HERE = { replays: false, matchHistory: false, spotify: false, accounts: false, battlePresetsOn: false, endCamera: false, endShot: false, muteAway: false, flashAway: false };
+/*
+ * The HUD the battle was played with (his wish 2026-12-10: "the recorder can save the HUD that was used in the battle"; he can have several presets and profiles):
+ * main.js writes it into a new file's first meta (hud: { custom, preset (its id), data (that preset) }); here it takes the place of the window's own one.
+ * Older files (none): the HUD set now. A file can come from someone else: only plain values go through (numbers, true / false, short strings without
+ * anything that could end a CSS rule or a tag), at most 4 deep, 300 keys each.
+ */
+const hudPlain = (v, d = 0) => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+  if (typeof v === 'boolean' || v === null) return v;
+  if (typeof v === 'string') return v.length <= 64 && !/[;{}<>"'`\\]/.test(v) ? v : undefined;
+  if (!v || typeof v !== 'object' || Array.isArray(v) || d >= 4) return undefined;
+  const out = {};
+  for (const [k, x] of Object.entries(v).slice(0, 300)) { if (k === '__proto__' || k === 'constructor' || k === 'prototype' || k.length > 64) continue; const y = hudPlain(x, d + 1); if (y !== undefined) out[k] = y; }
+  return out;
+};
+/** The settings with the recorded HUD (meta.hud) in place of the window's own; unchanged without one. */
+function hudOf(meta, settings) {
+  const h = meta && meta.hud;
+  if (!h || typeof h !== 'object' || typeof h.custom !== 'boolean') return settings;
+  if (!h.custom) return { ...settings, custom: false };
+  const id = typeof h.preset === 'string' && /^[\w-]{1,40}$/.test(h.preset) && !['__proto__', 'constructor', 'prototype'].includes(h.preset) ? h.preset : null, data = hudPlain(h.data);
+  if (!id || !data) return settings;
+  const presets = settings.presets && typeof settings.presets === 'object' ? settings.presets : {};
+  return { ...settings, custom: true, preset: id, presets: { ...presets, [id]: data } };
+}
 /**
  * Opens a replay file's bytes. o = { bytes, from (the window it was asked in), icon, game (the game's settings for it), log,
  * script(name) -> promise of the patched script's text, client (for the player's HUD: { code: the client's page script, settings, version, font(name) }, or
@@ -105,6 +159,7 @@ async function open(o) {
   }
   const name = String(r.meta.script || '');
   if (!SCRIPT.test(name)) return 'This replay can\'t be played';
+  readView();
   if (win && !win.isDestroyed()) win.destroy();
   const ses = seal();
   prepare();
@@ -138,21 +193,21 @@ async function open(o) {
   const stop = (text, why) => { plays = false; o.log('replay window:', why || text); if (!me.isDestroyed()) wc.loadURL(NOTE(text)).catch(() => {}); };
   wc.setAudioMuted(true); // (until it plays: a later round is run up to first)
   const cl = o.client;
-  wc.ipc.on('tk:rp-tape', (ev) => { ev.returnValue = { about, flying, see, ram: { all: os.totalmem(), free: os.freemem() }, tape: mine.tape, game: mine.game, client: cl ? { code: cl.code, settings: { ...cl.settings, ...NOT_HERE }, version: cl.version } : null }; });
+  wc.ipc.on('tk:rp-tape', (ev) => { ev.returnValue = { about, flying, see, marks, ram: { all: os.totalmem(), free: os.freemem() }, tape: mine.tape, game: mine.game, client: cl ? { code: cl.code, settings: { ...hudOf(r.meta, cl.settings), ...NOT_HERE }, version: cl.version } : null }; });
   wc.ipc.handle('tk:rp-font', (_ev, name) => (cl && cl.font && typeof name === 'string' ? cl.font(name) : null));
   wc.ipc.on('tk:rp-say', (_ev, what, text) => {
     if (what === 'esc') { esc = text === 'on'; return; }
     if (what === 'playing') plays = true;
     if (what === 'stuck') plays = false;
-    if (what === 'flying') { const [pace, smooth] = String(text).split(' '); flying = { pace: Number(pace) || 1, smooth: smooth === 'true' }; return; }
-    if (what === 'see') { try { const o = JSON.parse(String(text)); see = Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).filter(([k, v]) => /^[a-zA-Z]{1,12}$/.test(k) && Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === 'boolean')).slice(0, 8)); } catch { /* as it was */ } return; }
+    if (what === 'flying') { const [pace, smooth] = String(text).split(' '); flying = SWITCH.flying({ pace, smooth: smooth === 'true' }); keepView(o.log); return; }
+    if (what === 'see' || what === 'marks') { try { const v = SWITCH[what](JSON.parse(String(text))); if (what === 'see') see = v; else marks = v; keepView(o.log); } catch { /* as it was */ } return; }
     if (what === 'sound') { wc.setAudioMuted(text !== 'on'); return; } // (off: paused, jumping, slow)
     o.log(`replay window: ${String(what).slice(0, 20)} ${String(text).slice(0, 600)}`.trim());
   });
   wc.setWindowOpenHandler(() => ({ action: 'deny' }));
   wc.on('will-navigate', (ev) => ev.preventDefault());
-  // (rank and XP at the top left: nobody is logged in here, it would say Recruit 0 / 0)
-  wc.on('dom-ready', () => { wc.insertCSS('.UserInfoContainerStyle-userTitleContainer { display: none !important; }').catch(() => {}); });
+  // (rank and XP at the top left: nobody is logged in here, it would say Recruit 0 / 0; a new recording has the recorder's: replay-page.js putUser() shows it)
+  wc.on('dom-ready', () => { wc.insertCSS('html:not([data-tk-rp-info]) .UserInfoContainerStyle-userTitleContainer { display: none !important; }').catch(() => {}); });
   me.on('page-title-updated', (ev) => ev.preventDefault()); // (the game's would be "Tanki Online": Medal takes that for the game)
   // (the game loads itself again after an error it can't get over: not in a replay)
   wc.on('did-start-navigation', (d) => { if (d.isMainFrame && !d.isSameDocument && d.url.startsWith('https:') && ++loads > 1) setImmediate(() => stop('This replay can\'t be played', 'the game wanted to start again')); });
@@ -179,8 +234,11 @@ async function open(o) {
 }
 
 module.exports = {
+  hudOf,
   open, allowed, prepare, SCRIPT,
   /** Is this the replay window (a BrowserWindow / its webContents)? */
   is: (x) => !!win && !win.isDestroyed() && (x === win || x === win.webContents),
   close: () => { if (win && !win.isDestroyed()) win.close(); },
+  /** The kept switches (tests); with an argument: set as the page would. */
+  view: (v) => { if (v) { flying = SWITCH.flying(v.flying); see = SWITCH.see(v.see); marks = SWITCH.marks(v.marks); } return { flying, see, marks }; },
 };

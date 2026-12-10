@@ -20,6 +20,8 @@
  *   kind 8 = how high the dot in the middle of the screen stands (0 = lowest) in 1/10000, the difference
  *   kind 9 = another player's tank as the recorder's game drew it: its number in this file (number; the first time: + its player's id, 8 bytes like in the
  *            packets), then kind 4's nine numbers, the differences to that tank's last ones
+ *   kind 10 = the recorder's XP, rank, his rank's lowest and highest XP, premium (0 / 1), normalized rank: the differences (the box at the top left; once a second, when it changed)
+ *   kind 11 = the recorder's FPS, ping (-1: none), the FPS colour, the ping colour (0xRRGGBB, -1: none): the differences (the game's FPS & ping box; once a second, when it changed)
  *   3 - 9 come 20 times a second, each only when it changed
  * Nothing in here runs or trusts what a file says: read() checks every length (files can come from someone else).
  */
@@ -80,7 +82,7 @@ function read(buf) {
 function records(raw, cut = false) {
   const out = [], END = {};
   let at = 0, ms = 0;
-  const had = { 3: [0, 0, 0, 0, 0, 0], 4: [0, 0, 0, 0, 0, 0, 0, 0, 0], 5: [0], 6: [0], 7: [0, 0, 0], 8: [0] };
+  const had = { 3: [0, 0, 0, 0, 0, 0], 4: [0, 0, 0, 0, 0, 0, 0, 0, 0], 5: [0], 6: [0], 7: [0, 0, 0], 8: [0], 10: [0, 0, 0, 0, 0, 0], 11: [0, 0, 0, 0] };
   const who = []; // (kind 9: the tanks by their number, { id, had })
   const next = (l) => l.map((x) => { const z = num(); return x + (z % 2 ? -(z + 1) / 2 : z / 2); }), differ = (kind) => had[kind] = next(had[kind]);
   const take = (n) => { if (at + n > raw.length) throw END; const b = raw.subarray(at, at + n); at += n; return b; };
@@ -96,6 +98,8 @@ function records(raw, cut = false) {
       else if (kind === 6) out.push({ kind, ms, fill: differ(6)[0] / 1000 });
       else if (kind === 7) { const v = differ(7); out.push({ kind, ms, aim: [v[0] / 20000, v[1] / 20000, v[2]] }); }
       else if (kind === 8) out.push({ kind, ms, dot: differ(8)[0] / 10000 });
+      else if (kind === 10) out.push({ kind, ms, user: differ(10) }); // (your XP, rank, the rank's lowest / highest XP, premium, normalized rank)
+      else if (kind === 11) out.push({ kind, ms, fps: differ(11) }); // (your FPS, ping, their colours)
       else if (kind === 9) {
         const n = num();
         if (n > who.length || n > 4095) throw new Error('damaged');

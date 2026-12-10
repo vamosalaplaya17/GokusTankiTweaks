@@ -17,7 +17,7 @@ const REC_LOADED = '19368b1c6aca5814';
 const REC_RESULT_MS = 10000, REC_SEND_MS = 5000, REC_MAX = 40e6, REC_BASE_MAX = 16e6;
 
 /* a growing list of records; last = its last record's time (ms since the connection opened), had = its last camera (3), tank (4), zoom (5), reload bar (6), Shaft's reticle (7) */
-function recWriter() { return { buf: new Uint8Array(8192), n: 0, last: 0, had: { 3: [0, 0, 0, 0, 0, 0], 4: [0, 0, 0, 0, 0, 0, 0, 0, 0], 5: [0], 6: [0], 7: [0, 0, 0], 8: [0] }, who: new Map() }; }
+function recWriter() { return { buf: new Uint8Array(8192), n: 0, last: 0, had: { 3: [0, 0, 0, 0, 0, 0], 4: [0, 0, 0, 0, 0, 0, 0, 0, 0], 5: [0], 6: [0], 7: [0, 0, 0], 8: [0], 10: [0, 0, 0, 0, 0, 0], 11: [0, 0, 0, 0] }, who: new Map() }; }
 // (who: the other tanks this list has named: their player's id (hex) -> { n: its number, had: its last numbers })
 function recCopy(w) { return { buf: w.buf.slice(0, Math.max(8192, w.n)), n: w.n, last: w.last, had: { ...w.had }, who: new Map([...w.who].map(([k, o]) => [k, { n: o.n, had: o.had }])) }; }
 function recRoom(w, k) {
@@ -203,6 +203,35 @@ function recCam(pos, rot, fov, view) {
   for (const [e, v] of others) if (v.every(Number.isFinite)) recEach(c, (w) => recOtherWrite(w, Math.round(now - c.t0), e, v));
 }
 
+/**
+ * Your rank and XP for the replay's box at the top left (kind 10, his wish 2026-12-10): the battle's connection doesn't bring them (the lobby's does), so they're read
+ * from the game's state of the player: 'User(isUserPropertiesLoaded=' ..., its fields by the names in its toString. -> [XP, rank, the rank's lowest XP, its highest XP,
+ * premium 0 / 1, normalized rank] or null. The class is known by its toString function; where it sits in the state is kept.
+ */
+const REC_USER = { key: null, fn: null, f: null };
+function recUser() {
+  const st = hud._store && hud._store.bas_1;
+  if (!st || typeof st !== 'object') return null;
+  const is = (o) => !!o && typeof o === 'object' && typeof o.toString === 'function' && (o.toString === REC_USER.fn
+    || (/^function\s*\(\)\s*\{\s*return\s*"User\(isUserPropertiesLoaded="/.test(String(o.toString)) && (REC_USER.fn = o.toString, REC_USER.f = null, true)));
+  let u = REC_USER.key != null && is(st[REC_USER.key]) ? st[REC_USER.key] : null;
+  if (!u) for (const k of Object.keys(st)) if (is(st[k])) { REC_USER.key = k; u = st[k]; break; }
+  if (!u) return null;
+  if (!REC_USER.f) { REC_USER.f = {}; for (const m of String(u.toString).matchAll(/(?:\(|, )(\w+)="\+(?:[\w$]+\()?this\.([\w$]+)/g)) REC_USER.f[m[1]] = m[2]; }
+  const f = REC_USER.f, b = u[f.rankBounds], two = b && typeof b === 'object' ? Object.values(b).filter((x) => typeof x === 'number') : [];
+  const v = [u[f.score], u[f.rank], two[0], two[1], u[f.hasPremium] ? 1 : 0, u[f.normalizedRank]];
+  return two.length === 2 && v.every((x) => Number.isInteger(x) && Math.abs(x) < 2e9) ? v : null;
+}
+/** Your FPS and ping as the game's box shows them (it writes them straight into its two value fields, each in its colour: green / yellow / red):
+ * [fps, ping (-1: none), the FPS colour, the ping colour (0xRRGGBB, -1: none)]; null without the box (the game's own setting "Show FPS and ping" off). */
+function recFps() {
+  const l = typeof document.querySelectorAll === 'function' ? document.querySelectorAll('.BattleHudFpsComponentStyle-value') : [];
+  if (l.length !== 2) return null;
+  const n = (e) => { const x = parseInt(e.textContent, 10); return Number.isFinite(x) && x >= 0 && x < 1e6 ? x : -1; };
+  const rgb = (e) => { const m = /^rgba?\((\d+), (\d+), (\d+)/.exec(e.style.color || ''); return m ? (m[1] << 16) | (m[2] << 8) | +m[3] : -1; };
+  const v = [n(l[0]), n(l[1]), rgb(l[0]), rgb(l[1])];
+  return v[0] < 0 ? null : v;
+}
 /** What's new goes to main.js (over: the recording ends with it). */
 function recSend(c, over) {
   recCommit(c);
@@ -237,6 +266,12 @@ function recTick() {
   if (!c.key && m && !m.result) { c.key = m.key; c.start = m.start; c.first = c.had = true; c.sent = 0; }
   if (!c.key) return;
   if (m.result && !c.resAt) { recCommit(c); c.resAt = now; c.next = recCopy(c.base); }
+  // (your rank and XP as the box at the top left shows them: when they changed)
+  const u = recUser();
+  if (u) { recCommit(c); if (!c.off) recEach(c, (w) => recNumbers(w, 10, Math.round(now - c.t0), u)); }
+  // (your FPS and ping as the box at the top right shows them: when they changed)
+  const f = recFps();
+  if (f) { recCommit(c); if (!c.off) recEach(c, (w) => recNumbers(w, 11, Math.round(now - c.t0), f)); }
   if (c.resAt && now - c.resAt > REC_RESULT_MS) { recFinish(c, false); return; }
   if (now - c.sent > REC_SEND_MS) recSend(c, false);
 }

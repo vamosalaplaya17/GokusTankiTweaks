@@ -4179,6 +4179,68 @@ const REPLAY_PATCHES = [{
   },
 }, {
   /*
+   * The radar of whoever is watched (his wish 2026-12-10: another player's "centered on them", the spectator's own). The game's radar knows only the own tank: its middle
+   * is where that one is, every other tank within reach gets a mark. Two parts:
+   * - the marks: every frame for every tank but the own one (<own>: the world's "LocalTank", patch replayHud: the recorder's) .. <mark>(this,s); in it, how far from the
+   *   middle (s = the own tank's place or nothing) and, for a new mark, where it stands to it (o): function <mark>(t,n){var i=..;if(null==i)return ..;var r=i,e=t.<own>,u=..,s=null==u?<zero>:u,
+   *   var u=t.<own>,s=null==u?null:..(..,u).<at>,o=null==s?<zero>:s;return e.<to>(o,n,i),e}
+   * - the picture: every frame, each mark where it is to the middle: var r=<own tank>(this.<world>()),e=null==r?null:..(new ..,r).<at>,u=null==e?<far>:e,s=this.<marks>,..
+   * window.__tkHud.radarAt(the game's middle[, tank, own tank]) -> another (replay-page.js: the followed player's tank, the spectator's camera; the same: as the game does).
+   * Every tank is asked about, the own one too: the one in the middle is told a middle out of reach, so the game takes its mark away itself (a tank only left out kept
+   * its mark where it was last). The colours (his wish 2026-12-10: "the radar team colors should equal the player's team colors who you're following. keep the legacy team
+   * colors in mind"): a mark's relation (ally / enemy of the recorder's team) turned round while window.__tkHud.radarFoe() (an enemy's view without Legacy Team Colors,
+   * whose Alfa red / Bravo blue are the same in every view), put on the mark every frame. window.__tkRpRadar = it's there (else the page doesn't show the recorder's radar in another view). optional: without it, the radar is the recorder's.
+   */
+  id: 'replayRadar',
+  optional: true,
+  apply(code) {
+    const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
+    let missing = '';
+    const one = (name, re) => { const l = [...code.matchAll(new RegExp(re, 'g'))]; if (l.length !== 1) missing += `${name} ${l.length} `; return l.length === 1 ? l[0] : null; };
+    const each = one('each', `=function\\(t,n\\)\\{var i=${W}\\(this\\)\\.${W}\\.${W}\\(\\),r=0,e=i\\.${W}\\(\\);if\\(r<e\\)do\\{var u=r;r=r\\+1\\|0;var s=i\\.${W}\\(u\\);(?<skip>${W}\\(s,this\\.(?<own>${W})\\))\\|\\|(?<mark>${W})\\(this,s\\)\\}while\\(r<e\\)\\}`);
+    if (!each) return { matches: 0, missing };
+    const { own, mark } = each.groups, O = esc(own);
+    const mid = one('middle', `(?<=function ${esc(mark)}\\(t,n\\)\\{var i=${W}\\(${W}\\(t\\),n\\);if\\(null==i\\)return ${W};var r=i,e=t\\.${O},u=null==e\\?null:${W}\\(${W}\\(\\)\\.${W},e\\)\\.${W},s=)null==u\\?${W}\\(\\)\\.${W}:u(?=,)`);
+    const born = one('new mark', `(?<=var u=t\\.${O},s=null==u\\?null:${W}\\(${W}\\(\\)\\.${W},u\\)\\.${W},o=)null==s\\?${W}\\(\\)\\.${W}:s(?=;return e\\.${W}\\(o,n,i\\),e\\})`);
+    const pic = one('picture', `(?<=;var r=${W}\\(this\\.${W}\\(\\)\\),e=null==r\\?null:${W}\\(new ${W},r\\)\\.${W},u=)null==e\\?${W}\\(\\)\\.${W}:e(?=,s=this\\.${W},o=0,_=s\\.${W}\\(\\);if\\(o<_\\)do\\{var a=o;o=o\\+1\\|0,${W}\\(this,s\\.${W}\\(a\\),u\\)\\}while\\(o<_\\)\\})`);
+    // (the mark's colour: its relation, <rel>(<gameMode>, tank), turned round in an enemy's view; ally / enemy out of <rel> and the two-team test it asks)
+    const rel = one('relation', `(?<=function ${esc(mark)}\\(t,n\\)\\{var i=(?<f>${W})\\(${W}\\(t\\),n\\);if\\(null==i\\)return ${W};var r=)i(?=,e=t\\.${O},)`);
+    const fn = rel && one('relation fn', `function ${esc(rel.groups.f)}\\(t,n\\)\\{return ${W}\\(t\\.${W}\\(\\)\\)\\?(?<two>${W})\\([^;{}]*?\\):${W}\\(n,t\\.${W}\\)\\?(?<ally>${W})\\(\\):`);
+    const two = fn && one('two teams', `function ${esc(fn.groups.two)}\\(t,n\\)\\{return ${W}\\(\\),${W}\\(t,n\\)\\?${esc(fn.groups.ally)}\\(\\):(?<enemy>${W})\\(\\)\\}`);
+    // (a mark gets its colour when it's made; each frame after that only its place, unless Legacy Team Colors put the colour there too: then that's kept)
+    const setter = one('colour', `(?<=var e=t\\.${W}\\.${W}\\(\\);e\\.)${W}(?=\\(r\\);var u=t\\.${O},)`);
+    const again = one('mark again', `(?<=else\\{var g=${W}\\(n\\);)(?<set>${W}\\.${W}\\.${W}\\(r\\),)?(?=(?<v>${W})\\.(?<m>${W})\\.${W}\\(s,o,g\\)\\}\\})`);
+    if (missing) return { matches: 0, missing };
+    const { ally } = fn.groups, { enemy } = two.groups;
+    const at = (m, x) => [m.index, m[0].length, `(window.__tkHud.radarAt?window.__tkHud.radarAt(${m[0]}${x}):${m[0]})`];
+    const skip = each.index + each[0].indexOf(each.groups.skip);
+    const edits = [[skip, each.groups.skip.length, `(window.__tkHud.radarAt?!1:${each.groups.skip})`], at(mid, `,n,t.${own}`), at(born, ''), at(pic, ''),
+      [rel.index, 1, `(window.__tkHud.radarFoe&&window.__tkHud.radarFoe()?i.equals(${ally}())?${enemy}():${ally}():i)`]];
+    if (!again.groups.set) edits.push([again.index, 0, `${again.groups.v}.${again.groups.m}.${setter[0]}(r),`]);
+    for (const [i, n, x] of edits.sort((a, b) => b[0] - a[0])) code = code.slice(0, i) + x + code.slice(i + n);
+    return { matches: 1, code: `${code}\n;window.__tkRpRadar=1;` };
+  },
+}, {
+  /*
+   * Team chat is the recorder's team's: not seen from an enemy's eyes nor by the spectator (his wish 2026-12-10). The battle chat's way in for a team line (the class
+   * "BattleChatTeamMessage(" for the chat box, a line for the battle's own chat history):
+   * =function(t,n,i,r){this.<store>.<send>(new <Add>(new <Team>(t,n,i,r))),<toHud>(this,<line>(n,i))}
+   * window.__tkHud.teamLine() -> false: left out (replay-page.js). optional: without it, team lines are there in every view.
+   */
+  id: 'replayTeamChat',
+  optional: true,
+  apply(code) {
+    const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
+    const cls = classOf(code, 'BattleChatTeamMessage(');
+    const key = cls && [...code.matchAll(new RegExp(`\\.\\$_\\$\\.(${W})=${esc(cls)}[,;}]`, 'g'))];
+    if (!key || key.length !== 1) return { matches: 0, missing: `class ${!!cls}` };
+    const l = [...code.matchAll(new RegExp(`(?<==function\\(t,n,i,r\\)\\{)(?=this\\.${W}\\.${W}\\(new ${W}\\(new (${W})\\(t,n,i,r\\)\\)\\),${W}\\(this,${W}\\(n,i\\)\\)\\})`, 'g'))]
+      .filter((m) => new RegExp(`[,\\s]${esc(m[1])}=${W}\\.\\$_\\$\\.${esc(key[0][1])}[,;]`).test(code));
+    if (l.length !== 1) return { matches: l.length };
+    return { matches: 1, code: `${code.slice(0, l[0].index)}if(window.__tkHud.teamLine&&!window.__tkHud.teamLine())return;${code.slice(l[0].index)}` };
+  },
+}, {
+  /*
    * Going back in a replay = the same battle again in the running game (replay-page.js again()): its connection ends, the game takes the battle down, then a new
    * one opens and is set up as usual. For that (window.__tkRpAgain):
    * - when the battle goes the game leaves it (its picture goes, the next battle gets a new one), but not for the lobby: that waits for the lobby's data under a

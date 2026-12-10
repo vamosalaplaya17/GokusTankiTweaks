@@ -303,6 +303,154 @@ function fights(list) {
 }
 
 /*
+ * The timeline's highlights besides kills and deaths (those are tape.kills; stage 5, notes/replay.md "Stage 5"). Only what the messages say, nothing guessed (main.01e07fd1, the CTF model's
+ * messages go to the battle's object):
+ * - a flag: taken [flag 4][tank 8], brought home [flag 4][4][tank 8], back at its base [flag 4][tank 8 or nobody][with a message 1] (without a message: the server putting it back
+ *   at a round's start, left out), dropped [flag 4][place 12]: by whoever took it last (nothing names him)
+ * - the gold box taken [user 8] (its own object), the round over (the battle's object, the results come with it)
+ * - a multi hit, as the client's own numbers count it (100-hud-runtime dmgOut): the recorder's damage numbers of one shot name 2+ enemies; everybody else's only where his
+ *   shot names its tanks: a Railgun's (the tanks it went through, enemies of his that were alive)
+ * - Railgun Master: both teams got full, that was over (teamsFull)
+ * Not in it, as nothing in the file says so: other players' overdrives (only some come, to a few tanks), control points (no file of such a battle yet).
+ * -> { ids ("low,high"), ms, kind (MARK), who (index into ids, -1: nobody), n (a multi hit: how many; teams: Alfa x 64 + Bravo), side (1 = the recorder's team, 2 = the others, 0 = no teams / not known) }
+ */
+const MARK = { taken: 0, home: 1, back: 2, dropped: 3, gold: 4, round: 5, hits: 6, full: 7, thin: 8 };
+const FLAG = { taken: '750a4ae19a6069f3', home: '00bf9a7c29040850', back: '20c7366ba9b15390', dropped: '3607ed1cf926ad3d' }, GOLD = '7ebd8dde81faae29', FINISH = '5d96382b26309b29';
+function highlights(list, me, meta = {}, from = NaN) {
+  const mine = me ? me.toString('hex') : '', none = /^0+$/;
+  const ids = [], at = new Map(), ms = [], kind = [], who = [], n = [], side = [];
+  const k = (hex) => { if (!at.has(hex)) { const id = BigInt(`0x${hex}`); at.set(hex, ids.push([id, id >> 32n].map((y) => Number(BigInt.asIntN(32, y))).join()) - 1); } return at.get(hex); };
+  const team = new Map(), died = new Map(), carrier = new Map(), flagOf = new Map(); // (tank -> its team; -> when it was killed; flag -> who has it; flag -> whose it is)
+  for (const x of list) if (x.kind === 2 && x.method === SPAWNED) team.set(x.obj, null); // (every tank, for the shots' lists: its team comes with each spawn)
+  const teams = () => new Set([...team.values()].filter((v) => v != null)).size > 1;
+  const sideOf = (t) => (!teams() || team.get(t) == null || team.get(mine) == null ? 0 : team.get(t) === team.get(mine) ? 1 : 2);
+  const foes = (a, b) => (teams() ? team.get(a) != null && team.get(b) != null && team.get(a) !== team.get(b) : a !== b);
+  const add = (t, what, tank, count = 0, s = tank ? sideOf(tank) : 0) => { ms.push(t); kind.push(what); who.push(tank ? k(tank) : -1); n.push(count); side.push(s); };
+  let d = null;
+  for (const x of list) {
+    if (x.kind === 0) d = Buffer.from(x.data);
+    if (x.kind !== 2 || !d || !(x.at >= 0)) continue;
+    const a = x.at, m = x.method;
+    if (m === SPAWNED) { if (a + 4 <= d.length) team.set(x.obj, d.readInt32BE(a)); died.delete(x.obj); }
+    else if (m === KILLED) died.set(x.obj, x.ms);
+    else if (m === FLAG.taken && a + 12 <= d.length) {
+      const f = d.readInt32BE(a), t = ID(d, a + 4);
+      carrier.set(f, t);
+      if (team.get(t) != null && teams()) flagOf.set(f, [...new Set(team.values())].find((v) => v != null && v !== team.get(t)));
+      add(x.ms, MARK.taken, t);
+    } else if (m === FLAG.home && a + 16 <= d.length) { const f = d.readInt32BE(a); carrier.delete(f); add(x.ms, MARK.home, ID(d, a + 8)); }
+    else if (m === FLAG.dropped && a + 4 <= d.length) { const f = d.readInt32BE(a), t = carrier.get(f); carrier.delete(f); add(x.ms, MARK.dropped, t || ''); }
+    else if (m === FLAG.back && a + 5 <= d.length) {
+      // (a tank or nobody: the bit for it is in the packet's map, which is for all its commands; a tank of this battle with a 0 / 1 behind it = one)
+      const f = d.readInt32BE(a), t = a + 13 <= d.length ? ID(d, a + 4) : '', by = team.has(t) && d[a + 12] <= 1, told = by ? d[a + 12] : d[a + 4];
+      carrier.delete(f);
+      if (told !== 1) continue;
+      const own = flagOf.get(f), s = by ? sideOf(t) : own == null || team.get(mine) == null ? 0 : own === team.get(mine) ? 1 : 2;
+      add(x.ms, MARK.back, by ? t : '', 0, s);
+    } else if (m === GOLD && a + 8 <= d.length) { const t = ID(d, a); add(x.ms, MARK.gold, team.has(t) ? t : ''); }
+    else if (m === FINISH) add(x.ms, MARK.round, '');
+    else if (m === DAMAGES && mine && a < d.length) {
+      // (his: [count][critical 1, damage 4, 4, killed 1, target 8] each)
+      const hit = new Set();
+      for (let j = 0; j < d[a] && a + 19 + j * 18 <= d.length; j++) { const e = d.subarray(a + 1 + j * 18, a + 19 + j * 18), t = ID(e, 10); if (e.readFloatBE(1) > 0 && foes(mine, t)) hit.add(t); }
+      if (hit.size >= 2) add(x.ms, MARK.hits, mine, hit.size);
+    } else if (m === FIRE[1] && a + 8 <= d.length) {
+      // (a Railgun's: shooter 8, the point it ended 12 (not always), count + 8 each, the same count + 12 each; an empty entry: a wreck)
+      const by = ID(d, a);
+      for (const skip of [12, 0]) {
+        const p = a + 8 + skip, c = d[p];
+        if (!(c >= 1 && c <= 12) || p + 2 + c * 8 > d.length || d[p + 1 + c * 8] !== c) continue;
+        const l = []; for (let j = 0; j < c; j++) l.push(ID(d, p + 1 + j * 8));
+        if (!l.every((t) => team.has(t) || none.test(t))) continue;
+        const hit = new Set(l.filter((t) => team.has(t) && foes(by, t) && !(died.get(t) < x.ms)));
+        if (hit.size >= 2 && team.has(by)) add(x.ms, MARK.hits, by, hit.size);
+        break;
+      }
+    }
+  }
+  for (const c of teamsFull(list, meta, from)) add(c.ms, c.full ? MARK.full : MARK.thin, '', c.a * 64 + c.b, 0);
+  return { ids, ms: Float64Array.from(ms), kind: Uint8Array.from(kind), who: Int32Array.from(who), n: Uint16Array.from(n), side: Uint8Array.from(side) };
+}
+
+/*
+ * Railgun Master (his wish 2026-12-10): when both teams got full, when that was over. Players coming and going are the team battle's statistics model's (main.01e07fd1, battle object):
+ * userConnect [user 8][his team's users after it: count 1, each one ending with its id 8][team 4: 0 Alfa, 1 Bravo], userDisconnect [user 8], swapTeam [Alfa's users][Bravo's users] (teams
+ * made anew between rounds). Who was there at first: the players of the history entry whose id is in the first packets (what builds the battle names everybody), but not one whose first
+ * word is a join (he's named a moment before it). Their team: the entry's, which is the last one he had (a swap may have changed it): each join's count puts his team right.
+ * Checked on all 17 files of 2026-12-10: every join's count as counted but the first in two later-round files (swapped teams), swapTeam's lists end where its arguments do.
+ * Between a round's end and the next one's start: none (the results). At the start only that they're full (again), not that they're short (his words 2026-12-10).
+ * Full where the replay starts (from): a marker there too (his wish 2026-12-10: "i join at 3v4 to make it a 4v4 ... the 'teams full' marker right when i joined ... or when a replay starts full").
+ * -> [{ ms, full, a, b }]: the changes, and that they're full at its start.
+ */
+const PEOPLE = { join: '171053b0e9bd208f', leave: '0b04b3ed4235ad29', swap: '5039af8f69cab960' }, ROUND_START = '78da1f38696374f4';
+function teamsFull(list, meta, from = NaN) {
+  const e = meta && meta.entry && typeof meta.entry === 'object' ? meta.entry : {};
+  if (e.formatName !== 'Railgun Master' || e.mode === 'DM' || e.teamMode === false) return [];
+  const max = maxPeople(list, typeof e.map === 'string' ? e.map.trim().slice(0, 40) : '');
+  if (!max) return [];
+  const team = new Map();
+  for (const q of Array.isArray(e.players) ? e.players.slice(0, 100) : []) if (q && typeof q.id === 'string' && /^[0-9a-f]{1,16}$/.test(q.id)) team.set(q.id.padStart(16, '0'), q.team === 'TEAM_A' ? 0 : q.team === 'TEAM_B' ? 1 : -1);
+  const buf = (u) => (Buffer.isBuffer(u) ? u : Buffer.from(u.buffer, u.byteOffset, u.byteLength)); // (no copy)
+  const ends = (i, p) => { let j = i + 1; while (j < list.length && list[j].kind > 2) j++; return j < list.length && list[j].kind === 2 && list[j].at >= 16 ? list[j].at - 16 : p.length; }; // (the next command of the packet: its head is 16 bytes)
+  let first = -1, p = null;
+  const firstWord = new Map();
+  list.forEach((x, i) => { if (x.kind === 0) p = buf(x.data); else if (x.kind === 2 && p && (x.method === PEOPLE.join || x.method === PEOPLE.leave) && x.at + 8 <= p.length) { if (first < 0) first = i; const u = ID(p, x.at); if (!firstWord.has(u)) firstWord.set(u, x.method); } });
+  const here = new Set(), ids = [...team.keys()].map((id) => [id, Buffer.from(id, 'hex')]);
+  let seen = 0;
+  for (const x of first < 0 ? list : list.slice(0, first)) {
+    if (x.kind !== 0) continue;
+    for (const [id, b] of ids) if (!here.has(id) && firstWord.get(id) !== PEOPLE.join && buf(x.data).indexOf(b) >= 0) here.add(id);
+    if (++seen >= 60) break; // (what builds the battle is among the first)
+  }
+  const n = [0, 0];
+  for (const id of here) if (team.get(id) >= 0) n[team.get(id)]++;
+  const out = [];
+  let full = n[0] >= max && n[1] >= max, over = false; // (over: between a round's end and the next one's start, his wish 2026-12-10: no marker)
+  const now = (ms) => { const f = n[0] >= max && n[1] >= max; if (f !== full && !over) { full = f; out.push({ ms, full: f, a: n[0], b: n[1] }); } };
+  p = null;
+  let atFrom = null; // (how the teams are where the replay starts: full = a marker there, his wish 2026-12-10 (he joined at 3 v 4 and made it 4 v 4; a later round's file)
+  for (let i = 0; i < list.length; i++) {
+    const x = list[i];
+    if (!atFrom && x.ms >= from) atFrom = { a: n[0], b: n[1] };
+    if (x.kind === 0) { p = buf(x.data); continue; }
+    if (x.kind !== 2 || !p || !(x.at >= 0)) continue;
+    if (x.method === FINISH) { over = true; continue; }
+    if (x.method === ROUND_START) { over = false; if (n[0] >= max && n[1] >= max) now(x.ms); else full = false; continue; } // (short at the start: not said, only when they're full again (his words 2026-12-10))
+    if (x.method === PEOPLE.join && x.at + 9 <= p.length) {
+      const end = ends(i, p), u = ID(p, x.at), c = p[x.at + 8], t = end >= x.at + 13 ? p.readInt32BE(end - 4) : -1;
+      if (t !== 0 && t !== 1) continue;
+      const was = team.get(u);
+      if (here.has(u) && (was === 0 || was === 1)) n[was]--; // (a join of one who's there: counted once)
+      here.add(u); team.set(u, t);
+      n[t] = c >= 1 && c < 128 ? c : n[t] + 1; // (his team's count after it, as the server says)
+      now(x.ms);
+    } else if (x.method === PEOPLE.leave && x.at + 8 <= p.length) {
+      const u = ID(p, x.at), t = team.get(u);
+      if (!here.delete(u)) continue;
+      if (t === 0 || t === 1) n[t] = Math.max(0, n[t] - 1);
+      now(x.ms);
+    } else if (x.method === PEOPLE.swap) {
+      // (both lists: a count, then each user, which ends with his id; a team's users found by their ids, one after another)
+      const known = [...new Set([...team.keys(), ...here])].map((id) => Buffer.from(id, 'hex'));
+      const users = (at) => {
+        if (at >= p.length || p[at] > 60) return null;
+        const got = []; let pos = at + 1;
+        for (let k = 0; k < p[at]; k++) { let best = -1, b = null; for (const u of known) { const o = p.indexOf(u, pos); if (o >= 0 && (best < 0 || o < best)) { best = o; b = u; } } if (best < 0) return null; got.push(b.toString('hex')); pos = best + 8; }
+        return { got, end: pos };
+      };
+      const A = users(x.at), B = A && users(A.end);
+      if (!A || !B || B.end !== ends(i, p)) continue; // (not as it should be: as it was)
+      here.clear(); n[0] = A.got.length; n[1] = B.got.length;
+      for (const u of A.got) { here.add(u); team.set(u, 0); }
+      for (const u of B.got) { here.add(u); team.set(u, 1); }
+      now(x.ms);
+    }
+  }
+  if (atFrom && atFrom.a >= max && atFrom.b >= max && !out.some((c) => c.full && Math.abs(c.ms - from) < 300)) out.unshift({ ms: from, full: true, a: atFrom.a, b: atFrom.b });
+  return out.sort((u, v) => u.ms - v.ms);
+}
+
+/*
  * Enemies' health in a Railgun Master battle (his wish 2026-12-09; notes/replay.md "ENEMIES' HP IN A RAILGUN-ONLY BATTLE"). The server never sends an enemy's health,
  * but there everything that changes it is in the file:
  * - a tank's full health comes with its spawn (u16 behind team, place, direction), enemies' too
@@ -644,7 +792,7 @@ function laterRound(list, meta = {}) {
  * -> { space (the battle's id, 8 bytes), ms / kind / at (one per step, at[i] .. at[i + 1] = its bytes; kind 0 = a packet for the game, 1 = wait for its
  * "loaded" with the number in these 4 bytes, 2 = Shaft's scope: 0 = being opened, 1 = shot through it), light (1 = movement only: a jump leaves the old ones out), until (ms: up to
  * there it has a tank's newest place, turret or tracks, so a jump to before that keeps it), bytes, camMs, cam (6 per camera: x y z, pitch roll yaw), tankMs, tank (9: x y z, rotation w x y z, turret
- * angle, barrel), tankCuts (ms: the own tank was killed, came back), reborn (ms: a tank was killed that came back later) + rebornOf (which tank, a number each), ways (the other tanks', otherWays), again (places a jump tells the game once more, placedAgain), kills (who was killed when, by whom: fights), seen (the other tanks as drawn, drawnTanks), aims (where their Railgun shots went, shotAims), zoomMs, zoom (1: field of view), fillMs, fill (1: the reload bar, 0 - 1), aimMs, aim (3: Shaft's reticle), dotMs, dot (1: the dot's height, 0 - 1), from (ms: where the round begins), end (ms), trim (a later round: what was left out, for the log; else '') }.
+ * angle, barrel), tankCuts (ms: the own tank was killed, came back), reborn (ms: a tank was killed that came back later) + rebornOf (which tank, a number each), ways (the other tanks', otherWays), again (places a jump tells the game once more, placedAgain), kills (who was killed when, by whom: fights), marks (the timeline's other highlights: highlights), names ("low,high" -> name, from the match history entry), seen (the other tanks as drawn, drawnTanks), aims (where their Railgun shots went, shotAims), zoomMs, zoom (1: field of view), fillMs, fill (1: the reload bar, 0 - 1), aimMs, aim (3: Shaft's reticle), dotMs, dot (1: the dot's height, 0 - 1), userMs, user (6: the recorder's XP, rank, its lowest / highest XP, premium, normalized rank: the box at the top left), fpsMs, fps (4: the recorder's FPS, ping, their colours: the FPS & ping box), from (ms: where the round begins), end (ms), trim (a later round: what was left out, for the log; else '') }.
  * list: records(), meta: the file's. Throws when there's no battle in it.
  */
 function tape(all, about = {}) {
@@ -653,7 +801,7 @@ function tape(all, about = {}) {
   if (!first || first.data.length !== 41 || first.data[0] !== 3 || ins < 2) throw new Error('no battle in it');
   const move = all.find((x) => x.kind === 1 && x !== first && x.data.length >= 16 && ID(x.data, 8) === MOVE); // (all: his driving before a later round isn't in list)
   const me = move ? Buffer.from(move.data.subarray(0, 8)) : null;
-  const ms = [], kind = [], light = [], until = [], parts = [], camMs = [], cam = [], zoomMs = [], zoom = [], fillMs = [], fill = [], aimMs = [], aim = [], dotMs = [], dot = [];
+  const ms = [], kind = [], light = [], until = [], parts = [], camMs = [], cam = [], zoomMs = [], zoom = [], fillMs = [], fill = [], aimMs = [], aim = [], dotMs = [], dot = [], userMs = [], user = [], fpsMs = [], fps = [];
   let way = [];
   const drawn = new Map();
   const add = (t, k, b, l = 0) => { ms.push(t); kind.push(k); light.push(l); until.push(0); parts.push(b); };
@@ -686,6 +834,8 @@ function tape(all, about = {}) {
     else if (x.kind === 6) { fillMs.push(x.ms); fill.push(x.fill); }
     else if (x.kind === 7) { aimMs.push(x.ms); aim.push(...x.aim); }
     else if (x.kind === 8) { dotMs.push(x.ms); dot.push(x.dot); }
+    else if (x.kind === 10 && Array.isArray(x.user) && x.user.length === 6) { userMs.push(x.ms); user.push(...x.user); }
+    else if (x.kind === 11 && Array.isArray(x.fps) && x.fps.length === 4) { fpsMs.push(x.ms); fps.push(...x.fps); }
     else if (x.kind === 9) { if (!drawn.has(x.id)) drawn.set(x.id, []); drawn.get(x.id).push([x.ms, ...x.pos, ...x.quat, ...x.turret]); }
     else if (x.kind === 1 && x !== first) {
       if (x.data.length >= 20 && ID(x.data, 8) === LOADED) { add(x.ms, 1, x.data.subarray(16, 20)); continue; }
@@ -719,9 +869,9 @@ function tape(all, about = {}) {
   const round = Number.isFinite(meta.from) && Number.isFinite(meta.start) ? meta.from - meta.start : -1;
   const from = round >= 0 && round < end ? Math.max(cam0, round) : cam0;
   return { space: new Uint8Array(first.data.subarray(33, 41)), ms: Float64Array.from(ms), kind: Uint8Array.from(kind), light: Uint8Array.from(light), until: Float64Array.from(until), at, bytes: new Uint8Array(Buffer.concat(parts)),
-    camMs: Float64Array.from(camMs), cam: Float32Array.from(cam), tankMs: Float64Array.from(way, (x) => x[0]), tank: Float32Array.from(way.flatMap((x) => x.slice(1))), tankCuts: Float64Array.from(tankCuts), reborn: Float64Array.from(reborn, (x) => x[0]), rebornOf: Uint16Array.from(reborn, (x) => x[1]), ways: otherWays(places), again: placedAgain(places), kills: fights(list), seen: drawnTanks(drawn, list), aims: shotAims(list),
+    camMs: Float64Array.from(camMs), cam: Float32Array.from(cam), tankMs: Float64Array.from(way, (x) => x[0]), tank: Float32Array.from(way.flatMap((x) => x.slice(1))), tankCuts: Float64Array.from(tankCuts), reborn: Float64Array.from(reborn, (x) => x[0]), rebornOf: Uint16Array.from(reborn, (x) => x[1]), ways: otherWays(places), again: placedAgain(places), kills: fights(list), marks: highlights(list, me, meta, from), seen: drawnTanks(drawn, list), aims: shotAims(list),
     zoomMs: Float64Array.from(zoomMs), zoom: Float32Array.from(zoom), fillMs: Float64Array.from(fillMs), fill: Float32Array.from(fill),
-    aimMs: Float64Array.from(aimMs), aim: Float32Array.from(aim), dotMs: Float64Array.from(dotMs), dot: Float32Array.from(dot), from, end, trim, rail: { ok: rail.ok, says: rail.says, guns: rail.ok ? rail.guns : null }, ...whose(meta) };
+    aimMs: Float64Array.from(aimMs), aim: Float32Array.from(aim), dotMs: Float64Array.from(dotMs), dot: Float32Array.from(dot), userMs: Float64Array.from(userMs), user: Float64Array.from(user), fpsMs: Float64Array.from(fpsMs), fps: Float64Array.from(fps), from, end, trim, rail: { ok: rail.ok, says: rail.says, guns: rail.ok ? rail.guns : null }, ...whose(meta) };
 }
 /** The recorder's own numbers of the battle (its match history entry), only numbers: they're written into the page. */
 function numbers(my) {
@@ -735,7 +885,14 @@ function whose(meta) {
   const p = (Array.isArray(e.players) ? e.players : []).find((x) => x && x.me === true) || {};
   const id = [p.id, e.acc].find((x) => typeof x === 'string' && /^[0-9a-f]{1,16}$/.test(x));
   const n = id ? BigInt(`0x${id}`) : 0n;
-  return { me: n ? [Number(BigInt.asIntN(32, n)), Number(BigInt.asIntN(32, n >> 32n))] : null, alfa: p.team === 'TEAM_A', my: numbers(e.my) };
+  // (everybody's name, also of those who left before the moment one looks at: the highlights' texts)
+  const names = {};
+  for (const q of (Array.isArray(e.players) ? e.players : []).slice(0, 100)) {
+    if (!q || typeof q.id !== 'string' || !/^[0-9a-f]{1,16}$/.test(q.id) || typeof q.name !== 'string') continue;
+    const v = BigInt(`0x${q.id}`);
+    names[[v, v >> 32n].map((y) => Number(BigInt.asIntN(32, y))).join()] = q.name.slice(0, 40);
+  }
+  return { me: n ? [Number(BigInt.asIntN(32, n)), Number(BigInt.asIntN(32, n >> 32n))] : null, alfa: p.team === 'TEAM_A', my: numbers(e.my), names };
 }
 
 /**
@@ -756,4 +913,4 @@ function maxPeople(list, map) {
   return 0;
 }
 
-module.exports = { tape, laterRound, ROUND, steady, STEADY, maxPeople, railHealth, frame, LOADED, OWN, SHOTS, FIRE, SHAFT, SCOPE, MOVES, ALIAS, KILLED, SPAWNED };
+module.exports = { tape, highlights, teamsFull, PEOPLE, MARK, FLAG, GOLD, FINISH, laterRound, ROUND, steady, STEADY, maxPeople, railHealth, frame, LOADED, OWN, SHOTS, FIRE, SHAFT, SCOPE, MOVES, ALIAS, KILLED, SPAWNED };

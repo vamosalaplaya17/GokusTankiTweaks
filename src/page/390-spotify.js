@@ -99,14 +99,19 @@ const SP_CSS = `
 .tks-ctx .tx { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: rgba(255,255,255,.85); }
 .tks-ctx .tx b { font-weight: 700; color: rgba(255,255,255,.5); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; margin-right: 4px; }
 .tks-ctx i { flex: none; font-style: normal; font-size: 10px; color: rgba(255,255,255,.5); }
-.tks-pl-top { display: flex; align-items: center; gap: 8px; }
-.tks-pl-back { flex: none; border: 0; background: rgba(255,255,255,.07); color: rgba(255,255,255,.8); width: 28px; height: 28px; border-radius: 6px; cursor: pointer;
-  font: inherit; font-size: 16px; line-height: 1; }
-.tks-pl-back:hover { background: rgba(255,255,255,.14); color: #fff; }
-.tks-pl-q { flex: 1; min-width: 0; height: 28px; padding: 0 9px; border-radius: 6px; border: 1px solid rgba(255,255,255,.18); background: rgba(0,0,0,.25);
+.tks-ctx.open { background: rgba(255,255,255,.09); border-color: rgba(30,215,96,.45); }
+/* (the playlists: a list that drops out of that row, over the panel, down or up, 0.3.1) */
+[data-tk-spdrop] { position: fixed; z-index: 2147480501; display: flex; flex-direction: column; gap: 8px; padding: 8px; border-radius: 8px; box-sizing: border-box;
+  font-family: RubikRegular, sans-serif; font-size: 13px; color: #fff; background: #0c1e2a; border: 1px solid rgba(30,215,96,.45);
+  box-shadow: 0 14px 40px rgba(0,0,0,.65); user-select: none; }
+[data-tk-spdrop].up { flex-direction: column-reverse; }
+[data-tk-spdrop] * { box-sizing: border-box; }
+[data-tk-spdrop] svg { display: block; }
+.tks-pl-q { flex: none; width: 100%; height: 28px; padding: 0 9px; border-radius: 6px; border: 1px solid rgba(255,255,255,.18); background: rgba(0,0,0,.25);
   color: #fff; font: inherit; font-size: 12px; outline: 0; user-select: text; }
 .tks-pl-q:focus { border-color: rgba(30,215,96,.6); }
-.tks-pl-list { margin-top: 10px; max-height: 300px; overflow-y: auto; scrollbar-width: thin; }
+.tks-pl-list { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.tks-pl-list .tks-login { margin-top: 8px; }
 .tks-pl { display: flex; align-items: center; gap: 10px; padding: 5px 6px; border-radius: 6px; cursor: pointer; }
 .tks-pl.hl { background: rgba(255,255,255,.08); }
 .tks-pl.cur .n { color: #1ed760; }
@@ -143,19 +148,7 @@ function openSpotify() {
   el.setAttribute('data-tk-spotify', '');
   el.innerHTML = `<div class="tks-head"><span class="tks-logo">${SP_ICON.note}</span><span class="tks-name">SPOTIFY</span><span class="tks-dev"></span>`
     + '<button type="button" class="tks-x">✕</button></div><div class="tks-body"></div>';
-  // (the game below gets none of the panel's clicks, wheel or typing. A key / button RELEASE is kept from it only when the
-  // panel had its press: W held, a click on the panel (its button takes the focus), W let go = the release went to the
-  // panel and the game drove on by itself (his find, 0.2.20))
-  const downs = new Set();
-  for (const t of ['mousedown', 'pointerdown', 'click', 'wheel', 'contextmenu', 'keypress']) el.addEventListener(t, (e) => e.stopPropagation());
-  // (only a fresh press counts: W held from before sends repeats to a focused panel button, and counting those kept W's
-  // release from the game again, his 2nd find)
-  el.addEventListener('keydown', (e) => { if (!e.repeat) downs.add(`k${e.code}`); e.stopPropagation(); });
-  el.addEventListener('pointerdown', (e) => downs.add(`p${e.button}`));
-  el.addEventListener('mousedown', (e) => downs.add(`m${e.button}`));
-  el.addEventListener('keyup', (e) => { if (downs.delete(`k${e.code}`)) e.stopPropagation(); });
-  el.addEventListener('pointerup', (e) => { if (downs.delete(`p${e.button}`)) e.stopPropagation(); });
-  el.addEventListener('mouseup', (e) => { if (downs.delete(`m${e.button}`)) e.stopPropagation(); });
+  spShield(el);
   // (a clicked button / the volume slider doesn't keep the keyboard: the keys go on driving the tank; text fields keep it)
   el.addEventListener('click', () => setTimeout(spDropFocus, 0));
   el.addEventListener('change', () => setTimeout(spDropFocus, 0));
@@ -189,10 +182,32 @@ function openSpotify() {
   sp.tick = setInterval(spProgress, 250);
   window.addEventListener('pointerdown', spOutside, true);
 }
-// (a click anywhere outside the panel closes it (his wish, 0.2.20); the click itself still goes to the game)
+/*
+ * The game below gets none of the panel's (and its playlist list's) clicks, wheel or typing. A key / button RELEASE is kept
+ * from it only when the panel had its press: W held, a click on the panel (its button takes the focus), W let go = the
+ * release went to the panel and the game drove on by itself (his find, 0.2.20).
+ */
+function spShield(el) {
+  const downs = new Set();
+  for (const t of ['mousedown', 'pointerdown', 'click', 'wheel', 'contextmenu', 'keypress']) el.addEventListener(t, (e) => e.stopPropagation());
+  // (only a fresh press counts: W held from before sends repeats to a focused panel button, and counting those kept W's
+  // release from the game again, his 2nd find)
+  el.addEventListener('keydown', (e) => { if (!e.repeat) downs.add(`k${e.code}`); e.stopPropagation(); });
+  el.addEventListener('pointerdown', (e) => downs.add(`p${e.button}`));
+  el.addEventListener('mousedown', (e) => downs.add(`m${e.button}`));
+  el.addEventListener('keyup', (e) => { if (downs.delete(`k${e.code}`)) e.stopPropagation(); });
+  el.addEventListener('pointerup', (e) => { if (downs.delete(`p${e.button}`)) e.stopPropagation(); });
+  el.addEventListener('mouseup', (e) => { if (downs.delete(`m${e.button}`)) e.stopPropagation(); });
+}
+// (a click anywhere outside the panel closes it (his wish, 0.2.20); the click itself still goes to the game. The playlist
+// list is part of it; a click beside the list, on the panel, closes only the list)
 function spOutside(e) {
   if (!sp.el) { window.removeEventListener('pointerdown', spOutside, true); return; }
-  if (e.composedPath().includes(sp.el)) return;
+  const path = e.composedPath();
+  const o = sp.pl;
+  if (o && path.includes(o.el)) return;
+  if (o && !path.includes(o.row)) spPlClose(); // (its row: the row's own click closes it)
+  if (path.includes(sp.el)) return;
   closeSpotify();
 }
 /** The keyboard out of the panel, unless a text field has it (search, Client ID). */
@@ -207,7 +222,7 @@ function closeSpotify() {
   window.removeEventListener('pointerdown', spOutside, true);
   spDropFocus(true);
   clearTimeout(sp.timer); clearInterval(sp.tick);
-  sp.view = null; // (opened again: the player, not the playlists page)
+  spPlClose(); // (the playlist list goes with it)
   // the mouse back to the game (it held it when the panel opened)
   const lockEl = sp.lockEl;
   sp.lockEl = null;
@@ -228,7 +243,9 @@ async function spPoll() {
   const s = await spCall('state');
   if (!sp.el) return;
   let wait = 1000;
-  if (s && s.retryAfter) wait = Math.max(1000, s.retryAfter * 1000);
+  // (Spotify says wait: main.js sends nothing until then, so asking it costs nothing; every 30 s at most, the time left in
+  // the text stays right and a wait of hours can't overflow the timer, 0.3.1)
+  if (s && s.retryAfter) wait = Math.min(30000, Math.max(1000, s.retryAfter * 1000));
   // (a like on its way: the heart stays as clicked, the answer may still be the old one)
   if (s && !s.error && sp.liking && sp.state && s.uri === sp.state.uri) s.liked = sp.state.liked;
   if (s && !s.error) { sp.state = s; sp.at = Date.now(); sp.err = ''; } else if (s && s.error) { sp.state = { ...(sp.state || {}), loggedIn: s.loggedIn !== false }; sp.err = s.error; }
@@ -260,6 +277,10 @@ function spFit() {
   if (r.bottom > innerHeight - 8) el.style.top = `${Math.max(0, Math.round(innerHeight - 8 - r.height))}px`;
 }
 function spRender() {
+  spDraw();
+  spPlSync();
+}
+function spDraw() {
   const el = sp.el;
   if (!el) return;
   const body = el.querySelector('.tks-body');
@@ -331,8 +352,6 @@ function spRender() {
     return;
   }
   if (!s) { if (body._key !== 'wait') { body._key = 'wait'; body.innerHTML = '<div class="tks-msg">Asking Spotify…</div>'; } return; }
-  // (the playlists page, 0.2.17: opened from the player's "from" row or the idle page's link)
-  if (sp.view === 'lists') { spListsRender(body); return; }
   if (!s.active || !s.title) {
     // (Play on this PC, 0.2.17, his wish: Spotify open but nothing played since its start counts as no device at all;
     // the button moves playback to this PC's Spotify and starts it, the app started first if it isn't running)
@@ -343,7 +362,7 @@ function spRender() {
       + `<button type="button" class="tks-login tks-wake"${sp.waking ? ' disabled' : ''}>${sp.waking ? 'Starting Spotify…' : 'Play on this PC'}</button>`
       + `<div class="tks-ctx" data-lists><span class="ic">${SP_ICON.list}</span><span class="tx">Choose a playlist</span><i>▾</i></div>` + err
       + '<div class="tks-foot"><span data-out>Log out</span></div>';
-    body.querySelector('[data-lists]').addEventListener('click', () => { sp.view = 'lists'; spRender(); });
+    body.querySelector('[data-lists]').addEventListener('click', (e) => spPlToggle(e.currentTarget));
     body.querySelector('.tks-wake').addEventListener('click', async () => {
       sp.waking = true; sp.err = ''; spRender();
       const r = await spCall('wake');
@@ -367,7 +386,7 @@ function spRender() {
       + `<div class="tks-vol"><span data-mute></span><input type="range" min="0" max="100" step="1" data-tk-input><span class="tks-pct"></span></div>`
       + `<div class="tks-ctx" data-lists><span class="ic">${SP_ICON.list}</span><span class="tx"></span><i>▾</i></div>`
       + '<div class="tks-err"></div><div class="tks-foot"><span data-out>Log out</span></div>';
-    body.querySelector('[data-lists]').addEventListener('click', () => { sp.view = 'lists'; spRender(); });
+    body.querySelector('[data-lists]').addEventListener('click', (e) => spPlToggle(e.currentTarget));
     body.querySelector('.tks-bar').addEventListener('click', (e) => {
       const st = sp.state; if (!st || !st.duration) return;
       const r = e.currentTarget.getBoundingClientRect();
@@ -485,93 +504,151 @@ async function spLike() {
 }
 const SP_CTX = { playlist: 'Playlist', album: 'Album', artist: 'Artist', show: 'Podcast' };
 /*
- * The panel's playlists page (0.2.17, his wish): your playlists (cover, name, songs, owner) with a search; arrows + Enter
- * or a click plays one from its start (next / back / shuffle then stay in it), back to the player. The one playing is
- * green. A login from before 0.2.17 lacks the permission: a button to log in again. Kept a minute.
+ * The panel's playlists (0.2.17, his wish; 0.3.1, his wish: no page of its own any more): a click on the playlist row drops
+ * a list out of it, over the panel: down when there's room below the row, else up (then the search field is at its bottom,
+ * next to the row, so it stays put while the list gets shorter). Your playlists (cover, name, songs, owner) with a search;
+ * arrows + Enter or a click plays one from its start (next / back / shuffle then stay in it). The one playing is green.
+ * Closed by the row again, Esc in the empty search, a click beside it. A login from before 0.2.17 lacks the permission: a
+ * button to log in again. sp.pl = { el, row, rows (shown), hl, io (covers of the rows in view), cur }.
  */
-function spListsRender(body) {
-  if (body._key !== 'lists') {
-    body._key = 'lists';
-    body.innerHTML = '<div class="tks-pl-top"><button type="button" class="tks-pl-back">‹</button>'
-      + '<input class="tks-pl-q" data-tk-input spellcheck="false" placeholder="Search playlists"></div>'
-      + '<div class="tks-pl-list"><div class="tks-pl-none">Loading playlists…</div></div><div class="tks-err"></div>';
-    const back = () => { sp.view = null; body._key = ''; spRender(); };
-    body.querySelector('.tks-pl-back').addEventListener('click', back);
-    const q = body.querySelector('.tks-pl-q');
-    q.addEventListener('input', () => spListsFill(body));
-    q._onEscape = () => { if (q.value) { q.value = ''; spListsFill(body); } else back(); };
-    q._onEnter = () => { const r = body._rows && body._rows[body._hl]; if (r) spListsPlay(body, r.uri); };
-    q._onKey = (e) => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); spListsMove(body, e.key === 'ArrowDown' ? 1 : -1); } };
-    setTimeout(() => { try { q.focus(); } catch (e) { /* */ } }, 0);
-    spListsLoad(body);
-  }
-  const cur = sp.state && sp.state.context ? sp.state.context.uri : null;
-  body.querySelectorAll('.tks-pl').forEach((r) => r.classList.toggle('cur', r.dataset.uri === cur));
+function spPlToggle(row) { if (sp.pl) spPlClose(); else spPlOpen(row); }
+function spPlOpen(row) {
+  const d = document.createElement('div');
+  d.setAttribute('data-tk-spdrop', '');
+  d.innerHTML = '<input class="tks-pl-q" data-tk-input spellcheck="false" placeholder="Search playlists">'
+    + '<div class="tks-pl-list"><div class="tks-pl-none">Loading playlists…</div></div>';
+  spShield(d);
+  // (as wide as its row; where there's more room, at most 380 px high)
+  const r = row.getBoundingClientRect();
+  const below = innerHeight - r.bottom - 12, above = r.top - 12;
+  const up = below < 380 && above > below;
+  d.classList.toggle('up', up);
+  d.style.left = `${Math.round(r.left)}px`;
+  d.style.width = `${Math.round(r.width)}px`;
+  d.style.maxHeight = `${Math.max(120, Math.min(380, up ? above : below))}px`;
+  if (up) d.style.bottom = `${Math.round(innerHeight - r.top + 4)}px`; else d.style.top = `${Math.round(r.bottom + 4)}px`;
+  document.body.append(d);
+  sp.pl = { el: d, row, rows: [], hl: -1, io: null, cur: null };
+  row.classList.add('open');
+  const q = d.querySelector('.tks-pl-q');
+  q.addEventListener('input', () => spListsFill());
+  q._onEscape = () => { if (q.value) { q.value = ''; spListsFill(); } else spPlClose(); };
+  q._onEnter = () => { const p = sp.pl && sp.pl.rows[sp.pl.hl]; if (p) spListsPlay(p.uri); };
+  q._onKey = (e) => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); spListsMove(e.key === 'ArrowDown' ? 1 : -1); } };
+  setTimeout(() => { try { q.focus(); } catch (e) { /* */ } }, 0);
+  spListsLoad();
 }
-async function spListsLoad(body) {
-  const box = body.querySelector('.tks-pl-list');
-  // (asked again after 10 s: a playlist made meanwhile shows; it was a minute)
-  if (sp.lists && Date.now() - sp.listsAt < 10000) { spListsFill(body); return; }
+function spPlClose() {
+  const o = sp.pl;
+  if (!o) return;
+  sp.pl = null;
+  if (o.io) o.io.disconnect();
+  o.row.classList.remove('open');
+  o.el.remove();
+}
+/** After the panel was drawn: the list goes when its row did (another page of the panel); the playing one green. */
+function spPlSync() {
+  const o = sp.pl;
+  if (!o) return;
+  if (!sp.el || !o.row.isConnected) { spPlClose(); return; }
+  const cur = sp.state && sp.state.context ? sp.state.context.uri : null;
+  if (cur === o.cur) return;
+  o.cur = cur;
+  o.el.querySelectorAll('.tks-pl').forEach((x) => x.classList.toggle('cur', x.dataset.uri === cur));
+}
+window.addEventListener('resize', () => spPlClose());
+async function spListsLoad() {
+  const o = sp.pl;
+  if (!o) return;
+  const box = o.el.querySelector('.tks-pl-list');
+  // (the list from before is there at once; asked again when it's older than 10 s (a playlist made meanwhile shows), and
+  // drawn again only if something changed)
+  if (sp.lists) spListsFill();
+  if (sp.lists && Date.now() - sp.listsAt < 10000) return;
   const r = await spCall('playlists');
-  if (body._key !== 'lists' || !box.isConnected) return;
+  if (sp.pl !== o) return;
   if (r && r.needLogin) {
     box.innerHTML = '<div class="tks-msg">To show your playlists, log in to Spotify once more (it asks for one more permission).</div>'
-      + '<button type="button" class="tks-login">Log in again</button>';
+      + '<button type="button" class="tks-login">Log in again</button><div class="tks-err"></div>';
     box.querySelector('.tks-login').addEventListener('click', async (e) => {
       const b = e.currentTarget;
       b.disabled = true; b.textContent = 'Waiting for the login…';
       const l = await spCall('login');
-      if (l && l.error) { b.disabled = false; b.textContent = 'Log in again'; const er = body.querySelector('.tks-err'); if (er) er.textContent = l.error; return; }
+      if (sp.pl !== o) return;
+      if (l && l.error) { b.disabled = false; b.textContent = 'Log in again'; box.querySelector('.tks-err').textContent = l.error; return; }
       sp.lists = null;
       box.innerHTML = '<div class="tks-pl-none">Loading playlists…</div>';
-      spListsLoad(body);
+      spListsLoad();
     });
     return;
   }
-  if (!r || r.error || !r.list) { box.innerHTML = `<div class="tks-pl-none">${histEsc((r && r.error) || 'Couldn’t load your playlists.')}</div>`; return; }
+  if (!r || r.error || !r.list) {
+    // (no answer this time: the list from before stays)
+    if (!sp.lists) box.innerHTML = `<div class="tks-pl-none">${histEsc((r && r.error) || 'Couldn’t load your playlists.')}</div>`;
+    return;
+  }
+  const same = !!sp.lists && JSON.stringify(sp.lists) === JSON.stringify(r.list);
   sp.lists = r.list;
   sp.listsAt = Date.now();
-  spListsFill(body);
+  if (!same) spListsFill(true);
 }
-function spListsFill(body) {
-  const box = body.querySelector('.tks-pl-list'), q = body.querySelector('.tks-pl-q');
-  if (!box || !sp.lists) return;
+// (keep: the same list drawn again with what Spotify has now: where you scrolled to and the marked row stay)
+function spListsFill(keep = false) {
+  const o = sp.pl;
+  if (!o || !sp.lists) return;
+  const box = o.el.querySelector('.tks-pl-list'), q = o.el.querySelector('.tks-pl-q');
   const words = String(q ? q.value : '').toLowerCase().split(/\s+/).filter(Boolean);
   const rows = sp.lists.filter((p) => words.every((w) => `${p.name} ${p.owner}`.toLowerCase().includes(w)));
-  body._rows = rows;
+  const was = keep && o.rows[o.hl] ? o.rows[o.hl].uri : null, top = box.scrollTop;
+  o.rows = rows;
   const cur = sp.state && sp.state.context ? sp.state.context.uri : null;
+  o.cur = cur;
+  if (o.io) { o.io.disconnect(); o.io = null; }
   box.textContent = '';
-  if (!rows.length) { box.innerHTML = `<div class="tks-pl-none">${sp.lists.length ? 'No playlist matches.' : 'You have no playlists yet.'}</div>`; body._hl = -1; return; }
+  if (!rows.length) { box.innerHTML = `<div class="tks-pl-none">${sp.lists.length ? 'No playlist matches.' : 'You have no playlists yet.'}</div>`; o.hl = -1; return; }
+  // (covers only of the rows in view and near it: with hundreds of playlists every picture was loaded at once)
+  const io = new IntersectionObserver((es) => {
+    for (const e of es) { if (e.isIntersecting) { io.unobserve(e.target); spCoverInto(e.target.querySelector('.pc'), e.target._cover); } }
+  }, { root: box, rootMargin: '200px 0px' });
+  o.io = io;
   rows.forEach((p, i) => {
     const el = document.createElement('div');
     el.className = `tks-pl${p.uri === cur ? ' cur' : ''}`;
     el.dataset.uri = p.uri;
     const meta = [p.count != null ? `${p.count} song${p.count === 1 ? '' : 's'}` : '', p.owner].filter(Boolean).join(' · ');
     el.innerHTML = `<div class="pc">${SP_ICON.list}</div><div style="min-width:0;flex:1"><div class="n">${histEsc(p.name || 'Playlist')}</div><div class="m">${histEsc(meta)}</div></div>`;
-    el.addEventListener('click', () => spListsPlay(body, p.uri));
-    el.addEventListener('mousemove', () => { if (body._hl !== i) spListsHl(body, i, false); });
-    if (p.cover) spCoverInto(el.querySelector('.pc'), p.cover);
+    el.addEventListener('click', () => spListsPlay(p.uri));
+    el.addEventListener('mousemove', () => { if (sp.pl === o && o.hl !== i) spListsHl(i, false); });
+    if (p.cover) { el._cover = p.cover; io.observe(el); }
     box.append(el);
   });
+  if (was) {
+    box.scrollTop = top;
+    spListsHl(Math.max(0, rows.findIndex((p) => p.uri === was)), false);
+    return;
+  }
   // (the highlight: on the one playing when not searching, else the first match)
   const at = words.length ? 0 : Math.max(0, rows.findIndex((p) => p.uri === cur));
-  spListsHl(body, at, true);
+  spListsHl(at, true);
   if (words.length) box.scrollTop = 0;
 }
-function spListsHl(body, i, scroll) {
-  const els = body.querySelectorAll('.tks-pl');
-  els.forEach((e, k) => e.classList.toggle('hl', k === i));
-  body._hl = i;
+function spListsHl(i, scroll) {
+  const o = sp.pl;
+  if (!o) return;
+  const els = o.el.querySelector('.tks-pl-list').children;
+  if (els[o.hl]) els[o.hl].classList.remove('hl');
+  if (els[i]) els[i].classList.add('hl');
+  o.hl = i;
   if (scroll && els[i]) els[i].scrollIntoView({ block: 'nearest' });
 }
-function spListsMove(body, d) {
-  const n = (body._rows || []).length;
+function spListsMove(d) {
+  const o = sp.pl;
+  const n = o ? o.rows.length : 0;
   if (!n) return;
-  spListsHl(body, Math.min(n - 1, Math.max(0, (body._hl < 0 ? -1 : body._hl) + d)), true);
+  spListsHl(Math.min(n - 1, Math.max(0, (o.hl < 0 ? -1 : o.hl) + d)), true);
 }
-function spListsPlay(body, uri) {
-  sp.view = null;
-  body._key = '';
+function spListsPlay(uri) {
+  spPlClose();
   sp.err = '';
   spRender();
   spDo('playContext', uri);

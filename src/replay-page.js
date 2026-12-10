@@ -348,6 +348,7 @@ function nudge(ms) {
 async function jump(to, game = false) {
   if (dead || !playing) return;
   to = Math.min(tape.end, Math.max(tape.from, to));
+  if (zoom) zoom.bring = true; // (the zoomed timeline shows where it went)
   const f = paused && !jumping && !game && kept(to);
   if (f) { show(f); return; }
   goal = to;
@@ -986,6 +987,12 @@ window.__tkHud = Object.assign(window.__tkHud || {}, {
   away: () => eyes === 2 || (!!who && chasing),
   // (patch replayHud, every frame for every name plate: shown? null = as the game does)
   plate: (mine, ally, far) => plateSeen(mine, ally, far),
+  // (patch replayRadar, every frame: the radar's middle; with a tank: that one's mark is asked about)
+  radarAt: (v, tank, own) => radarAt(v, tank, own),
+  // (the same, for each mark: its colour turned round? In an enemy's view his team is blue, unless Legacy Team Colors: Alfa red, Bravo blue in every view)
+  radarFoe: () => viewer() === 'foe' && !(window.__tkTeamLegacy && window.__tkTeamLegacy()),
+  // (patch replayTeamChat: a line of the recorder's team chat comes: seen? Not through an enemy's eyes, not by the spectator)
+  teamLine: () => eyes !== 2 && viewer() !== 'foe',
   // (patch replayBars, every frame for every name plate: its HP bar shown? mate = the recorder has one over that tank)
   bar: (id, mate) => barSeen(idOf(id), mate),
   // (the same for its reload bar: how full (0 - 1), null = none)
@@ -1044,7 +1051,7 @@ window.__tkHud = Object.assign(window.__tkHud || {}, {
     if (!p.every(Number.isFinite)) return;
     const key = idOf(id), was = tanks.get(key), far = (o) => Math.hypot(...p.map((x, i) => x - o[i])), back = !was || t < was.t || t - was.t > 300 || far(was.p) > CUT, moves = back || far(was.ref) > 100 || Math.abs(a - was.turn) > 0.2;
     // (since: when he came into the battle or back; ref, turn, moved: where he was when he last did something)
-    tanks.set(key, { p, yaw: turned(q, [0, 0, 1])[2] > 0.2 ? Math.atan2(-d[0], d[1]) : null, t, frame: frameAt, since: back ? t : was.since, ref: moves ? p : was.ref, turn: moves ? a : was.turn, moved: moves ? t : was.moved });
+    tanks.set(key, { p, at, yaw: turned(q, [0, 0, 1])[2] > 0.2 ? Math.atan2(-d[0], d[1]) : null, t, frame: frameAt, since: back ? t : was.since, ref: moves ? p : was.ref, turn: moves ? a : was.turn, moved: moves ? t : was.moved });
     alive = { gun, hull };
   },
 });
@@ -1135,12 +1142,14 @@ function viewer() {
  * The bars' settings (his wish 2026-12-09, in replays only; the button in the bar, a table: a row for each, a switch for "Your team" and one for "Enemy team"):
  * hp = the plate's HP bar, gun = its reload bar (the game's own second bar, never shown to a player), far = the plate at any distance instead of within ENEMY_NAMES.
  * Each [the viewer's team, his enemies]: whoever is followed, his side is "Your team" (the spectator, F2: the recorder's); no teams: everybody is an enemy.
- * What they start with is the game. Kept for the next replay until the client is closed (say 'see').
+ * What they start with is the game. Kept for the next replay and after a restart (say 'see' -> replay-window.js, replay-view.json).
  * hide (his wish 2026-12-10, two single switches under the table, kept the same way): [the chat, the short texts at the top ("tooltips": who is followed, what a key turned on)].
+ * radar (his wish 2026-12-10, two more there): [another player's radar in his view, the spectator's own], both on at first (radarAt()).
+ * info (his wishes 2026-12-10, two more): [the recorder's box at the top left in his own view (putUser()), his FPS & ping box in his own view (putFps())].
  * Not everything is known: health of the recorder's team always, of its enemies only where the file gave it (tape.rail.ok: a Railgun Master battle, replay-tape.js
  * railHealth); how far a turret has reloaded for his own (recorded: tape.fill) and for the others in such a battle, out of their shots (tape.rail.guns).
  */
-const SEE = { hp: [true, false], gun: [false, false], far: [true, false], hide: [false, false] }, SEE0 = JSON.stringify(SEE);
+const SEE = { hp: [true, false], gun: [false, false], far: [true, false], hide: [false, false], radar: [true, true], info: [true, true] }, SEE0 = JSON.stringify(SEE);
 for (const k of Object.keys(SEE)) { const v = T && T.see && T.see[k]; if (Array.isArray(v) && v.length === 2) SEE[k] = v.map((x) => x === true); }
 const RAIL = !!(tape && tape.rail && tape.rail.ok), ME = tape.me ? tape.me.join() : '';
 const GUNS = new Map(RAIL && tape.rail.guns ? tape.rail.guns.ids.map((id, i) => [id, i]) : []);
@@ -1148,7 +1157,7 @@ function setSee(k, s, on) {
   if (!(k in SEE) || (s !== 0 && s !== 1)) return;
   SEE[k][s] = !!on; say('see', JSON.stringify(SEE));
   // (the chat: the kept pictures have it as it was, like V; the texts: the one that's up goes)
-  if (k === 'hide' && !s) { seenAs(); if (view) quietly(view.f.t); else if (!jumping) cut(); }
+  if ((k === 'hide' && !s) || k === 'radar') { seenAs(); if (view) quietly(view.f.t); else if (!jumping) cut(); }
   if (k === 'hide' && s && on && hinted) hinted.host.toggleAttribute('on', false);
   fresh = Math.max(fresh, 2);
 }
@@ -1165,6 +1174,8 @@ function sideOf(id, mate) {
 /** Can this switch do anything in this view? (The menu shows the others pale.) */
 function seeCan(k, s) {
   if (k === 'hide') return true;
+  if (k === 'radar') return !!window.__tkRpRadar;
+  if (k === 'info') return s ? !!(tape.fpsMs && tape.fpsMs.length) : !!(tape.userMs && tape.userMs.length);
   const teams = teamed(), all = teams || s === 1;
   if (k === 'far' || RAIL) return all;
   const his = teams ? (viewer() === 'foe' ? 1 : 0) : -1, mine = plated() ? Math.max(his, 1 - teams) : -1; // (the side of the recorder's team, and of his own tank where it has a plate)
@@ -1275,6 +1286,82 @@ function autoStep() {
   if (over_ ? t - auto.from < 1000 : t < auto.until || (t - auto.from < AUTO.longest && until(fights.killed.get(cur.id), t - AUTO.stay) < AUTO.stay + AUTO.wait)) return;
   autoNext(t);
 }
+// ------------------------------------------------------------------- highlights (stage 5, notes/replay.md "Stage 5")
+// Markers on the timeline: what the watched player did (the one followed, else the recorder; as the spectator whoever was followed last): his kills, deaths, multi kills (kills
+// with at most HL.gap between them), multi hits; and what's everybody's: flags brought home, taken / dropped / returned, the gold box, the round's end (replay-tape.js highlights).
+// Each kind has its switch in the star's menu, kept for the next replay and after a restart (say 'marks'). A click on a marker, Up / Down: to HL.lead before it.
+const MARKS = [['kills', 'Kills', 1, false], ['deaths', 'Deaths', 1, false], ['multi', 'Multi kills', 1, true], ['hits', 'Multi hits', 1, true],
+  ['home', 'Flags captured', 0, true], ['flags', 'Flags taken, dropped, returned', 0, false], ['gold', 'Gold boxes', 0, true], ['full', 'Teams full', 0, true], ['thin', 'Teams no longer full', 0, true], ['round', 'Round end', 0, true]]; // ([key, its name, 1 = the watched player's, on at first]; kills / deaths off at first: his wish 2026-12-10)
+const MARK_ON = Object.fromEntries(MARKS.map(([k, , , on]) => [k, T && T.marks && typeof T.marks[k] === 'boolean' ? T.marks[k] : on])), MARK0 = JSON.stringify(Object.fromEntries(MARKS.map((m) => [m[0], m[3]])));
+// (lead: ms before it a jump lands; gap: ms between two kills of a multi kill; near: px the mouse may be beside a marker; back: so long after a highlight he's still on it (Up = the one before); group: ms, markers this close say what they are together)
+const HL = { lead: 3000, gap: 4000, near: 6, back: 1500, group: 1000 };
+const KIND = ['taken', 'home', 'back', 'dropped', 'gold', 'round', 'hits', 'full', 'thin']; // (replay-tape.js MARK; full / thin: Railgun Master's teams, n = Alfa x 64 + Bravo)
+const NTH = ['', '', 'Double', 'Triple', 'Quadruple', 'Quintuple'];
+/** Whose highlights: the followed player, else the recorder. */
+const watched = () => who || ME || ((players().find((p) => p.me) || {}).id) || null;
+const nameOf = (id) => { if (!id) return ''; const p = players().find((x) => x.id === id); return p ? p.name : (tape.names && tape.names[id]) || ''; };
+let marks = { id: undefined, l: [] }; // (all highlights for him, in order; shown: what's switched on)
+/** All highlights of the battle for `id` (his kills, deaths ... and everybody's), switched on or not: { t, k (MARKS' key), other (killed / killer), by, n, what, side }. */
+function marksOf(id) {
+  if (marks.id === id) return marks.l;
+  const l = [], K = tape.kills || { ids: [], ms: [], who: [], by: [] }, M = tape.marks || { ids: [], ms: [], kind: [], who: [], n: [], side: [] };
+  const mine = [];
+  for (let i = 0; i < K.ms.length; i++) {
+    const v = K.ids[K.who[i]], by = K.by[i] >= 0 ? K.ids[K.by[i]] : null;
+    if (id && by === id) { l.push({ t: K.ms[i], k: 'kills', other: v }); mine.push(K.ms[i]); }
+    if (id && v === id) l.push({ t: K.ms[i], k: 'deaths', other: by });
+  }
+  for (let i = 0; i < mine.length;) { let j = i; while (j + 1 < mine.length && mine[j + 1] - mine[j] <= HL.gap) j++; if (j > i) l.push({ t: mine[i], k: 'multi', n: j - i + 1 }); i = j + 1; }
+  for (let i = 0; i < M.ms.length; i++) {
+    const what = KIND[M.kind[i]], by = M.who[i] >= 0 ? M.ids[M.who[i]] : null;
+    if (what === 'hits') { if (id && by === id) l.push({ t: M.ms[i], k: 'hits', n: M.n[i] }); continue; }
+    if (what === 'full' || what === 'thin') { l.push({ t: M.ms[i], k: what, n: M.n[i] }); continue; }
+    if (what) l.push({ t: M.ms[i], k: what === 'taken' || what === 'back' || what === 'dropped' ? 'flags' : what, what, by, side: M.side[i] });
+  }
+  marks = { id, l: l.filter((x) => x.t >= tape.from && x.t <= tape.end).sort((a, b) => a.t - b.t) };
+  return marks.l;
+}
+const shownMarks = () => marksOf(watched()).filter((m) => MARK_ON[m.k]);
+/** What a highlight is, in a few words. */
+function markText(m) {
+  const n = nameOf(m.by), did = { taken: 'took', home: 'captured', back: 'returned', dropped: 'dropped' }[m.what];
+  if (m.k === 'kills') return nameOf(m.other) ? `Killed ${nameOf(m.other)}` : 'Kill';
+  if (m.k === 'deaths') return nameOf(m.other) ? `Killed by ${nameOf(m.other)}` : 'Died';
+  if (m.k === 'multi') return NTH[m.n] ? `${NTH[m.n]} kill` : `${m.n} kills`;
+  if (m.k === 'hits') return NTH[m.n] ? `${NTH[m.n]} hit` : `${m.n} tanks hit`;
+  if (m.k === 'round') return 'Round over';
+  if (m.k === 'full' || m.k === 'thin') { const a = m.n >> 6, b = m.n & 63, bravo = ((players().find((p) => p.me) || {}).team || '').endsWith('_B'); return `${m.k === 'full' ? 'Teams full' : 'Teams no longer full'}  ${bravo ? b : a} v ${bravo ? a : b}`; } // (his team first)
+  if (m.k === 'gold') return n ? `${n} took the gold box` : 'Gold box taken';
+  return n ? `${n} ${did} the flag` : `Flag ${{ taken: 'taken', home: 'captured', back: 'returned', dropped: 'dropped' }[m.what]}`;
+}
+/** What the highlights at m's moment are together (a multi kill says it instead of its kills). */
+function groupText(m) {
+  const g = shownMarks().filter((x) => Math.abs(x.t - m.t) <= HL.group), multi = g.some((x) => x.k === 'multi');
+  return [...new Set(g.filter((x) => !(multi && x.k === 'kills')).map(markText))].slice(0, 3).join(' · ');
+}
+/**
+ * Down: the next highlight whose jump lands ahead of here. Up: the one before the highlight he's on (in its HL.lead before it, or just after it), else the last one that's over:
+ * there, and what it is at the top.
+ */
+function markJump(by) {
+  if (dead || !playing) return;
+  const l = shownMarks(), t = here(), on = [...l].reverse().find((x) => t < x.t + HL.back && x.t - HL.lead <= t + 100); // (the coming one rather than the one just over)
+  const m = by > 0 ? l.find((x) => x.t - HL.lead > t + 500) : [...l].reverse().find((x) => (on ? x.t < on.t - HL.group : x.t < t));
+  if (!m) { hint(by > 0 ? 'No highlight after this' : 'No highlight before this'); return; }
+  jump(m.t - HL.lead);
+  hint(groupText(m), 1500);
+}
+// (snap, his ask 2026-12-10: a click near a marker goes to it (HL.lead before); off: where it was clicked. Kept with the kinds' switches)
+let SNAP = !(T && T.marks && T.marks.snap === false);
+// (only what differs from how it is at first: a later change of those holds for whoever didn't choose otherwise; replay-window.js reads an older file, which had all of them, so too)
+const MARK_DEF = { ...JSON.parse(MARK0), snap: true };
+const sayMarks = () => say('marks', JSON.stringify(Object.fromEntries(Object.entries({ ...MARK_ON, snap: SNAP }).filter(([k, v]) => v !== MARK_DEF[k]))));
+function setMark(k, on) {
+  if (!(k in MARK_ON)) return;
+  MARK_ON[k] = !!on; sayMarks();
+}
+function setSnap(on) { SNAP = !!on; sayMarks(); }
+
 /** A row of Tab that was clicked, beside the name: whose? */
 function tabRow(way) {
   const row = way.find((x) => x.tagName === 'TR'), name = row && row.querySelector('.BattleTabStatisticComponentStyle-nicknameCell span');
@@ -1283,6 +1370,26 @@ function tabRow(way) {
   return players(true).filter((p) => t === p.name || t.endsWith(` ${p.name}`) || t.endsWith(`]${p.name}`)).sort((a, b) => b.name.length - a.name.length)[0] || null;
 }
 const tabOpen = () => document.querySelector('.BattleTabStatisticComponentStyle-container:not([data-tk-film] *)');
+/**
+ * The followed player's row in Tab marked as the game marks the own one (his wish 2026-12-10: "highlights their tab entry the same way ... in the red team ... accordingly"):
+ * the game's row of the player is selectedRowBackGround = var(--selected-row-background-color), which each team's table sets (blue / red; Legacy Team Colors swaps them);
+ * here the same variable on a row with data-tk-rp-who (the style below). Only in another player's view (other()); his own row unmarked there (data-tk-rp-spec).
+ * Looked at while Tab is open, a few times a second (rows are kept by React, re-sorted by score).
+ */
+let tabMarkAt = 0;
+function tabMark() {
+  const r = real.now();
+  if (r - tabMarkAt < 150 || typeof document.querySelectorAll !== 'function') return; // (a page that isn't there yet)
+  tabMarkAt = r;
+  const tab = tabOpen(), him = other() ? players().find((p) => p.id === who) : null;
+  if (!tab && !document.querySelector('[data-tk-rp-who]')) return;
+  for (const row of document.querySelectorAll('.BattleTabStatisticComponentStyle-container tr')) {
+    const name = row.querySelector('.BattleTabStatisticComponentStyle-nicknameCell span'), t = name ? name.textContent.trim() : '';
+    const it = !!him && !!t && (t === him.name || t.endsWith(` ${him.name}`) || t.endsWith(`]${him.name}`))
+      && !players().some((p) => p !== him && p.name.length > him.name.length && (t === p.name || t.endsWith(` ${p.name}`) || t.endsWith(`]${p.name}`)));
+    if (row.hasAttribute('data-tk-rp-who') !== it) row.toggleAttribute('data-tk-rp-who', it);
+  }
+}
 
 // ------------------------------------------------------------------- the two views
 // 1 = a player's: the recorder: what he saw (with keyboard controls the game's camera follows the turret, and so does the recorded one). 2 = the spectator's. Not the game's own one:
@@ -1339,17 +1446,148 @@ function setView(n, player) {
  * in Tab (data-tk-rp-spec, the style below), and his tank has the plate others see (plated()): "not see anything that belongs to the recorder, and have the recorder be treated
  * just like another player" (2026-12-10). The radar goes at once: its place is asked every frame (the client's anchor hook). NO rebuild of the HUD for it: any rebuild in a
  * replay shows the chat lines twice (seen 2026-12-10, a window resize does it too; cause open).
+ * SINCE 2026-12-10 (his words: "any information related to the recorder should be gone while following a different player - eg my supplies, my overdrive and whatnot"):
+ * another player's view the same, the mark on his Tab row too; the radar there is that player's, the spectator has his own (radarAt(), each with its switch, SEE.radar).
  */
 const SPEC = ['aimDot', 'ownBars', 'effects', 'supplies', 'overdrive', 'sideButtons', 'emoteButton', 'radar'];
 let seeSet = false;
 function seenAs() {
-  const H = window.__tkHud, d = document.documentElement;
+  const H = window.__tkHud, d = document.documentElement, away = H.away();
+  // (another view's radar: only if the script can put its middle elsewhere, patch replayRadar)
+  const radar = !!window.__tkRpRadar && SEE.radar[eyes === 2 ? 1 : 0];
   // (the chat hidden with its switch: its lines are a part of the HUD like the others, its box is HTML: the style below)
-  const l = [...(H.away() ? (eyes === 1 ? ['aimDot', 'ownBars', 'effects'] : SPEC) : []), ...(SEE.hide[0] ? ['chatHistory'] : [])];
+  const l = [...(away ? SPEC.filter((k) => k !== 'radar' || !radar) : []), ...(SEE.hide[0] ? ['chatHistory'] : [])];
   H._away = l.length ? new Set(l) : null;
-  if (d && d.toggleAttribute) { d.toggleAttribute('data-tk-rp-spec', eyes === 2); d.toggleAttribute('data-tk-rp-nochat', SEE.hide[0]); }
+  if (d && d.toggleAttribute) { d.toggleAttribute('data-tk-rp-spec', away); d.toggleAttribute('data-tk-rp-nochat', SEE.hide[0]); }
   try { if (H.applyVisibility) { H.applyVisibility('aimDot'); H.applyVisibility('ownBars'); } if (window.__tkRpFade) window.__tkRpFade(); } catch (e) { oops('view', e); }
   fresh = Math.max(fresh, 2); // (standing still: drawn again with it)
+}
+/*
+ * The box at the top left: rank, name, XP (his wish 2026-12-10: "while we're spectating the recorder ... show their player info at the top left, like in real battles ...
+ * toggleable ... only for the recorder": others can keep their profile private). The game's own box reads the store's state of the player ('User(isUserPropertiesLoaded=' ...),
+ * which nobody fills here (it said "Recruit 0 / 0": hidden, replay-window.js). New recordings have his numbers (kind 10, the recorder's recUser): put into that state
+ * (fields by the names in its toString), his name and clan from the battle's list; shown (html[data-tk-rp-info]) in his own view with its switch (SEE.info[0]).
+ */
+const USER = { key: null, fn: null, f: null, put: '', was: null, shown: false };
+/** His numbers at t: [XP, rank, the rank's lowest XP, highest XP, premium, normalized rank] (before the first: the first), null: not in the file. */
+function userAt(t) {
+  const M = tape.userMs, n = M ? M.length : 0;
+  if (!n) return null;
+  let lo = 0, hi = n - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (M[m] <= t) lo = m; else hi = m - 1; }
+  return Array.from(tape.user.subarray(lo * 6, lo * 6 + 6));
+}
+function userState() {
+  const H = window.__tkHud, st = H && H._store && H._store.bas_1;
+  if (!st || typeof st !== 'object') return null;
+  const is = (o) => !!o && typeof o === 'object' && typeof o.toString === 'function' && (o.toString === USER.fn
+    || (/^function\s*\(\)\s*\{\s*return\s*"User\(isUserPropertiesLoaded="/.test(String(o.toString)) && (USER.fn = o.toString, USER.f = null, true)));
+  let u = USER.key != null && is(st[USER.key]) ? st[USER.key] : null;
+  if (!u) for (const k of Object.keys(st)) if (is(st[k])) { USER.key = k; u = st[k]; break; }
+  if (u && !USER.f) { USER.f = {}; for (const m of String(u.toString).matchAll(/(?:\(|, )(\w+)="\+(?:[\w$]+\()?this\.([\w$]+)/g)) USER.f[m[1]] = m[2]; }
+  return u;
+}
+/** Every frame: shown or not; his numbers into the state when they (or the state) changed. */
+function putUser() {
+  if (!(tape.userMs && tape.userMs.length) && !USER.shown) return; // (an older file: never)
+  const t = now(), d = document.documentElement, on = !!(tape.userMs && tape.userMs.length) && SEE.info[0] && !window.__tkHud.away();
+  if (d && d.toggleAttribute && on !== (d.hasAttribute ? d.hasAttribute('data-tk-rp-info') : USER.shown)) d.toggleAttribute('data-tk-rp-info', on);
+  USER.shown = on;
+  if (!on || t == null) return;
+  const v = userAt(t), me = players().find((p) => p.me), u = userState(), f = USER.f;
+  if (!v || !me || !u || !f) return;
+  const key = `${v.join()} ${me.name} ${me.clan}`;
+  if (key === USER.put && u === USER.was) return;
+  const b = u[f.rankBounds];
+  if (b && typeof b === 'object') {
+    const nb = Object.assign(Object.create(Object.getPrototypeOf(b)), b), keys = Object.keys(nb).filter((k) => typeof nb[k] === 'number');
+    if (keys.length === 2) { nb[keys[0]] = v[2]; nb[keys[1]] = v[3]; u[f.rankBounds] = nb; }
+  }
+  Object.assign(u, { [f.score]: v[0], [f.rank]: v[1], [f.hasPremium]: !!v[4], [f.normalizedRank]: v[5], [f.uid]: me.name, [f.clanTag]: me.clan || null });
+  USER.put = key; USER.was = u;
+}
+/*
+ * The FPS & ping box (his wish 2026-12-10: "the recorder's rank etc and ping and fps on the HUD should show only while you're in the F1 view of the recorder"). The game writes
+ * both numbers straight into its two value fields (innerText + colour), once a second, here the replay window's own. New recordings have his (kind 11, recFps): written
+ * over the game's at once (an observer on the box: before the picture is drawn), shown (html[data-tk-rp-fps], else hidden: replay-page.js HIDE) in his own view with
+ * its switch (SEE.info[1]). Without the game's "Show FPS and ping" there's no box (as in his game).
+ */
+const FPS = { shown: false, box: null, seen: null, l: null, put: null };
+/** His numbers at t: [FPS, ping, their colours] (before the first: the first), null: not in the file. */
+function fpsAt(t) {
+  const M = tape.fpsMs, n = M ? M.length : 0;
+  if (!n) return null;
+  let lo = 0, hi = n - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (M[m] <= t) lo = m; else hi = m - 1; }
+  return Array.from(tape.fps.subarray(lo * 4, lo * 4 + 4));
+}
+const fpsColour = (c) => `rgb(${(c >> 16) & 255}, ${(c >> 8) & 255}, ${c & 255})`;
+/** His numbers into the box's two fields where they aren't (also right after the game wrote its own). */
+function fpsWrite() {
+  const v = FPS.put, l = FPS.l;
+  if (!v || !l) return;
+  for (let i = 0; i < 2; i++) {
+    const e = l[i];
+    if (v[i] >= 0 && e.textContent !== String(v[i])) e.textContent = String(v[i]);
+    if (v[i + 2] >= 0 && e.style && e.style.color !== fpsColour(v[i + 2])) e.style.color = fpsColour(v[i + 2]);
+  }
+}
+/** Every frame: shown or not; the box's fields found again when the game made it anew. */
+function putFps() {
+  const has = !!(tape.fpsMs && tape.fpsMs.length);
+  if (!has) return; // (an older file: never)
+  const t = now(), d = document.documentElement, on = SEE.info[1] && !window.__tkHud.away();
+  if (d && d.toggleAttribute && on !== (d.hasAttribute ? d.hasAttribute('data-tk-rp-fps') : FPS.shown)) d.toggleAttribute('data-tk-rp-fps', on);
+  FPS.shown = on;
+  if (!on || t == null || typeof document.querySelector !== 'function') return;
+  const box = document.querySelector('.BattleHudFpsComponentStyle-container');
+  if (box !== FPS.box) {
+    if (FPS.seen) FPS.seen.disconnect();
+    FPS.box = box; FPS.seen = null; FPS.l = null;
+    if (box) {
+      const l = box.querySelectorAll('.BattleHudFpsComponentStyle-value');
+      if (l.length === 2) {
+        FPS.l = [l[0], l[1]];
+        if (typeof MutationObserver === 'function') { FPS.seen = new MutationObserver(() => { try { fpsWrite(); } catch (e) { oops('fps', e); } }); FPS.seen.observe(box, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['style'] }); }
+      }
+    }
+  }
+  FPS.put = fpsAt(t);
+  fpsWrite();
+}
+/**
+ * The radar's middle (patch replayRadar), the game's own radar turned by the camera as always: in another player's view his tank (where it was drawn last), the
+ * spectator's camera, on the ground: as high as the tank nearest to it (a mark says "above" / "below" past 480 units, from up there all would say "below").
+ * null: the game's (the recorder's tank). Asked a few times a frame: kept for the frame.
+ */
+let radarMemo = { key: '', m: null }, radarVec = null;
+function radarMid() {
+  // (paused, the frame's time stands: another view, the spectator flying, count too)
+  const key = `${frameAt} ${eyes} ${who} ${chasing} ${spot ? spot.p.join() : ''}`;
+  if (radarMemo.key === key) return radarMemo.m;
+  let m = null;
+  if (other()) { const s = tanks.get(who); if (s) m = { p: s.at, id: who }; } else if (eyes === 2 && spot) {
+    const t = now();
+    let z = spot.p[2], best = Infinity;
+    for (const s of tanks.values()) {
+      const d = Math.hypot(s.at[0] - spot.p[0], s.at[1] - spot.p[1]);
+      if (t != null && Math.abs(t - s.t) < 1000 && d < best) { best = d; z = s.at[2]; }
+    }
+    m = { p: [spot.p[0], spot.p[1], z], id: null };
+  }
+  radarMemo = { key, m };
+  return m;
+}
+/** -> the middle for the game (a vector of its own, the same kind). With a tank (asked for its mark): the one in the middle gets one out of reach, so no mark. */
+function radarAt(v, tank, own) {
+  const V = window.__tkVec;
+  if (!V || !v || typeof v !== 'object') return v;
+  const m = radarMid(), mid = tank !== undefined && (m ? m.id != null && !!tank && idOf(tank.tkId) === m.id : !!own && tank === own);
+  if (!m && !mid) return v;
+  if (!radarVec || Object.getPrototypeOf(radarVec) !== Object.getPrototypeOf(v)) radarVec = Object.assign(Object.create(Object.getPrototypeOf(v)), v);
+  const p = mid ? [1e9, 1e9, 0] : m.p;
+  for (let i = 0; i < 3; i++) radarVec[V[i]] = p[i];
+  return radarVec;
 }
 /** The spectator starts where the player looked; from inside his turret (Shaft's scope) behind and above his tank instead, as the camera usually is (seen in his recordings). */
 function outside(s) {
@@ -1366,6 +1604,9 @@ function fly() {
   const r = real.now(), dt = Math.min(0.1, (r - flewAt) / 1000);
   flewAt = r;
   if (!seeSet) { seeSet = true; if (SEE.hide[0]) { try { seenAs(); } catch (e) { oops('view', e); } } } // (the chat was hidden in the last replay)
+  try { tabMark(); } catch (e) { oops('tab', e); }
+  try { putUser(); } catch (e) { oops('user', e); }
+  try { putFps(); } catch (e) { oops('fps', e); }
   if (turn && jumping && !hush) turn.x = turn.y = 0;
   if (jumping || running) return;
   // (V: the kept pictures have the HUD as it was)
@@ -1467,7 +1708,7 @@ for (const k of [...KEYS, ...MOUSE]) {
   }, { capture: true, passive: false });
 }
 const VIEWS = { F1: 1, F2: 2 }, ESC_MS = 3000;
-const KEY = { Space: toggle, ArrowLeft: () => jump(here() - 5000), ArrowRight: () => jump(here() + 5000), Comma: () => nudge(-1000 / 60), Period: () => nudge(1000 / 60) };
+const KEY = { Space: toggle, ArrowLeft: () => jump(here() - 5000), ArrowRight: () => jump(here() + 5000), Comma: () => nudge(-1000 / 60), Period: () => nudge(1000 / 60), ArrowUp: () => markJump(-1), ArrowDown: () => markJump(1), Backspace: () => toCue() };
 function key(e) {
   if (e.code === 'Escape') {
     const mine = escMine;
@@ -1496,11 +1737,13 @@ function typed(e) {
   return true;
 }
 
-// the bar at the bottom: play / pause, from the start, time, timeline, speed (its menu: a slider and the usual ones), view (its menu: the two of them and their keys), players (its menu: whom to follow), away with it. Gone while the mouse is still
+// the bar at the bottom (his ask 2026-12-10: in an order that makes sense): on the left how it plays: play / pause, from the start, speed (its menu: a slider and the usual ones); the time, timeline, length; on the right what is seen: highlights (stage 5), view (its menu: the two of them and their keys), players (its menu: whom to follow), the settings; away with it. Gone while the mouse is still
 const CSS = `:host { position: fixed; z-index: 2147483647; left: 0; right: 0; bottom: 0; font: 500 13px Rubik, sans-serif; color: #e8f2f8; opacity: 0; visibility: hidden; transform: translateY(10px); transition: opacity .2s, transform .2s, visibility 0s .2s; pointer-events: none; user-select: none }
 :host([on]) { opacity: 1; visibility: visible; transform: none; transition: opacity .2s, transform .2s; }
+/* (the bar's width: 860 px, in a bigger window it grows with it (his wish 2026-12-10: a longer timeline), up to 1700 px; a narrow one: 16 px from each edge) */
+:host { --w: clamp(min(860px, 100vw - 32px), 74vw, 1700px) }
 .bar, .menu { background: linear-gradient(180deg, rgba(16,38,54,.82), rgba(6,20,31,.9)); backdrop-filter: blur(14px) saturate(140%); border: 1px solid rgba(160,205,235,.16); box-shadow: 0 14px 40px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.07); pointer-events: auto }
-.bar { position: relative; display: flex; align-items: center; gap: 10px; margin: 0 auto 16px; width: min(860px, calc(100vw - 32px)); box-sizing: border-box; height: 52px; padding: 0 12px 0 9px; border-radius: 26px }
+.bar { position: relative; display: flex; align-items: center; gap: 10px; margin: 0 auto 16px; width: var(--w); box-sizing: border-box; height: 52px; padding: 0 12px 0 9px; border-radius: 26px }
 [data-do] { cursor: pointer; display: flex; align-items: center; justify-content: center; flex: none; color: #9fc3da; transition: background .15s, color .15s, transform .1s }
 [data-do]:hover { color: #fff; background: rgba(160,205,235,.15) }
 [data-do]:active { transform: scale(.94) }
@@ -1513,27 +1756,55 @@ svg { width: 16px; height: 16px; fill: currentColor; pointer-events: none }
 .line { flex: 1; height: 32px; position: relative; cursor: pointer; touch-action: none }
 .line i { position: absolute; left: 0; top: 14px; height: 4px; border-radius: 4px; background: rgba(160,205,235,.2); width: 100%; transition: top .12s, height .12s }
 .line .done { background: linear-gradient(90deg, #39c46a, #76ff33); width: 0 }
-.line b { position: absolute; top: 9px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: #fff; box-shadow: 0 1px 5px rgba(0,0,0,.5); transform: scale(.7); transition: transform .12s }
+.line b { position: absolute; z-index: 1; top: 9px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: #fff; box-shadow: 0 1px 5px rgba(0,0,0,.5); transform: scale(.7); transition: transform .12s }
 .line:hover i, .line.held i { top: 13px; height: 6px } .line:hover b, .line.held b { transform: none }
+/* (the marker: where he clicked last, a red line with a head on top as in a video editor (his picture 2026-12-10, DaVinci Resolve's); it stays there, Backspace = back to it) */
+.line q { position: absolute; top: 3px; height: 24px; width: 2px; margin-left: -1px; border-radius: 1px; background: #ff4436; box-shadow: 0 0 0 1px rgba(6,20,31,.35); pointer-events: none; display: none }
+.line q::before { content: ''; position: absolute; left: -5px; top: -3px; width: 12px; height: 10px; border-radius: 2px 2px 0 0; background: #ff4436; clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%) }
+.line q.on { display: block } .line q::after { content: none } /* (a q draws a quotation mark after itself: it looked like "1x" under the bar, his picture) */
 /* (the time under the mouse: a little label whose point stands just over the timeline, half out of the bar; the bar's hide tab steps aside meanwhile) */
 .line s { position: absolute; z-index: 2; bottom: calc(100% - 3px); padding: 4px 9px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 12px; letter-spacing: .02em; font-variant-numeric: tabular-nums; white-space: nowrap; color: #fff; background: rgb(14,34,48); border: 1px solid rgba(160,205,235,.24); box-shadow: 0 6px 18px rgba(0,0,0,.5); transform: translate(-50%, 3px); pointer-events: none; opacity: 0; transition: opacity .12s, transform .12s }
 .line s::after { content: ''; position: absolute; left: 50%; bottom: -5px; width: 8px; height: 8px; margin-left: -5px; background: inherit; border: solid rgba(160,205,235,.24); border-width: 0 1px 1px 0; transform: rotate(45deg) }
 .line s.on { opacity: 1; transform: translate(-50%, 0) }
+/* (the highlights on the line: the watched player's a small upright bar, flags a flag in the colour of the team that did it, the gold box a diamond, the round's end a line through it) */
+.line p { position: absolute; inset: 0; margin: 0; pointer-events: none }
+.line a { position: absolute; top: 10px; width: 3px; height: 12px; margin-left: -1.5px; border-radius: 2px; background: var(--c); box-shadow: 0 0 0 1px rgba(6,20,31,.6); transition: transform .12s }
+.line a.f { top: 8px; width: 7px; height: 14px; margin-left: -1px; border-radius: 0; background: none; box-shadow: none; transform-origin: 1px 100% }
+.line a.f::before { content: ''; position: absolute; left: 0; top: 0; width: 2px; height: 100%; border-radius: 1px; background: var(--c) }
+.line a.f::after { content: ''; position: absolute; left: 2px; top: 0; width: 6px; height: 7px; background: var(--c); clip-path: polygon(0 0, 100% 50%, 0 100%) }
+.line a.g { top: 12.5px; width: 7px; height: 7px; margin-left: -3.5px; border-radius: 1.5px; transform: rotate(45deg) }
+/* (the round's end: a small chequered flag, his wish 2026-12-10; teams full: a triangle up, no longer full: down) */
+.line a.r { top: 7px; width: 11px; height: 15px; margin-left: -1px; border-radius: 0; background: none; box-shadow: none; transform-origin: 1px 100% }
+.line a.r::before, [data-do=mark] b.r::before { content: ''; position: absolute; left: 0; top: 0; width: 2px; height: 100%; border-radius: 1px; background: #e8f2f8 }
+.line a.r::after, [data-do=mark] b.r::after { content: ''; position: absolute; left: 2px; top: 0; width: 9px; height: 6px; background: repeating-conic-gradient(#f4f8fa 0 25%, #14202a 0 50%) 0 0 / 6px 6px; box-shadow: 0 0 0 .5px rgba(6,20,31,.6) }
+.line a.u, .line a.d { top: 12px; width: 9px; height: 8px; margin-left: -4.5px; border-radius: 0; box-shadow: none; clip-path: polygon(50% 0, 100% 100%, 0 100%) } .line a.d { clip-path: polygon(0 0, 100% 0, 50% 100%) }
+.line a.near { transform: scale(1.45) } .line a.g.near { transform: rotate(45deg) scale(1.45) }
+/* (zoomed in: a scroll bar under the timeline; its thumb is what the timeline shows, moved = along, its ends pulled = wider / narrower) */
+.zoom { position: absolute; left: 0; right: 0; top: 25px; height: 10px; display: none; cursor: default }
+.zoom.on { display: block }
+.zoom::before { content: ''; position: absolute; left: 0; right: 0; top: 4px; height: 3px; border-radius: 2px; background: rgba(160,205,235,.14) }
+.zoom span { position: absolute; top: 2px; height: 7px; border-radius: 4px; background: rgba(160,205,235,.45); cursor: grab; transition: background .15s }
+.zoom span:hover, .zoom.held span { background: rgba(214,234,246,.85) } .zoom.held span { cursor: grabbing }
+.zoom u { position: absolute; top: -3px; bottom: -3px; width: 8px; cursor: ew-resize } .zoom u.l { left: -4px } .zoom u.r { right: -4px }
+.zoom em { position: absolute; z-index: 1; top: 1px; width: 2px; height: 9px; margin-left: -1px; border-radius: 1px; background: #ff4436; pointer-events: none; display: none } .zoom em.on { display: block } /* (the marker in all of the battle; .here: where it is) */
+.zoom em.here { width: 4px; height: 4px; top: 3.5px; margin-left: -2px; border-radius: 50%; background: #fff }
 .bar.tip [data-do=hide] { opacity: 0; pointer-events: none }
-[data-do=cam], [data-do=players], [data-do=set] { width: 32px; height: 32px; margin-left: -4px; border-radius: 50% }
-[data-do=cam] svg, [data-do=players] svg, [data-do=set] svg { width: 18px; height: 18px }
+[data-do=cam], [data-do=players], [data-do=set], [data-do=marks] { width: 32px; height: 32px; margin-left: -4px; border-radius: 50% }
+[data-do=cam] svg, [data-do=players] svg, [data-do=set] svg, [data-do=marks] svg { width: 18px; height: 18px }
 [data-do=menu] { gap: 6px; width: 78px; box-sizing: border-box; height: 32px; border-radius: 16px; font-variant-numeric: tabular-nums }
 [data-do=menu] svg { width: 18px; height: 18px }
-[data-do=menu] svg, [data-do=cam] svg, [data-do=players] svg, [data-do=set] svg, [data-do=hide] svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round }
+[data-do=menu] svg, [data-do=cam] svg, [data-do=players] svg, [data-do=set] svg, [data-do=marks] svg, [data-do=hide] svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round }
 /* (a small tab on the bar's upper edge, in its middle; a bit more than what's seen can be clicked) */
 [data-do=hide] { position: absolute; left: 50%; bottom: 100%; width: 50px; height: 17px; margin-left: -25px; border-radius: 10px 10px 0 0; background: rgba(16,38,54,.86); border: 1px solid rgba(160,205,235,.16); border-bottom: 0; box-sizing: border-box; transform-origin: bottom }
 [data-do=hide]:hover { background: rgba(44,74,94,.95) } [data-do=hide]::before { content: ''; position: absolute; inset: -6px -6px 0 }
 [data-do=hide] svg { width: 14px; height: 14px } [data-do=hide] u { text-decoration: none; margin: 1px 0 0 3px; font-size: 10px; font-weight: 600; line-height: 1 }
 [data-do=menu] span { min-width: 34px; text-align: center }
-[data-do=menu].on, [data-do=cam].on, [data-do=players].on, [data-do=set].on { color: #fff; background: rgba(160,205,235,.15) } [data-do=menu].other, [data-do=cam].other, [data-do=players].other, [data-do=set].other { color: #76ff33 }
-/* (its middle over the button's: 12 + 3 x (32 + 6) + 78 / 2 - 264 / 2; a narrow window: 8 px from its edge) */
-.menu { position: absolute; right: max(33px, 8px - max(16px, (100vw - 860px) / 2)); bottom: 62px; width: 264px; box-sizing: border-box; padding: 14px 16px; border-radius: 16px; opacity: 0; visibility: hidden; transform: translateY(6px); transition: opacity .15s, transform .15s, visibility 0s .15s }
+[data-do=menu].on, [data-do=cam].on, [data-do=players].on, [data-do=set].on, [data-do=marks].on { color: #fff; background: rgba(160,205,235,.15) } [data-do=menu].other, [data-do=cam].other, [data-do=players].other, [data-do=set].other, [data-do=marks].other { color: #76ff33 }
+/* (each one's middle over its button's, from the bar's right end (wherever that is: (100vw - --w) / 2 from the window's): 12 + n x (32 + 6) + 32 / 2 - its width / 2; a narrow window: 8 px from its edge) */
+.menu { position: absolute; bottom: 62px; width: 264px; box-sizing: border-box; padding: 14px 16px; border-radius: 16px; opacity: 0; visibility: hidden; transform: translateY(6px); transition: opacity .15s, transform .15s, visibility 0s .15s }
 .menu.on { opacity: 1; visibility: visible; transform: none; transition: opacity .15s, transform .15s }
+/* (the speed's is on the left, beside play: 9 + 36 + 10 + 32 + 10 + 78 / 2 - 264 / 2) */
+.menu.speed { left: 4px }
 .now { text-align: center; font-size: 18px; font-variant-numeric: tabular-nums }
 .ends span { flex: 1; text-align: center } .ends span:first-child { text-align: left } .ends span:last-child { text-align: right }
 .ends { display: flex; margin: -4px 0 12px; font-size: 11px; color: #8fb2c6 }
@@ -1542,7 +1813,7 @@ svg { width: 16px; height: 16px; fill: currentColor; pointer-events: none }
 [data-do=speed] { flex: 1; height: 28px; border-radius: 8px; font-size: 12px; background: rgba(160,205,235,.08) }
 [data-do=speed].on { color: #06141f; background: #76ff33 }
 /* (12 + 2 x (32 + 6) + 32 / 2 - 212 / 2) */
-.menu.views { right: max(-2px, 8px - max(16px, (100vw - 860px) / 2)); width: 212px; padding: 8px }
+.menu.views { right: max(-2px, 8px - max(16px, (100vw - var(--w)) / 2)); width: 212px; padding: 8px }
 [data-do=view] { justify-content: space-between; height: 36px; padding: 0 8px 0 12px; border-radius: 10px }
 [data-do=view].on { color: #76ff33 }
 [data-do=view] u, [data-do=smooth] u, [data-do=auto] u { text-decoration: none; min-width: 28px; box-sizing: border-box; padding: 2px 6px; border-radius: 6px; text-align: center; font-size: 11px; color: #c9dfec; background: rgba(160,205,235,.14) }
@@ -1554,9 +1825,27 @@ svg { width: 16px; height: 16px; fill: currentColor; pointer-events: none }
 .menu .on em { background: #4fce2c } .menu .on em::after { transform: translateX(12px) }
 .how { padding: 6px 12px 4px; font-size: 11px; line-height: 1.55; color: #8fb2c6 } .menu.speed .how { padding: 10px 0 0; text-align: center }
 /* (12 + 32 + 6 + 32 / 2 - 240 / 2) */
-.menu.players { right: max(-54px, 8px - max(16px, (100vw - 860px) / 2)); width: 240px; padding: 8px }
+.menu.players { right: max(-54px, 8px - max(16px, (100vw - var(--w)) / 2)); width: 240px; padding: 8px }
+/* (12 + 3 x (32 + 6) + 32 / 2 - 292 / 2; whose they are at the top, a row for each kind: how it looks on the line, its name, how many, its switch) */
+.menu.marks { right: max(-4px, 8px - max(16px, (100vw - var(--w)) / 2)); width: 292px; padding: 8px }
+.whose { display: flex; gap: 8px; align-items: baseline; padding: 4px 8px 8px 12px; font-weight: 600; font-size: 10px; letter-spacing: .09em; text-transform: uppercase; color: #8fb2c6 }
+.whose span { flex: 1 } .whose i { font-style: normal; font-size: 12px; letter-spacing: 0; text-transform: none; color: #dcebf4; overflow: hidden; text-overflow: ellipsis; white-space: pre; max-width: 150px }
+[data-do=mark], [data-do=snap] { justify-content: flex-start; gap: 10px; height: 32px; padding: 0 8px 0 12px; border-radius: 9px; color: #dcebf4 }
+[data-do=mark]:active, [data-do=snap]:active { transform: none } [data-do=mark] span, [data-do=snap] span { flex: 1; white-space: nowrap } [data-do=mark] em, [data-do=snap] em { flex: none }
+[data-do=mark] u { text-decoration: none; font-size: 11px; color: #8fb2c6; font-variant-numeric: tabular-nums }
+.menu.marks .every { margin-top: 7px; position: relative } .menu.marks .every::before { content: ''; position: absolute; left: 12px; right: 8px; top: -4px; height: 1px; background: rgba(160,205,235,.14) }
+[data-do=snap] svg { flex: none; width: 12px; height: 12px; margin: 0 -1px; fill: none; stroke: #9fc3da; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round }
+[data-do=mark].gone { display: none }
+/* (the sample: as on the line, a little bigger) */
+[data-do=mark] b { position: relative; flex: none; width: 10px; height: 14px }
+[data-do=mark] b::before { content: ''; position: absolute; left: 3.5px; top: 1px; width: 3px; height: 12px; border-radius: 2px; background: var(--c) }
+[data-do=mark] b.f::before { left: 1px; top: 0; width: 2px; height: 14px; border-radius: 1px } [data-do=mark] b.f::after { content: ''; position: absolute; left: 3px; top: 0; width: 7px; height: 8px; background: var(--c); clip-path: polygon(0 0, 100% 50%, 0 100%) }
+[data-do=mark] b.g::before { left: 1.5px; top: 3px; width: 7px; height: 7px; border-radius: 1.5px; transform: rotate(45deg) }
+[data-do=mark] b.r::before { left: 0; top: 0; height: 14px; border-radius: 1px }
+[data-do=mark] b.u::before, [data-do=mark] b.d::before { left: .5px; top: 3px; width: 9px; height: 8px; border-radius: 0; clip-path: polygon(50% 0, 100% 100%, 0 100%) } [data-do=mark] b.d::before { clip-path: polygon(0 0, 100% 0, 50% 100%) }
+.menu.marks .keys { margin-top: 5px; padding-top: 8px; border-top: 1px solid rgba(160,205,235,.14) } .menu.marks .keys.zoomkey { margin-top: 0; padding-top: 4px; border: 0 }
 /* (12 + 32 / 2 - 400 / 2; a table: what, your team, enemy team; the teams in the colours their plates have) */
-.menu.see { right: max(-172px, 8px - max(16px, (100vw - 860px) / 2)); width: 400px; padding: 14px 12px 12px }
+.menu.see { right: max(-172px, 8px - max(16px, (100vw - var(--w)) / 2)); width: 400px; padding: 14px 12px 12px }
 .grid { display: grid; grid-template-columns: 1fr 94px 94px; align-items: center }
 .grid b { padding-bottom: 10px; font-weight: 600; font-size: 10px; letter-spacing: .09em; text-transform: uppercase; text-align: center; color: #7db4ff } .grid b + b { color: #ff8873 }
 .grid span, [data-do=see] { height: 40px; box-sizing: border-box; border-top: 1px solid rgba(160,205,235,.1) }
@@ -1592,7 +1881,11 @@ const ICON = { play: 'M5 2.6c0-.7.8-1.1 1.4-.8l7.4 5.3c.5.4.5 1.1 0 1.5l-7.4 5.5
 ICON.set = 'M2.500 4.800h5.300M11.200 4.800h2.300M2.500 11.200h2.300M8.200 11.200h5.300M9.500 6.500a1.700 1.700 0 1 0 0-3.400a1.700 1.700 0 0 0 0 3.400zM6.500 12.900a1.700 1.700 0 1 0 0-3.400a1.700 1.700 0 0 0 0 3.400z';
 ICON.far = 'M1.500 8s2.400-4.300 6.500-4.300S14.500 8 14.500 8s-2.400 4.300-6.500 4.300S1.500 8 1.500 8zM8 6.100a1.900 1.900 0 1 0 0 3.800a1.900 1.900 0 0 0 0-3.800z';
 ICON.chat = 'M3.500 3h9c.8 0 1.500.7 1.500 1.500v5c0 .8-.7 1.500-1.500 1.500H7.600l-3.100 2.500V11h-1C2.700 11 2 10.300 2 9.500v-5C2 3.700 2.700 3 3.500 3z';
-ICON.tip = 'M4.500 5.500h7a2.500 2.500 0 0 1 0 5h-7a2.500 2.500 0 0 1 0-5zM5.500 8h5';
+ICON.radar = 'M8 1.500a6.500 6.500 0 1 0 0 13a6.500 6.500 0 0 0 0-13zM8 4.800a3.200 3.200 0 1 0 0 6.400a3.200 3.200 0 0 0 0-6.400zM8 8l4.300-4.300';
+ICON.tip ='M4.500 5.500h7a2.500 2.500 0 0 1 0 5h-7a2.500 2.500 0 0 1 0-5zM5.500 8h5';
+ICON.marks = 'M8 1.9l1.8 3.8 4.1.5-3 2.9.8 4.1L8 11.2l-3.7 2 .8-4.1-3-2.9 4.1-.5z';
+ICON.snap = 'M3.500 2.500h3v5.500a1.500 1.500 0 0 0 3 0V2.500h3v5.500a4.500 4.500 0 0 1-9 0zM3.500 5.200h3M9.500 5.200h3';
+ICON.fps = 'M2.500 11.500a5.500 5.500 0 1 1 11 0M8 11.500l2.800-3.600';
 ICON.players = 'M8 7.600a2.800 2.800 0 1 0 0-5.600a2.800 2.800 0 0 0 0 5.600zM2.800 14c0-2.600 2.300-4.200 5.200-4.200s5.200 1.600 5.200 4.200';
 const svg = (n, cls = '') => `<svg class="${cls}" viewBox="0 0 16 16"><path d="${ICON[n]}"/></svg>`;
 // the picture it jumps from, over everything but the bar: after a moment (not for short ones) it turns grey, with three dots
@@ -1635,15 +1928,17 @@ function buildBar() {
   if (!document.documentElement || bar) return;
   const host = document.createElement('div'), root = host.attachShadow({ mode: 'open' });
   root.innerHTML = `<style>${CSS}</style><div class="bar"><div data-do="play">${svg('pause', 'a')}${svg('play', 'b')}</div><div data-do="start">${svg('start')}</div>
-<div class="time at"></div><div class="line way"><i></i><i class="done"></i><b></b><s></s></div><div class="time all"></div><div data-do="menu">${svg('speed')}<span></span></div><div data-do="cam">${svg('cam')}</div><div data-do="players">${svg('players')}</div><div data-do="set">${svg('set')}</div><div data-do="hide">${svg('hide')}<u>T</u></div>
+<div data-do="menu">${svg('speed')}<span></span></div><div class="time at"></div><div class="line way"><i></i><i class="done"></i><p></p><q></q><b></b><s></s><div class="zoom"><span><u class="l"></u><u class="r"></u></span><em class="here on"></em><em class="cue"></em></div></div><div class="time all"></div><div data-do="marks">${svg('marks')}</div><div data-do="cam">${svg('cam')}</div><div data-do="players">${svg('players')}</div><div data-do="set">${svg('set')}</div><div data-do="hide">${svg('hide')}<u>T</u></div>
 <div class="menu views"><div data-do="view" data-n="1">Player's view<u>F1</u></div><div data-do="view" data-n="2">Spectator<u>F2</u></div><div data-do="smooth"><span>Smooth camera</span><em></em><u>F3</u></div><div class="how">W A S D to fly<br>Left Ctrl up, left Shift down<br>Right mouse button + wheel for the speed<br>Drag to look around, Esc to stop</div></div>
+<div class="menu marks"><div class="whose"><span>Highlights</span><i></i></div>${MARKS.map(([k, text, mine], i) => `<div data-do="mark" data-k="${k}" class="${!mine && MARKS[i - 1][2] ? 'every' : ''}"><b class="${PIN_SHAPE[k] || ''}"></b><span>${text}</span><u></u><em></em></div>`).join('')}<div data-do="snap" class="every">${svg('snap')}<span>Snap to highlight</span><em></em></div><div class="keys"><span>Previous / next</span><u>\u2191</u><u>\u2193</u></div><div class="keys zoomkey"><span>Back to the marker</span><u>Backspace</u></div><div class="keys zoomkey"><span>Zoom the timeline</span><u>Alt + wheel</u></div><div class="keys zoomkey"><span>Move along it</span><u>Ctrl + wheel</u></div></div>
 <div class="menu players"><input type="text" placeholder="Search" maxlength="40" spellcheck="false" autocomplete="off"><div class="list"></div><div data-do="auto"><span>Auto switch</span><em></em><u>F4</u></div><div class="keys"><span>Previous / next</span><u>F6</u><u>F7</u></div></div>
-<div class="menu see${RAIL ? '' : ' no'}"><div class="grid"><span></span><b>Your team</b><b>Enemy team</b>${[['hp', 'HP bar'], ['gun', 'Reload bar'], ['far', 'Unlimited draw distance']].map(([k, text]) => `<span>${k === 'far' ? svg('far') : `<i class="${k}"></i>`}${text}</span><div data-do="see" data-k="${k}" data-s="0"><em></em></div><div data-do="see" data-k="${k}" data-s="1"><em></em></div>`).join('')}</div><div class="how">Enemies' HP, others' reload: Railgun Master only</div><div class="more">${[['chat', 'Hide chat'], ['tip', 'Hide tooltips']].map(([n, text], s) => `<div data-do="see" data-k="hide" data-s="${s}">${svg(n)}${text}<em></em></div>`).join('')}</div></div>
+<div class="menu see${RAIL ? '' : ' no'}"><div class="grid"><span></span><b>Your team</b><b>Enemy team</b>${[['hp', 'HP bar'], ['gun', 'Reload bar'], ['far', 'Unlimited draw distance']].map(([k, text]) => `<span>${k === 'far' ? svg('far') : `<i class="${k}"></i>`}${text}</span><div data-do="see" data-k="${k}" data-s="0"><em></em></div><div data-do="see" data-k="${k}" data-s="1"><em></em></div>`).join('')}</div><div class="how">Enemies' HP, others' reload: Railgun Master only</div><div class="more">${[['hide', 0, 'chat', 'Hide chat'], ['hide', 1, 'tip', 'Hide tooltips'], ['radar', 0, 'radar', 'Player\'s radar'], ['radar', 1, 'radar', 'Spectator\'s radar'], ['info', 0, 'players', 'Player info'], ['info', 1, 'fps', 'FPS & ping']].map(([k, s, n, text]) => `<div data-do="see" data-k="${k}" data-s="${s}">${svg(n)}${text}<em></em></div>`).join('')}</div></div>
 <div class="menu speed"><div class="now"></div><div class="line slide"><i></i><i class="done"></i><b></b></div><div class="ends"><span>0.1x</span><span>1x</span><span>2x</span></div>
 <div class="speeds">${SPEEDS.map((x) => `<div data-do="speed" data-x="${x}">${x}x</div>`).join('')}</div><div class="how">Or the mouse wheel</div></div></div>`;
   const q = (s) => root.querySelector(s);
-  bar = { host, root, box: q('.bar'), who: q('[data-do=players]'), people: q('.menu.players'), search: q('input'), list: q('.list'), auto: q('[data-do=auto]'), listed: '', found: [], play: q('[data-do=play]'), at: q('.at'), all: q('.all'), line: q('.way'), done: q('.way .done'), knob: q('.way b'), tip: q('.way s'), button: q('[data-do=menu]'), label: q('[data-do=menu] span'),
-    menu: q('.menu.speed'), gear: q('[data-do=set]'), see: q('.menu.see'), sees: [...root.querySelectorAll('[data-do=see]')], cam: q('[data-do=cam]'), views: q('.menu.views'), view: [...root.querySelectorAll('[data-do=view]')], smooth: q('[data-do=smooth]'), now: q('.now'), slide: q('.slide'), slideDone: q('.slide .done'), slideKnob: q('.slide b'), speeds: [...root.querySelectorAll('[data-do=speed]')] };
+  bar = { host, root, box: q('.bar'), who: q('[data-do=players]'), people: q('.menu.players'), search: q('input'), list: q('.list'), auto: q('[data-do=auto]'), listed: '', found: [], play: q('[data-do=play]'), at: q('.at'), all: q('.all'), line: q('.way'), done: q('.way .done'), pins: q('.way p'), pinSign: '', near: null, snap: null, downX: 0, star: q('[data-do=marks]'), hl: q('.menu.marks'), whose: q('.whose i'), rows: [...root.querySelectorAll('[data-do=mark]')], snapRow: q('[data-do=snap]'), zoom: q('.zoom'), thumb: q('.zoom span'), zoomL: q('.zoom .l'), zoomR: q('.zoom .r'), zoomNow: q('.zoom em.here'), zoomCue: q('.zoom em.cue'), cue: q('.way q'), pinView: '', knob: q('.way b'), tip: q('.way s'), button: q('[data-do=menu]'), label: q('[data-do=menu] span'),
+    menu: q('.menu.speed'), gear: q('[data-do=set]'), see: q('.menu.see'), sees: [...root.querySelectorAll('[data-do=see]')], cam: q('[data-do=cam]'), views: q('.menu.views'), view: [...root.querySelectorAll('[data-do=view]')], smooth: q('[data-do=smooth]'), now: q('.menu.speed .now'), slide: q('.slide'), slideDone: q('.slide .done'), slideKnob: q('.slide b'), speeds: [...root.querySelectorAll('[data-do=speed]')] };
+  for (const r of bar.rows) { const c = PIN[r.dataset.k] ?? '#4aa3ff'; if (c) r.querySelector('b').style.setProperty('--c', c); } // (flags: as his team's look)
   document.documentElement.append(host);
 }
 /** The players' menu: whoever fits what's typed, by team. Only made anew when something changed. */
@@ -1696,7 +1991,7 @@ function hint(text, ms = 1000, left = false) {
   hinted.host.toggleAttribute('on', true);
   real.timeout(() => { if (hinted.n === n) hinted.host.toggleAttribute('on', false); }, ms);
 }
-/** The speed's menu, the views', the players', the bars' settings ('speed', 'views', 'players', 'see', '' = none). */
+/** The speed's menu, the views', the players', the bars' settings, the highlights' ('speed', 'views', 'players', 'see', 'marks', '' = none). */
 function openMenu(which) { if (menu !== which) { menu = which; tellEsc(); } }
 let escMine = false;
 /** Whose is Esc: the page's (a menu is open, the mouse turns the view) or the window's, which closes with the second one? */
@@ -1719,7 +2014,85 @@ function stays(e) {
 }
 /** Where on a line the mouse is, 0 - 1. */
 const part = (line, e) => { const r = line.getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientX - r.left) / (r.width || 1))); };
-const timeAt = (e) => tape.from + (tape.end - tape.from) * part(bar.line, e);
+// the timeline's zoom (his ask 2026-12-10: the markers too close to pick one; all of the battle is the farthest out): Alt + the mouse wheel over the timeline zooms in / out,
+// Ctrl + the wheel (or sideways) goes along it (his keys, 2026-12-10; the wheel alone is the replay's speed there too). The marker is put in the middle (his wish 2026-12-10); the scroll bar's thumb
+// is placed by its middle (as the marker's tick is), so the two stay one over the other also at its least width. Round the marker (his ask 2026-12-10, as in DaVinci Resolve: it stays where it is on the screen and the timeline grows round it), else where it is; neither in sight: round the mouse. Zoomed in, a scroll bar under it: its thumb is what's shown, moved = along, its ends pulled = wider / narrower, a click beside it = there.
+// It follows the time when that goes out at its right end (playing), and shows where a jump went; scrolled away from the time by him: it stays
+const ZOOM = { least: 20000, step: 0.8, thumb: 24, notch: 60 }; // (least: ms shown at most zoomed in; step: per wheel notch; thumb: px at least)
+let zoom = null, scroll = null, zoomWheel = 0, cue = null; // (zoom: { a, b: ms shown, was: the time was in it, bring: show where a jump went, fresh: just moved by him }, null = all. scroll: the scroll bar held { k: 'pan' | 'l' | 'r', x, a, b, px })
+const viewOf = () => (zoom ? [zoom.a, zoom.b] : [tape.from, tape.end]);
+/** Shows a to b (at least ZOOM.least, inside the battle); all of it = not zoomed. */
+function zoomTo(a, b) {
+  const len = tape.end - tape.from, w = Math.min(len, Math.max(Math.min(ZOOM.least, len), b - a));
+  if (w >= len - 1) { zoom = null; return; }
+  a = Math.min(tape.end - w, Math.max(tape.from, a));
+  zoom = { a, b: a + w, was: false, bring: !!(zoom && zoom.bring), fresh: true };
+}
+/** In (f < 1) or out, t staying where it is. */
+function zoomBy(f, t) {
+  const [a, b] = viewOf(), len = tape.end - tape.from, w = Math.min(len, Math.max(Math.min(ZOOM.least, len), (b - a) * f)), na = t - (t - a) * (w / (b - a));
+  zoomTo(na, na + w);
+}
+// the marker (his ask 2026-12-10): where the timeline was clicked last (where that jump went: a snapped one 3 s before the highlight); it stays there while the time goes on
+/** The marker there (null: none). */
+function setCue(t) { cue = t == null ? null : Math.min(tape.end, Math.max(tape.from, t)); }
+/** Backspace: back to the marker. */
+function toCue() {
+  if (dead || !playing) return;
+  if (cue == null) { hint('No marker yet: click on the timeline'); return; }
+  jump(cue); hint('Back to the marker');
+}
+/** Alt / Ctrl + the mouse wheel over the timeline: the marker in the middle; without one round where it is (it stays on the screen), out of sight round the mouse. */
+function zoomWheelBy(e) {
+  const [a, b] = viewOf(), now_ = drag != null ? drag : here(), side = e.ctrlKey ? e.deltaY || e.deltaX : Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : 0, px = (d) => (e.deltaMode ? d * 40 : d);
+  wake();
+  if (side) { const d = (px(side) / 600) * (b - a); zoomTo(a + d, b + d); return; }
+  if (!e.deltaY) return;
+  if (zoomWheel * e.deltaY < 0) zoomWheel = 0;
+  zoomWheel += px(e.deltaY);
+  if (Math.abs(zoomWheel) < ZOOM.notch) return;
+  const f = zoomWheel < 0 ? ZOOM.step : 1 / ZOOM.step, len = tape.end - tape.from, w = Math.min(len, Math.max(Math.min(ZOOM.least, len), (b - a) * f));
+  zoomWheel = 0;
+  if (cue != null) { zoomTo(cue - w / 2, cue + w / 2); return; } // (the marker in the middle, wherever it was: his wish 2026-12-10; at the battle's ends as near as it goes)
+  zoomBy(f, now_ >= a && now_ <= b ? now_ : timeAt(e));
+}
+/** The scroll bar pressed: on the thumb (along), one of its ends (wider / narrower), beside it (its middle there, then along). */
+function grabScroll(e, way) {
+  const k = way.includes(bar.zoomL) ? 'l' : way.includes(bar.zoomR) ? 'r' : 'pan';
+  if (k === 'pan' && !way.includes(bar.thumb)) { const [a, b] = viewOf(), t = tape.from + (tape.end - tape.from) * part(bar.zoom, e); zoomTo(t - (b - a) / 2, t + (b - a) / 2); }
+  const [a, b] = viewOf();
+  scroll = { k, x: e.clientX, a, b, px: Math.max(1, bar.zoom.getBoundingClientRect().width) };
+}
+function moveScroll(e) {
+  const s = scroll, len = tape.end - tape.from, w = s.b - s.a, d = ((e.clientX - s.x) / s.px) * len;
+  if (s.k === 'pan') zoomTo(s.a + d, s.b + d);
+  else if (s.k === 'l') zoomTo(Math.max(tape.from, Math.min(s.a + d, s.b - ZOOM.least)), s.b);
+  else zoomTo(s.a, Math.min(tape.end, Math.max(s.b + d, s.a + ZOOM.least)));
+}
+/** Every frame (zoomed in, nothing held): the time went out at the right end while it was in it = a page on; a jump = it in the middle. */
+function followView(t) {
+  if (!zoom || drag != null || scroll) return;
+  const w = zoom.b - zoom.a, inside_ = t >= zoom.a && t <= zoom.b;
+  if (!inside_ && (zoom.bring || (zoom.was && !zoom.fresh))) { const a = zoom.was && t > zoom.b && t - zoom.b < w / 4 ? t - w / 20 : t - w / 2; zoomTo(a, a + w); }
+  if (zoom) { zoom.bring = false; zoom.fresh = false; zoom.was = t >= zoom.a && t <= zoom.b; }
+}
+const timeAt = (e) => { const [a, b] = viewOf(); return a + (b - a) * part(bar.line, e); };
+/** The highlight the mouse is at on the timeline (HL.near px beside it at most), or null. Snap off: it's still said what it is, but a click goes where it was (pointerdown). */
+function markAt(e) {
+  const r = bar.line.getBoundingClientRect(), [a, b] = viewOf(), len = b - a || 1;
+  let best = null, d = HL.near + 0.5;
+  for (const m of shownMarks()) { const dx = Math.abs(e.clientX - (r.left + ((m.t - a) / len) * r.width)); if (dx < d) { d = dx; best = m; } }
+  return best;
+}
+// (a highlight's look on the line: the watched player's own colour each, flags in the colour of the team that did it, as the plates have it)
+const PIN = { kills: '#9dff5c', deaths: '#ff5a4a', multi: '#ffb02e', hits: '#c18cff', gold: '#ffd23f', full: '#3ddbd9', thin: '#ff7eb6', round: '' };
+function pinColour(m) {
+  if (m.k in PIN) return PIN[m.k];
+  if (!m.side) return '#c9dfec';
+  const legacy = !!(T.client && T.client.settings && T.client.settings.legacyTeams), b = ((players().find((p) => p.me) || {}).team || '').endsWith('_B');
+  return (m.side === 1) !== (legacy && !b) ? '#4aa3ff' : '#ff5a4a';
+}
+const PIN_SHAPE = { home: 'f', flags: 'f', gold: 'g', round: 'r', full: 'u', thin: 'd' }, PIN_RANK = ['kills', 'deaths', 'hits', 'multi', 'flags', 'home', 'full', 'thin', 'gold', 'round'];
 function mouse(k, e) {
   // (the spectator looks around: not for the bar. The mouse is put back where it was afterwards: not a move either)
   if (turn && (k === 'mousemove' || k === 'pointermove')) {
@@ -1740,8 +2113,9 @@ function mouse(k, e) {
   if (!bar || !playing || dead) return;
   if (tab) { if (k === 'pointerdown') { pressed = false; openMenu(''); } if (k === 'click' && way.includes(tab)) follow(tabRow(way)); if (k !== 'pointerup') return; }
   if (menu === 'players' && (way.includes(bar.list) || way.includes(bar.search)) && ['wheel', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'mousemove', 'pointermove'].includes(k)) { inside = true; pressed = false; return true; }
+  if (k === 'wheel' && way.includes(bar.line) && !(e.buttons & 2) && (e.altKey || e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY))) { zoomWheelBy(e); return; } // (over the timeline: Alt = its zoom, Ctrl / sideways = along it)
   if (k === 'wheel') {
-    const by = e.deltaY || (e.shiftKey ? e.deltaX : 0), fly = !!e.altKey || !!(e.buttons & 2); // (with Shift held, on the way down, it scrolls sideways; fly: the right mouse button or Alt held = how fast he flies)
+    const by =e.deltaY || (e.shiftKey ? e.deltaX : 0), fly = !!e.altKey || !!(e.buttons & 2); // (with Shift held, on the way down, it scrolls sideways; fly: the right mouse button or Alt held = how fast he flies)
     if (!by || (fly && !spot)) return;
     if (wheel * by < 0 || fly !== wheelFly) wheel = 0;
     wheelFly = fly;
@@ -1751,21 +2125,26 @@ function mouse(k, e) {
   }
   if (k === 'pointermove') {
     inside = way.includes(bar.host);
-    if (drag != null) drag = timeAt(e);
-    hover = drag == null && !slide && way.includes(bar.line) ? timeAt(e) : null;
+    // (pressed on a highlight: its jump, unless the mouse goes on from there)
+    if (drag != null && !(bar.snap && Math.abs(e.clientX - bar.downX) <= 3)) { bar.snap = null; drag = timeAt(e); }
+    if (scroll) moveScroll(e);
+    const over_ = drag == null && !slide && !scroll && way.includes(bar.line) && !way.includes(bar.zoom);
+    hover = over_ ? timeAt(e) : null;
+    bar.near = over_ ? markAt(e) : null;
     if (slide) setSpeed(speedOf(part(bar.slide, e)));
   }
   if (k === 'pointerdown') {
     pressed = !menu && !way.includes(bar.host); // (with the menu open a click beside it only closes that)
-    if (menu && !way.includes(bar.menu) && !way.includes(bar.button) && !way.includes(bar.views) && !way.includes(bar.cam) && !way.includes(bar.people) && !way.includes(bar.who) && !way.includes(bar.see) && !way.includes(bar.gear)) openMenu('');
+    if (menu && ![bar.menu, bar.button, bar.views, bar.cam, bar.people, bar.who, bar.see, bar.gear, bar.hl, bar.star].some((x) => way.includes(x))) openMenu('');
     if (turn) { turn.down = true; turn.from = turn.way; } else if (pressed && spot) turn = { down: true, from: 0, x: 0, y: 0, cx: e.clientX, cy: e.clientY, way: 0, locked: false };
     if (e.button !== 0) return;
+    if (way.includes(bar.zoom)) { if (bar.zoom.setPointerCapture) bar.zoom.setPointerCapture(e.pointerId); grabScroll(e, way); return; }
     const l = way.find((x) => x === bar.line || x === bar.slide);
     if (!l) return;
     if (l.setPointerCapture) l.setPointerCapture(e.pointerId); // (goes on beside it)
-    if (l === bar.line) drag = timeAt(e); else { slide = true; setSpeed(speedOf(part(l, e))); }
+    if (l === bar.line) { const m = SNAP ? markAt(e) : null; bar.snap = m; bar.downX = e.clientX; drag = m ? Math.max(tape.from, m.t - HL.lead) : timeAt(e); } else { slide = true; setSpeed(speedOf(part(l, e))); }
   }
-  if (k === 'pointerup') { const to = drag; drag = null; slide = false; if (to != null) jump(to); }
+  if (k === 'pointerup') { const to = drag; drag = null; bar.snap = null; slide = false; scroll = null; if (to != null) { setCue(to); jump(to); } }
   if (k !== 'click') return;
   const b = way.find((x) => x.dataset && x.dataset.do);
   if (!b) { if (pressed && !way.includes(bar.host)) toggle(); return; } // (the picture itself)
@@ -1775,6 +2154,9 @@ function mouse(k, e) {
   if (b.dataset.do === 'cam') openMenu(menu === 'views' ? '' : 'views');
   if (b.dataset.do === 'players') openMenu(menu === 'players' ? '' : 'players');
   if (b.dataset.do === 'set') openMenu(menu === 'see' ? '' : 'see');
+  if (b.dataset.do === 'marks') openMenu(menu === 'marks' ? '' : 'marks');
+  if (b.dataset.do === 'mark') setMark(b.dataset.k, !MARK_ON[b.dataset.k]);
+  if (b.dataset.do === 'snap') setSnap(!SNAP);
   if (b.dataset.do === 'see') { const k = b.dataset.k, s = Number(b.dataset.s); if (SEE[k]) setSee(k, s, !SEE[k][s]); }
   if (b.dataset.do === 'who') follow(players().find((p) => p.id === b.dataset.id), false);
   if (b.dataset.do === 'view') setEyes(Number(b.dataset.n));
@@ -1783,29 +2165,66 @@ function mouse(k, e) {
   if (b.dataset.do === 'hide') { inside = false; pinned = false; gone = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, at: real.now(), off: false }; }
   if (b.dataset.do === 'speed') setSpeed(Number(b.dataset.x));
 }
-window.addEventListener('mouseout', (e) => { if (!e.relatedTarget) { inside = false; hover = null; } }); // (out of the window)
+window.addEventListener('mouseout', (e) => { if (!e.relatedTarget) { inside = false; hover = null; if (bar) bar.near = null; } }); // (out of the window)
 /** Every frame: the bar as things are. Only what changed, and no element is made anew: one that's gone between press and release gets no click. */
 function draw() {
   if (!bar) return;
   // (held up with T: not over Tab's last rows)
-  const on = playing && !dead && !gone && ((over && !view) || drag != null || slide || inside || menu === 'players' || (jumping && !hush) || real.now() - awake < 2500 || (pinned && !tabOpen()));
+  const on = playing && !dead && !gone && ((over && !view) || drag != null || slide || scroll || inside || menu === 'players' || (jumping && !hush) || real.now() - awake < 2500 || (pinned && !tabOpen()));
   barUp = on;
   if (on !== bar.host.hasAttribute('on')) bar.host.toggleAttribute('on', on);
   // (the mouse pointer: with the bar, and without it (put away) as long as the mouse moves)
   const see = on || !playing || dead || real.now() - moved < 2500;
   if (see !== arrow) { arrow = see; document.documentElement.style.cursor = see ? '' : 'none'; }
-  if (!on) { hover = null; openMenu(''); bar.menu.classList.remove('on'); bar.views.classList.remove('on'); bar.people.classList.remove('on'); bar.see.classList.remove('on'); if (bar.root.activeElement) bar.root.activeElement.blur(); shown = ''; return; }
+  if (!on) { hover = null; bar.near = null; openMenu(''); bar.menu.classList.remove('on'); bar.views.classList.remove('on'); bar.people.classList.remove('on'); bar.see.classList.remove('on'); bar.hl.classList.remove('on'); if (bar.root.activeElement) bar.root.activeElement.blur(); shown = ''; return; }
   if (menu === 'players') drawPlayers();
   const len = tape.end - tape.from || 1, at = Math.min(len, Math.max(0, (view ? view.f.t : pos()) - tape.from)), stands = paused || (over && !view), to = Math.min(len, drag != null ? drag - tape.from : goal != null ? goal - tape.from : at);
-  const tip = drag != null ? drag : hover, tipAt = tip == null ? null : Math.min(len, Math.max(0, tip - tape.from));
-  const now_ = [Math.round((at / len) * 2000), Math.round((to / len) * 2000), clock(to), stands, speed, menu, eyes, who, !!auto, smooth, drag != null, slide, tipAt == null ? '' : Math.round((tipAt / len) * 2000), JSON.stringify(SEE), menu === 'see' ? bar.sees.map((x) => +seeCan(x.dataset.k, Number(x.dataset.s))).join('') : ''].join();
+  followView(to + tape.from);
+  const [va, vb] = viewOf(), X = (x) => ((x + tape.from - va) / (vb - va || 1)) * 100, vSign = zoom ? `${Math.round(va)} ${Math.round(vb)}` : ''; // (X: where on the line, %, ms from the start)
+  // (the label: at a highlight what it is, at its moment)
+  const pin = drag != null ? bar.snap : hover != null ? bar.near : null, tip = pin ? pin.t : drag != null ? drag : hover, tipAt = tip == null ? null : Math.min(len, Math.max(0, tip - tape.from));
+  const whom = watched(), pins = shownMarks(), pinSign = JSON.stringify([whom, MARK_ON, pins.length, pins.length && pinColour(pins.find((m) => m.side) || pins[0])]);
+  const now_ = [vSign, !!scroll, SNAP, cue, pinSign, pin ? `${pin.t} ${pin.k}` : '', menu === 'marks' ? nameOf(whom) : '', Math.round(X(at) * 20), Math.round(X(to) * 20), clock(to), stands, speed, menu, eyes, who, !!auto, smooth, drag != null, slide, tipAt == null ? '' : Math.round(X(tipAt) * 20), JSON.stringify(SEE), menu === 'see' ? bar.sees.map((x) => +seeCan(x.dataset.k, Number(x.dataset.s))).join('') : ''].join();
   if (now_ === shown) return;
   shown = now_;
   bar.tip.classList.toggle('on', tipAt != null);
   bar.box.classList.toggle('tip', tipAt != null);
-  if (tipAt != null) { bar.tip.style.left = `${(tipAt / len) * 100}%`; bar.tip.textContent = clock(tipAt); }
-  bar.done.style.width = `${(at / len) * 100}%`;
-  bar.knob.style.left = `${(to / len) * 100}%`;
+  if (tipAt != null) { bar.tip.style.left = `${X(tipAt)}%`; bar.tip.textContent = pin ? `${clock(tipAt)}  ${groupText(pin)}` : clock(tipAt); }
+  if (pinSign !== bar.pinSign) {
+    bar.pinSign = pinSign; bar.pinView = null; bar.pins.textContent = '';
+    for (const m of [...pins].sort((a, b) => PIN_RANK.indexOf(a.k) - PIN_RANK.indexOf(b.k))) { // (the rarer on top)
+      const a = document.createElement('a');
+      a.className = PIN_SHAPE[m.k] || '';
+      const c = pinColour(m); if (c) a.style.setProperty('--c', c);
+      a.tkMark = m; bar.pins.append(a);
+    }
+  }
+  if (vSign !== bar.pinView) { // (zoomed: where each one is now; one out of it isn't drawn)
+    bar.pinView = vSign;
+    for (const a of bar.pins.children) { const x = X(a.tkMark.t - tape.from); a.style.left = `${x}%`; a.style.display = x < -0.5 || x > 100.5 ? 'none' : ''; }
+  }
+  for (const a of bar.pins.children) a.classList.toggle('near', !!pin && a.tkMark === pin);
+  bar.star.classList.toggle('on', menu === 'marks');
+  bar.star.classList.toggle('other', JSON.stringify(MARK_ON) !== MARK0 || !SNAP);
+  bar.snapRow.classList.toggle('on', SNAP);
+  bar.hl.classList.toggle('on', menu === 'marks');
+  if (menu === 'marks') {
+    const all = marksOf(whom);
+    bar.whose.textContent = nameOf(whom);
+    for (const r of bar.rows) {
+      const k = r.dataset.k, n = all.filter((m) => m.k === k).length, mine = MARKS.find((x) => x[0] === k)[2];
+      r.classList.toggle('on', !!MARK_ON[k]); r.classList.toggle('gone', !mine && !n);
+      r.querySelector('u').textContent = n || mine ? String(n) : '';
+    }
+  }
+  bar.done.style.width = `${Math.min(100, Math.max(0, X(at)))}%`;
+  bar.knob.style.left = `${X(to)}%`; bar.knob.style.visibility = X(to) < -0.5 || X(to) > 100.5 ? 'hidden' : '';
+  // (the scroll bar: its thumb as wide as what's shown, at least ZOOM.thumb px)
+  bar.zoom.classList.toggle('on', !!zoom || !!scroll); bar.zoom.classList.toggle('held', !!scroll);
+  const cueT = drag != null ? drag : cue, cx = cueT == null ? null : X(cueT - tape.from);
+  bar.cue.classList.toggle('on', cx != null && cx >= -0.5 && cx <= 100.5); if (cx != null) bar.cue.style.left = `${cx}%`;
+  bar.zoomNow.style.left = `${(to / len) * 100}%`; bar.zoomCue.classList.toggle('on', cueT != null); if (cueT != null) bar.zoomCue.style.left = `${((cueT - tape.from) / len) * 100}%`;
+  if (zoom) { const f = (vb - va) / len, w = `max(${ZOOM.thumb}px, ${f * 100}%)`, c = ((va + vb) / 2 - tape.from) / len; bar.thumb.style.width = w; bar.thumb.style.left = `clamp(0px, calc(${c * 100}% - ${w} / 2), calc(100% - ${w}))`; } // (by its middle: where the middle of what's shown is in the battle)
   bar.at.textContent = clock(to);
   bar.all.textContent = clock(len);
   bar.play.classList.toggle('stands', stands);
@@ -1891,15 +2310,16 @@ function note(text) {
   box.host.toggleAttribute('off', false); box.host.toggleAttribute('bad', true);
   box.map.textContent = text; box.sub.textContent = '';
 }
-// (what does nothing in a replay: the pause button, the results' buttons; ping and version would be wrong. F11 and Tab work)
-const HIDE = '.BattleHudComponentStyle-pauseButton, .BattleHudFpsComponentStyle-container, .ClientInfoComponentStyle-main, .BattleResultNavigationComponentStyle-commonBlockProBattleButton, .BattleResultNavigationComponentStyle-commonBlockBattleResultNavigation, .BattleResultNavigationComponentStyle-commonBlockButtonNextLeave';
+// (what does nothing in a replay: the pause button, the results' buttons; ping and version would be wrong (FPS & ping: the recorder's in his view, putFps()). F11 and Tab work)
+const HIDE = '.BattleHudComponentStyle-pauseButton, html:not([data-tk-rp-fps]) .BattleHudFpsComponentStyle-container, .ClientInfoComponentStyle-main, .BattleResultNavigationComponentStyle-commonBlockProBattleButton, .BattleResultNavigationComponentStyle-commonBlockBattleResultNavigation, .BattleResultNavigationComponentStyle-commonBlockButtonNextLeave';
 new MutationObserver((_l, o) => {
   if (!document.documentElement) return;
   o.disconnect();
   const s = document.createElement('style');
   s.textContent = `${HIDE} { display: none !important; } [data-tk-live] { opacity: 0 !important; } [data-tk-film], [data-tk-film] * { animation: none !important; transition: none !important; }
     html[data-tk-rp-spec] .BattleTabStatisticComponentStyle-selectedRowBackGround { background-color: var(--row-background-color) !important; }
-    html[data-tk-rp-nochat] .BattleChatComponentStyle-rootDesktop { display: none !important; }`; // (the spectator's Tab: the recorder's row like the others, seenAs())
+    html[data-tk-rp-spec] [data-tk-rp-who] { background-color: var(--selected-row-background-color) !important; }
+    html[data-tk-rp-nochat] .BattleChatComponentStyle-rootDesktop { display: none !important; }`; // (the spectator's Tab: the recorder's row like the others, seenAs(); the followed player's marked instead, tabMark())
   document.documentElement.append(s);
   buildLoad();
   buildBar();
@@ -1907,4 +2327,4 @@ new MutationObserver((_l, o) => {
 window.addEventListener('error', (e) => oops('page', e.error || e.message));
 window.addEventListener('unhandledrejection', (e) => oops('promise', e.reason));
 window.__tkReplay = () => ({ pos: Math.round(view ? view.f.t : pos()), film: film.length ? { n: film.length, from: Math.round(film[0].t), to: Math.round(film[film.length - 1].t), mb: Math.round(reel.bytes / 1e6), view: !!view, seen: !!view && view.seen === view.f } : null, next, of: tape.ms.length, from: tape.from, end: tape.end, playing, over, paused, speed, eyes, who, auto: !!auto, chase: chase && chase.cam, spot, pace, smooth, bar: !!bar && bar.host.hasAttribute('on'), up: barUp, pinned, tune, sounds: [sounds.size, streams.size], jumping, standing: stood != null, errors, room: { of: ROOM.indexOf(limits), files: Math.round((limits.files - FILES.raw) / 1e6), decoded: Math.round((limits.decoded - FILES.made) / 1e6), off: FILM.off }, cam: started == null ? null : camAt(pos()), tank: own });
-Object.assign(window.__tkReplay, { setEyes, follow, players, setSee, told: () => told, see: () => JSON.parse(JSON.stringify(SEE)), seeCan, bar: () => bar, jump, setSpeed, speedOf, placeOf, film: () => film.map((f) => f.t) }); // (tests)
+Object.assign(window.__tkReplay, { setEyes, follow, players, setSee, told: () => told, see: () => JSON.parse(JSON.stringify(SEE)), seeCan, bar: () => bar, jump, marks: shownMarks, marksOf, markJump, setMark, groupText, markOn: () => ({ ...MARK_ON }), setSnap, snap: () => SNAP, zoomBy, zoomTo, viewOf, followView, zoomWheelBy, setCue, cue: () => cue, setSpeed, speedOf, placeOf, film: () => film.map((f) => f.t) }); // (tests)
