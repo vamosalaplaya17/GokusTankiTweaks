@@ -819,6 +819,21 @@ test('replay page: a jump back ends the connection, opens the battle again and r
   assert.ok(P.got.some((x) => x[1] === 'aa14'), 'plays on');
 });
 
+test('replay page: the game\'s chances get the same start before every build of the battle (patch replaySeed): one number per replay, given when the battle\'s connection is opened, the first time and after a jump back', async () => {
+  const P = page(tape(LONG())), seeds = [];
+  assert.equal(P.window.__tkRpSeedV, undefined, 'not before the battle');
+  P.window.__tkRpSeed = (n) => seeds.push(n);
+  await connect(P);
+  const seed = P.window.__tkRpSeedV;
+  assert.ok(Number.isInteger(seed) && seed === (seed | 0), `a 32-bit number: ${seed}`);
+  assert.deepEqual(seeds, [seed], 'the game\'s own generator too, if it is there already');
+  new P.window.WebSocket('wss://x');
+  assert.deepEqual(seeds, [seed, seed], 'again for the next build');
+  const other = page(tape([...LONG().slice(0, 1).map((x) => ({ ...x })), ...LONG().slice(1)]), null, null);
+  await connect(other);
+  assert.equal(other.window.__tkRpSeedV, seed, 'the same replay: the same number');
+});
+
 test('replay page: a jump back opens the battle only once the old picture is out of the page', async () => {
   const P = page(tape(LONG()));
   await connect(P); say(P, 1);
@@ -1997,6 +2012,8 @@ test('the replay window\'s patches: each found once in today\'s script, the resu
   assert.equal(code.split(/"EmojiDisplayData\(texture="/).length - 1, 1);
   assert.ok(/\.hashCode=function\(\)\{var t=[\w$]+\(this\.[\w$]+\);return t=([\w$]+)\(t,31\)\+[\w$]+\(this\.[\w$]+\)\|0,\1\(t,31\)\|0\},[^;]{0,80}\.equals=function\(t\)\{return this===t\|\|t instanceof [\w$]+&&[^;]{0,200}===t\.[\w$]+\}/.test(r.code.slice(r.code.indexOf('"EmojiDisplayData(texture="'), r.code.indexOf('"EmojiDisplayData(texture="') + 700)), 'the chat\'s emoji: their hash without the line (the game changes it in the set; a jump over much chat broke it)');
   assert.equal((r.code.match(/;t\.([\w$]+)\.[\w$]+\(\)>\(t\.[\w$]+\|\|7\);\)t\.\1\.[\w$]+\(0\);/g) || []).length, 1, 'the kill feed before it was laid out: its lines stay (it was empty after every jump back)');
+  assert.equal((r.code.match(/=\("number"==typeof window\.__tkRpSeedV\?window\.__tkRpSeedV:Math\.random\(\)\*Math\.pow\(2,32\)\)\|0,t>>31\)\),window\.__tkRpSeed=function\(o\)\{return function\(n\)\{[\w$]+\(\),o\.[\w$]+=[\w$]+\(n\|0,\(n\|0\)>>31\)\}\}\(this\)\}/g) || []).length, 1, 'the game\'s chances start from what the replay page says, again before every build (the bushes changed after each jump back)');
+  { const again = patcher.REPLAY_PATCHES.find((x) => x.id === 'replaySeed').apply(r.code); assert.ok(again.matches === 1 && again.code === r.code, 'a second time: nothing changes'); }
   assert.equal(r.code.split('window.__tkRpLook&&window.__tkRpLook()||').length - 1, 1, 'no frame limit for a camera that moves while it stands');
   assert.equal(r.code.split('window.__tkHud.away()').length - 1, 6, 'from outside: no reticle, no faded tank, its bars over it or gone, none of the player\'s own sounds, none of his damage numbers');
   assert.equal(r.code.split('titlesOff())||window.__tkHud.away())),n.').length - 1, 1, 'his damage numbers: hidden with V and from outside');
@@ -2008,7 +2025,7 @@ test('the replay window\'s patches: each found once in today\'s script, the resu
   // (a second copy of a place: nothing is guessed)
   const twice = code + code;
   assert.deepEqual(patcher.REPLAY_PATCHES.filter((p) => { try { return (p.apply(twice) || {}).code; } catch { return false; } }).map((p) => p.id), []);
-  assert.deepEqual(patcher.replayScript('').slow, ['replayFx', 'replayBlow', 'replayEmoji', 'replayFeed', 'replayPlate', 'replayRadar', 'replayTeamChat'], 'what only makes it faster doesn\'t stop a replay when it no longer fits');
+  assert.deepEqual(patcher.replayScript('').slow, ['replayFx', 'replayBlow', 'replayEmoji', 'replayFeed', 'replaySeed', 'replayPlate', 'replayRadar', 'replayTeamChat'], 'what only makes it faster doesn\'t stop a replay when it no longer fits');
   assert.deepEqual(patcher.replayScript('').failed, ['endCamera', 'replayWatch', 'replayTank', 'replayFollow', 'replayPrefs', 'replayMe', 'replayTeam', 'replayBars', 'replayNumbers', 'replayScore', 'replayHud', 'replayParts', 'replayDot', 'replayScope', 'replaySound', 'replayNoUser', 'replayStay', 'replayDraw', 'replayLook', 'replayAgain']);
   const names = patcher.pageNames(read('src/replay-page.js'));
   assert.ok(Object.keys(names.classes).length >= 5);

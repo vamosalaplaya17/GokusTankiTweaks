@@ -76,7 +76,7 @@ function shelf({ store, userData, log, script = () => 'unknown' }) {
     seen.set(f.name, x);
     return x;
   }
-  /** Every replay, newest battle first, a battle's rounds together in the order they were played. Read a few files per turn (spent: ms per turn at most). */
+  /** Every replay, the newest first. Read a few files per turn (spent: ms per turn at most). */
   async function list(spent = 8) {
     const files = store.files().filter((f) => !f.open), out = [];
     let t = Date.now();
@@ -92,13 +92,13 @@ function shelf({ store, userData, log, script = () => 'unknown' }) {
         why: why || (!card.script ? 'Can\'t be played' : s === 'gone' ? 'From an older version of the game' : '') };
       return c;
     });
-    // (a battle's rounds: same battle id, by their start; battles by their newest round)
+    // (round: which round of its battle (same battle id, by their start), 0 = the only one)
     const by = new Map();
     for (const c of cards) (by.get(c.bid) || by.set(c.bid, []).get(c.bid)).push(c);
-    const groups = [...by.values()].map((l) => l.sort((a, b) => a.start - b.start || (a.id < b.id ? -1 : 1)));
-    for (const l of groups) l.forEach((c, i) => { c.round = l.length > 1 ? i + 1 : 0; });
-    groups.sort((a, b) => b[b.length - 1].start - a[a.length - 1].start);
-    return groups.flat();
+    for (const l of by.values()) l.sort((a, b) => a.start - b.start || (a.id < b.id ? -1 : 1)).forEach((c, i) => { c.round = l.length > 1 ? i + 1 : 0; });
+    // (the list: by time alone, the newest first; his words 2026-12-12: "i would rather have it ordered by time. that battles are from the same session is not relevant."
+    // Before: a battle's rounds together in the order played, which looked unsorted since the cards no longer say "Round n")
+    return cards.sort((a, b) => b.start - a.start || (a.id < b.id ? 1 : -1));
   }
   /** Starred or not (a note goes with its star). */
   function star(name, on) {

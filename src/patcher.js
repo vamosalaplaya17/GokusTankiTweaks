@@ -4238,6 +4238,26 @@ const REPLAY_PATCHES = [{
   },
 }, {
   /*
+   * The game takes its chances from ONE random generator made at its start (Kotlin's Random.Default, seeded by Math.random()), also how each bush of a map looks: a
+   * battle built again (every jump back, every piece of older pictures) had other bushes, and stepping through kept pictures made by different builds showed them
+   * change (his report 2026-12-12: "the bushes on maps are sometimes changing what they look like"). The replay page gives the same seed before every build:
+   * function <Default>(){var t;<inst>=this,<Random>.call(this),this.<impl>=(<init>(),<make>(t=Math.random()*Math.pow(2,32)|0,t>>31))}
+   * -> made with window.__tkRpSeedV if that is a number; window.__tkRpSeed(n) = from n again.
+   * optional: without it replays play all the same, the bushes differ after a jump back.
+   */
+  id: 'replaySeed',
+  optional: true,
+  apply(code) {
+    const W = '[\\w$]+';
+    const l = [...code.matchAll(new RegExp(`(function ${W}\\(\\)\\{var t;${W}=this,${W}\\.call\\(this\\),this\\.(${W})=\\((${W})\\(\\),(${W})\\(t=)Math\\.random\\(\\)\\*Math\\.pow\\(2,32\\)\\|0(,t>>31\\)\\))(\\})`, 'g'))];
+    if (!l.length && code.split('|0,t>>31)),window.__tkRpSeed=function(o){return function(n){').length === 2) return { matches: 1, code };
+    if (l.length !== 1) return { matches: l.length };
+    const [all, head, impl, init, make, tail, end] = l[0];
+    const seeded = `${head}("number"==typeof window.__tkRpSeedV?window.__tkRpSeedV:Math.random()*Math.pow(2,32))|0${tail},window.__tkRpSeed=function(o){return function(n){${init}(),o.${impl}=${make}(n|0,(n|0)>>31)}}(this)${end}`;
+    return { matches: 1, code: code.slice(0, l[0].index) + seeded + code.slice(l[0].index + all.length) };
+  },
+}, {
+  /*
    * A name plate fades in and out in half a second of the game's time: while a replay stands still, one switched on never showed and one switched off stayed (another
    * view while it's paused: the recorder's tank has no name as the spectator, seen 2026-12-10). window.__tkRpStill() (replay-page.js) = it stands: there at once.
    * function <fade>(t,n){if(t.<to>!==t.<now>){t.<now>=<towards>(t.<now>,t.<to>,<by>(n,(<init>(),<half a second>))),t.<plate>.<alpha>(t.<now>);

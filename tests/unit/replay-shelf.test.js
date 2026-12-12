@@ -90,7 +90,7 @@ test('replays: one replay deleted by its name, never by a path; not the one bein
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('shelf: a card per file out of its meta; a battle\'s rounds together in their order, the newest battle first; what can\'t be played says why', async () => {
+test('shelf: a card per file out of its meta; by time alone, the newest first, whatever battle a round belongs to; what can\'t be played says why', async () => {
   const dir = tmp(), ud = tmp();
   try {
     const k1 = `${HEX}-1700000000000`, k2 = `${HEX}-1700000100000`, k3 = `${HEX2}-1700000050000`;
@@ -101,8 +101,8 @@ test('shelf: a card per file out of its meta; a battle\'s rounds together in the
     const l = await sh.list();
     assert.equal(l.length, 4);
     const by = Object.fromEntries(l.map((c) => [c.id, c]));
-    // (k1 and k2: one battle, two rounds, by their start; that battle's newest round (2000) is the newest of all)
-    assert.deepEqual(l.map((c) => [c.id, c.round]), [[`${HEX3}-1700000060000`, 0], [k1, 1], [k2, 2], [k3, 0]], 'the damaged one: by its file\'s time');
+    // (k1 and k2: one battle, two rounds (1000, 2000); k3, another battle, began between them (1500): it stands between them)
+    assert.deepEqual(l.map((c) => [c.id, c.round]), [[`${HEX3}-1700000060000`, 0], [k2, 2], [k3, 0], [k1, 1]], 'the damaged one: by its file\'s time');
     assert.equal(by[k1].map, 'Sandbox');
     assert.deepEqual(by[k1].teams, { A: 7, B: 2 });
     assert.equal(by[k1].result, 'win');

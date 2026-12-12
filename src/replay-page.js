@@ -881,9 +881,12 @@ function leave() {
 
 // ------------------------------------------------------------------- the made-up server
 let socks = 0, control = null;
+const SEED = tape ? Array.from(tape.space || []).reduce((h, x) => (Math.imul(h, 31) + x) | 0, Math.round(tape.from || 0) | 0) : 0; // (one per replay)
 class ReplaySocket {
   constructor(url) {
     this.url = String(url); this.n = socks++;
+    // (patch replaySeed: the battle is built from here; the game's chances from the same start each time, so its bushes look the same after every jump back)
+    if (this.n) { window.__tkRpSeedV = SEED; try { if (window.__tkRpSeed) window.__tkRpSeed(SEED); } catch (e) { oops('seed', e); } }
     load(this.n ? 2 : 1); this.readyState = 0; this.said = 0;
     real.timeout(() => { this.readyState = 1; if (this.onopen) this.onopen({}); }, 5);
   }
