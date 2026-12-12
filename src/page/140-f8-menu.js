@@ -410,23 +410,69 @@ async function openMenu(page) {
     return h('div', { class: 'row choice bgrow' }, h('span', { class: 'lbl' }, it.label, hint), h('span', { class: 'minisegs' }, pick, rm), part);
   };
 
-  // A small segmented choice (client setting).
+  // A small segmented choice (client setting). Rows with show: { <this choice>: value } are there only with that value.
   const choiceRow = (it) => {
-    const cur0 = settings[it.choice] || it.options[0][0];
+    // (the replays' size limit is their folder's, the same in every profile: main.js keeps it; shown as main has it, told when chosen)
+    const ofMain = it.choice === 'replayMax';
+    const cur0 = it.choice === 'replayMode' ? recMode() : ofMain ? '' : settings[it.choice] || it.options[0][0];
+    const available = !it.patches || patchReport.some((p) => it.patches.includes(p.id) && p.ok);
     const segs = h('span', { class: 'minisegs' });
+    if (ofMain) ipcRenderer.invoke('tk:replay-dir').then((r) => { if (r && r.max && !segs.querySelector('.active')) for (const x of segs.children) x.classList.toggle('active', x.dataset.v === r.max); }).catch(() => {});
     for (const [val, text] of it.options) {
       const b = h('button', { class: 'miniseg' + (val === cur0 ? ' active' : '') }, text);
+      b.dataset.v = val;
+      b.disabled = !available;
       b.addEventListener('click', (e) => {
         e.preventDefault();
+        if (ofMain) ipcRenderer.invoke('tk:replay-max', val).catch(() => {});
         settings[it.choice] = val;
         for (const x of segs.children) x.classList.toggle('active', x === b);
         save();
         hud.odRefresh(true);
         if (it.choice === 'bgDim') bgPicDraw();
+        root.querySelectorAll(`[data-show="${it.choice}"]`).forEach((d) => { d.hidden = d.dataset.showIs !== val; });
       });
       segs.append(b);
     }
-    return h('div', { class: 'row choice' }, h('span', { class: 'lbl' }, it.label), segs);
+    const lbl = h('span', { class: 'lbl' }, it.label);
+    if (it.hint) lbl.append(h('small', {}, it.hint));
+    const row = h('div', { class: 'row choice' + (available ? '' : ' na') }, lbl, segs);
+    if (!available) row.append(h('span', { class: 'tag' }, 'unavailable'));
+    return row;
+  };
+  /** A row there only while a choice has a value (it.show = { replayMode: 'always' }). */
+  const showIf = (it, row) => {
+    const [k, v] = Object.entries(it.show || {})[0] || [];
+    if (!k || !row || typeof row !== 'object') return row;
+    row.dataset.show = k; row.dataset.showIs = v;
+    row.hidden = (k === 'replayMode' ? recMode() : settings[k]) !== v;
+    return row;
+  };
+
+  // The replays' folder (main.js keeps it): where, Change… (they move along: "Moving 3 of 17…"), Open, Default when it's a chosen one.
+  const replayDirRow = (it) => {
+    const where = h('small', { class: 'tk-path' }, '…'), lost = h('small', { class: 'tk-lost' }, 'Can\'t be reached: nothing is recorded');
+    lost.hidden = true;
+    const change = h('button', { class: 'miniseg' }, 'Change…'), open = h('button', { class: 'miniseg' }, 'Open'), back = h('button', { class: 'miniseg' }, 'Default');
+    const btns = [change, open, back];
+    const show = (r) => { if (!r) return; where.textContent = r.dir; lost.hidden = !r.gone; back.hidden = !r.custom; btns.forEach((b) => { b.disabled = !!r.moving; }); };
+    const again = () => ipcRenderer.invoke('tk:replay-dir').then(show).catch(() => {});
+    again();
+    recDirEl = where; // (main says how far the move is: 185-replay-record.js)
+    where._again = again; // (and when it's over: a row made while they moved has its buttons back)
+    const pick = async (toDefault) => {
+      btns.forEach((b) => { b.disabled = true; });
+      where._asking = true;
+      const r = await ipcRenderer.invoke('tk:replay-dir-pick', toDefault).catch(() => ({ error: 'Not changed' }));
+      where._asking = false;
+      btns.forEach((b) => { b.disabled = false; });
+      if (r && r.error) { where.textContent = r.error; setTimeout(again, 4000); return; }
+      if (r) show(r); else again();
+    };
+    change.addEventListener('click', (e) => { e.preventDefault(); pick(false); });
+    back.addEventListener('click', (e) => { e.preventDefault(); pick(true); });
+    open.addEventListener('click', (e) => { e.preventDefault(); ipcRenderer.invoke('tk:replay-dir-open').catch(() => {}); });
+    return h('div', { class: 'row choice' }, h('span', { class: 'lbl' }, it.label, where, lost), h('span', { class: 'minisegs' }, change, open, back));
   };
 
   // How many replays there are and how big (main.js counts them as the row is made).
@@ -496,7 +542,8 @@ async function openMenu(page) {
   logo.append(svg('<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 10h4M7 14h7"/>'));
   const base = baseOf();
 
-  const itemRow = (it) => (typeof it === 'string' ? row(byId[it]) : it.note ? h('div', { class: 'areanote' }, it.note) : it.feature ? featureRow(it) : it.tab ? tabRow(it) : it.bgPick ? bgPickRow(it) : it.replayInfo ? replayInfoRow(it) : it.choice ? choiceRow(it) : it.game ? gameRow(it) : group(it));
+  const itemRow = (it) => showIf(it, itemRow0(it));
+  const itemRow0 = (it) => (typeof it === 'string' ? row(byId[it]) : it.note ? h('div', { class: 'areanote' }, it.note) : it.feature ? featureRow(it) : it.tab ? tabRow(it) : it.bgPick ? bgPickRow(it) : it.replayInfo ? replayInfoRow(it) : it.replayDir ? replayDirRow(it) : it.choice ? choiceRow(it) : it.game ? gameRow(it) : group(it));
   const section = (sec, key) => {
     const collapsed = !!settings.menuUi.collapsed[key];
     const head = h('h2', {});

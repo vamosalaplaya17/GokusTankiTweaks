@@ -24,7 +24,25 @@ hud._hist = [];
 ipcRenderer.invoke('tk:history-get').then((l) => { if (Array.isArray(l)) hud._hist = l; }).catch(() => {});
 // (which of them have a replay: asked for again when the window opens)
 hud._histReplays = new Set();
+hud._histFavs = new Set(); // (battles with a starred replay: the bins say so, stage 6)
 ipcRenderer.invoke('tk:replay-keys').then((l) => { if (Array.isArray(l)) hud._histReplays = new Set(l); }).catch(() => {});
+/** Which battles have a replay / a starred one, asked anew (the manager deleted one: its ▶ goes). */
+function histReplaysAgain() {
+  return Promise.all([ipcRenderer.invoke('tk:replay-keys').catch(() => null), ipcRenderer.invoke('tk:replay-favs').catch(() => null)]).then(([keys, favs]) => {
+    const was = JSON.stringify([[...hud._histReplays].sort(), [...hud._histFavs].sort()]);
+    if (Array.isArray(keys)) hud._histReplays = new Set(keys);
+    if (Array.isArray(favs)) hud._histFavs = new Set(favs);
+    if (hud._histOpen && JSON.stringify([[...hud._histReplays].sort(), [...hud._histFavs].sort()]) !== was) histKeepPlace(renderHistory);
+  });
+}
+ipcRenderer.on('tk:replay-gone', () => { histReplaysAgain(); });
+/** What deleting these battles takes with it (his wish: "this will delete its replay too"): '' none, else a sentence. */
+function histReplaysToo(keys) {
+  const n = keys.filter((k) => hud._histReplays.has(k)).length, fav = keys.filter((k) => hud._histFavs.has(k)).length;
+  if (!n) return '';
+  if (keys.length === 1) return `This will delete its ${fav ? 'favourite ' : ''}replay too`;
+  return `This will delete ${n === 1 ? 'a replay' : `${n} replays`} too${fav ? ` (${fav === n ? (n === 1 ? 'a favourite' : 'all favourites') : `${fav} favourite${fav === 1 ? '' : 's'}`})` : ''}.`;
+}
 function histPut(entry) {
   const clean = JSON.parse(JSON.stringify(entry, (k, v) => (k.startsWith('_') ? undefined : v)));
   ipcRenderer.send('tk:history-put', clean);
@@ -155,17 +173,35 @@ const fmtDur = (ms) => {
  * mask / background picture.
  */
 function histReady() { return settings.matchHistory !== false && !!window.__tkNav && !!window.__tkNav.matchSnap; }
-function historyButton() {
+/*
+ * And REPLAYS right under it (0.3.1, stage 6, his wish: "under the match history entry in the main menu ... as its own entry, with just a "play video" icon"):
+ * the replay window with the manager's panel, no replay yet. Shown when battles are recorded or a replay is there (no dead entry for who never recorded).
+ */
+const REPLAY_ICON = '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+  + '<path d="M7.500 5.200v13.600l11-6.800z" fill="currentColor"/></svg>'; // (the play triangle alone, its corners rounded by the stroke; his words 2026-12-10: "just that triangle itself, without the border")
+const MENU_ITEMS = [
+  { attr: 'data-tk-histitem', words: ['MATCH HISTORY', 'Match history'], icon: HIST_ICON, on: () => histReady(), click: () => openHistory() },
+  { attr: 'data-tk-replayitem', words: ['REPLAYS', 'Replays'], icon: REPLAY_ICON, on: () => histReady() && (recMode() !== 'never' || hud._histReplays.size > 0), click: () => openReplays() },
+];
+function historyButton() { let after = null; for (const m of MENU_ITEMS) after = menuItem(m, after) || after; }
+/** The manager's window (main.js tk:replay-shelf); a reason why not as a toast. */
+async function openReplays() {
+  const why = await ipcRenderer.invoke('tk:replay-shelf').catch(() => 'Couldn\'t open the replays');
+  if (why) toast(why, 2200);
+}
+/** One of our main menu entries after `after` (else after the game's last one); -> it, or null (not shown). */
+function menuItem(m, after) {
   const ul = document.querySelector(`.${MS}blockMainMenu ul`) || document.querySelector(`.${MS}blockMainMenu`);
-  let item = document.querySelector('[data-tk-histitem]');
-  if (!ul || !histReady()) { if (item) item.remove(); return; }
-  const items = [...ul.children].filter((x) => x.tagName === 'LI' && !x.hasAttribute('data-tk-histitem'));
+  let item = document.querySelector(`[${m.attr}]`);
+  if (!ul || !m.on()) { if (item) item.remove(); return null; }
+  const items = [...ul.children].filter((x) => x.tagName === 'LI' && !MENU_ITEMS.some((o) => x.hasAttribute(o.attr)));
   const model = items[items.length - 1];
-  if (!model) return;
-  if (item && item.parentElement === ul && item.previousElementSibling === model) return;
+  if (!model) return null;
+  const prev = after && after.parentElement === ul ? after : model;
+  if (item && item.parentElement === ul && item.previousElementSibling === prev) return item;
   if (item) item.remove();
   item = model.cloneNode(true);
-  item.setAttribute('data-tk-histitem', '');
+  item.setAttribute(m.attr, '');
   item.querySelectorAll('[class]').forEach((x) => { for (const c of [...x.classList]) if (/activeItem|-new$|\bnew\b/.test(c) && !/noNew/.test(c)) x.classList.remove(c); });
   // the text: the longest text node (the entry's name)
   const texts = [];
@@ -174,12 +210,12 @@ function historyButton() {
   texts.sort((a, b) => b.nodeValue.trim().length - a.nodeValue.trim().length);
   if (texts[0]) {
     const upper = texts[0].nodeValue === texts[0].nodeValue.toUpperCase();
-    texts[0].nodeValue = upper ? 'MATCH HISTORY' : 'Match history';
+    texts[0].nodeValue = upper ? m.words[0] : m.words[1];
     texts.slice(1).forEach((t) => { t.nodeValue = ''; }); // (badges, counters)
   }
   for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup']) item.addEventListener(t, (e) => e.stopPropagation());
-  item.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); openHistory(); });
-  model.after(item);
+  item.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); m.click(); });
+  prev.after(item);
   // the copied entry's badges (the game's yellow "new" dot, an img right of the text) out: only the icon
   // (left of the text) stays
   const textEl = texts[0] && texts[0].parentElement;
@@ -197,11 +233,9 @@ function historyButton() {
   const img = item.querySelector('img');
   if (svg) {
     svg.setAttribute('viewBox', '0 0 24 24');
-    svg.innerHTML = '<path d="M3 12a9 9 0 1 0 2.6-6.4" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>'
-      + '<path d="M3 4v4.5h4.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>'
-      + '<path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>';
+    svg.innerHTML = m.icon.replace(/^<svg[^>]*>|<\/svg>$/g, '').replace(/<(path|rect)/g, '<$1 fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"').replace(/fill="none"([^>]*) fill="currentColor"/, 'fill="currentColor"$1');
   } else if (img) {
-    img.src = `data:image/svg+xml,${encodeURIComponent(HIST_ICON.replace('currentColor', '#fff'))}`;
+    img.src = `data:image/svg+xml,${encodeURIComponent(m.icon.replace(/currentColor/g, '#fff'))}`;
     img.removeAttribute('srcset');
   } else {
     const pic = [...item.querySelectorAll('*')].find((x) => { const cs = getComputedStyle(x); return (cs.maskImage && cs.maskImage !== 'none') || (cs.webkitMaskImage && cs.webkitMaskImage !== 'none') || (cs.backgroundImage && cs.backgroundImage !== 'none'); });
@@ -231,9 +265,10 @@ function historyButton() {
       pic.style.setProperty('align-items', 'center', 'important');
       pic.style.setProperty('justify-content', 'center', 'important');
       // (the game's icons don't fill their box: this one at 70% of it, centred)
-      pic.innerHTML = HIST_ICON.replace('stroke-width="2.2"', 'stroke-width="3"').replace('width="100%" height="100%"', 'width="70%" height="70%"');
+      pic.innerHTML = m.icon.replace('stroke-width="2.2"', 'stroke-width="3"').replace('width="100%" height="100%"', 'width="70%" height="70%"');
     }
   }
+  return item;
 }
 
 /* The Match history window: a list of your battles, newest first; a click opens the scoreboard. */
@@ -305,6 +340,17 @@ button.tkh-chip:hover, button.tkh-chip.on { border-color: rgba(255,255,255,.25);
 .tkh-row { display: grid; grid-template-columns: 62px minmax(0,1fr) 150px repeat(5, 74px) 16px; align-items: center; gap: 10px;
   padding: 12px 14px 12px 18px; cursor: pointer; }
 .tkh-res { font-weight: 700; font-size: 15px; letter-spacing: .06em; color: var(--tkh-c); }
+/* (a battle with a replay: its result is the replay's button, a small ▶ under the word; hovered, a green "▶ REPLAY" over it. His choice 2026-12-10, instead of a green
+   button beside the bin and an empty place in rows without one) */
+button.tkh-res { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; margin: 0; padding: 0; border: 0; background: none;
+  font-family: inherit; text-align: left; cursor: pointer; }
+button.tkh-res .w { color: var(--tkh-c); } /* (the game's "body span { color: white }" otherwise) */
+button.tkh-res .pl { display: flex; color: rgb(140,255,85); } button.tkh-res .pl svg { width: 15px; height: 15px; margin-left: -2px; }
+button.tkh-res .hv { position: absolute; inset: -9px -2px -9px -8px; display: flex; align-items: center; justify-content: center; gap: 4px; border-radius: 7px;
+  border: 1px solid rgba(118,255,51,.6); background: rgb(38,72,24); color: #fff; font-size: 11px; letter-spacing: .04em; white-space: nowrap; opacity: 0; transition: opacity .12s; }
+button.tkh-res .hv svg { width: 11px; height: 11px; flex: none; }
+button.tkh-res:hover .hv, button.tkh-res:focus-visible .hv { opacity: 1; }
+button.tkh-res:disabled { opacity: .5; cursor: default; } button.tkh-res:disabled .hv { opacity: 0; }
 .tkh-map { font-weight: 700; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tkh-map span { color: rgba(255,255,255,.55); font-weight: 400; }
 .tkh-sub { margin-top: 2px; font-size: 12px; color: rgba(255,255,255,.5); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -343,16 +389,12 @@ button.tkh-chip:hover, button.tkh-chip.on { border-color: rgba(255,255,255,.25);
 .tkh-tr.fr .nm i { color: rgba(255,221,44,.6); }
 .tkh-tr .pn:hover { text-decoration: underline; }
 .tkh-note { flex-basis: 100%; font-size: 12px; color: rgba(255,255,255,.45); }
-/* (to the right of a battle: its replay (green, only where there's a file; an empty place where there's none, as long as any battle has one) and the bin) */
+/* (to the right of a battle: the bin; its replay is on its result, button.tkh-res) */
 .tkh-side { flex: none; display: flex; gap: 6px; }
-.tkh-del, .tkh-play { flex: none; width: 34px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+.tkh-del { flex: none; width: 34px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
   box-sizing: border-box; padding: 0; border-radius: 7px; border: 1px solid rgba(255,102,102,.35); background: rgba(220,60,60,.22);
   color: rgb(255,120,120); cursor: pointer; transition: background .12s, color .12s, border-color .12s; font: 9px RubikRegular, sans-serif; }
-.tkh-del svg, .tkh-play svg { width: 16px; height: 16px; }
-.tkh-play { border-color: rgba(118,255,51,.32); background: rgba(118,255,51,.13); color: rgb(140,255,85); }
-.tkh-play:hover { background: rgba(118,255,51,.3); border-color: rgba(118,255,51,.6); color: #fff; }
-.tkh-play:disabled { opacity: .5; cursor: default; }
-.tkh-play.none { visibility: hidden; }
+.tkh-del svg { width: 16px; height: 16px; }
 .tkh-del:hover { background: rgba(220,60,60,.42); border-color: rgba(255,102,102,.6); color: rgb(255,170,170); }
 .tkh-del.armed { background: rgb(220,60,60); border-color: rgb(220,60,60); color: #fff; }
 .tkh-mine { flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 10px 2.2em; padding: 10px 16px;
@@ -395,6 +437,7 @@ button.tkh-chip:hover, button.tkh-chip.on { border-color: rgba(255,255,255,.25);
 @container tkh (max-width: 480px) {
   .tkh-row { grid-template-columns: 44px minmax(0,1fr) auto 12px; padding: 10px 10px 10px 14px; }
   .tkh-res { font-size: 13px; }
+  button.tkh-res .hv { font-size: 0; gap: 0; } button.tkh-res .hv svg { width: 14px; height: 14px; } /* (narrow: the ▶ alone) */
   .tkh-stats { grid-column: 1 / 4; }
   .tkh-board { padding: 4px 8px 12px 10px; }
 }
@@ -483,10 +526,11 @@ function openHistory() {
   back.classList.add('tkh-in');
   // (the newest from the file)
   // (and which of them have a replay: their ▶ Replay button)
-  Promise.all([ipcRenderer.invoke('tk:history-get'), ipcRenderer.invoke('tk:replay-keys', true).catch(() => [])]).then(([l, keys]) => {
+  Promise.all([ipcRenderer.invoke('tk:history-get'), ipcRenderer.invoke('tk:replay-keys', true).catch(() => []), ipcRenderer.invoke('tk:replay-favs').catch(() => [])]).then(([l, keys, favs]) => {
     // (drawn again only when something is new: usually it all shows already)
-    const sign = () => JSON.stringify([hud._hist, [...hud._histReplays].sort()]), was = sign();
+    const sign = () => JSON.stringify([hud._hist, [...hud._histReplays].sort(), [...hud._histFavs].sort()]), was = sign();
     hud._histReplays = new Set(keys);
+    hud._histFavs = new Set(Array.isArray(favs) ? favs : []);
     if (Array.isArray(l)) hud._hist = l;
     if (hud._histOpen && sign() !== was) renderHistory();
   }).catch(() => {});
@@ -564,6 +608,7 @@ async function histDelete() {
   const drop = new Set(keys);
   await ipcRenderer.invoke('tk:history-delete', keys).catch(() => null);
   hud._hist = (hud._hist || []).filter((e) => !drop.has(e.key));
+  for (const k of keys) { hud._histReplays.delete(k); hud._histFavs.delete(k); }
   // (a battle still going on comes back with its next save: it isn't over yet)
   hud._histExpanded = new Set();
   histKeepPlace(renderHistory);
@@ -661,7 +706,7 @@ function renderHistory() {
     const nDel = hud._histDelKeys.length;
     hud._histPopHtml = {
       clear: !mine ? '<div class="tkh-confirm">Your account isn’t known yet: try again in a moment.</div>' : nDel
-        ? `<div class="tkh-line h">${histEsc(catName).toUpperCase()}</div><div class="tkh-confirm">Delete ${nDel === 1 ? 'this battle' : `these ${nDel} battles`}${hud._histCat && q == null ? ` in ${histEsc(catName)}` : ''} from your match history? This can't be undone.</div>`
+        ? `<div class="tkh-line h">${histEsc(catName).toUpperCase()}</div><div class="tkh-confirm">Delete ${nDel === 1 ? 'this battle' : `these ${nDel} battles`}${hud._histCat && q == null ? ` in ${histEsc(catName)}` : ''} from your match history?${histReplaysToo(hud._histDelKeys) ? ` ${histReplaysToo(hud._histDelKeys)}` : ''} This can't be undone.</div>`
           + '<div class="tkh-btns"><button type="button" class="tkh-btn cancel" data-act="cancel">Cancel</button><button type="button" class="tkh-btn del" data-act="del">Delete</button></div>'
         : '<div class="tkh-confirm">Nothing to delete here.</div>',
       cat: `<div class="tkh-opt${hud._histCat || q != null ? '' : ' sel'}" data-cat="">All battles<span class="c">${every.length}</span></div>`
@@ -737,7 +782,8 @@ function historyRow(e) {
   const stat = (l, v) => `<div class="tkh-stat"><div class="l">${l}</div><div class="v">${v}</div></div>`;
   const row = document.createElement('div');
   row.className = 'tkh-row';
-  row.innerHTML = `<div class="tkh-res">${look.text}</div>`
+  const recorded = hud._histReplays.has(e.key);
+  row.innerHTML = (recorded ? `<button type="button" class="tkh-res tkh-play"><span class="w">${look.text}</span><span class="pl">${PLAY_ICON}</span><span class="hv">${PLAY_ICON}REPLAY</span></button>` : `<div class="tkh-res">${look.text}</div>`)
     + `<div><div class="tkh-map">${histEsc(String(e.map || 'Battle').trim())} <span>${histEsc(modeShort(e.mode))}</span></div>`
     + `<div class="tkh-sub">${histEsc(type ? `${type} · ${when}` : when)}</div></div>`
     + `<div class="tkh-score">${score}</div>`
@@ -749,12 +795,9 @@ function historyRow(e) {
     + stat('CRYSTALS', me && me.cr != null ? `${CRYSTAL_ICON} ${me.cr.toLocaleString()}` : '–')
     + stat('TIME', fmtDur((e.end || e.start) - e.start))
     + '</div><div class="tkh-chev">▶</div>';
-  // its replay, in a window of its own (main.js tk:replay-play, replay-window.js): a green button beside the bin
-  const play = hud._histReplays.has(e.key) ? document.createElement('button') : null;
+  // its replay, in a window of its own (main.js tk:replay-play, replay-window.js): its result is the button
+  const play = recorded ? row.querySelector('button.tkh-res') : null;
   if (play) {
-    play.type = 'button';
-    play.className = 'tkh-play';
-    play.innerHTML = PLAY_ICON;
     for (const t of ['mousedown', 'pointerdown']) play.addEventListener(t, (ev) => ev.stopPropagation());
     play.addEventListener('click', async (ev) => {
       ev.stopPropagation();
@@ -789,21 +832,24 @@ function historyRow(e) {
       del.classList.add('armed');
       del.innerHTML = `${TRASH_ICON}<span>Sure?</span>`;
       del._t = setTimeout(disarm, 3000);
+      // (its replay goes with it: said below the window while it asks, stage 6)
+      const too = histReplaysToo([e.key]);
+      if (too) histToast(too, PLAY_ICON);
       return;
     }
     disarm();
     await ipcRenderer.invoke('tk:history-delete', [e.key]).catch(() => null);
     hud._hist = (hud._hist || []).filter((x) => x.key !== e.key);
+    hud._histReplays.delete(e.key); hud._histFavs.delete(e.key);
     hud._histExpanded.delete(e.key);
     histKeepPlace(renderHistory);
     histToast('Battle deleted');
   });
   item.addEventListener('mouseleave', disarm);
   for (const t of ['mousedown', 'pointerdown']) del.addEventListener(t, (ev) => ev.stopPropagation());
-  // (both as tall as the bin was: histFit sets their box)
+  // (as tall as the bin was: histFit sets its box)
   const side = document.createElement('div');
   side.className = 'tkh-side';
-  if (play) side.append(play); else if (hud._histReplays.size) side.append(Object.assign(document.createElement('span'), { className: 'tkh-play none' }));
   side.append(del);
   row._tkDel = side;
   histFit.observe(row);

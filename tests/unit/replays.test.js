@@ -302,14 +302,14 @@ test('recorder: Shaft\'s reticle: only while the scope is there, only when it ch
 });
 
 test('recorder: off = nothing is looked at; switched off in a battle ends its file, switched on there waits for the next one', () => {
-  for (const settings of [{ replays: false }, { replays: true, matchHistory: false }]) {
+  for (const settings of [{ replayMode: 'never' }, { replayMode: 'always', matchHistory: false }]) { // (nothing chosen = Manual since 2026-12-11: off is Never)
     const { rec, sent, sec } = play(settings);
     const battle = {};
     rec.open(battle, ID); rec.packetIn(battle, bytes(BATTLE));
     rec.hud._match = { key: KEY, id: HEX, start: 1, result: null };
     sec(10);
     assert.equal(rec.REC.cur, null);
-    settings.replays = true; settings.matchHistory = true;
+    settings.replayMode = 'always'; settings.matchHistory = true;
     rec.packetIn(battle, bytes(BATTLE)); sec(10);
     assert.equal(sent.length, 0, 'switched on in the battle: its start is missing');
     const next = {};
@@ -317,7 +317,7 @@ test('recorder: off = nothing is looked at; switched off in a battle ends its fi
     rec.hud._match = { key: '2aaaaabafef60002-1700000000001', id: '2aaaaabafef60002', start: 1, result: null };
     sec(2);
     assert.equal(sent.length, 1);
-    settings.replays = false;
+    settings.replayMode = 'never';
     rec.packetIn(next, bytes([1])); sec();
     assert.equal(sent.at(-1).over, true);
     assert.equal(rec.REC.cur, null);
@@ -409,10 +409,11 @@ test('store: over the limit the oldest go first, the one that was just recorded 
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('main.js: only from the game\'s page, the replay goes with its match history entry, closing the client ends the file', async () => {
+test('main.js: only from the game\'s page, the replay goes with its match history entry when he deletes it (not when it drops off the history\'s end), closing the client ends the file', async () => {
   const s = load('src/main.js');
   try {
     const pg = s.page(1), dir = path.join(s.paths.userData, 'replays'), msg = (key, o) => ({ key, first: true, over: false, at: 1, from: 1, end: 2, bytes: new Uint8Array(100), ...o });
+    s.send('tk:settings-set', pg, { replayMode: 'always' }); // (nothing chosen = Manual: its files wait as .tkpending)
     assert.deepEqual(await s.invoke('tk:replay-info', pg), { n: 0, bytes: 0 });
     s.send('tk:replay-data', s.page(2, 'https://example.com/'), msg(KEY));
     assert.equal(await s.invoke('tk:replay-info', s.page(2, 'https://example.com/')), null);
@@ -425,9 +426,10 @@ test('main.js: only from the game\'s page, the replay goes with its match histor
     assert.equal(r.raw.length, 100);
     await s.invoke('tk:history-delete', pg, [KEY]);
     assert.deepEqual(files(dir), [`${KEY2}.tkreplay`]);
-    // (the 301st battle: the oldest entry goes, its replay too)
+    // (the 301st battle: the oldest entry goes. Its replay stays, in the manager without an entry: only the size limit or he deletes one, "Unlimited" isn't "the last 300 battles")
     for (let i = 0; i < 300; i++) s.send('tk:history-put', pg, { key: `n${i}`, start: 10 + i });
-    assert.deepEqual(files(dir), []);
+    assert.ok(!(await s.invoke('tk:history-get', pg)).some((x) => x.key === KEY2), 'out of the match history');
+    assert.deepEqual(files(dir), [`${KEY2}.tkreplay`]);
   } finally { s.cleanup(); }
 });
 

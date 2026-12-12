@@ -158,8 +158,11 @@ const MENU_AREAS = [
       ...TAB_COLS.map((c) => ({ tab: c.id, label: c.label, hint: c.hint })),
     ] },
     { title: 'Replays', icon: 'extras', items: [
-      { feature: 'replays', label: 'Record battles', hint: 'from the next battle you join; needs the match history', patches: ['replayRec'] },
-      { choice: 'replayMax', label: 'Replays: keep at most', options: [['100', '100 MB'], ['300', '300 MB'], ['1000', '1 GB']] },
+      { choice: 'replayMode', label: 'Record battles', hint: 'from the next battle you join; needs the match history', patches: ['replayRec'], options: [['never', 'Never'], ['manual', 'Manual'], ['always', 'Always']] },
+      { feature: 'replaySaveZero', label: 'Save battles with score 0', show: { replayMode: 'always' } },
+      { feature: 'replaySaveLeft', label: 'Save battles you left early', show: { replayMode: 'always' } },
+      { choice: 'replayMax', label: 'Keep at most', options: [['100', '100 MB'], ['300', '300 MB'], ['1000', '1 GB'], ['0', 'Unlimited']] },
+      { replayDir: true, label: 'Folder' },
       { replayInfo: true, label: 'Saved replays' },
     ] },
     { title: 'Pause menu', icon: 'battle', items: [

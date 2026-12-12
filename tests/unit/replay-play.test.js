@@ -175,12 +175,13 @@ let nextSee, nextMarks; // (what the last replay left of the settings' switches,
 function page(t, client = null, more = null) {
   const P = { now: 0, jobs: [], said: [], sent: [], hears: {}, got: [] };
   const performance = { now: () => P.now, timeOrigin: 1.7e12 };
-  let raf = null;
+  let raf = []; // (every one asked for is called, as a browser does: with room for one only, the page's own frames ended at the first jump's cover)
   const store = { old: 'login' };
-  const window = { setTimeout: (f, ms) => { P.jobs.push({ at: P.now + (ms || 0), f }); return 1; }, requestAnimationFrame: (f) => { raf = f; return 1; }, addEventListener: (n, f) => { (P.hears[n] = P.hears[n] || []).push(f); }, __tkVec: ['x', 'y', 'z'] };
+  const window = { setTimeout: (f, ms) => { P.jobs.push({ at: P.now + (ms || 0), f }); return 1; }, requestAnimationFrame: (f) => { raf.push(f); return 1; }, addEventListener: (n, f) => { (P.hears[n] = P.hears[n] || []).push(f); }, __tkVec: ['x', 'y', 'z'] };
   const localStorage = { clear: () => { for (const k of Object.keys(store)) delete store[k]; }, setItem: (k, v) => { store[k] = v; } };
   class MutationObserver { constructor(f) { (P.watchers = P.watchers || []).push(() => f([], this)); } observe() {} disconnect() {} takeRecords() { return []; } }
-  const ipcRenderer = { sendSync: (ch) => (ch === 'tk:rp-tape' ? { tape: t, ram: P.ram, see: nextSee, marks: nextMarks, game: { 'settings.graphics.fog': 'false' }, client } : null), send: (ch, ...a) => { P.sent.push(ch); P.said.push(a); }, invoke: async (ch, ...a) => { P.sent.push(ch); return a[0]; } };
+  // (P.T: more of the window's answer (the manager: id, shelf, carry); P.answer(channel, ...): what an invoke gets, else its first argument back)
+  const ipcRenderer = { sendSync: (ch) => (ch === 'tk:rp-tape' ? { tape: t, ram: P.ram, see: nextSee, marks: nextMarks, game: { 'settings.graphics.fog': 'false' }, client, ...(P.T || {}) } : null), send: (ch, ...a) => { P.sent.push(ch); P.said.push(a); (P.sends = P.sends || []).push([ch, ...a]); }, invoke: async (ch, ...a) => { P.sent.push(ch); (P.asked = P.asked || []).push([ch, ...a]); return P.answer ? P.answer(ch, ...a) : a[0]; } };
   const navigator = { sendBeacon: () => true, serviceWorker: { register: () => 'real' } };
   P.document = { documentElement: null };
   if (more) more(window, P.document, P);
@@ -191,7 +192,7 @@ function page(t, client = null, more = null) {
     for (const end = P.now + ms; P.now < end;) {
       P.now += each;
       for (let i = 0; i < 50; i++) { const due = P.jobs.filter((j) => j.at <= P.now); if (!due.length) break; P.jobs = P.jobs.filter((j) => j.at > P.now); for (const j of due) j.f(); }
-      if (raf) { const f = raf; raf = null; f(P.now); }
+      if (raf.length) { const l = raf; raf = []; for (const f of l) f(P.now); }
       if (window.__tkReplay().jumping) await new Promise((r) => setImmediate(r)); // (a run goes on by messages, not by time)
     }
   };
@@ -440,6 +441,30 @@ test('tape: another tank as drawn: the jump where the recorder\'s game put its g
   const T = tape([...START, cam(900), ...raw.map((s) => ({ kind: 9, ms: s[0], id: TARGET, pos: s.slice(1, 4), quat: s.slice(4, 8), turret: s.slice(8) })), inn(9000, [1])]);
   assert.ok(Math.abs(T.seen.v[19 * 9] - l[19][1]) < 0.01 && Math.abs(T.seen.v[19 * 9] - raw[19][1]) > 18);
 });
+test('tape: the recorder\'s game ran at one frame a second for a while: a tank written down once a second didn\'t stand in between; those lonely samples go, the gap is "not known" (a cut), a tank that did stand keeps its gap', async () => {
+  const { lostWays } = require('../../src/replay-tape.js');
+  // (a circle of 125 units round 1900 / -390, 490 units a second, 20 times a second; then one sample a second for 6 s; then 20 a second again, somewhere else)
+  const at = (ms) => { const a = (ms / 1000) * 3.92; return [ms, 1900 + 125 * Math.cos(a), -390 + 125 * Math.sin(a), 384, 1, 0, 0, 0, 0, 0]; };
+  const l = [];
+  for (let t = 1000; t <= 3000; t += 50) l.push(at(t));
+  for (let t = 4000; t <= 9000; t += 1000) l.push(at(t + 130));
+  for (let t = 10000; t <= 10500; t += 50) l.push([t, 5000, 0, 100, 1, 0, 0, 0, 0, 0]);
+  // (stood for 2 s, then on from there; a hitch of 150 ms while it drove on; a short pair between two hitches)
+  l.push([12500, 5000, 0, 100, 1, 0, 0, 0, 0, 0]);
+  for (let t = 12550; t <= 13000; t += 50) l.push([t, 5000 + (t - 12500), 0, 100, 1, 0, 0, 0, 0, 0]);
+  for (let t = 13150; t <= 13200; t += 50) l.push([t, 5000 + (t - 12500), 0, 100, 1, 0, 0, 0, 0, 0]);
+  for (let t = 13400; t <= 14000; t += 50) l.push([t, 5000 + (t - 12500), 0, 100, 1, 0, 0, 0, 0, 0]);
+  const n = l.length, cuts = lostWays(l);
+  assert.equal(l.length, n - 6 - 2, 'the six lonely ones and the short pair are gone');
+  assert.ok(!l.some((x) => (x[0] > 3000 && x[0] < 10000) || (x[0] > 13000 && x[0] < 13400)));
+  assert.deepEqual(cuts, [6500, 13200], 'not known in the two gaps; where it stood (10500 - 12500): no cut');
+  // (a death in a gap: that cut is there already; the list's ends are kept however short)
+  const m = [[1000, 0, 0, 0, 1, 0, 0, 0, 0, 0], [3000, 900, 0, 0, 1, 0, 0, 0, 0, 0], [3050, 910, 0, 0, 1, 0, 0, 0, 0, 0]];
+  assert.deepEqual([lostWays(m, [2000]), m.length, lostWays(m), lostWays([]), lostWays([m[0]])], [[], 3, [2000], [], []]);
+  // (through tape() and the page: the tank is the game's own in the gap, not standing at its last sample and leaping to the next)
+  const T = tape([...START, cam(900), ...l.map((x) => ({ kind: 9, ms: x[0], id: TARGET, pos: x.slice(1, 4), quat: x.slice(4, 8), turret: x.slice(8) })), inn(15000, [1])]);
+  assert.deepEqual([T.seen.ms.length, [...T.seen.cuts]], [l.length, [6500, 13200]]);
+});
 test('replay page: another tank in a new file: where it is and which way it points = the curve through what was sent, how it leans and its turret = as the recorder\'s game drew it; no place sent: all as drawn', async () => {
   // sent: along x at 1200 a second, pointing straight. Drawn: 50 units to the side, turned by 0.3, leaning back by 0.1, 20 times a second, the turret turning; killed at 4000, back at 6000 somewhere else
   const tilted = [Math.cos(0.15) * Math.cos(0.05), Math.cos(0.15) * Math.sin(0.05), Math.sin(0.15) * Math.sin(0.05), Math.sin(0.15) * Math.cos(0.05)]; // (around z by 0.3, then x by 0.1)
@@ -654,6 +679,86 @@ test('a long jump: a far step ends 1 ms after a tank was killed that comes back 
   assert.ok(far.some((x) => x >= 9000 && x <= 9002), `steps: ${far}`);
   assert.ok(!far.some((x) => x >= 11000 && x <= 11002) && far.length <= 4, `steps: ${far}`);
   assert.ok(!far.some((x) => x >= 5000 && x <= 5002), `an earlier time it died: the last one sets it right (hundreds of kills on the way cost seconds): ${far}`);
+});
+
+test('tape: every tank\'s deaths and returns (a self-destruct is a death); a packet of nothing but a tank\'s life counts until that tank\'s next return, its last life for good', () => {
+  const SUICIDE = '5876abc036af71a1';
+  const life = (ms, who, m) => [inn(ms, bytes(who, m, [0])), cmd(ms, who, m, 16)];
+  const l = [...LONG(), ...life(5500, TARGET, KILLED), ...life(7500, TARGET, SPAWNED), ...life(9500, TARGET, SUICIDE), ...life(11500, OTHER, KILLED), ...life(12500, TARGET, SPAWNED)].sort((x, y) => x.ms - y.ms);
+  const T = tape(l), L = T.lives, id = (hex) => { const v = BigInt(`0x${hex}`); return [v, v >> 32n].map((y) => Number(BigInt.asIntN(32, y))).join(); };
+  assert.deepEqual([[...L.ms], [...L.who].map((k) => L.ids[k]), [...L.on]], [[5500, 7500, 9500, 11500, 12500], [TARGET, TARGET, TARGET, OTHER, TARGET].map(id), [0, 1, 0, 0, 1]]);
+  const at = (ms) => { const i = [...T.ms].indexOf(ms); return [T.light[i], T.until[i]]; };
+  assert.deepEqual([5500, 7500, 9500, 11500, 12500].map(at), [[2, 7500], [2, 12500], [2, 12500], [2, Infinity], [2, Infinity]]);
+  assert.deepEqual(at(3000), [1, 0], 'movement as before');
+  // (a packet that says something else too stays for good, and with it the spawn of the life it speaks of: the game never hears of the death of a tank it didn't see come)
+  const mixed = [...LONG(), ...life(4500, TARGET, SPAWNED), inn(6500, bytes(TARGET, KILLED, [0], OTHER, '00000000000000aa')), cmd(6500, TARGET, KILLED, 16), cmd(6500, OTHER, '00000000000000aa', 25), ...life(8500, TARGET, SPAWNED)].sort((x, y) => x.ms - y.ms);
+  const M = tape(mixed), am = (ms) => { const i = [...M.ms].indexOf(ms); return [M.light[i], M.until[i]]; };
+  assert.deepEqual([am(4500), am(6500)[0], am(8500)], [[2, Infinity], 0, [2, Infinity]]);
+});
+
+test('replay page: a long jump leaves out the lives that are over before its last 15 s, and gives the game each tank\'s life of that moment', async () => {
+  const life = (ms, who, m) => [inn(ms, bytes(who, m, [0])), cmd(ms, who, m, 16)], hex = (who, m) => bytes(who, m, [0]).toString('hex');
+  const l = [...LONG(), ...life(5500, TARGET, KILLED), ...life(7500, TARGET, SPAWNED), ...life(9500, TARGET, KILLED), ...life(11500, OTHER, KILLED), ...life(12500, TARGET, SPAWNED)].sort((x, y) => x.ms - y.ms);
+  const P = page(tape(l));
+  await connect(P); say(P, 1);
+  await P.run(3000);
+  const had = P.got.length, from = P.window.__tkReplay().pos;
+  for (let i = 0; i < 6; i++) for (const g of P.hears.keydown) g({ type: 'keydown', code: 'ArrowRight', cancelable: true, preventDefault() {}, stopImmediatePropagation() {} });
+  await press(P, 'F1', 0);
+  const got = P.got.slice(had).map((x) => x[1]), n = (x) => got.filter((y) => y === x).length;
+  assert.ok(Math.abs(P.window.__tkReplay().pos - from - 30000) < 20, `${from} -> ${P.window.__tkReplay().pos}`);
+  assert.deepEqual([n(hex(TARGET, KILLED)), n(hex(TARGET, SPAWNED)), n(hex(OTHER, KILLED))], [0, 1, 1], 'the tank\'s return at 12.5 s (its life now) and the other one\'s death, not what was before');
+  assert.equal(P.window.__tkReplay().errors, 0);
+});
+
+test('replay page: the turret of a tank that is alive at the tape\'s place is never blown off (patch replayBlow asks); a dead one\'s and an unknown tank\'s as the game does it; with the patch no far step ends at a kill', async () => {
+  const life = (ms, who, m) => [inn(ms, bytes(who, m, [0])), cmd(ms, who, m, 16)];
+  const T = tape([...LONG(), ...life(5500, TARGET, KILLED), ...life(7500, TARGET, SPAWNED), ...life(9500, TARGET, KILLED), ...life(12500, TARGET, SPAWNED)].sort((x, y) => x.ms - y.ms));
+  const long = (hex) => { const v = BigInt(`0x${hex}`); return { low: Number(BigInt.asIntN(32, v)), high: Number(BigInt.asIntN(32, v >> 32n)) }; };
+  const P = page(T), seen = [];
+  await connect(P); say(P, 1);
+  await P.run(3000);
+  const may = () => [P.window.__tkRpBlow(long(TARGET)), P.window.__tkRpBlow(long(OTHER)), P.window.__tkRpBlow(undefined)];
+  assert.deepEqual(may(), [true, true, true], 'nothing known of it yet: the game\'s own way');
+  await P.run(2500);
+  assert.deepEqual(may(), [true, true, true], `dead at ${P.window.__tkReplay().pos}`);
+  await P.run(2000);
+  assert.deepEqual(may(), [false, true, true], `back at 7.5 s: not now (${P.window.__tkReplay().pos})`);
+  P.window.__tkRpBlowOk = 1;
+  const f = () => { seen.push(P.window.__tkReplay().pos); P.window.requestAnimationFrame(f); };
+  f();
+  for (let i = 0; i < 6; i++) for (const g of P.hears.keydown) g({ type: 'keydown', code: 'ArrowRight', cancelable: true, preventDefault() {}, stopImmediatePropagation() {} });
+  await press(P, 'F1', 0);
+  const goal = P.window.__tkReplay().pos, far = seen.filter((x) => x > 8500 && x <= goal - 15000 + 1);
+  assert.ok(far.length >= 1 && !far.some((x) => x >= 9500 && x <= 9502), `steps: ${far}`);
+  assert.deepEqual(may(), [false, true, true], 'alive since 12.5 s');
+});
+
+test('replay page: asked for a nearer place while a long jump runs: when something left out on the way counts there, the battle is built anew and everything of its last 15 s given', async () => {
+  const P = page(tape(LONG()));
+  await connect(P); say(P, 1);
+  await P.run(3000);
+  let again = 0;
+  P.control.onmessage = () => {
+    again++;
+    const b = new P.window.WebSocket('wss://x');
+    P.got = [];
+    b.onopen = () => b.send(new Uint8Array([3]));
+    b.onmessage = (m) => { P.got.push([0, Buffer.from(m.data).subarray(3).toString('hex')]); if (P.got.length === 1) b.send(new Uint8Array([1])); };
+  };
+  const key = (code) => { for (const g of P.hears.keydown) g({ type: 'keydown', code, cancelable: true, preventDefault() {}, stopImmediatePropagation() {} }); };
+  // (asked in one of the game's frames on the way, as a click would come: after the first far step, to 29 s, still ahead: the movement from 14 s on counts there)
+  let mid = 0;
+  const f = () => { const at = P.window.__tkReplay().pos; if (!mid && at >= 20000 && at < 28000) { mid = at; key('ArrowLeft'); key('ArrowLeft'); } P.window.requestAnimationFrame(f); };
+  f();
+  for (let i = 0; i < 7; i++) key('ArrowRight'); // (to the end, 39 s: its far steps leave the movement before 24 s out)
+  await press(P, 'F1', 0);
+  assert.ok(mid >= 20000, `asked on its way: ${mid}`);
+  const s = P.window.__tkReplay(), moved = P.got.map((x) => x[1]).filter((x) => x.startsWith('ee')).map((x) => parseInt(x.slice(2), 16));
+  assert.ok(!s.jumping && Math.abs(s.pos - 29000) < 20, `${s.pos}`);
+  assert.equal(again, 1, 'built anew');
+  assert.deepEqual(moved.filter((n) => n >= 14), [14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29], `movement ${moved}`);
+  assert.ok(!moved.some((n) => n > 2 && n < 13), `old movement left out: ${moved}`);
 });
 
 test('tape: a place that stays a tank\'s newest for more than 15 s is kept as a packet of its own, up to its next place, its death or its return', () => {
@@ -1827,23 +1932,23 @@ test('replay window: the HUD the battle was played with (the file\'s), not the o
   assert.equal(hudOf({ hud: { custom: true, preset: '__proto__', data: mine } }, now), now);
 });
 
-test('replay window: the replay\'s switches (flight, bars, chat / tooltips, highlights) are kept after a restart, only what each may be', () => {
+test('replay window: the replay\'s switches (flight, bars, chat / tooltips, highlights, the manager\'s panel / group / playback switches) are kept after a restart, only what each may be', () => {
   const a = load('src/replay-window.js', { expose: ['readView', 'keepView', 'SWITCH', 'viewFile'] });
   assert.deepEqual(a.fns.SWITCH.flying({ pace: '1.5', smooth: true }), { pace: 1.5, smooth: true });
   assert.deepEqual(a.fns.SWITCH.flying({ pace: 'x' }), { pace: 1, smooth: false });
   assert.deepEqual(a.fns.SWITCH.marks({ kills: false, flags: true, bad: 3, 'Not-ok': true }), { kills: false, flags: true });
   assert.deepEqual(a.fns.SWITCH.see({ hp: [true, false], gun: [1, 0], hide: [false, true, false] }), { hp: [true, false] });
   a.fns.readView();
-  assert.deepEqual(a.exports.view(), { flying: { pace: 1, smooth: false }, see: {}, marks: {} }, 'nothing kept yet');
-  a.exports.view({ flying: { pace: 2, smooth: true }, see: { hide: [true, false] }, marks: { flags: true, x: 'no' } });
+  assert.deepEqual(a.exports.view(), { flying: { pace: 1, smooth: false }, see: {}, marks: {}, shelf: { open: false, group: 'all', auto: false, repeat: false, shuffle: false, showLeft: true, showZero: true } }, 'nothing kept yet');
+  a.exports.view({ flying: { pace: 2, smooth: true }, see: { hide: [true, false] }, marks: { flags: true, x: 'no' }, shelf: { open: true, group: 'fav', auto: true, shuffle: 'yes', showZero: false, showLeft: 'no' } });
   a.fns.keepView(); a.flush();
   const b = load('src/replay-window.js', { expose: ['readView'], fake: a.fake, dir: a.dir }); // (the client started again)
   b.fns.readView();
-  assert.deepEqual(b.exports.view(), { flying: { pace: 2, smooth: true }, see: { hide: [true, false] }, marks: { flags: true } });
-  fs.writeFileSync(a.fns.viewFile(), '{"flying": {"pace": 99}, "see": 5, "marks": [1]}');
+  assert.deepEqual(b.exports.view(), { flying: { pace: 2, smooth: true }, see: { hide: [true, false] }, marks: { flags: true }, shelf: { open: true, group: 'fav', auto: true, repeat: false, shuffle: false, showLeft: true, showZero: false } });
+  fs.writeFileSync(a.fns.viewFile(), '{"flying": {"pace": 99}, "see": 5, "marks": [1], "shelf": {"group": "x", "open": 1}}');
   const c = load('src/replay-window.js', { expose: ['readView'], fake: a.fake, dir: a.dir });
   c.fns.readView();
-  assert.deepEqual(c.exports.view(), { flying: { pace: 1, smooth: false }, see: {}, marks: {} }, 'what can\'t be: as at first');
+  assert.deepEqual(c.exports.view(), { flying: { pace: 1, smooth: false }, see: {}, marks: {}, shelf: { open: false, group: 'all', auto: false, repeat: false, shuffle: false, showLeft: true, showZero: true } }, 'what can\'t be: as at first');
   // (a file from before 2026-12-10: every highlight switch in it; only what differed from how they were at first then is a choice)
   fs.writeFileSync(a.fns.viewFile(), JSON.stringify({ marks: { kills: true, deaths: true, multi: true, hits: false, home: true, flags: true, gold: true, round: true, snap: true } }));
   const o = load('src/replay-window.js', { expose: ['readView'], fake: a.fake, dir: a.dir });
@@ -1887,6 +1992,11 @@ test('the replay window\'s patches: each found once in today\'s script, the resu
   for (const x of ['recReload', 'recAim', 'recDot', 'recOther', 'recWho']) assert.ok(!r.code.includes(x) && game.includes(`window.__tkHud.${x}(`), x);
   assert.equal(r.code.split('{if(window.__tkRpFx&&window.__tkRpFx())return null;var n=this.').length - 1, 1, 'no particles are born far before a jump\'s goal');
   assert.deepEqual([r.failed, r.slow], [[], []]);
+  assert.equal(r.code.split(/\{if\(\(!window\.__tkRpBlow\|\|window\.__tkRpBlow\(t\.[\w$]+\(\)\.tkId\)\)&&!t\./).length - 1, 1, 'a critical kill\'s turret flies off only when the replay page says so (not off a tank that is back)');
+  assert.ok(r.code.includes('window.__tkRpBlowOk=1'));
+  assert.equal(code.split(/"EmojiDisplayData\(texture="/).length - 1, 1);
+  assert.ok(/\.hashCode=function\(\)\{var t=[\w$]+\(this\.[\w$]+\);return t=([\w$]+)\(t,31\)\+[\w$]+\(this\.[\w$]+\)\|0,\1\(t,31\)\|0\},[^;]{0,80}\.equals=function\(t\)\{return this===t\|\|t instanceof [\w$]+&&[^;]{0,200}===t\.[\w$]+\}/.test(r.code.slice(r.code.indexOf('"EmojiDisplayData(texture="'), r.code.indexOf('"EmojiDisplayData(texture="') + 700)), 'the chat\'s emoji: their hash without the line (the game changes it in the set; a jump over much chat broke it)');
+  assert.equal((r.code.match(/;t\.([\w$]+)\.[\w$]+\(\)>\(t\.[\w$]+\|\|7\);\)t\.\1\.[\w$]+\(0\);/g) || []).length, 1, 'the kill feed before it was laid out: its lines stay (it was empty after every jump back)');
   assert.equal(r.code.split('window.__tkRpLook&&window.__tkRpLook()||').length - 1, 1, 'no frame limit for a camera that moves while it stands');
   assert.equal(r.code.split('window.__tkHud.away()').length - 1, 6, 'from outside: no reticle, no faded tank, its bars over it or gone, none of the player\'s own sounds, none of his damage numbers');
   assert.equal(r.code.split('titlesOff())||window.__tkHud.away())),n.').length - 1, 1, 'his damage numbers: hidden with V and from outside');
@@ -1898,7 +2008,7 @@ test('the replay window\'s patches: each found once in today\'s script, the resu
   // (a second copy of a place: nothing is guessed)
   const twice = code + code;
   assert.deepEqual(patcher.REPLAY_PATCHES.filter((p) => { try { return (p.apply(twice) || {}).code; } catch { return false; } }).map((p) => p.id), []);
-  assert.deepEqual(patcher.replayScript('').slow, ['replayFx', 'replayPlate', 'replayRadar', 'replayTeamChat'], 'what only makes it faster doesn\'t stop a replay when it no longer fits');
+  assert.deepEqual(patcher.replayScript('').slow, ['replayFx', 'replayBlow', 'replayEmoji', 'replayFeed', 'replayPlate', 'replayRadar', 'replayTeamChat'], 'what only makes it faster doesn\'t stop a replay when it no longer fits');
   assert.deepEqual(patcher.replayScript('').failed, ['endCamera', 'replayWatch', 'replayTank', 'replayFollow', 'replayPrefs', 'replayMe', 'replayTeam', 'replayBars', 'replayNumbers', 'replayScore', 'replayHud', 'replayParts', 'replayDot', 'replayScope', 'replaySound', 'replayNoUser', 'replayStay', 'replayDraw', 'replayLook', 'replayAgain']);
   const names = patcher.pageNames(read('src/replay-page.js'));
   assert.ok(Object.keys(names.classes).length >= 5);
@@ -1977,9 +2087,10 @@ test('tape: how many may be in a team, from what builds the battle; not to be fo
 
 /** A window with a battle's canvas and a made-up video encoder (for page()). P.draws() = the game begins to draw. */
 function filmed(w, d, P) {
-  const el = () => ({ style: { setProperty() {} }, dataset: {}, children: [], setAttribute() {}, hasAttribute: () => false, toggleAttribute() {}, append() {}, remove() {}, classList: { toggle() {}, remove() {}, contains: () => false }, focus() {}, blur() {}, querySelectorAll: () => [], getContext: () => ({ drawImage: (p) => { P.shown = p.t; } }), attachShadow: () => el(), querySelector: () => el(), after(x) { P.over = x; } });
-  const canvas = Object.assign(el(), { tagName: 'CANVAS', width: 640, height: 360, isConnected: false, parentElement: { children: [] } });
-  Object.assign(d, { querySelector: (s) => (/canvasContainer canvas/.test(s) ? canvas : null), querySelectorAll: () => [], getAnimations: () => [], createElement: el, body: {}, documentElement: el() });
+  const el = () => ({ style: { setProperty() {} }, dataset: {}, children: [], setAttribute() {}, getAttribute() { return null; }, hasAttribute: () => false, toggleAttribute() {}, append() {}, prepend() {}, remove() {}, addEventListener() {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }), scrollIntoView() {}, classList: { toggle() {}, remove() {}, add() {}, contains: () => false }, focus() {}, blur() {}, querySelectorAll: () => [], getContext: () => ({ drawImage: (p) => { P.shown = p.t; } }), attachShadow: () => el(), querySelector: () => el(), after(x) { P.over = x; } });
+  const box = Object.assign(el(), { children: P.hud || [] });
+  const canvas = Object.assign(el(), { tagName: 'CANVAS', width: 640, height: 360, isConnected: false, parentElement: box });
+  Object.assign(d, { querySelector: (s) => (/canvasContainer canvas/.test(s) ? canvas : null), querySelectorAll: () => [], getAnimations: () => [], createElement: () => { const e = el(); e.remove = () => { e.gone = true; }; return e; }, body: el(), documentElement: el() });
   class GL { drawArrays() {} }
   w.WebGL2RenderingContext = GL;
   const at = () => Math.round(w.__tkReplay().pos);
@@ -1994,7 +2105,10 @@ function filmed(w, d, P) {
   w.VideoDecoder = class { constructor(o) { this.o = o; } configure() {} close() {} async flush() { if (P.mute) await new Promise(() => {}); } decode(k) { this.o.output({ timestamp: k.timestamp, t: k.t, close() {} }); } };
   const draw = () => { new GL().drawArrays(); w.requestAnimationFrame(draw); };
   P.draws = () => w.requestAnimationFrame(draw);
+  // (the game's side of a battle built again: told where the battle is, it connects once more and builds its HUD)
+  P.again = () => { P.control.onmessage = () => { P.built = (P.built || 0) + 1; const c = new w.WebSocket('wss://x'); c.onopen = () => c.send(new Uint8Array([3])); let n = 0; c.onmessage = () => { if (!n++) { c.send(new Uint8Array([1])); if (w.__tkHud && w.__tkHud.onHudCreate) w.__tkHud.onHudCreate(() => {}); } }; }; };
 }
+const key = (P, code) => { for (const g of P.hears.keydown) g({ type: 'keydown', code, cancelable: true, preventDefault() {}, stopImmediatePropagation() {} }); };
 test('replay page: paused, the last seconds are there as pictures: back and on at once, playing goes on through them; a gap, further back, an encoder that doesn\'t answer: a jump', async () => {
   const P = page(tape(LONG()), null, filmed);
   const S = () => P.window.__tkReplay(), soon = async () => { for (let i = 0; i < 8; i++) { await new Promise((r) => setImmediate(r)); await P.run(8, 8); } };
@@ -2002,7 +2116,7 @@ test('replay page: paused, the last seconds are there as pictures: back and on a
   say(P, 1);
   P.draws();
   await P.run(2500, 8); await soon(); await P.run(14000, 8);
-  assert.ok(S().film && S().film.to - S().film.from <= 10050 && S().film.to - S().film.from > 9000, `the last 10 s: ${JSON.stringify([S(), P.said.slice(-3)])}`);
+  assert.ok(S().film && S().film.to - S().film.from <= 11050 && S().film.to - S().film.from > 10000, `the last 11 s: ${JSON.stringify([S(), P.said.slice(-3)])}`);
   await press(P, 'Space', 8);
   await soon();
   const p0 = S().pos, got = P.got.length;
@@ -2015,6 +2129,7 @@ test('replay page: paused, the last seconds are there as pictures: back and on a
   assert.ok(!S().film.view && !S().paused && S().pos > p0, `the game again: ${S().pos}, stood at ${p0}`);
   assert.ok(P.got.length - got < 4 && P.encoders === 1, 'no jump so far');
   // (5 s back while paused: a picture; far back: a jump, and then the pictures before its goal are there)
+  P.again();
   await press(P, 'Space', 8); await soon();
   const p1 = S().pos;
   await press(P, 'ArrowLeft', 8); await soon();
@@ -2025,6 +2140,111 @@ test('replay page: paused, the last seconds are there as pictures: back and on a
   const p2 = S().pos;
   for (let i = 0; i < 250; i++) { await P.run(8, 8); await new Promise((r) => setImmediate(r)); }
   assert.ok(S().jumping || !S().film || !S().film.view, `no picture at ${p2}: ${JSON.stringify(S().film)}`);
+});
+
+test('replay page: a paused jump keeps the 15 pictures before its goal (they cost next to nothing, a whole second of them 0.2 - 0.5 s a jump); a step back with no picture behind it is a jump that keeps a second, without the first one drawn (no kill feed in it yet); they stay after it', async () => {
+  const P = page(tape(LONG()), null, filmed);
+  const S = () => P.window.__tkReplay(), soon = async () => { for (let i = 0; i < 8; i++) { await new Promise((r) => setImmediate(r)); await P.run(8, 8); } };
+  await connect(P); say(P, 1); P.draws(); P.again();
+  await P.run(2500, 8); await soon(); await P.run(1500, 8);
+  await press(P, 'Space', 8); await soon();
+  const p0 = S().pos;
+  for (let i = 0; i < 3; i++) key(P, 'ArrowRight');
+  await press(P, 'F1', 8); await soon();
+  const a = S().film;
+  assert.ok(S().paused && Math.abs(S().pos - p0 - 15000) < 20, `${p0} -> ${S().pos}`);
+  assert.ok(a && a.n >= 14 && a.n <= 16 && Math.abs(a.to - S().pos) < 20 && a.to - a.from > 200 && a.to - a.from < 270, `the pictures before the goal: ${JSON.stringify(a)}`);
+  // (another view and back: what was kept is gone, but for the new view's own picture. One frame back from there)
+  camNow(P);
+  hit(P, 'keydown', { code: 'F2' }); hit(P, 'keydown', { code: 'F1' });
+  await soon();
+  assert.ok((!S().film || S().film.n === 1) && !S().jumping && S().paused, `nothing kept behind him: ${JSON.stringify(S().film)}`);
+  const p1 = S().pos, built = P.built || 0;
+  key(P, 'Comma');
+  assert.ok(S().jumping, 'a jump');
+  for (let i = 0; i < 600 && S().jumping; i++) { await new Promise((r) => { setImmediate(r); }); await P.run(2); }
+  const b = S().film, l = P.window.__tkReplay.film();
+  assert.equal(P.built, built + 1, 'the battle built again');
+  assert.ok(Math.abs(p1 - 17 - S().pos) < 3 && b && b.n >= 55 && b.n <= 60 && b.to - b.from > 900 && b.to - b.from < 1050 && Math.abs(b.to - S().pos) < 3, `a second before where he stepped to: ${JSON.stringify(b)} at ${S().pos}`);
+  assert.ok(l.every((t, i) => !i || (t > l[i - 1] && t - l[i - 1] < 20)), 'in order, no hole');
+  // (the HUD was built anew on the way and wants frames drawn for it: the jump's own; before 2026-12-12 the frame after the jump threw the pictures away)
+  for (let i = 0; i < 6; i++) await P.run(8, 8);
+  assert.equal(S().film && S().film.n, b.n, 'still there a few frames later');
+  assert.equal(S().errors, 0);
+});
+
+test('replay page: paused at a kept picture with less than 11 s behind it: the battle is built again behind it and older pictures are made, piece by piece, in order and without a hole, until 10 - 11 s are there; no step back is a jump; the steps go on while they are made; playing meanwhile goes on from the picture', async () => {
+  const P = page(tape(LONG()), null, filmed);
+  const S = () => P.window.__tkReplay(), soon = async () => { for (let i = 0; i < 8; i++) { await new Promise((r) => setImmediate(r)); await P.run(8, 8); } };
+  const until = async (ok, n = 6000) => { for (let i = 0; i < n && !ok(); i++) { await new Promise((r) => { setImmediate(r); }); await P.run(8, 8); } return ok(); };
+  await connect(P); say(P, 1); P.draws(); P.again();
+  await P.run(2500, 8); await soon(); await P.run(1500, 8);
+  await press(P, 'Space', 8); await soon();
+  for (let i = 0; i < 4; i++) key(P, 'ArrowRight');
+  await press(P, 'F1', 8); await soon();
+  const a = S().film, got = P.got.length;
+  assert.ok(a && a.n <= 16 && S().paused && !P.built, `15 pictures: ${JSON.stringify(a)}`);
+  key(P, 'Comma'); await soon();
+  const p1 = S().pos;
+  assert.ok(S().film.view && a.to - p1 > 0 && a.to - p1 < 30, 'one picture back');
+  assert.ok(await until(() => S().film.older), `older ones are being made: ${JSON.stringify([S(), P.said.slice(-4)])}`);
+  assert.equal(S().pos, p1, 'the picture stays');
+  // (meanwhile: a step back and one on, in what's there)
+  key(P, 'Comma');
+  const p2 = S().pos;
+  assert.ok(p1 - p2 > 0 && p1 - p2 < 30 && S().film.view && S().film.older, `a step back while they're made: ${p1} -> ${p2}`);
+  key(P, 'Period');
+  assert.equal(S().pos, p1);
+  assert.ok(await until(() => !S().film.older && !S().jumping && p1 - S().film.from >= 10000), `10 s behind him: ${JSON.stringify(S().film)}`);
+  await soon();
+  const b = S().film, l = P.window.__tkReplay.film(), told = P.said.map((x) => x.join(' ')).filter((x) => /^film older: /.test(x));
+  assert.ok(b.view && b.seen && S().paused && S().pos === p1 && Math.abs(b.to - a.to) < 3 && p1 - b.from < 11100, `where he was, no more than 11 s: ${JSON.stringify(b)}`);
+  assert.ok(l.every((t, i) => !i || (t > l[i - 1] && t - l[i - 1] < 40)), `in order, no hole: ${l.map((t, i) => [Math.round(t), i ? Math.round(t - l[i - 1]) : 0]).filter((x) => x[1] <= 0 || x[1] >= 40).slice(0, 5)}`);
+  assert.ok(told.length >= 3 && told.length <= 6 && P.built === told.length, `piece by piece: ${told.join(' | ')}, built ${P.built}`);
+  assert.equal(P.got.length, got, 'the game got nothing twice at its end');
+  // (no more of them once they're there; every step back is a picture)
+  const n = P.built;
+  for (let i = 1; i <= 30; i++) { const was = S().pos; key(P, 'Comma'); await soon(); assert.ok(S().film.view && !S().jumping && was - S().pos > 0 && was - S().pos < 30, `step ${i}: ${was} -> ${S().pos}`); }
+  assert.equal(P.built, n);
+  // (5 s back: a picture, and older ones again; play while they're made: on from the picture)
+  key(P, 'ArrowLeft');
+  const p3 = S().pos;
+  assert.ok(S().film.view && !S().jumping, 'a picture');
+  assert.ok(await until(() => S().film && S().film.older), 'older ones again');
+  key(P, 'Space');
+  assert.ok(await until(() => !S().jumping), 'the run ends');
+  for (let i = 0; i < 20; i++) await P.run(8, 8);
+  const c = S();
+  assert.ok(!c.paused && !(c.film && (c.film.view || c.film.older)) && c.pos > p3 && c.pos < p3 + 1500, `plays from ${p3}: ${c.pos}, ${JSON.stringify(c.film)}`);
+  assert.equal(c.errors, 0, JSON.stringify(P.said.filter((x) => x[0] === 'error')));
+});
+
+test('replay page: the rules of the classes the game makes while it runs (ksc-N) are copied for a kept HUD, each once, behind the sheet they came from; gone with the pictures', async () => {
+  const part = (cls, kids = []) => ({ tagName: 'DIV', classList: cls, hasAttribute: () => false, setAttribute() {}, removeAttribute() {}, remove() {}, contains: () => false, style: {}, cloneNode() { return part(cls, kids); }, querySelectorAll: () => kids });
+  const hud = [part(['BattleHudStyle-x', 'ksc-5'], [{ classList: ['ksc-7'] }])], css = [];
+  const sheet = (id, rules) => ({ ownerNode: id == null ? null : { id, after(x) { css.push([id, x]); } }, cssRules: rules.map(([selectorText, body]) => ({ selectorText, cssText: `${selectorText}{${body}}` })) });
+  const P = page(tape(LONG()), null, (w, d, X) => {
+    X.hud = hud;
+    filmed(w, d, X);
+    d.styleSheets = [sheet('ksc-global-style_2', [['.ksc-5', 'top:0'], ['.ksc-9', 'top:9px'], ['.a .ksc-7:hover', 'left:0'], [undefined, '']]), sheet('other', [['.ksc-5', 'top:1px']]), sheet(null, []), sheet('ksc-global-style_3', [['.ksc-9 b', 'top:3px']])];
+  });
+  const S = () => P.window.__tkReplay();
+  await connect(P); say(P, 1); P.draws();
+  await P.run(2500, 8); for (let i = 0; i < 8; i++) { await new Promise((r) => setImmediate(r)); await P.run(8, 8); } await P.run(1000, 8);
+  assert.ok(S().film && S().film.n > 20, JSON.stringify(S().film));
+  assert.deepEqual(css.map(([id, x]) => [id, x.textContent]), [['ksc-global-style_2', '.ksc-5{top:0}\n.a .ksc-7:hover{left:0}\n']]);
+  // (the HUD changes: only what's new)
+  hud[0] = part(['ksc-5', 'ksc-9']);
+  for (const f of P.watchers) f();
+  await P.run(500, 8);
+  assert.deepEqual(css.slice(1).map(([id, x]) => [id, x.textContent]), [['ksc-global-style_2', '.ksc-9{top:9px}\n'], ['ksc-global-style_3', '.ksc-9 b{top:3px}\n']]);
+  assert.ok(css.every((x) => !x[1].gone));
+  // (another view: the pictures go, their rules too)
+  camNow(P);
+  hit(P, 'keydown', { code: 'F2' });
+  assert.equal(S().film, null);
+  assert.ok(css.every((x) => x[1].gone), 'gone with the pictures');
+  assert.equal(S().errors, 0, JSON.stringify(P.said.filter((x) => x[0] === 'error')));
 });
 
 test('replay page: a PC with little memory keeps less: by all of it and by what is free', () => {
@@ -2114,6 +2334,7 @@ test('main.js: the open match history makes the newest replay ready; asked at th
     './replay-script': { keep: () => ({ code: async (n) => { did.push(n); } }) } } });
   const turn = async () => { s.flush(); await new Promise((r) => setTimeout(r, 5)); }, key = (n) => `2aaaaabafef60001-170000000000${n}`;
   try {
+    s.send('tk:settings-set', s.page(1), { replayMode: 'always' }); // (nothing chosen = Manual: its files wait as .tkpending)
     await s.invoke('tk:replay-keys', s.page(1), true); await turn();
     assert.deepEqual(did, []);
     for (const [n, script] of [[1, 'main.00000001.js'], [2, 'main.00000002.js']]) {
@@ -2145,4 +2366,92 @@ test('match history: searched by battle link: the whole link, its end, the id or
 test('replay page: no two top-level functions with one name (the later one would silently replace the other, as the zoom\'s setView once did the views\')', () => {
   const names = [...read('src/replay-page.js').matchAll(/^(?:async )?function ([\w$]+)/gm)].map((m) => m[1]);
   assert.deepEqual(names.filter((n, i) => names.indexOf(n) !== i), []);
+});
+
+// the manager (stage 6) in the replay: Autoplay at the end, Repeat, R, the bar left of the panel (the panel itself: replay-shelf.test.js)
+const SHELF_IDS = ['a', 'b', 'c', 'd'].map((x, i) => `2aaaaabafef6000${x}-170000000000${i}`);
+const shelfCard = (id, o = {}) => ({ id, battle: id, bid: id.split('-')[0], size: 1, at: 1, origin: 'own', start: 1.7e12, len: 3000, map: 'Sandbox', mode: 'CTF', type: '', people: 0, teams: null, result: '', players: [], script: 'main.01e07fd1.js', fav: false, note: '', pic: '', why: '', round: 0, ...o });
+/** A short replay (over at ~3.3 s) playing SHELF_IDS[0], the manager's switches sw; bad: the ones the window can't open (their reason). */
+async function shelfPage(sw, bad = {}) {
+  const P = page(tape([...START, inn(3000, [9])]), null, (w, d, p) => {
+    filmed(w, d, p);
+    p.T = { id: SHELF_IDS[0], shelf: { open: false, group: 'all', ...sw }, carry: { speed: 1 } };
+    p.answer = (ch, id) => (ch === 'tk:rp-list' ? { cards: SHELF_IDS.map((x) => shelfCard(x)), limit: 1e9 } : ch === 'tk:rp-open' ? bad[id] || '' : undefined);
+  });
+  for (const f of P.watchers) f(); // (the page is there: the bar and the panel are built)
+  await connect(P);
+  say(P, 1);
+  await P.run(200);
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); // (the list)
+  return P;
+}
+const opened = (P) => (P.asked || []).filter((a) => a[0] === 'tk:rp-open').map((a) => a[1]);
+
+test('replay page: Autoplay: at the end the next one with a 5 s countdown, then it opens; Esc: a quiet button, Enter plays it now; one that can\'t be opened: the one after it', async () => {
+  const P = await shelfPage({ auto: true }), R = P.window.__tkReplay;
+  await P.run(1500, 8);
+  assert.equal(R().over, false);
+  assert.deepEqual(P.sends.filter((x) => x[0] === 'tk:rp-ready'), [['tk:rp-ready', SHELF_IDS[1]]], 'its game script made ready in the last 30 s, once');
+  await P.run(800, 8);
+  assert.equal(R().over, true);
+  assert.deepEqual(R.nextUp(), { id: SHELF_IDS[1], left: R.nextUp().left, run: true });
+  await P.run(3000, 8);
+  assert.ok(R.nextUp().left > 1500 && R.nextUp().left < 2200, `counts down: ${R.nextUp().left}`);
+  assert.deepEqual(opened(P), []);
+  await P.run(2200, 8);
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(opened(P), [SHELF_IDS[1]], 'after 5 s');
+  // Esc: no countdown, the button stays; Enter: now
+  const Q = await shelfPage({ auto: true }), RQ = Q.window.__tkReplay;
+  await Q.run(2300, 8);
+  assert.equal(RQ.nextUp().run, true);
+  await press(Q, 'Escape', 8);
+  assert.equal(RQ.nextUp().run, false);
+  await Q.run(6000, 8);
+  assert.deepEqual(opened(Q), [], 'waits');
+  await press(Q, 'Enter', 8);
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(opened(Q), [SHELF_IDS[1]]);
+  // the next one can't be opened: the one after it
+  const B = await shelfPage({ auto: true }, { [SHELF_IDS[1]]: 'This replay is from an older version of the game' }), RB = B.window.__tkReplay;
+  await B.run(2300, 8);
+  RB.goNext();
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(opened(B), [SHELF_IDS[1], SHELF_IDS[2]]);
+  assert.equal(RB.shelf().failed(SHELF_IDS[1]), true);
+});
+
+test('replay page: Repeat: from its start at once at the end (over Autoplay); without Autoplay or Repeat nothing happens at the end', async () => {
+  const P = await shelfPage({ auto: true, repeat: true }), R = P.window.__tkReplay;
+  await P.run(2300, 8);
+  for (let i = 0; i < 60 && (R().over || R().jumping); i++) { await new Promise((r) => setImmediate(r)); await P.run(8, 8); }
+  assert.equal(R().over, false, 'from the start again');
+  assert.ok(R().pos < 1500, `at ${R().pos}`);
+  assert.equal(R.nextUp(), null);
+  const Q = await shelfPage({}), RQ = Q.window.__tkReplay;
+  await Q.run(2300, 8);
+  assert.equal(RQ().over, true);
+  assert.equal(RQ.nextUp(), null);
+  await Q.run(6000, 8);
+  assert.deepEqual(opened(Q), []);
+});
+
+test('replay page: R opens and closes the panel; the bar fits in left of it (the replay itself is never resized)', async () => {
+  const P = await shelfPage({}), R = P.window.__tkReplay, s = R.shelf();
+  assert.equal(s.isOpen(), false);
+  await press(P, 'KeyR', 8);
+  assert.equal(s.isOpen(), true);
+  assert.ok(P.said.some((x) => x[0] === 'shelf' && JSON.parse(x[1]).open === true), 'kept');
+  const host = R.bar().host, props = {};
+  host.style.setProperty = (k, v) => { props[k] = v; };
+  P.window.innerWidth = 1600;
+  s.host.getBoundingClientRect = () => ({ left: 1220, width: 380, top: 0, height: 900 });
+  await P.run(50, 8);
+  assert.equal(host.style.right, '380px');
+  assert.equal(props['--room'], '1220px');
+  s.host.getBoundingClientRect = () => ({ left: 1400, width: 380, top: 0, height: 900 }); // (sliding out)
+  await P.run(50, 8);
+  assert.equal(host.style.right, '200px');
+  await press(P, 'KeyR', 8);
+  assert.equal(s.isOpen(), false);
 });

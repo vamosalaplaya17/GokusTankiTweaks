@@ -485,7 +485,7 @@ function cssText() {
     // their own, but opacity too to be sure)
     css += '.BattleMessagesComponentStyle-container,.BattleMessagesComponentStyle-container *{visibility:hidden!important;opacity:0!important}\n';
     css += ':is([class*="BattleKillBoardComponentStyle-"],[class*="BattleResultNavigationComponentStyle-"],'
-      + '[data-tk-mystats],[data-tk-endbar],[data-tk-camreset],[data-tk-endshot],[data-tk-shotnote]){visibility:hidden!important;opacity:0!important}\n';
+      + '[data-tk-mystats],[data-tk-endbar],[data-tk-camreset],[data-tk-endshot],[data-tk-endkeep],[data-tk-shotnote]){visibility:hidden!important;opacity:0!important}\n';
   }
   const off = TAB_COLS.filter((c) => !c.client && settings.tabHide[c.id]);
   if (off.length) {

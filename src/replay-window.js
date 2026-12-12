@@ -25,14 +25,20 @@ const SCRIPT = /^main\.[0-9a-f]{6,20}\.js$/;
 const URL_ = `https://tankionline.com/play/?server=1&config-template=https://${CONFIG}/config.xml&skipEntranceAnyKey=true&locale=en`;
 const XML = `<?xml version="1.0"?><cfg><status>normal</status><server address="${CONFIG}" wsProtocol="WSS"><webSocketPorts><port>443</port></webSocketPorts></server></cfg>`;
 
-/** What a request of the replay window gets: 'config' (answered here), 'script' (the recorded version's), 'get' (from the game's servers) or null (refused). */
-function allowed(method, url) {
+const SHELF = `https://${CONFIG}/replays`; // (the manager without a replay: a page of our own, answered here)
+/**
+ * What a request of the replay window gets: 'config' (answered here), 'shelf' (the manager's page without a replay, answered here), 'script' (the recorded
+ * version's), 'get' (from the game's servers), 'pic' (a map's picture for the manager's cards: pic(url) says it's one) or null (refused).
+ */
+function allowed(method, url, pic = () => false) {
   let u;
   try { u = new URL(url); } catch { return null; }
   if (u.protocol !== 'https:' || method !== 'GET' || u.port || u.username || u.password) return null;
-  if (u.hostname === CONFIG) return u.pathname === '/config.xml' ? 'config' : null;
-  if (u.hostname === STATIC) return /\/static\/js\/main\.[^/]+\.js$/.test(u.pathname) ? 'script' : 'get';
-  return u.hostname === 'tankionline.com' && /^\/play(\/|$)/.test(u.pathname) ? (/\/static\/js\/main\.[^/]+\.js$/.test(u.pathname) ? 'script' : 'get') : null;
+  if (u.hostname === CONFIG) return u.pathname === '/config.xml' ? 'config' : u.pathname === '/replays' && !u.search ? 'shelf' : null;
+  const game = u.hostname === STATIC || (u.hostname === 'tankionline.com' && /^\/play(\/|$)/.test(u.pathname)), script = game && /\/static\/js\/main\.[^/]+\.js$/.test(u.pathname);
+  // (a map's picture: never the game's script or page, whatever pic() says; the game's script is the recorded version's)
+  if (!script && !/\.(js|html?)$/i.test(u.pathname) && !(u.hostname === 'tankionline.com' && /^\/play\/?$/.test(u.pathname)) && /\.(webp|png|jpe?g)$/i.test(u.pathname) && pic(url)) return 'pic';
+  return script ? 'script' : game ? 'get' : null;
 }
 
 /*
@@ -47,7 +53,17 @@ const SWITCH = {
   flying: (o) => ({ pace: Number.isFinite(Number(o && o.pace)) && Number(o.pace) >= 0.01 && Number(o.pace) <= 10 ? Number(o.pace) : 1, smooth: !!(o && o.smooth === true) }),
   see: (o) => Object.fromEntries(Object.entries(isObj(o) ? o : {}).filter(([k, v]) => /^[a-zA-Z]{1,12}$/.test(k) && Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === 'boolean')).slice(0, 8)),
   marks: (o) => Object.fromEntries(Object.entries(isObj(o) ? o : {}).filter(([k, v]) => /^[a-z]{1,8}$/.test(k) && typeof v === 'boolean').slice(0, 12)),
+  // (the manager, stage 6: its panel open, the group shown, the playback menu's three switches)
+  shelf: (o) => ({ open: !!(o && o.open === true), group: ['all', 'fav', 'friends'].includes(o && o.group) ? o.group : 'all', auto: !!(o && o.auto === true), repeat: !!(o && o.repeat === true), shuffle: !!(o && o.shuffle === true), showLeft: !(o && o.showLeft === false), showZero: !(o && o.showZero === false) }),
 };
+let shelfSet = SWITCH.shelf({});
+/*
+ * From one replay to the next in this window (the manager, Autoplay), not kept on the disk: the replay's speed, what's typed in the panel's search, the
+ * replays Shuffle has played (none twice until all were), where the list was scrolled to.
+ */
+const CARRY = (o) => ({ speed: Number.isFinite(Number(o && o.speed)) && Number(o.speed) >= 0.1 && Number(o.speed) <= 2 ? Number(o.speed) : 1, search: typeof (o && o.search) === 'string' ? o.search.slice(0, 40) : '',
+  played: Array.isArray(o && o.played) ? o.played.filter((x) => replays.NAME.test(String(x))).slice(0, 2000) : [], scroll: Number.isFinite(Number(o && o.scroll)) ? Math.max(0, Math.min(1e6, Number(o.scroll))) : 0 });
+let carry = CARRY({});
 const viewFile = () => path.join(app.getPath('userData'), 'replay-view.json');
 let viewRead = false, viewTimer = null;
 function readView() {
@@ -57,15 +73,18 @@ function readView() {
   // (a file from before 2026-12-10's change: the page wrote every highlight switch, the ones as they were at first too, and those were taken for his choice when that changed (kills / deaths
   // off at first). Kept from it: only what differed from how it was at first then. Since then the page says only what differs)
   if (isObj(d.marks) && Object.keys(MARKS_THEN).every((k) => k in d.marks)) d.marks = Object.fromEntries(Object.entries(d.marks).filter(([k, v]) => MARKS_THEN[k] !== v));
-  flying = SWITCH.flying(d.flying); see = SWITCH.see(d.see); marks = SWITCH.marks(d.marks);
+  flying = SWITCH.flying(d.flying); see = SWITCH.see(d.see); marks = SWITCH.marks(d.marks); shelfSet = SWITCH.shelf(d.shelf);
 }
 const MARKS_THEN = { kills: true, deaths: true, multi: true, hits: true, home: true, flags: false, gold: true, round: true, snap: true };
 /** Written a moment after the last change (the mouse wheel changes the flight speed notch by notch). */
 function keepView(log) {
   clearTimeout(viewTimer);
-  viewTimer = setTimeout(() => { try { disk.write(viewFile(), JSON.stringify({ flying, see, marks }), { sync: false }); } catch (err) { if (log) log('replay window: switches not kept:', String((err && err.message) || err)); } }, 500);
+  viewTimer = setTimeout(() => { try { disk.write(viewFile(), JSON.stringify({ flying, see, marks, shelf: shelfSet }), { sync: false }); } catch (err) { if (log) log('replay window: switches not kept:', String((err && err.message) || err)); } }, 500);
 }
-let win = null, job = null; // job = { script, tape, game, log, code (promise) }
+let win = null, job = null; // job = { script, tape, game, log, code (promise) }; the manager without a replay: { log, shelf: true }
+let ctx = null; // (what the window was opened with: log, icon, game, client, script, shelf (main.js replayShelf: the list, star, note, remove, file, check, ready); the next replay is opened with it)
+let cur = null; // (what plays: { about, meta, tape, client, job, id (its file's name) }; none: { alone: true, say (a text where the replay would be) })
+let loads = 0, plays = false, escOn = false, asked = 0; // (escOn: Esc is the page's: a menu, the popup or the panel open, the mouse turns the view; asked: when the first Esc was pressed)
 let sealed = null;
 const ANY = { 'access-control-allow-origin': '*' };
 
@@ -89,8 +108,10 @@ function seal() {
   const ses = session.fromPartition(STORE);
   const refused = new Set();
   ses.protocol.handle('https', async (req) => {
-    const what = allowed(req.method, req.url);
-    if (!what || !job) {
+    const what = allowed(req.method, req.url, (u) => !!(ctx && ctx.shelf && ctx.shelf.picOk(u)));
+    if (what === 'shelf') return new Response(SHELF_PAGE, { headers: { ...ANY, 'content-type': 'text/html; charset=utf-8' } });
+    if (what === 'pic') { try { const r = await ses.fetch(req.url, { bypassCustomProtocolHandlers: true, credentials: 'omit' }); return new Response(r.ok ? r.body : '', { status: r.status, headers: { ...ANY, 'content-type': r.headers.get('content-type') || 'image/webp' } }); } catch { return new Response('', { status: 404, headers: ANY }); } }
+    if (!what || !job || job.shelf) {
       const k = `${req.method} ${String(req.url).slice(0, 60)}`;
       if (job && !refused.has(k)) { refused.add(k); job.log('replay window: refused', k); }
       return new Response('', { status: 403, headers: ANY });
@@ -147,9 +168,10 @@ function hudOf(meta, settings) {
   return { ...settings, custom: true, preset: id, presets: { ...presets, [id]: data } };
 }
 /**
- * Opens a replay file's bytes. o = { bytes, from (the window it was asked in), icon, game (the game's settings for it), log,
- * script(name) -> promise of the patched script's text, client (for the player's HUD: { code: the client's page script, settings, version, font(name) }, or
- * null) }. -> '' or why not (shown to the player).
+ * Opens a replay file's bytes. o = { bytes, id (its file's name: the manager marks it as playing), from (the window it was asked in), icon, game (the game's
+ * settings for it), log, script(name) -> promise of the patched script's text, client (for the player's HUD: { code: the client's page script, settings,
+ * version, font(name) }, or null), shelf (main.js: the manager's list and the rest) }. A replay window that's open already plays it (size, place, fullscreen
+ * kept: the manager, Autoplay); the window's own messages stay. -> '' or why not (shown to the player).
  */
 async function open(o) {
   let r, t, list;
@@ -159,51 +181,103 @@ async function open(o) {
   }
   const name = String(r.meta.script || '');
   if (!SCRIPT.test(name)) return 'This replay can\'t be played';
+  // (from the manager: a game version that's gone is said before the window lets go of what plays now)
+  if (o.check) { const why = await o.check(name); if (why) return why; if (!win || win.isDestroyed()) return ''; } // (closed while the game's server was asked: no new window for it)
   readView();
-  if (win && !win.isDestroyed()) win.destroy();
   const ses = seal();
   prepare();
   const code = o.script(name);
   job = { tape: t, game: o.game || {}, log: o.log, code };
+  ctx = { ...o, bytes: null }; // (not the file itself: it's read, and would stay in memory as long as the window)
   o.log('replay window:', t.rail.says);
   if (t.trim) o.log('replay window:', t.trim);
   const mine = job;
   code.catch(() => {}); // (heard below)
   try { await ses.clearStorageData(); } catch { /* as it is */ }
   if (job !== mine) return ''; // (another one was asked for meanwhile)
-
-  const fb = o.from && !o.from.isDestroyed() ? o.from.getBounds() : { x: 0, y: 0, width: 1280, height: 800 };
-  const w = Math.max(800, Math.round(fb.width * 0.85)), h = Math.max(500, Math.round(fb.height * 0.85));
   const e = r.meta.entry && typeof r.meta.entry === 'object' ? r.meta.entry : {};
   // (the loading screen's: which battle)
   const text = (x) => (typeof x === 'string' ? x.trim().slice(0, 40) : ''), start = [e.start, r.meta.start].find((x) => Number.isFinite(x) && x > 0);
   const id = (/^([0-9a-f]{8,16})-/.exec(String(r.meta.key)) || [])[1];
   const people = e.mode && e.mode !== 'DM' && e.teamMode !== false ? maxPeople(list, text(e.map)) : 0, type = e.formatId === 'NO_FORMAT' ? '' : text(e.formatName);
-  const about = { map: text(e.map), mode: { AS: 'ASL', RUGBY: 'RGB', TUTORIAL: '', HOLIDAY: '' }[e.mode] ?? text(e.mode), size: people ? `${people}v${people}` : '',
+  const MODE = { AS: 'ASL', RUGBY: 'RGB', TUTORIAL: '', HOLIDAY: '' }; // (only its own words: a file's mode "constructor" would be a function, which can't be sent to the page)
+  const about = { map: text(e.map), mode: (typeof e.mode === 'string' && Object.prototype.hasOwnProperty.call(MODE, e.mode) ? MODE[e.mode] : null) ?? text(e.mode), size: people ? `${people}v${people}` : '',
     type: e.mm ? 'Matchmaking' : type === 'PRO battles' ? 'PRO battle' : type, at: start || 0,
     link: id ? `#/battle=${id}` : '' };
+  cur = { about, meta: r.meta, tape: t, client: o.client, job: mine, id: replays.NAME.test(String(o.id)) ? o.id : '' };
+  windowFor(o, `Replay${about.map ? ` – ${about.map}` : ''}`);
+  o.log(`replay window: ${name}, ${Math.round(t.end / 1000)} s from ${Math.round(t.from / 1000)} s, ${t.ms.length} steps, ${t.camMs.length} cameras`);
+  go(URL_);
+  code.catch((err) => { if (cur && cur.job === mine) stop(err && err.gone ? 'This replay is from an older version of the game' : 'This replay can\'t be played', `game script ${name}: ${String((err && err.message) || err)}`); });
+  return '';
+}
+/** The manager without a replay (the main menu's REPLAYS): the window with its panel open, "Select a replay to watch" where the replay would be. No game is loaded for it. */
+function openShelf(o) {
+  // (open already: to the front with its panel, what plays goes on)
+  if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.focus(); win.webContents.send('tk:rp-panel'); return ''; }
+  readView();
+  seal();
+  ctx = o; job = { shelf: true, log: o.log }; cur = { alone: true, say: '' };
+  windowFor(o, 'Replays');
+  go(SHELF);
+  prepare(); // (the game's page for the first card clicked)
+  return '';
+}
+/** Our own page loaded in it (the count of the game's loads starts again: a second one of its own = it wanted to start again). */
+function go(url) {
+  loads = 0; plays = false; escOn = false; asked = 0;
+  win.webContents.setAudioMuted(true); // (until it plays: a later round is run up to first)
+  win.webContents.loadURL(url).catch(() => {}); // (a failed one: did-fail-load)
+}
+/** It can't go on: the text where the replay was; the manager's panel stays (a window opened without one: a plain text). */
+function stop(text, why) {
+  plays = false;
+  if (job) job.log('replay window:', why || text);
+  if (!win || win.isDestroyed()) return;
+  if (ctx && ctx.shelf) { job = { shelf: true, log: job ? job.log : () => {} }; cur = { alone: true, say: text }; go(SHELF); } else win.webContents.loadURL(NOTE(text)).catch(() => {});
+}
+/** The replay window (made once; the next replay plays in it). */
+function windowFor(o, title) {
+  if (win && !win.isDestroyed()) { win.setTitle(title); return win; }
+  const fb = o.from && !o.from.isDestroyed() ? o.from.getBounds() : { x: 0, y: 0, width: 1280, height: 800 };
+  const w = Math.max(800, Math.round(fb.width * 0.85)), h = Math.max(500, Math.round(fb.height * 0.85));
   win = new BrowserWindow({
     width: w, height: h, x: Math.round(fb.x + (fb.width - w) / 2), y: Math.round(fb.y + (fb.height - h) / 2),
-    title: `Replay${about.map ? ` – ${about.map}` : ''}`, backgroundColor: '#001926', autoHideMenuBar: true, ...(o.icon ? { icon: o.icon } : {}),
+    title, backgroundColor: '#001926', autoHideMenuBar: true, ...(o.icon ? { icon: o.icon } : {}),
     // (no contextIsolation: the page script takes the game's WebSocket and clock over)
     webPreferences: { preload: path.join(__dirname, 'replay-page.js'), partition: STORE, sandbox: true, contextIsolation: false, nodeIntegration: false, backgroundThrottling: false },
   });
-  const me = win, wc = win.webContents;
-  let loads = 0, esc = false, plays = false, asked = 0; // (esc: it's the page's: one of the bar's menus is open, the mouse turns the view; asked: when the first Esc was pressed)
-  const stop = (text, why) => { plays = false; o.log('replay window:', why || text); if (!me.isDestroyed()) wc.loadURL(NOTE(text)).catch(() => {}); };
-  wc.setAudioMuted(true); // (until it plays: a later round is run up to first)
-  const cl = o.client;
-  wc.ipc.on('tk:rp-tape', (ev) => { ev.returnValue = { about, flying, see, marks, ram: { all: os.totalmem(), free: os.freemem() }, tape: mine.tape, game: mine.game, client: cl ? { code: cl.code, settings: { ...hudOf(r.meta, cl.settings), ...NOT_HERE }, version: cl.version } : null }; });
-  wc.ipc.handle('tk:rp-font', (_ev, name) => (cl && cl.font && typeof name === 'string' ? cl.font(name) : null));
+  const me = win, wc = win.webContents, log = (...a) => (job || o).log(...a);
+  wc.ipc.on('tk:rp-tape', (ev) => {
+    const base = { flying, see, marks, shelf: shelfSet, carry, legacy: !!(ctx && ctx.client && ctx.client.settings && ctx.client.settings.legacyTeams), ram: { all: os.totalmem(), free: os.freemem() } };
+    if (!cur || cur.alone) { ev.returnValue = { ...base, alone: true, say: (cur && cur.say) || '' }; return; }
+    const cl = cur.client;
+    ev.returnValue = { ...base, id: cur.id, about: cur.about, tape: cur.tape, game: cur.job.game, client: cl ? { code: cl.code, settings: { ...hudOf(cur.meta, cl.settings), ...NOT_HERE }, version: cl.version } : null };
+  });
+  wc.ipc.handle('tk:rp-font', (_ev, name) => { const cl = cur && cur.client; return cl && cl.font && typeof name === 'string' ? cl.font(name) : null; });
   wc.ipc.on('tk:rp-say', (_ev, what, text) => {
-    if (what === 'esc') { esc = text === 'on'; return; }
+    if (what === 'esc') { escOn = text === 'on'; return; }
     if (what === 'playing') plays = true;
     if (what === 'stuck') plays = false;
-    if (what === 'flying') { const [pace, smooth] = String(text).split(' '); flying = SWITCH.flying({ pace, smooth: smooth === 'true' }); keepView(o.log); return; }
-    if (what === 'see' || what === 'marks') { try { const v = SWITCH[what](JSON.parse(String(text))); if (what === 'see') see = v; else marks = v; keepView(o.log); } catch { /* as it was */ } return; }
+    if (what === 'flying') { const [pace, smooth] = String(text).split(' '); flying = SWITCH.flying({ pace, smooth: smooth === 'true' }); keepView(log); return; }
+    if (what === 'see' || what === 'marks' || what === 'shelf') { try { const v = SWITCH[what](JSON.parse(String(text))); if (what === 'see') see = v; else if (what === 'marks') marks = v; else shelfSet = v; keepView(log); } catch { /* as it was */ } return; }
+    if (what === 'carry') { try { carry = CARRY(JSON.parse(String(text))); } catch { /* as it was */ } return; }
     if (what === 'sound') { wc.setAudioMuted(text !== 'on'); return; } // (off: paused, jumping, slow)
-    o.log(`replay window: ${String(what).slice(0, 20)} ${String(text).slice(0, 600)}`.trim());
+    log(`replay window: ${String(what).slice(0, 20)} ${String(text).slice(0, 600)}`.trim());
   });
+  // the manager's panel (stage 6): its messages, on this window alone. A replay is named by its file's name, checked in main.js; never a path
+  const S = () => ctx && ctx.shelf, named = (x) => typeof x === 'string' && replays.NAME.test(x);
+  wc.ipc.handle('tk:rp-list', async () => { if (!S()) return { cards: [], limit: 0 }; const l = await S().list(); return Array.isArray(l) ? { cards: l, limit: S().limit || 0, gone: !!(S().gone && S().gone()) } : l; }); // (limit: the opener's replayMax, for the panel's foot)
+  wc.ipc.handle('tk:rp-open', async (_ev, x) => {
+    if (!S() || !named(x)) return 'This replay can\'t be played';
+    const bytes = S().file(x);
+    if (!bytes) return 'This replay is gone';
+    return open({ ...ctx, bytes, id: x, check: S().check });
+  });
+  wc.ipc.handle('tk:rp-star', (_ev, x, on) => !!S() && named(x) && S().star(x, on === true));
+  wc.ipc.handle('tk:rp-note', (_ev, x, t) => !!S() && named(x) && typeof t === 'string' && S().note(x, t.slice(0, 200)));
+  wc.ipc.handle('tk:rp-del', (_ev, x) => !!S() && named(x) && !(cur && cur.id === x) && S().remove(x));
+  wc.ipc.on('tk:rp-ready', (_ev, x) => { if (S() && named(x)) S().ready(x); });
   wc.setWindowOpenHandler(() => ({ action: 'deny' }));
   wc.on('will-navigate', (ev) => ev.preventDefault());
   // (rank and XP at the top left: nobody is logged in here, it would say Recruit 0 / 0; a new recording has the recorder's: replay-page.js putUser() shows it)
@@ -215,7 +289,7 @@ async function open(o) {
   wc.on('render-process-gone', (_ev, d) => { if (d.reason !== 'clean-exit') stop('The replay stopped', `page process gone: ${d.reason}`); });
   wc.on('before-input-event', (ev, i) => {
     if (i.type !== 'keyDown') return;
-    if (i.key === 'Escape' && esc) { asked = 0; return; }
+    if (i.key === 'Escape' && escOn) { asked = 0; return; }
     if (i.key === 'Escape') {
       // (while it plays: the first one goes to the page, which says so at the top; the second within 3 s (ESC_MS there) closes. Loading, or a text instead of it: at once)
       if (plays && !i.isAutoRepeat && !(Date.now() - asked < 3200)) { asked = Date.now(); return; }
@@ -226,19 +300,20 @@ async function open(o) {
     else if (i.key === 'F12') { ev.preventDefault(); if (!i.isAutoRepeat) wc.toggleDevTools(); }
     else if (i.key === 'F5' || (i.control && 'rR'.includes(i.key))) ev.preventDefault(); // (Ctrl + W is the page's: the spectator flies up and on. There's no menu that would close the window)
   });
-  me.on('closed', () => { if (win === me) { win = null; job = null; } });
-  o.log(`replay window: ${name}, ${Math.round(t.end / 1000)} s from ${Math.round(t.from / 1000)} s, ${t.ms.length} steps, ${t.camMs.length} cameras`);
-  wc.loadURL(URL_).catch(() => {}); // (a failed one: did-fail-load)
-  code.catch((err) => stop(err && err.gone ? 'This replay is from an older version of the game' : 'This replay can\'t be played', `game script ${name}: ${String((err && err.message) || err)}`));
-  return '';
+  me.on('closed', () => { if (win === me) { win = null; job = null; cur = null; carry = CARRY({}); } });
+  return win;
 }
+/** The page without a replay: only the manager (replay-page.js builds its panel); fonts and pictures as the page asks. */
+const SHELF_PAGE = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Replays</title></head><body style="margin:0;height:100vh;background:radial-gradient(60vmax at 10% 0,rgba(38,132,190,.34),transparent),radial-gradient(60vmax at 95% 100%,rgba(88,220,70,.17),transparent),#001926"></body></html>';
 
 module.exports = {
   hudOf,
-  open, allowed, prepare, SCRIPT,
+  open, openShelf, allowed, prepare, SCRIPT, SWITCH, CARRY,
   /** Is this the replay window (a BrowserWindow / its webContents)? */
   is: (x) => !!win && !win.isDestroyed() && (x === win || x === win.webContents),
   close: () => { if (win && !win.isDestroyed()) win.close(); },
+  /** Replays were deleted or added elsewhere (the match history): the manager's list anew. */
+  changed: () => { if (win && !win.isDestroyed()) win.webContents.send('tk:rp-changed'); },
   /** The kept switches (tests); with an argument: set as the page would. */
-  view: (v) => { if (v) { flying = SWITCH.flying(v.flying); see = SWITCH.see(v.see); marks = SWITCH.marks(v.marks); } return { flying, see, marks }; },
+  view: (v) => { if (v) { flying = SWITCH.flying(v.flying); see = SWITCH.see(v.see); marks = SWITCH.marks(v.marks); if (v.shelf) shelfSet = SWITCH.shelf(v.shelf); } return { flying, see, marks, shelf: shelfSet }; },
 };

@@ -1,0 +1,156 @@
+'use strict';
+
+/**
+ * The replay manager's side in the main process (0.3.1, stage 6 of notes/replay.md): the list the replay window's panel shows, favourites with their notes,
+ * the maps' pictures. The page never gets a path: a replay is named by its file's name (replays.js NAME), checked here.
+ *
+ * - list(): a card per file, out of its meta frames only (replays.js metaOf: the data frames are hopped over); kept in memory per file (name + size + time),
+ *   read a few files per turn so the main process never stands still for long. No index file: 0.4 ms a file (his 17, 2026-12-10), 300 files ~0.1 s, once a session.
+ * - favourites: userData/replay-favs.json { <name>: { at, note } } through disk.js. The size limit never deletes one (replays.js store kept()).
+ * - map pictures: userData/map-pics.json { <map name>: url }, told by the lobby page (it knows the maps, the replay window doesn't).
+ * Texts out of a file (names, clans, map) can come from someone else one day: capped here, the page puts them in as text only.
+ * Every card has an origin: 'own' now; replays from friends (later, import) will live in a folder of their own and never count as match history.
+ */
+
+const path = require('path');
+const replays = require('./replays');
+const disk = require('./disk');
+const { maxPeople } = require('./replay-tape');
+
+const NOTE_MAX = 60, PLAYERS_MAX = 64, PIC = /^https:\/\/([a-z0-9-]+\.)*tankionline\.com\/[\w./-]{1,200}\.(webp|png|jpe?g)$/i;
+const text = (x, n = 40) => (typeof x === 'string' ? x.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, n) : '');
+const int = (x) => (Number.isFinite(Number(x)) ? Math.round(Number(x)) : 0);
+const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
+// (looked up by words out of a file: only what's really in it, never "constructor" and the like: a function can't be sent to the window, the whole list would be lost)
+const own = (o, k) => (typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined);
+const MODE = { AS: 'ASL', RUGBY: 'RGB', TUTORIAL: '', HOLIDAY: '' };
+const DAY_MAX = 8.64e15; // (the last moment a Date can be: a later "start" in a file can't be written as a time)
+
+/** A file's meta -> what its card shows (everything checked, nothing of it trusted). */
+function cardOf(f, m, people) {
+  const e = isObj(m.entry) ? m.entry : {}, ps = Array.isArray(e.players) ? e.players : [];
+  const start = [e.start, m.start].find((x) => Number.isFinite(x) && x > 0 && x < DAY_MAX) || f.at;
+  const began = Math.max(Number(m.start) || 0, Number(m.from) || 0), end = Number(m.end) || Number(e.end) || 0;
+  const type = e.formatId === 'NO_FORMAT' ? '' : text(e.formatName);
+  const players = ps.slice(0, PLAYERS_MAX).filter(isObj).map((p) => ({ name: text(p.name, 30), clan: text(p.clan, 20), rank: Math.max(0, Math.min(99, int(p.rank))), team: p.team === 'TEAM_A' || p.team === 'TEAM_B' ? p.team : '',
+    score: int(p.score), kills: int(p.kills), deaths: int(p.deaths), me: p.me === true, gone: p.gone === true }));
+  const me = players.find((p) => p.me);
+  return {
+    id: f.name, battle: f.key, bid: f.key.split('-')[0], size: f.size, at: f.at, origin: 'own', start,
+    len: end && began && end > began ? end - began : Math.max(0, (Number(e.end) || 0) - (Number(e.start) || 0)),
+    map: text(e.map), mode: own(MODE, e.mode) ?? text(e.mode, 12), dm: e.mode === 'DM' || e.teamMode === false,
+    type: e.mm ? 'Matchmaking' : type === 'PRO battles' ? 'PRO battle' : type, people: people || 0,
+    teams: isObj(e.teams) ? { A: int(e.teams.A), B: int(e.teams.B) } : null, result: ['win', 'loss', 'draw', 'left', 'dm'].includes(e.result) ? e.result : (e.result ? 'left' : ''),
+    place: int(e.place), of: int(e.of), team: me ? me.team : '', mine: me ? { score: me.score, kills: me.kills, deaths: me.deaths } : null,
+    players, script: typeof m.script === 'string' && /^main\.[0-9a-f]{6,20}\.js$/.test(m.script) ? m.script : '', cut: !Number(m.end),
+  };
+}
+
+/**
+ * shelf({ store (replays.js store), userData(), log, script(name) -> 'ok' | 'gone' | 'unknown' (sync, what's known; check(name) finds out) })
+ */
+function shelf({ store, userData, log, script = () => 'unknown' }) {
+  const favFile = () => path.join(userData(), 'replay-favs.json'), picFile = () => path.join(userData(), 'map-pics.json');
+  let favs = null, pics = null;
+  const seen = new Map(); // (name -> { sign, card, why }: read already this session)
+  const favsNow = () => { if (!favs) { const d = disk.read(favFile(), isObj) || {}; favs = Object.create(null); for (const [k, v] of Object.entries(d)) if (replays.NAME.test(k) && isObj(v)) favs[k] = { at: int(v.at), note: text(v.note, NOTE_MAX) }; } return favs; };
+  const picsNow = () => { if (!pics) { const d = disk.read(picFile(), isObj) || {}; pics = Object.create(null); for (const [k, v] of Object.entries(d)) if (text(k) && typeof v === 'string' && PIC.test(v)) pics[text(k)] = v; } return pics; };
+  const keepFavs = () => { try { disk.write(favFile(), JSON.stringify(favs), { bak: true }); return true; } catch (err) { log('replays: favourites not kept:', String((err && err.message) || err)); return false; } };
+
+  /** One file read (or what was read of it). */
+  function look(f) {
+    const sign = `${f.size} ${Math.round(f.at)}`, had = seen.get(f.name);
+    if (had && had.sign === sign) return had;
+    let card = null, why = '';
+    try {
+      const r = replays.metaOf(f.file, 2);
+      let people = 0;
+      try { const e = r.meta.entry; if (isObj(e) && e.mode && e.mode !== 'DM' && e.teamMode !== false) people = maxPeople(replays.records(r.raw, true), text(e.map)); } catch { /* not known */ }
+      card = cardOf(f, r.meta, people);
+    } catch (err) {
+      const m = String((err && err.message) || err);
+      why = m === 'another version' ? 'From another version of the client' : m === 'not a replay' ? 'Not a replay' : 'Damaged';
+      card = { ...cardOf(f, {}, 0), map: '' };
+    }
+    const x = { sign, card, why };
+    seen.set(f.name, x);
+    return x;
+  }
+  /** Every replay, newest battle first, a battle's rounds together in the order they were played. Read a few files per turn (spent: ms per turn at most). */
+  async function list(spent = 8) {
+    const files = store.files().filter((f) => !f.open), out = [];
+    let t = Date.now();
+    for (const f of files) {
+      out.push(look(f));
+      if (Date.now() - t > spent) { await new Promise((r) => setImmediate(r)); t = Date.now(); }
+    }
+    const fv = favsNow(), pc = picsNow(), asked = new Map(); // (asked: a game version's script once per list, not once per card)
+    const state = (name) => { if (!asked.has(name)) asked.set(name, script(name)); return asked.get(name); };
+    const cards = out.map(({ card, why }) => {
+      const s = card.script ? state(card.script) : 'gone';
+      const c = { ...card, fav: !!fv[card.id], note: fv[card.id] ? fv[card.id].note : '', pic: card.map && pc[card.map] ? pc[card.map] : '',
+        why: why || (!card.script ? 'Can\'t be played' : s === 'gone' ? 'From an older version of the game' : '') };
+      return c;
+    });
+    // (a battle's rounds: same battle id, by their start; battles by their newest round)
+    const by = new Map();
+    for (const c of cards) (by.get(c.bid) || by.set(c.bid, []).get(c.bid)).push(c);
+    const groups = [...by.values()].map((l) => l.sort((a, b) => a.start - b.start || (a.id < b.id ? -1 : 1)));
+    for (const l of groups) l.forEach((c, i) => { c.round = l.length > 1 ? i + 1 : 0; });
+    groups.sort((a, b) => b[b.length - 1].start - a[a.length - 1].start);
+    return groups.flat();
+  }
+  /** Starred or not (a note goes with its star). */
+  function star(name, on) {
+    if (!replays.NAME.test(String(name)) || !store.files().some((f) => f.name === name)) return false;
+    const fv = favsNow();
+    if (on && !fv[name]) fv[name] = { at: Date.now(), note: '' };
+    else if (!on && fv[name]) delete fv[name];
+    else return true;
+    return keepFavs();
+  }
+  function note(name, t) {
+    const fv = favsNow();
+    if (!replays.NAME.test(String(name)) || !fv[name]) return false;
+    fv[name].note = text(String(t || ''), NOTE_MAX);
+    return keepFavs();
+  }
+  /** Only the replay (its match history entry stays); its star goes with it. */
+  function remove(name) {
+    if (!store.removeOne(name)) return false;
+    seen.delete(name);
+    if (favsNow()[name]) { delete favs[name]; keepFavs(); }
+    return true;
+  }
+  /** Files gone some other way (the match history's bins, the limit): their stars go too. */
+  function tidy() {
+    if (!store.reach()) return; // (the folder can't be read, a drive that's gone: its replays aren't deleted, their stars and notes stay)
+    const fv = favsNow(), there = new Set(store.files().map((f) => f.name));
+    const gone = Object.keys(fv).filter((k) => !there.has(k));
+    for (const k of gone) delete fv[k];
+    if (gone.length) keepFavs();
+    for (const k of [...seen.keys()]) if (!there.has(k)) seen.delete(k);
+  }
+  /** The lobby's maps: [{ name, url }] (several themes of one map: the first). -> changed? */
+  function setPics(l) {
+    if (!Array.isArray(l)) return false;
+    const pc = picsNow(), fresh = Object.create(null);
+    for (const x of l.slice(0, 400)) { const n = text(x && x.name); if (n && !(n in fresh) && typeof x.url === 'string' && PIC.test(x.url)) fresh[n] = x.url; }
+    const next = Object.assign(Object.create(null), pc, fresh); // (a map gone from the game keeps its picture: old replays of it)
+    if (JSON.stringify(next) === JSON.stringify(pc)) return false;
+    pics = next;
+    try { disk.write(picFile(), JSON.stringify(pics), { sync: false }); } catch (err) { log('replays: map pictures not kept:', String((err && err.message) || err)); }
+    return true;
+  }
+  return {
+    list, star, note, remove, tidy, setPics,
+    /** Is this one a favourite (the size limit asks). */
+    isFav: (name) => !!favsNow()[name],
+    /** The battles (match history keys) with a starred replay among their files. */
+    favKeys: () => [...new Set(Object.keys(favsNow()).map((k) => k.replace(/~\d+$/, '')))],
+    /** May this picture be loaded in the replay window (replay-window.js allowed)? Only the maps' own. */
+    picOk: (url) => PIC.test(String(url)) && Object.values(picsNow()).includes(String(url)),
+  };
+}
+
+module.exports = { shelf, cardOf, NOTE_MAX, PIC };

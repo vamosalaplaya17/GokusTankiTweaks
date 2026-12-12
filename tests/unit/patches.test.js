@@ -58,6 +58,16 @@ test('patches on the current game script', async (t) => {
     assert.match(first.code, /onHudCreate\(function\(\)\{[\w$]+\(t\)\}\)/, 'hudRebuild: the HUD type is worked out again (normal <-> centered preset), not the old one built anew');
   });
 
+  // (the replay cards' pictures of maps nobody can create a battle on: an optional part of battlePresets, so it's looked for here; without it Battle presets still work)
+  await t.test('battlePresets: the battle list\'s maps for the replay cards\' pictures are found; without them the patch still holds', () => {
+    const part = 'forEach(function(d){var l=L(d.';
+    assert.ok(first.code.includes(part), 'pics() goes through the map descriptions too (patcher.js mdesc / mById / mSlot)');
+    assert.ok(code.includes('"MapDescription(mapId="'));
+    const less = applyPatches(code.split('"MapDescription(mapId="').join('"MapDescriptionX(mapId="'));
+    assert.ok(less.report.find((r) => r.id === 'battlePresets').ok, 'Battle presets don\'t hang on it');
+    assert.ok(less.code.includes('pics:function(s)') && !less.code.includes(part), 'only the create-battle maps then');
+  });
+
   // (the patched equip function itself, run with stand-ins: slots 0-2 full, slot 3 free)
   await t.test('protSlots: a picked slot takes the module, else the game\'s own rule', () => {
     const at = first.code.indexOf('var tkS=window.__tkHud');

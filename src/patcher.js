@@ -1611,6 +1611,14 @@ const FRIEND_MENU_PATCHES = [{
     const rlim = one(`r=t\\.state\\.activeMode\\.(?<ord>${N}),e=t\\.state\\.config\\.(?<uhm>${N})\\(\\)\\.(?<get>${N})\\(r\\)\\.(?<tF>${N})\\/60\\|0;[^]{0,700}?e\\.scoreLimit=t\\.state\\.config\\.\\k<uhm>\\(\\)\\.\\k<get>\\(r\\)\\.(?<sF>${N}),`);
     const rmf = one(`=${N}\\(e\\.${N}\\.${N}\\(\\)\\),${N}=${N}\\(${N},\\((?<u>${N})=${N},function\\(t\\)\\{return (?<rankOk>${N})\\(t,\\k<u>\\)\\}\\)\\)`);
     const rpft = one(`function ${N}\\(t,n,i\\)\\{var r;if\\(null!=i\\)\\{var e=t\\.${N}\\.${N}\\(i\\),u=null==e\\?null:e\\.(?<modesF>${N}),s=null==u\\?null:u\\.(?<has>${N})\\(n\\)`);
+    // every map the battle list knows (the store's Maps(mapDescriptionsById=): a description's themes are the same map infos, with their pictures; the replay
+    // manager's cards (0.3.1): maps nobody can create a battle on now (Island, Hill ...) are only there)
+    const mdesc = one(`return"MapDescription\\(mapId="\\+this\\.${N}\\.toString\\(\\)\\+", name="\\+this\\.(${N})\\+", defaultTheme="\\+this\\.(${N})\\.toString\\(\\)\\+", themes="\\+${N}\\(this\\.(${N})\\)`);
+    const mById = one(`return"Maps\\(mapDescriptionsById="\\+${N}\\(this\\.(${N})\\)`);
+    const mSlots = mById ? new Set(all(`\\.bas_1\\.(${N})\\.${e(mById[1])}\\.`).map((m) => m[1])) : new Set();
+    const mSlot = mSlots.size === 1 ? [...mSlots][0] : null;
+    // (optional: without them only the maps a battle can be created on have a picture; Battle presets don't hang on the replay cards' pictures)
+    const mAll = !!(mdesc && mById && mSlot);
     const parts = { wht, zht, lt, cards, modes, maps, filt, nht, en, bf, lbl, per, mapMax, rmap, rb, rdef, rname, rpl, rlim, rmf, rpft };
     for (const [k, v] of Object.entries(parts)) if (!v) return { matches: 0, missing: k };
     if (![wht, zht, lt, cards, modes, filt, nht, lbl, rmap, rb, rdef, rname, rpl, rlim, rmf, rpft].every(inMod)) return { matches: 0, missing: 'same module' };
@@ -1644,6 +1652,12 @@ const FRIEND_MENU_PATCHES = [{
       // the preset's map picture (as the creation card shows it), or null
       + `image:function(s,p){var P=null;try{L(s.bas_1.${maps[1]}.${groupsF}.${valuesF}()).forEach(function(g){L(g.${themesF}.${valuesF}()).forEach(function(v){String(v.${mapId})===p.map&&(!p.theme||v.${mapTheme}&&v.${mapTheme}.${E}===p.theme)&&(P=v)})});`
       + `var u=P&&P.${picF};return u?u.${urlF}():null}catch(e){return null}},`
+      // every map's picture by its name (the replay manager's cards, 0.3.1: the replay window has no lobby): [{ name, theme, url }]
+      + `pics:function(s){var o=[],put=function(v,n){var u=v.${picF};o.push({name:String(n),theme:v.${mapTheme}?v.${mapTheme}.${E}:null,url:u?String(u.${urlF}()):null})};`
+      + `try{L(s.bas_1.${maps[1]}.${groupsF}.${valuesF}()).forEach(function(g){L(g.${themesF}.${valuesF}()).forEach(function(v){put(v,v.${mapName})})})}catch(e){}`
+      // (then every map of the battle list's, its default theme first)
+      + (mAll ? `try{L(s.bas_1.${mSlot}.${mById[1]}.${valuesF}()).forEach(function(d){var l=L(d.${mdesc[3]}.${valuesF}()),k=d.${mdesc[2]}?d.${mdesc[2]}.${E}:null;`
+      + `l.filter(function(v){return v.${mapTheme}&&v.${mapTheme}.${E}===k}).concat(l.filter(function(v){return!(v.${mapTheme}&&v.${mapTheme}.${E}===k)})).forEach(function(v){put(v,d.${mdesc[1]})})})}catch(e){}` : '') + 'return o},'
       // the options shown for a preset, as the creation screen shows them: its format's, as far as the game
       // allows them for its mode, your clan membership and the options already on (on: names): name + shown name
       + `options:function(p,on,clan){var F=null,M=null;L(${Reg}().${cards[1]}).forEach(function(f){f.${fId}===p.format&&(F=f)});`
@@ -4159,6 +4173,68 @@ const REPLAY_PATCHES = [{
     const l = [...code.matchAll(new RegExp(`(?<==function\\(t\\)\\{)(?=var n=this\\.(${W})===this\\.(${W})\\.${W}\\?-1:this\\.\\1;return n<0\\?null:\\(this\\.\\2\\.${W}\\(n\\),this\\.\\1=this\\.\\1\\+1\\|0,this\\.\\2\\.${W}=t,this\\.\\2\\)\\})`, 'g'))];
     if (l.length !== 1) return { matches: l.length };
     return { matches: 1, code: `${code.slice(0, l[0].index)}if(window.__tkRpFx&&window.__tkRpFx())return null;${code.slice(l[0].index)}` };
+  },
+}, {
+  /*
+   * A tank killed by a critical hit loses its turret (it flies off): the tank's death effects ("onTankKilled": criticalDeathSoundPool) start a timer, and a frame
+   * later, once 3 % of it are over, send the tank "blowOff", which switches the turret's skin off; "addToBattle" (the tank is back) switches it on. In a jump
+   * both can come in one step: back first, the blow-off after it, and the living tank has no turret and no name for good (his report 2026-12-09). The condition:
+   * this.<crit>&&function(t){if(!t.<done>&&<ratio>(t.<left>,t.<whole>)<.97&&..){.. t.<tank>().<send>(<blowOff>),t.<done>=!0;
+   * window.__tkRpBlow(whose tank (replayFollow)) -> false: not now (replay-page.js: that tank is alive at the tape's place). window.__tkRpBlowOk = it's there.
+   * optional: without it replays play all the same, a jump's far steps end at the tanks' last kills instead (slower).
+   */
+  id: 'replayBlow',
+  optional: true,
+  apply(code) {
+    const W = '[\\w$]+';
+    // (no look-behind: a back reference in one is read before its group)
+    const l = [...code.matchAll(new RegExp(`(&&function\\(t\\)\\{if\\()!t\\.(${W})&&${W}\\(t\\.${W},t\\.${W}\\)<\\.97&&[^;{}]*\\)\\{[^]{0,900}?[;}]t\\.(${W})\\(\\)\\.${W}\\(${W}\\),t\\.\\2=!0;`, 'g'))];
+    if (l.length !== 1) return { matches: l.length };
+    const at = l[0].index + l[0][1].length;
+    return { matches: 1, code: `${code.slice(0, at)}(!window.__tkRpBlow||window.__tkRpBlow(t.${l[0][3]}().tkId))&&${code.slice(at)}\n;window.__tkRpBlowOk=1;` };
+  },
+}, {
+  /*
+   * A bug of the game's battle chat that a jump runs into: the emoji of the chat lines are kept in a hash set, "EmojiDisplayData(texture=, xOffset=, lineIndex=)", whose
+   * hash counts the line; with every new chat line each one's lineIndex is raised where it sits in the set. Many lines at once (a jump over minutes of chat with emoji)
+   * and the set breaks when it grows: IllegalStateException "This cannot happen with fixed magic multiplier and grow-only hash array. Have object hashCodes changed?",
+   * which the game takes as fatal: it starts again, the replay is over ("the game wanted to start again"; his Railgun Master round, 2026-12-11: 3 of 4 runs of 70
+   * jumps). The hash without the line (equals still compares it):
+   * <proto>(<Cls>).hashCode=function(){var t=<hash>(this.<texture>);return t=<mul>(t,31)+<f>(this.<xOffset>)|0,<mul>(t,31)+this.<lineIndex>|0}
+   * optional: without it replays play all the same, with that risk.
+   */
+  id: 'replayEmoji',
+  optional: true,
+  apply(code) {
+    const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
+    const text = [...code.matchAll(new RegExp(`return"EmojiDisplayData\\(texture="\\+${W}\\(this\\.(${W})\\)\\+", xOffset="\\+this\\.(${W})\\+", lineIndex="\\+this\\.(${W})\\+"\\)"`, 'g'))];
+    if (text.length !== 1) return { matches: text.length };
+    const [, a, b, c] = text[0].map(esc);
+    const l = [...code.matchAll(new RegExp(`(\\.hashCode=function\\(\\)\\{var t=${W}\\(this\\.${a}\\);return t=(${W})\\(t,31\\)\\+${W}\\(this\\.${b}\\)\\|0,\\2\\(t,31\\))\\+this\\.${c}(?=\\|0\\})`, 'g'))];
+    if (l.length !== 1) return { matches: l.length };
+    const at = l[0].index + l[0][1].length;
+    return { matches: 1, code: code.slice(0, at) + code.slice(l[0].index + l[0][0].length) };
+  },
+}, {
+  /*
+   * The kill feed (canvas HUD element "ActionLog") was empty after every jump back: its number of lines is 0 until it's laid out the first time, and what it draws
+   * first throws away every line above that number. A battle built again runs undrawn to the jump's place: all the kills fed on the way went at the first picture.
+   * layout: var <e>=<int>(this.<height>()/35);this.<limit>=Math.min(<e>,7),this.<dirty>=!0
+   * draw:   for(...;<t>.<lines>.<size>()><t>.<limit>;)<t>.<lines>.<removeAt>(0)   ->   ...>(<t>.<limit>||7) (not laid out yet: the most it ever shows)
+   * optional: without it replays play all the same, the feed begins empty after a jump back.
+   */
+  id: 'replayFeed',
+  optional: true,
+  apply(code) {
+    const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
+    const lay = [...code.matchAll(new RegExp(`var (${W})=${W}\\(this\\.${W}\\(\\)\\/35\\);this\\.(${W})=Math\\.min\\(\\1,7\\),this\\.${W}=!0`, 'g'))];
+    if (lay.length !== 1) return { matches: lay.length };
+    const lim = esc(lay[0][2]);
+    const l = [...code.matchAll(new RegExp(`(;(${W})\\.(${W})\\.${W}\\(\\)>)(?:\\2\\.${lim}|(\\(\\2\\.${lim}\\|\\|7\\)))(?=;\\)\\2\\.\\3\\.${W}\\(0\\))`, 'g'))];
+    if (l.length !== 1) return { matches: l.length };
+    if (l[0][4]) return { matches: 1, code };
+    const at = l[0].index + l[0][1].length;
+    return { matches: 1, code: `${code.slice(0, at)}(${l[0][2]}.${lay[0][2]}||7)${code.slice(l[0].index + l[0][0].length)}` };
   },
 }, {
   /*

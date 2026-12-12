@@ -519,7 +519,7 @@ test('end screen (240 endFit): the rows each team shows, a smaller one lends its
 
 test('end screen (240 endShotPlace): the button under the panel and its footer, right edges in line, never out of the window', () => {
   const place = ({ foot = 62, bottom = 500, innerHeight = 1080, look = null, chat = '' } = {}) => {
-    const { endShotPlace } = preloadFns(['SHOT_SIZE', 'endShotPlace'], { innerHeight, shotCard: null, endUnderChat: () => chat, document: { querySelector: () => (foot ? { offsetHeight: foot } : null) } });
+    const { endShotPlace } = preloadFns(['SHOT_SIZE', 'endShotPlace', 'endKeepPlace'], { innerHeight, shotCard: null, endUnderChat: () => chat, document: { querySelector: (q) => (foot && q === '[data-tk-mystats]' ? { offsetHeight: foot } : null) } });
     const b = { style: { fontSize: '16px' } };
     endShotPlace({ getBoundingClientRect: () => ({ right: 1200, bottom, width: 1100 }) }, b, look);
     return b.style;
@@ -531,6 +531,20 @@ test('end screen (240 endShotPlace): the button under the panel and its footer, 
   assert.ok(parseFloat(place({ bottom: 1040 }).top) + size <= 1080, 'a full window');
   assert.strictEqual(place({ look: { opacity: '0.4', filter: '' } }).opacity, '0.4', 'fades with the panel');
   assert.strictEqual(place({ chat: 'inset(1px)' }).clipPath, 'inset(1px)', 'under the chat log');
+});
+
+test('end screen (240 endKeepPlace): Save replay left of the screenshot button on its line, left of its card while that shows, the panel\'s right edge without it', () => {
+  const place = ({ shot = '1158px', card = null, w = 120 } = {}) => {
+    const keep = { offsetWidth: w, style: { fontSize: '16px' } };
+    const els = { '[data-tk-mystats]': { offsetHeight: 62 }, '[data-tk-endshot]': shot ? { style: { left: shot } } : null };
+    const { endKeepPlace } = preloadFns(['SHOT_SIZE', 'endKeepPlace'], { innerHeight: 1080, shotCard: card ? { el: { isConnected: true, style: { left: card } } } : null, endUnderChat: () => '', document: { querySelector: (q) => els[q] || null } });
+    endKeepPlace({ getBoundingClientRect: () => ({ right: 1200, bottom: 500, width: 1100 }) }, keep);
+    return keep.style;
+  };
+  assert.strictEqual(place().left, `${Math.round(1158 - 9.6 - 120)}px`);
+  assert.strictEqual(place().top, `${Math.round(500 + 62 + 9.6)}px`, 'the screenshot button\'s line');
+  assert.strictEqual(place({ card: '1000px' }).left, `${Math.round(1000 - 9.6 - 120)}px`, 'beside the card');
+  assert.strictEqual(place({ shot: null }).left, `${1200 - 120}px`, 'screenshot button off');
 });
 
 test('I on the battle list (330): Invite friends clicked only when the game didn\'t take the key', () => {

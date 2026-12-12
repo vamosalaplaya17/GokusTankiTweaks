@@ -210,6 +210,8 @@ const UI_CSS = `
   .row:hover { background: rgba(255,255,255,.045); }
   .row .lbl { flex: 1; min-width: 0; }
   .row .lbl small { color: var(--muted); font-size: 11.5px; margin-left: 5px; }
+  .row .lbl small.tk-path { display: block; margin: 2px 0 0; word-break: break-all; user-select: text; }
+  .row .lbl small.tk-lost { display: block; margin: 2px 0 0; color: #ff8873; }
   .row .tag { font-size: 10.5px; font-weight: 600; color: #ffcf70; background: rgba(255,207,112,.1); padding: 1px 7px; border-radius: 99px; white-space: nowrap; }
   .row.off, .row.na { opacity: .45; cursor: default; }
   .row.na > :not(.lbl) { pointer-events: none; }

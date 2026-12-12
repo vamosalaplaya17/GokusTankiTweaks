@@ -72,7 +72,7 @@ html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKi
 .BattleComponentStyle-canvasContainer:has(.BattleKillBoardComponentStyle-tableContainer, [class*="BattleResultNavigationComponentStyle-"]) [class*="BattleFinishStyle-"] { display: none !important; }
 /* (the client's own end screen parts go in the same frame as the game's results table: the timer that removes them
    came up to a tick later, e.g. leaving before the next round) */
-body:not(:has(.BattleKillBoardComponentStyle-tableContainer)) :is([data-tk-mystats], [data-tk-endbar], [data-tk-camreset], [data-tk-endshot], [data-tk-shotnote]) { display: none !important; }
+body:not(:has(.BattleKillBoardComponentStyle-tableContainer)) :is([data-tk-mystats], [data-tk-endbar], [data-tk-camreset], [data-tk-endshot], [data-tk-endkeep], [data-tk-shotnote]) { display: none !important; }
 /* (GS: digits of one width where the font has them; the numbers' right edges are lined up by gsAlign()) */
 .BattleKillBoardComponentStyle-col2 > span[class*="GearScoreStyle-"] { font-variant-numeric: tabular-nums; }`;
     (document.head || document.documentElement).append(css);
@@ -566,6 +566,7 @@ const SHOT_SIZE = 2.6, SHOT_GAP = 0.6; // (em)
 const SHOT_ICON = '<svg viewBox="0 0 24 24" width="1.25em" height="1.25em" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
   + '<path d="M4 8h3l1.6-2.4h6.8L17 8h3v11H4z"/><circle cx="12" cy="13.2" r="3.4"/></svg>';
 function endShotButton() {
+  try { endKeepButton(); } catch (e) { hud.warn('end screen save replay', e); }
   let b = document.querySelector('[data-tk-endshot]');
   // (gone in the last second like the client's other parts, 0.3.1 his find: the game's own black results then)
   const table = settings.endShot !== false && !document.documentElement.hasAttribute('data-tk-endsolid') && document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
@@ -596,7 +597,7 @@ function endShotButton() {
 /** The button's place, also every frame with the footer (endFooterFollow): under it, under the chat log, as see-through as the panel (look). */
 function endShotPlace(table, b = document.querySelector('[data-tk-endshot]'), look = null) {
   const r = table.getBoundingClientRect();
-  if (!b || !r.width) return;
+  if (!b || !r.width) { endKeepPlace(table, undefined, look); return; }
   const fs = parseFloat(b.style.fontSize) || 16, size = SHOT_SIZE * fs;
   const foot = document.querySelector('[data-tk-mystats]');
   const left = Math.round(r.right - size);
@@ -606,12 +607,13 @@ function endShotPlace(table, b = document.querySelector('[data-tk-endshot]'), lo
   for (const k in want) if (b.style[k] !== want[k]) b.style[k] = want[k];
   // the card in its place: the same right edge and top
   const c = shotCard && shotCard.el;
-  if (!c || !c.isConnected) return;
+  if (!c || !c.isConnected) { endKeepPlace(table, undefined, look); return; }
   const w = c.offsetWidth, h = c.offsetHeight, cl = Math.round(r.right - w), ct = Math.min(top, Math.round(innerHeight - h - 4));
   const at = { fontSize: `${fs}px`, left: `${cl}px`, top: `${ct}px`, clipPath: endUnderChat({ left: cl, right: cl + w, width: w, top: ct, bottom: ct + h }) };
   if ('filter' in want) at.filter = want.filter;
   if ('opacity' in want && !shotCard.going) at.opacity = want.opacity;
   for (const k in at) if (c.style[k] !== at[k]) c.style[k] = at[k];
+  endKeepPlace(table, undefined, look);
 }
 /** The picture's name: "Tanki Island CTF 2026-12-06 21-14-05". */
 function endShotName() {
@@ -675,10 +677,13 @@ async function endShotTake(b) {
   // (the button and its tip out of the picture: hidden, two frames drawn without them)
   document.querySelectorAll('.tk-ftip').forEach((x) => x.remove());
   b.style.visibility = 'hidden';
+  const keepB = document.querySelector('[data-tk-endkeep]'); // (Save replay: out of the picture too)
+  if (keepB) keepB.style.visibility = 'hidden';
   await new Promise((ok) => window.requestAnimationFrame(() => window.requestAnimationFrame(ok)));
   let res = null;
   try { res = await ipcRenderer.invoke('tk:shot', endShotName()); } catch (e) { res = null; }
   shotTaken = null;
+  if (keepB) keepB.style.visibility = '';
   if (b.isConnected && (!card || !res)) card = shotCardShow(b, null);
   if (card) {
     const [title, sub] = card.el.querySelector('.t').children;
@@ -701,6 +706,73 @@ async function endShotTake(b) {
   b._busy = false;
   b.style.visibility = '';
   b.animate([{ opacity: 0 }, {}], 200);
+}
+/*
+ * Save replay (0.3.1, his wish 2026-12-10; Record battles: Manual): the screenshot button's glass, left of it, with its words (no tip). A click keeps this round's
+ * replay (main.js tk:replay-keep: still being recorded = kept as it ends), again = not kept: then the notice after the battle asks. Not clicked: asked then too.
+ */
+const KEEP_ICON = {
+  save: '<svg viewBox="0 0 24 24" width="1.15em" height="1.15em" fill="currentColor"><path d="M8 5.5v13l10.500-6.500z"/></svg>',
+  done: '<svg viewBox="0 0 24 24" width="1.15em" height="1.15em" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19.5 7"/></svg>',
+};
+let endKeepWas = { key: null, on: false }; // (this round's: kept or not, also when the button is made again)
+function endKeepButton() {
+  let b = document.querySelector('[data-tk-endkeep]');
+  const m = hud._match;
+  const table = recMode() === 'manual' && m && m.result && recKeys.has(m.key) && !document.documentElement.hasAttribute('data-tk-endsolid')
+    && document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
+  const r = table && table.getBoundingClientRect();
+  if (!r || !r.width) { if (b) b.remove(); return; }
+  if (endKeepWas.key !== m.key) endKeepWas = { key: m.key, on: false };
+  if (!b) {
+    b = document.createElement('div');
+    b.setAttribute('data-tk-endkeep', '');
+    b.style.cssText = `position:fixed;z-index:2147480000;display:flex;align-items:center;gap:.45em;box-sizing:border-box;height:${SHOT_SIZE}em;padding:0 .9em 0 .75em;white-space:nowrap;`
+      + 'border-radius:.6em;background:rgba(3,14,22,.8);border:1px solid rgba(191,213,255,.16);box-shadow:0 .6em 2em rgba(0,0,0,.45);color:rgba(220,232,255,.85);'
+      + 'font-family:BaseFontMedium,FallbackFontMedium,RubikRegular,sans-serif;cursor:pointer;user-select:none;transition:border-color .15s,color .15s,background .15s';
+    b.innerHTML = '<span class="i" style="display:flex"></span><span class="t" style="font-size:.9em"></span>';
+    const look = (over) => {
+      const on = endKeepWas.on;
+      b.style.borderColor = on ? 'rgba(118,255,51,.55)' : over ? 'rgba(118,255,51,.7)' : 'rgba(191,213,255,.16)';
+      b.style.color = on ? '#76ff33' : over ? '#fff' : 'rgba(220,232,255,.85)';
+      b.style.background = over ? 'rgba(20,40,54,.9)' : 'rgba(3,14,22,.8)';
+      b.querySelector('.i').innerHTML = on ? KEEP_ICON.done : KEEP_ICON.save;
+      b.querySelector('.t').textContent = on ? 'Replay saved' : 'Save replay';
+    };
+    b._look = look;
+    b.addEventListener('mouseenter', () => look(true));
+    b.addEventListener('mouseleave', () => look(false));
+    for (const type of ['pointerdown', 'mousedown', 'mouseup']) b.addEventListener(type, (e) => e.stopPropagation());
+    b.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (b._busy) return;
+      b._busy = true;
+      const key = endKeepWas.key, on = !endKeepWas.on;
+      const res = await ipcRenderer.invoke('tk:replay-keep', key, on ? 'keep' : 'undo').catch(() => 'gone');
+      b._busy = false;
+      if (endKeepWas.key !== key) return;
+      endKeepWas.on = on && res !== 'gone';
+      look(b.matches(':hover'));
+    });
+    look(false);
+    document.body.append(b);
+  }
+  const fs = parseFloat(getComputedStyle(table).fontSize) || 16;
+  if (b.style.fontSize !== `${fs}px`) b.style.fontSize = `${fs}px`;
+  endKeepPlace(table, b);
+}
+/** Left of the screenshot button, on its line (without it: where it would be); as see-through as the panel (look). */
+function endKeepPlace(table, b = document.querySelector('[data-tk-endkeep]'), look = null) {
+  const r = table.getBoundingClientRect();
+  if (!b || !r.width) return;
+  const fs = parseFloat(b.style.fontSize) || 16, size = SHOT_SIZE * fs, w = b.offsetWidth;
+  const shot = document.querySelector('[data-tk-endshot]'), foot = document.querySelector('[data-tk-mystats]'), card = shotCard && shotCard.el && shotCard.el.isConnected ? shotCard.el : null;
+  // (beside the screenshot's card while that shows)
+  const right = Math.min(shot && shot.style.left ? parseFloat(shot.style.left) - SHOT_GAP * fs : r.right, card && card.style.left ? parseFloat(card.style.left) - SHOT_GAP * fs : Infinity);
+  const left = Math.round(right - w);
+  const top = Math.round(Math.min(r.bottom + (foot ? foot.offsetHeight : 0) + SHOT_GAP * fs, innerHeight - size - 4));
+  const want = { left: `${left}px`, top: `${top}px`, clipPath: endUnderChat({ left, right: left + w, width: w, top, bottom: top + size }), ...(look || (foot ? {} : { opacity: '', filter: '' })) };
+  for (const k in want) if (b.style[k] !== want[k]) b.style[k] = want[k];
 }
 /*
  * Many players: each team scrolls on its own like in Tab (0.2.25, his wish; with and without Legacy Team Colors; a deathmatch's one list too), titles,

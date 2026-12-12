@@ -5,7 +5,7 @@
  * patches the game script as it loads, and stores your HUD settings.
  */
 
-const { app, BrowserWindow, ipcMain, Menu, net, clipboard, shell, nativeImage, dialog, powerMonitor } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, net, clipboard, shell, nativeImage, dialog, powerMonitor, webContents } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const zlib = require('zlib');
@@ -20,6 +20,7 @@ const disk = require('./disk');
 const replayFiles = require('./replays');
 const replayWindow = require('./replay-window');
 const replayScripts = require('./replay-script');
+const replayShelf = require('./replay-shelf');
 
 // Same address the official client loads (EU servers).
 // (The TK_* environment variables only exist for the automated test.)
@@ -72,8 +73,11 @@ const DEFAULT_SETTINGS = {
   inviteBox: true,       // battle invitations: new look, name clickable, "Show in battle list", bar and closing agree (0.2.19)
   matchHistory: true,    // main menu: Match history button; battles are recorded (match-history.json)
   histShowLeft: true,    // match history: battles you left are listed too
-  replays: false,        // every battle is recorded into a replay file (userData/replays; 0.3.1)
-  replayMax: '300',      // all replays together at most so many MB, the oldest go first
+  replays: false,        // (until 0.3.1: the switch Record battles; replayMode '' still goes by it)
+  replayMode: '',        // replays (0.3.1): 'never', 'manual' (kept when you say so: the end screen's button, the notice after the battle), 'always'; '' = the old switch on: 'always', else 'manual' (the default since 2026-12-11, his wish)
+  replaySaveZero: true,  // Always: battles where your score was 0 are saved too
+  replaySaveLeft: true,  // Always: battles you left before the end are saved too
+  replayMax: '300',      // all replays together at most so many MB, the oldest go first ('0': no limit). The profile's copy: the limit that counts is the folder's (replay-dir.json max, replayMaxOf)
   accounts: true,        // account switcher button in the top bar (accounts.json)
   tweakedBanner: true,   // the TWEAKED board on the game's logo (main menu), dropping in after a start / F5
   topClock: true,        // time and date in the top bar, left of the fullscreen cell
@@ -1499,6 +1503,7 @@ function saveNow() {
   if (profilesTimer) { clearTimeout(profilesTimer); writeProfiles(); }
   if (historyTimer) { clearTimeout(historyTimer); writeHistory(); }
   replays.finishAll();
+  replays.dropPending(); // (Manual: a recording nobody kept is discarded as the client closes)
 }
 ipcMain.handle('tk:history-get', (e) => (fromGame(e) ? loadHistory() : []));
 // (the match history's bin: these battles out of the file; -> how many are left)
@@ -1507,7 +1512,8 @@ ipcMain.handle('tk:history-delete', (e, keys) => {
   const drop = new Set(keys.map(String));
   history = loadHistory().filter((x) => !(x && drop.has(String(x.key))));
   saveHistorySoon();
-  replays.remove([...drop]);
+  // (its replays go with it, favourites too: the match history warned; the manager's list anew)
+  if (replays.remove([...drop])) { shelfList.tidy(); replayWindow.changed(); }
   log(`match history: ${drop.size} battle(s) deleted, ${history.length} left`);
   return history.length;
 });
@@ -1517,17 +1523,119 @@ ipcMain.on('tk:history-put', (e, entry) => {
   const i = list.findIndex((x) => x && x.key === entry.key);
   if (i >= 0) list[i] = entry; else list.push(entry);
   list.sort((a, b) => (b.start || 0) - (a.start || 0));
-  if (list.length > HISTORY_MAX) replays.remove(list.splice(HISTORY_MAX).map((x) => x && x.key));
+  // (the oldest drop out. Their replays stay: they're in the manager without a match history entry, and only the size limit or he himself deletes one; "Unlimited" would
+  // have meant "the last 300 battles" otherwise, his word 2026-12-10)
+  if (list.length > HISTORY_MAX) list.splice(HISTORY_MAX);
   saveHistorySoon();
 });
 
-// Replays (0.3.1): what the page records of a battle (185-replay-record.js), a file per match history entry in userData/replays; gone with its entry
+// Replays (0.3.1): what the page records of a battle (185-replay-record.js), a file per match history entry in userData/replays (or the folder chosen in F8);
+// gone with its entry when he deletes that (not when the entry drops off the history's end)
+/** Never / Manual / Always ('' = before the three: the old switch). */
+const replayModeOf = (s) => (['never', 'manual', 'always'].includes(s && s.replayMode) ? s.replayMode : s && s.replays === true ? 'always' : 'manual');
+// (the folder and its size limit: userData/replay-dir.json { dir, max }, only main writes it; no dir = userData/replays. The limit is the folder's, the same in every
+// profile (2026-12-10, his "i guess one could" use different ones: an account with 100 MB trimmed what another kept Unlimited); before it's set: the first profile asked)
+const REPLAY_MAX = { 100: 100e6, 300: 300e6, 1000: 1e9, 0: 0 };
+const replayMaxIs = (v) => typeof v === 'string' && Object.prototype.hasOwnProperty.call(REPLAY_MAX, v);
+const replayDirFile = () => path.join(app.getPath('userData'), 'replay-dir.json');
+const replayDirDefault = () => path.join(app.getPath('userData'), 'replays');
+let replayKeep = null; // { dir: '' (the default one) or a path, max: null (not set yet) / '100' / '300' / '1000' / '0' }
+function replayKeepNow() {
+  if (!replayKeep) {
+    const d = disk.read(replayDirFile(), (x) => !!x && typeof x === 'object' && !Array.isArray(x)) || {};
+    replayKeep = { dir: typeof d.dir === 'string' && path.isAbsolute(d.dir) ? d.dir : '', max: replayMaxIs(d.max) ? d.max : null };
+  }
+  return replayKeep;
+}
+/** Written down (k: what it will be); throws when it can't. */
+const replayKeepWrite = (k = replayKeepNow()) => disk.write(replayDirFile(), JSON.stringify({ ...(k.dir ? { dir: k.dir } : {}), ...(k.max != null ? { max: k.max } : {}) }));
+const replayDir = () => replayKeepNow().dir || replayDirDefault();
+/** The folder's limit as F8 names it ('100' / '300' / '1000' / '0' = none). s: the settings of who asks (they set it the first time). */
+function replayMaxOf(s) {
+  const k = replayKeepNow();
+  if (k.max == null) {
+    k.max = replayMaxIs(s && s.replayMax) ? s.replayMax : '300';
+    try { replayKeepWrite(); } catch (err) { log('replay: the size limit isn\'t written down:', String((err && err.message) || err)); }
+  }
+  return k.max;
+}
+/** The size limit in bytes; 0 = none. */
+const replayLimitOf = (s) => REPLAY_MAX[replayMaxOf(s)];
+/** A chosen folder that can't be had now (its drive is gone): nothing is recorded then, and F8, the manager and a toast say so. The default one is always there. */
+function replayDirGone() {
+  if (!replayKeepNow().dir) return false;
+  try { fs.mkdirSync(replayDir(), { recursive: true }); fs.readdirSync(replayDir()); return false; } catch { return true; }
+}
+/** The game windows (not the replay window, not the profile window). */
+const gameWindows = () => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && !replayWindow.is(w) && w !== profileWin);
 const replays = replayFiles.store({
-  dir: () => path.join(app.getPath('userData'), 'replays'),
+  dir: replayDir,
   log: (...parts) => log(...parts),
   entry: (key) => loadHistory().find((x) => x && x.key === key) || null,
-  limit: (id) => replayLimit.get(id) || 300e6,
+  limit: (id) => (replayLimit.has(id) ? replayLimit.get(id) : 300e6),
+  kept: (name) => shelfList.isFav(name), // (the limit never deletes a favourite)
+  // (what a finished recording becomes: by the settings of the window that recorded it)
+  decide(e, id) {
+    const wc = webContents.fromId(id), s = wc && !wc.isDestroyed() ? settingsFor(wc) : settings, mode = replayModeOf(s);
+    if (mode === 'manual') return 'ask';
+    if (mode !== 'always') return 'keep'; // (switched off in the battle: its file ends there, kept as before)
+    const me = Array.isArray(e.players) ? e.players.find((x) => x && x.me) : null;
+    if (s.replaySaveLeft === false && (!e.result || e.result === 'left')) return 'drop';
+    if (s.replaySaveZero === false && me && !Number(me.score)) return 'drop';
+    return 'keep';
+  },
+  // (also as a window closes, its recording ending with it: one that's just going can't be told)
+  told: () => { replayWindow.changed(); for (const w of gameWindows()) { try { w.webContents.send('tk:replay-pending'); } catch { /* closing */ } } },
+  alive: (id) => { const wc = webContents.fromId(id); return !!wc && !wc.isDestroyed(); },
+  // (Manual: recorded as a waiting file from its first byte; a crash leaves it waiting, and the next start asks about it)
+  asks: (id) => { const wc = webContents.fromId(id); return replayModeOf(wc && !wc.isDestroyed() ? settingsFor(wc) : settings) === 'manual'; },
 });
+/*
+ * The replay manager (stage 6, replay-shelf.js): the panel in the replay window, its list, favourites, notes, map pictures. The window's messages
+ * (replay-window.js) end here; a replay is named by its file's name, never a path.
+ */
+const shelfList = replayShelf.shelf({ store: replays, userData: () => app.getPath('userData'), log: (...parts) => log(...parts), script: (name) => scriptState(name) });
+const scriptSeen = new Map(), scriptAsking = new Map(); // (a game version's script: 'ok' / 'gone' on the game's server, asked once a session)
+let scriptSignNow = null; // (worked out once: the list asks for every card, 300 cards = the whole patcher hashed 300 times in one go)
+const scriptSign = () => scriptSignNow || (scriptSignNow = require('crypto').createHash('sha1').update(patcherCode()).digest('hex').slice(0, 12));
+/** What's known of a game version's script: kept here (patched), there on the game's server, gone; 'unknown' = asked now, the list is told when it's gone. */
+function scriptState(name) {
+  try { if (fs.existsSync(path.join(app.getPath('userData'), 'replay-script', `${name}.${scriptSign()}`))) return 'ok'; } catch { /* asked */ }
+  if (scriptSeen.has(name)) return scriptSeen.get(name);
+  scriptCheck(name).then((why) => { if (why) replayWindow.changed(); }).catch(() => {});
+  return 'unknown';
+}
+/** '' = it can be played (or nobody knows: the window says it then), else why not. Asked of the game's server without its content (HEAD). */
+async function scriptCheck(name) {
+  if (scriptAsking.has(name)) return scriptAsking.get(name);
+  const ask = (async () => {
+    try { if (fs.existsSync(path.join(app.getPath('userData'), 'replay-script', `${name}.${scriptSign()}`))) return ''; } catch { /* asked */ }
+    if (scriptSeen.get(name) === 'gone') return 'This replay is from an older version of the game';
+    try {
+      const r = await net.fetch(`https://s.eu.tankionline.com/static/js/${name}`, { method: 'HEAD', signal: AbortSignal.timeout(8000) });
+      if (r.status === 404 || r.status === 403) { scriptSeen.set(name, 'gone'); return 'This replay is from an older version of the game'; }
+      if (r.ok) scriptSeen.set(name, 'ok');
+    } catch (err) { log('replay: game script not asked:', String((err && err.message) || err)); }
+    return '';
+  })();
+  scriptAsking.set(name, ask);
+  ask.finally(() => scriptAsking.delete(name)).catch(() => {});
+  return ask;
+}
+/** What the replay window's manager may do (replay-window.js; the window's own messages, never fromGame's). */
+const replayShelfApi = {
+  list: () => shelfList.list(),
+  star: (name, on) => shelfList.star(name, on),
+  note: (name, text) => shelfList.note(name, text),
+  remove: (name) => { const ok = shelfList.remove(name); if (ok) { log(`replay: ${name} deleted (its match history entry stays)`); for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !replayWindow.is(w) && w !== profileWin) w.webContents.send('tk:replay-gone'); } return ok; },
+  file: (name) => { const f = replays.byName(name); try { return f ? fs.readFileSync(f) : null; } catch (err) { log('replay:', String((err && err.message) || err)); return null; } },
+  check: (script) => scriptCheck(script),
+  /** Autoplay's next one: its game script made ready while this one ends (as the match history does for the newest). */
+  ready: (name) => { try { const f = replays.byName(name); const s = f && replayFiles.metaOf(f).meta.script; if (s && replayWindow.SCRIPT.test(String(s))) { replayWindow.prepare(); replayCode.code(s).catch(() => {}); } } catch (err) { log('replay: nothing made ready:', String((err && err.message) || err)); } },
+  picOk: (url) => shelfList.picOk(url),
+  /** The chosen folder can't be reached (the list is empty then: the panel says why). */
+  gone: () => replayDirGone(),
+};
 const replayLimit = new Map(); // (webContents id -> bytes, its settings' as the recording began)
 /** The HUD a battle is played with, for its replay (replay-window.js hudOf): custom on / off, the active preset's id and the preset itself (~1 KB). */
 function hudNow(s) {
@@ -1537,11 +1645,70 @@ function hudNow(s) {
 ipcMain.on('tk:replay-data', (e, d) => {
   if (!fromGame(e)) return;
   const s = settingsFor(e.sender), id = e.sender.id;
-  replayLimit.set(id, ({ 100: 100e6, 300: 300e6, 1000: 1e9 })[s.replayMax] || 300e6);
+  replayLimit.set(id, replayLimitOf(s));
   const script = ((patchReports.get(id) || [])[0] || {}).script || null;
-  replays.data(id, d, { client: app.getVersion(), script, hud: hudNow(s) });
+  const ok = replays.data(id, d, { client: app.getVersion(), script, hud: hudNow(s) });
+  // (a recording that couldn't start because the chosen folder is gone: the page says so once and stops sending)
+  if (!ok && d && d.first === true && typeof d.key === 'string' && replayDirGone()) e.sender.send('tk:replay-off', d.key);
 });
 ipcMain.handle('tk:replay-info', (e) => (fromGame(e) ? replays.info() : null));
+// Manual (0.3.1): the recordings waiting for Keep / Discard, with their battle's map and mode (the notice after the battle)
+ipcMain.handle('tk:replay-pending', (e) => {
+  if (!fromGame(e)) return [];
+  const hist = loadHistory();
+  return replays.pending().map((p) => { const x = hist.find((h) => h && h.key === p.key) || {}; return { key: p.key, map: String(x.map || '').slice(0, 60), mode: String(x.mode || '').slice(0, 12), start: Number(x.start) || 0 }; });
+});
+// (the end screen's button and the notice: how = 'keep' / 'undo' / 'drop' -> 'kept' / 'waits' / 'gone' / 'later')
+ipcMain.handle('tk:replay-keep', (e, key, how) => {
+  if (!fromGame(e) || typeof key !== 'string' || typeof how !== 'string') return 'gone';
+  const r = replays.keep(key, how, replayLimitOf(settingsFor(e.sender)));
+  if (how !== 'drop') { shelfList.tidy(); for (const w of gameWindows()) w.webContents.send('tk:replay-gone'); }
+  return r;
+});
+// The replays' folder in F8: where, chosen (they move along), opened, back to the default. Moving: tk:replay-moving { done, all } to the window that asked.
+let replayMoving = false;
+ipcMain.handle('tk:replay-dir', (e) => (fromGame(e) ? { dir: replayDir(), custom: !!replayKeepNow().dir, moving: replayMoving, gone: replayDirGone(), max: replayMaxOf(settingsFor(e.sender)) } : null));
+// (F8's Keep at most: the folder's limit, for every profile; nothing is deleted now: the next saved replay trims)
+ipcMain.handle('tk:replay-max', (e, v) => {
+  if (!fromGame(e) || !replayMaxIs(v)) return null;
+  const k = replayKeepNow(), was = k.max;
+  k.max = v;
+  try { replayKeepWrite(); } catch (err) { k.max = was; log('replay: the size limit isn\'t written down:', String((err && err.message) || err)); return null; }
+  return v;
+});
+ipcMain.handle('tk:replay-dir-open', (e) => {
+  if (!fromGame(e)) return false;
+  try { fs.mkdirSync(replayDir(), { recursive: true }); } catch { /* opened as it is */ }
+  shell.openPath(replayDir()).catch(() => {});
+  return true;
+});
+ipcMain.handle('tk:replay-dir-pick', async (e, back) => {
+  if (!fromGame(e) || replayMoving) return null;
+  let to = replayDirDefault();
+  if (back !== true) {
+    const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), { title: 'Replays folder', defaultPath: replayDir(), properties: ['openDirectory', 'createDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    to = r.filePaths[0];
+  }
+  if (replays.busy()) return { error: 'Not while a battle is being recorded' };
+  replayMoving = true;
+  try {
+    const custom = path.resolve(to).toLowerCase() !== path.resolve(replayDirDefault()).toLowerCase();
+    // (where the folder is now is written down as part of the move: when that can't be written nothing has moved, else the next start would look in the old, empty one)
+    const n = await replays.move(to, (done, all) => { if (!e.sender.isDestroyed()) e.sender.send('tk:replay-moving', { done, all }); },
+      () => replayKeepWrite({ dir: custom ? to : '', max: replayKeepNow().max }));
+    replayKeepNow().dir = custom ? to : '';
+    log(`replay: the folder is now ${custom ? 'a chosen one' : 'the default one'} (${n} moved)`);
+    shelfList.tidy(); replayWindow.changed();
+    return { dir: replayDir(), custom, n };
+  } catch (err) {
+    log('replay: folder not changed:', String((err && err.message) || err));
+    return { error: String((err && err.message) || err).slice(0, 120) };
+  } finally {
+    replayMoving = false;
+    if (!e.sender.isDestroyed()) e.sender.send('tk:replay-moving', { over: true }); // (F8 opened again meanwhile: its new row's buttons work again)
+  }
+});
 // The match history: which battles have a replay (their keys), and its play button: -> '' or why it can't be played
 ipcMain.handle('tk:replay-keys', (e, shown) => {
   if (!fromGame(e)) return [];
@@ -1564,8 +1731,23 @@ ipcMain.handle('tk:replay-play', async (e, key) => {
   let bytes = null;
   try { bytes = file && fs.readFileSync(file); } catch (err) { log('replay:', String(err && err.message || err)); }
   if (!bytes) return 'This replay is gone';
-  return replayWindow.open({ bytes, log, from: BrowserWindow.fromWebContents(e.sender), icon: keptIcon(), game: replayGame(e.sender), script: replayCode.code, client: replayClient(e.sender) });
+  return replayWindow.open({ bytes, id: path.basename(file, replayFiles.EXT), ...replayCtx(e.sender) });
 });
+/** What the replay window is opened with (the window it was asked in: its settings, HUD, game settings); the manager opens the next replay with it too. */
+const replayCtx = (wc) => {
+  replayMaxOf(settingsFor(wc)); // (set, if it never was)
+  return { log, from: BrowserWindow.fromWebContents(wc), icon: keptIcon(), game: replayGame(wc), script: replayCode.code, client: replayClient(wc),
+    shelf: { ...replayShelfApi, get limit() { return REPLAY_MAX[replayKeepNow().max]; } } }; // (as it is when the list is asked for: F8 may change it while the window is open)
+};
+// The main menu's REPLAYS (stage 6): the replay window with the manager's panel, no replay yet
+ipcMain.handle('tk:replay-shelf', (e) => {
+  if (!fromGame(e)) return 'Not here';
+  try { return replayWindow.openShelf(replayCtx(e.sender)); } catch (err) { log('replay: manager not opened:', String((err && err.message) || err)); return 'Couldn\'t open the replays'; }
+});
+// The lobby's maps and their pictures (the replay window has no lobby): [{ name, url }]
+ipcMain.on('tk:replay-maps', (e, l) => { if (fromGame(e) && shelfList.setPics(l)) replayWindow.changed(); });
+// The match history's bins say which battles have a favourite among their replays
+ipcMain.handle('tk:replay-favs', (e) => (fromGame(e) ? shelfList.favKeys() : []));
 /** The client's page script with this window's settings, for the HUD in a replay (replay-page.js runs it cut off from everything here). */
 function replayClient(wc) {
   pageBuild();
@@ -1592,7 +1774,7 @@ const replayCode = replayScripts.keep({
     try { original = await fetchScript(`https://s.eu.tankionline.com/static/js/${name}`, {}); } catch (err) { throw Object.assign(err, { gone: /^HTTP 40[34]/.test(String(err && err.message)) }); }
     const t0 = Date.now(), r = await patchInWorker(original, [], 'replayScript');
     if (r.failed.length) throw new Error(`patches failed: ${r.failed.join(', ')}`);
-    log(`replay script: made in ${Date.now() - t0} ms${r.slow && r.slow.length ? `, without ${r.slow.join(', ')} (jumps take longer)` : ''}`);
+    log(`replay script: made in ${Date.now() - t0} ms${r.slow && r.slow.length ? `, without ${r.slow.join(', ')} (optional parts that no longer fit the game's script: replays play, slower or less safe in jumps)` : ''}`);
     return r.code;
   },
 });
@@ -2074,6 +2256,8 @@ if (!app.requestSingleInstanceLock()) {
     } catch (err) { log('crash logs:', String(err && err.message || err)); }
     createWindow();
     disk.onNews((t) => log(t)); // (after createWindow: it starts the session's log)
+    // (Manual: what waits now is left from a session that ended without closing, a crash: not "never answered". It's asked about in the lobby like any other, his word
+    // 2026-12-10 "may as well go and ask"; the next battle or closing the client lets it go)
     refreshIcon();
     updater.start(); // (installed version: checks GitHub for a newer release; updater.js)
     if (dataMoved) log(dataMoved === 'moved' ? `data folder moved: ${OLD_DATA_DIR} -> ${DATA_DIR}` : `data folder: could not move the old one (${dataMoved}), using it for now`);

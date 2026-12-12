@@ -48,7 +48,23 @@ function recWrite(w, p) {
   for (const c of p.cmds) { recHead(w, 2, p.ms); recBytes(w, c.ids); recNum(w, c.at); }
 }
 const recHex = (b, at) => { let s = ''; for (let i = at; i < at + 8; i++) s += (b[i] < 16 ? '0' : '') + b[i].toString(16); return s; };
-const recOn = () => settings.replays === true && settings.matchHistory !== false;
+/** Record battles: 'never', 'manual' (recorded, kept when you say so: the end screen's button, the notice after the battle), 'always' (0.3.1, his wish 2026-12-10;
+ * before: the switch replays, which still decides while replayMode is '': on = always, else manual, the default since 2026-12-11, his wish). */
+function recMode() { return ['never', 'manual', 'always'].includes(settings.replayMode) ? settings.replayMode : settings.replays === true ? 'always' : 'manual'; }
+const recOn = () => recMode() !== 'never' && settings.matchHistory !== false;
+let recDirEl = null; // (F8's replays folder row: how far moving them is, from main.js)
+ipcRenderer.on('tk:replay-moving', (_e, m) => {
+  if (!recDirEl || !recDirEl.isConnected || !m) return;
+  // (over: the row that asked hears it from its own answer; one made meanwhile, F8 opened again, asks how things are now)
+  if (m.over) { if (!recDirEl._asking && recDirEl._again) recDirEl._again(); return; }
+  if (Number.isFinite(m.done) && Number.isFinite(m.all)) recDirEl.textContent = `Moving ${m.done} of ${m.all} replays…`;
+});
+// (main.js: this round's recording couldn't begin, the chosen replays folder can't be reached (its drive is gone): said once, nothing more is sent, no Save replay for it)
+ipcRenderer.on('tk:replay-off', (_e, key) => {
+  if (typeof key !== 'string' || !recKeys.delete(key)) return;
+  if (REC.cur && REC.cur.key === key) recDrop(REC.cur);
+  toast('Not recording: the replays folder can\'t be reached', 4000);
+});
 const recEach = (c, f) => { f(c.out); if (c.next) f(c.next); };
 const recDrop = (c) => { c.off = true; c.out = c.next = c.base = c.pend = null; if (REC.cur === c) { REC.cur = null; REC.others.clear(); } };
 /** The packets since the last one that came in, now that its commands are known (what the game sends while it reads one waits behind it). */
@@ -263,7 +279,7 @@ function recTick() {
   // (no entry yet: the battle is still loading. After one: out of the battle)
   c.idle = m ? 0 : c.idle + 1;
   if (c.idle > (c.had ? 15 : 300)) { recDrop(c); return; }
-  if (!c.key && m && !m.result) { c.key = m.key; c.start = m.start; c.first = c.had = true; c.sent = 0; }
+  if (!c.key && m && !m.result) { c.key = m.key; c.start = m.start; c.first = c.had = true; c.sent = 0; recKeys.add(m.key); }
   if (!c.key) return;
   if (m.result && !c.resAt) { recCommit(c); c.resAt = now; c.next = recCopy(c.base); }
   // (your rank and XP as the box at the top left shows them: when they changed)
@@ -277,3 +293,73 @@ function recTick() {
 }
 // (F5 / the window closed: what the last seconds brought)
 window.addEventListener('pagehide', () => { if (REC.cur) recSend(REC.cur, false); });
+const recKeys = new Set(); // (the rounds recorded in this page: the end screen's Save replay is there for them)
+
+/*
+ * Manual (0.3.1, his wish 2026-12-10): after a battle, in the lobby, a notice at the bottom right like the update's asks about what wasn't kept on the end screen:
+ * Keep / Discard. It stays until it's answered or the next battle begins (main.js throws them away then, and when the client closes: never answered = discarded).
+ */
+let recPend = []; // (main.js tk:replay-pending: [{ key, map, mode, start }])
+const recPendAsk = () => ipcRenderer.invoke('tk:replay-pending').then((l) => { recPend = Array.isArray(l) ? l : []; recPendNotice(); }).catch(() => {});
+ipcRenderer.on('tk:replay-pending', recPendAsk);
+recPendAsk();
+const KEEP_NOTE_ICON = '<svg viewBox="0 0 24 24" style="fill:currentColor;stroke:none"><path d="M8.500 5.500v13l10-6.500z"/></svg>';
+function recPendNotice() {
+  let el = document.querySelector('[data-tk-keepnote]');
+  if (el && el._going) el = null;
+  const inLobby = !!document.body && !accInBattle() && !!accFullscreenCell();
+  const l = inLobby ? recPend : [];
+  if (!l.length) { if (el) updHide(el); return; }
+  if (!document.getElementById('tk-keepnote-css')) {
+    const st = document.createElement('style'); st.id = 'tk-keepnote-css'; st.textContent = UPD_CSS.split('[data-tk-update]').join('[data-tk-keepnote]'); document.head.append(st);
+  }
+  const key = l.map((p) => p.key).join(',');
+  const fresh = !el;
+  if (!el) {
+    el = document.createElement('div');
+    el.setAttribute('data-tk-keepnote', '');
+    for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'wheel']) el.addEventListener(t, (e) => e.stopPropagation());
+    document.body.append(el);
+  }
+  // (above the update notice when that shows)
+  const upd = document.querySelector('[data-tk-update]');
+  const bottom = `${18 + (upd && !upd._going ? upd.offsetHeight + 10 : 0)}px`;
+  if (el.style.bottom !== bottom) el.style.bottom = bottom;
+  if (el._key === key) return;
+  el._key = key;
+  const when = (t) => { const d = new Date(t); return t ? `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` : ''; };
+  const what = (p) => [p.map, modeShort(p.mode), when(p.start)].filter(Boolean).join(' ');
+  const n = l.length;
+  el.innerHTML = `<div class="row"><div class="ic">${KEEP_NOTE_ICON}</div><div class="tx"><div class="t"></div><div class="s"></div></div></div>`
+    + '<div class="b"><button class="main" data-a="keep">Keep</button><button data-a="drop">Discard</button></div>';
+  el.querySelector('.t').textContent = n === 1 ? 'Keep the replay?' : `Keep ${n} replays?`;
+  el.querySelector('.s').textContent = n === 1 ? what(l[0]) : l.slice(0, 3).map(what).join(' · ') + (n > 3 ? ' …' : '');
+  if (fresh) requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('in')));
+  el.onclick = async (e) => {
+    const a = e.target.closest('[data-a]');
+    if (!a || el._busy) return;
+    el._busy = true;
+    const how = a.getAttribute('data-a');
+    for (const p of l) await ipcRenderer.invoke('tk:replay-keep', p.key, how).catch(() => {});
+    recPend = recPend.filter((p) => !l.includes(p));
+    updHide(el);
+    if (how === 'keep') histReplaysAgain();
+  };
+}
+setInterval(() => { try { recPendNotice(); } catch (e) { /* next time */ } }, 1000);
+
+/* The maps' pictures for the replay manager's cards (stage 6): the replay window has no lobby, so the lobby tells main which picture each map has
+ * (main.js tk:replay-maps -> userData/map-pics.json). When the game knows its maps, again when it knows more (patch battlePresets: __tkCreateApi().pics). */
+let recMapsTold = { n: 0, at: -1e9 }; // (how many maps with a picture were told, when last looked)
+function replayMaps() {
+  // (the create-battle maps are there first, the battle list's (maps nobody can create a battle on now) later: told again when there are more; looked at every 10 s once told)
+  if (!window.__tkCreateApi || (recMapsTold.n && performance.now() - recMapsTold.at < 10000)) return;
+  recMapsTold.at = performance.now();
+  const api = window.__tkCreateApi(), store = lobbyStore();
+  const l = api && api.pics && store ? api.pics(store) : null;
+  const first = new Map(); // (the first picture of each map: its create-battle one, else its default theme's)
+  for (const x of Array.isArray(l) ? l : []) if (x && x.url && x.name && !first.has(x.name)) first.set(x.name, x.url);
+  if (first.size <= recMapsTold.n) return;
+  recMapsTold.n = first.size;
+  ipcRenderer.send('tk:replay-maps', [...first].map(([name, url]) => ({ name, url })));
+}

@@ -14,6 +14,7 @@ function listTick() {
   // (after the quick buttons: the link field goes under them, the history button above the news)
   perfStep('menu link box', menuLinkBox);
   perfStep('match history button', historyButton);
+  perfStep('replay map pictures', replayMaps);
   perfStep('account switcher', () => { accCapture(); accButton(); });
   perfStep('2FA back', loginBack);
   perfStep('top bar clock', topClock);
