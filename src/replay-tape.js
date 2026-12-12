@@ -649,37 +649,63 @@ function madeDot(camMs, cam, way) {
  */
 const STEADY = { place: 3, turn: 0.02, gun: 0.01, most: [400, 1, 1], span: 1200, after: 0.5, hold: 120, rounds: 3 };
 function steady(l) {
-  const turns = (x) => x - 2 * Math.PI * Math.round(x / (2 * Math.PI));
-  // (c beside the line from a to b: what's too much)
-  const beside = (a, b, c) => {
-    const ab = b.map((x, i) => x - a[i]), ac = c.map((x, i) => x - a[i]), n = ab.reduce((s, x) => s + x * x, 0), k = n ? Math.max(0, Math.min(1, ac.reduce((s, x, i) => s + x * ab[i], 0) / n)) : 0;
-    return ac.map((x, i) => x - k * ab[i]);
+  // (written out number by number, 2026-12-12: with small arrays for every step it took 0.76 s of the 1.3 s a 34-minute recording needs before its window opens; the
+  // sums are in the order they always were, so the result is the same to the last bit: checked on every file he has)
+  const TAU = 2 * Math.PI, turns = (x) => x - TAU * Math.round(x / TAU), hold = STEADY.hold, n = l.length;
+  const least = [STEADY.place, STEADY.turn, STEADY.gun], most = STEADY.most;
+  // (the step from sample j - 1 to j: kind 0 = the place, 1 = the turn as a vector, seen from the hull, 2 = the turret; into o)
+  const o = [0, 0, 0];
+  const step = (k, j) => {
+    const p = l[j - 1], c = l[j];
+    if (k === 0) { o[0] = c[1] - p[1]; o[1] = c[2] - p[2]; o[2] = c[3] - p[3]; return; }
+    if (k === 2) { o[0] = turns(c[8] - p[8]); return; }
+    const a = p[4], b = -p[5], cc = -p[6], d = -p[7], e = c[4], f = c[5], g = c[6], h = c[7];
+    const q0 = a * e - b * f - cc * g - d * h, q1 = a * f + b * e + cc * h - d * g, q2 = a * g - b * h + cc * e + d * f, q3 = a * h + b * g - cc * f + d * e, s = q0 < 0 ? -2 : 2;
+    o[0] = q1 * s; o[1] = q2 * s; o[2] = q3 * s;
   };
-  const times = ([a, b, c, d], [e, f, g, h]) => [a * e - b * f - c * g - d * h, a * f + b * e + c * h - d * g, a * g - b * h + c * e + d * f, a * h + b * g - c * f + d * e];
-  // (the turn from sample j - 1 to j as a vector, seen from the hull)
-  const turn = (j) => { const p = l[j - 1], q = times([p[4], -p[5], -p[6], -p[7]], l[j].slice(4, 8)), s = q[0] < 0 ? -2 : 2; return [q[1] * s, q[2] * s, q[3] * s]; };
-  const kinds = [
-    { least: STEADY.place, most: STEADY.most[0], step: (j) => [l[j][1] - l[j - 1][1], l[j][2] - l[j - 1][2], l[j][3] - l[j - 1][3]], add: (s, d, w) => { for (let n = 0; n < 3; n++) s[1 + n] += d[n] * w; } },
-    { least: STEADY.turn, most: STEADY.most[1], step: turn, add: (s, d, w) => { const q = times(s.slice(4, 8), [1, d[0] * w / 2, d[1] * w / 2, d[2] * w / 2]), n = Math.hypot(...q) || 1; for (let m = 0; m < 4; m++) s[4 + m] = q[m] / n; } },
-    { least: STEADY.gun, most: STEADY.most[2], step: (j) => [turns(l[j][8] - l[j - 1][8])], add: (s, d, w) => { s[8] += d[0] * w; } },
-  ];
   let taken = 0;
   for (let round = 0; round < STEADY.rounds; round++) {
     let some = 0;
-    for (let i = 2; i + 1 < l.length; i++) {
-      const dt = [l[i - 1][0] - l[i - 2][0], l[i][0] - l[i - 1][0], l[i + 1][0] - l[i][0]];
-      if (dt.some((x) => !(x > 0 && x < STEADY.hold))) continue;
-      for (const k of kinds) {
-        const per = (j, n) => k.step(j).map((x) => x / dt[n]), d = beside(per(i - 1, 0), per(i + 1, 2), per(i, 1)).map((x) => x * dt[1]);
-        if (!(Math.hypot(...d) > k.least) || Math.hypot(...d) > k.most) continue;
+    for (let i = 2; i + 1 < n; i++) {
+      const dt0 = l[i - 1][0] - l[i - 2][0], dt1 = l[i][0] - l[i - 1][0], dt2 = l[i + 1][0] - l[i][0];
+      if (!(dt0 > 0 && dt0 < hold) || !(dt1 > 0 && dt1 < hold) || !(dt2 > 0 && dt2 < hold)) continue;
+      for (let k = 0; k < 3; k++) {
+        // (the step at i beside the line between the speeds before and after it: what's too much, d)
+        let d0 = 0, d1 = 0, d2 = 0, far = 0;
+        if (k === 2) {
+          step(k, i - 1); const a0 = o[0] / dt0;
+          step(k, i + 1); const b0 = o[0] / dt2;
+          step(k, i); const c0 = o[0] / dt1;
+          const ab0 = b0 - a0, ac0 = c0 - a0, nn = 0 + ab0 * ab0, kk = nn ? Math.max(0, Math.min(1, (0 + ac0 * ab0) / nn)) : 0;
+          d0 = (ac0 - kk * ab0) * dt1;
+          far = Math.hypot(d0);
+        } else {
+          step(k, i - 1); const a0 = o[0] / dt0, a1 = o[1] / dt0, a2 = o[2] / dt0;
+          step(k, i + 1); const b0 = o[0] / dt2, b1 = o[1] / dt2, b2 = o[2] / dt2;
+          step(k, i); const c0 = o[0] / dt1, c1 = o[1] / dt1, c2 = o[2] / dt1;
+          const ab0 = b0 - a0, ab1 = b1 - a1, ab2 = b2 - a2, ac0 = c0 - a0, ac1 = c1 - a1, ac2 = c2 - a2;
+          const nn = 0 + ab0 * ab0 + ab1 * ab1 + ab2 * ab2, kk = nn ? Math.max(0, Math.min(1, (0 + ac0 * ab0 + ac1 * ab1 + ac2 * ab2) / nn)) : 0;
+          d0 = (ac0 - kk * ab0) * dt1; d1 = (ac1 - kk * ab1) * dt1; d2 = (ac2 - kk * ab2) * dt1;
+          far = Math.hypot(d0, d1, d2);
+        }
+        if (!(far > least[k]) || far > most[k]) continue;
         // (into the way around it: the samples before it go towards where it leads, those after it come from where it began; never across a gap, up to it instead)
-        const at = (l[i - 1][0] + l[i][0]) / 2, near = (x, y) => l[y][0] - l[x][0] < STEADY.hold;
+        const at = (l[i - 1][0] + l[i][0]) / 2;
         let a = i - 1, b = i, from = at - STEADY.span * (1 - STEADY.after), to = at + STEADY.span * STEADY.after;
-        while (a > 0 && l[a - 1][0] >= from && near(a - 1, a)) a--;
-        while (b + 1 < l.length && l[b + 1][0] <= to && near(b, b + 1)) b++;
-        if (!(a > 0 && near(a - 1, a))) from = Math.max(from, l[a][0]);
-        if (!(b + 1 < l.length && near(b, b + 1))) to = Math.min(to, l[b][0]);
-        for (let j = a; j <= b; j++) { const u = Math.max(0, Math.min(1, (l[j][0] - from) / (to - from))), g = u * u * (3 - 2 * u); k.add(l[j], d, j < i ? g : g - 1); }
+        while (a > 0 && l[a - 1][0] >= from && l[a][0] - l[a - 1][0] < hold) a--;
+        while (b + 1 < n && l[b + 1][0] <= to && l[b + 1][0] - l[b][0] < hold) b++;
+        if (!(a > 0 && l[a][0] - l[a - 1][0] < hold)) from = Math.max(from, l[a][0]);
+        if (!(b + 1 < n && l[b + 1][0] - l[b][0] < hold)) to = Math.min(to, l[b][0]);
+        for (let j = a; j <= b; j++) {
+          const s = l[j], u = Math.max(0, Math.min(1, (s[0] - from) / (to - from))), g = u * u * (3 - 2 * u), w = j < i ? g : g - 1;
+          if (k === 0) { s[1] += d0 * w; s[2] += d1 * w; s[3] += d2 * w; }
+          else if (k === 2) s[8] += d0 * w;
+          else {
+            const qa = s[4], qb = s[5], qc = s[6], qd = s[7], e = 1, f = d0 * w / 2, gg = d1 * w / 2, h = d2 * w / 2;
+            const q0 = qa * e - qb * f - qc * gg - qd * h, q1 = qa * f + qb * e + qc * h - qd * gg, q2 = qa * gg - qb * h + qc * e + qd * f, q3 = qa * h + qb * gg - qc * f + qd * e, m = Math.hypot(q0, q1, q2, q3) || 1;
+            s[4] = q0 / m; s[5] = q1 / m; s[6] = q2 / m; s[7] = q3 / m;
+          }
+        }
         some++;
       }
     }

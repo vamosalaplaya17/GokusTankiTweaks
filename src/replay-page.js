@@ -425,7 +425,7 @@ const battleCanvas = () => document.querySelector && document.querySelector('.Ba
  */
 async function again() {
   const old = battle, seen = battleCanvas(), t = real.now();
-  window.__tkRpAgain = 1; window.__tkRpTank = 0; window.__tkRpFade = null; raw = true;
+  window.__tkRpAgain = 1; window.__tkRpTank = 0; window.__tkRpFade = null; raw = true; teamUp = teamHid = false; window.__tkRpChats = []; // (__tkRpChats: the chat elements of the battle that goes, patch replayTeamChat)
   tanks.clear(); guns.clear(); alive = chase = null; asked.at = -1e9;
   running = false; over = false; battle = null; started = null; stood = null; standAt = 0; next = 0; skipped = false; lost = -Infinity; loaded.clear();
   setRate(1); // (the game builds it with its own timers)
@@ -1211,7 +1211,8 @@ window.__tkHud = Object.assign(window.__tkHud || {}, {
   // (the same, for each mark: its colour turned round? In an enemy's view his team is blue, unless Legacy Team Colors: Alfa red, Bravo blue in every view)
   radarFoe: () => viewer() === 'foe' && !(window.__tkTeamLegacy && window.__tkTeamLegacy()),
   // (patch replayTeamChat: a line of the recorder's team chat comes: seen? Not through an enemy's eyes, not by the spectator)
-  teamLine: () => eyes !== 2 && viewer() !== 'foe',
+  // (patch replayTeamChat: a team line is about to be drawn into the chat. teamUp: one was, since the chat element was last made)
+  teamLine: () => { const ok = teamSeen(); if (ok) teamUp = true; else teamHid = true; return ok; },
   // (patch replayBars, every frame for every name plate: its HP bar shown? mate = the recorder has one over that tank)
   bar: (id, mate) => barSeen(idOf(id), mate),
   // (the same for its reload bar: how full (0 - 1), null = none)
@@ -1670,6 +1671,16 @@ function setView(n, player) {
  */
 const SPEC = ['aimDot', 'ownBars', 'effects', 'supplies', 'overdrive', 'sideButtons', 'emoteButton', 'radar'];
 let seeSet = false;
+/*
+ * Team chat is the recorder's team's (his words 2026-12-12: "if you spectate someone of the enemy team, you can't see your own team chat? the team chat of the
+ * enemy team should not be made visible, ever"; the enemy's own team chat is never in a file: the server doesn't send it to him). Seen in his own view and behind
+ * a teammate; not behind an enemy, not as the spectator. A line that comes while it isn't seen is left out where it would be drawn (hud.teamLine, patch
+ * replayTeamChat); lines that are up when he goes there: the chat on the picture is made anew without them (window.__tkRpChat, the same patch; its last lines
+ * come again, the team's left out). Back in a view that sees them: made anew once more, with them (the chat itself keeps every line).
+ */
+const teamSeen = () => eyes !== 2 && viewer() !== 'foe';
+let teamUp = false, teamHid = false; // (a team line was drawn since the chat was last made; one was left out or taken away)
+const chatAgain = () => { try { if (window.__tkRpChat) window.__tkRpChat(); } catch (e) { oops('chat', e); } };
 function seenAs() {
   const H = window.__tkHud, d = document.documentElement, away = H.away();
   // (another view's radar: only if the script can put its middle elsewhere, patch replayRadar)
@@ -1680,6 +1691,7 @@ function seenAs() {
   if (d && d.toggleAttribute) { d.toggleAttribute('data-tk-rp-spec', away); d.toggleAttribute('data-tk-rp-nochat', SEE.hide[0]); }
   try { if (H.applyVisibility) { H.applyVisibility('aimDot'); H.applyVisibility('ownBars'); } if (window.__tkRpFade) window.__tkRpFade(); } catch (e) { oops('view', e); }
   fresh = Math.max(fresh, 2); // (standing still: drawn again with it)
+  if (!teamSeen()) { if (teamUp) { teamUp = false; teamHid = true; chatAgain(); } } else if (teamHid) { teamHid = false; chatAgain(); }
 }
 /*
  * The box at the top left: rank, name, XP (his wish 2026-12-10: "while we're spectating the recorder ... show their player info at the top left, like in real battles ...
@@ -2725,10 +2737,11 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 [data-act=g] u { text-decoration: none; font-size: 11px; color: #8fb2c6 }
 input { flex: 1; min-width: 0; height: 34px; box-sizing: border-box; padding: 0 12px; border: 1px solid transparent; border-radius: 10px; outline: 0; font: inherit; color: #fff; background: rgba(160,205,235,.1); user-select: text }
 input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #8fb2c6 }
-.list { flex: 1; overflow-y: auto; padding: 2px 8px 8px; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(160,205,235,.3) transparent }
+/* (scrollbar-gutter: the scroll bar's room is always kept: without it a list short enough not to scroll (a search, few replays) had its cards 10 px wider and their pictures bigger: his report 2026-12-12, "the size of the replays in the panel seems to be changing") */
+.list { flex: 1; overflow-y: auto; scrollbar-gutter: stable; padding: 2px 8px 8px; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(160,205,235,.3) transparent }
 .empty { padding: 28px 16px; text-align: center; line-height: 1.5; color: #8fb2c6 }
 .card { position: relative; display: flex; gap: 10px; padding: 6px; border-radius: 10px; cursor: pointer }
-.card:hover { background: rgba(160,205,235,.08) }
+.card:hover, .card.hot { background: rgba(160,205,235,.08) }
 .card.playing { cursor: default; background: rgba(118,255,51,.07); box-shadow: inset 3px 0 0 #76ff33 }
 .card.bad { cursor: default } .card.bad .pic, .card.bad .t1, .card.bad .t2, .card.bad .t3 { opacity: .4 }
 .card.busy { opacity: .6 }
@@ -2755,7 +2768,7 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
 .btns { position: absolute; z-index: 3; top: 4px; right: 4px; display: flex; gap: 3px }
 .btns b { width: 24px; height: 22px; border-radius: 6px; display: flex; align-items: center; justify-content: center; gap: 4px; color: #c9dfec; background: rgba(4,14,22,.78); opacity: 0; transition: opacity .12s, background .12s }
 .btns b svg { width: 14px; height: 14px }
-.card:hover .btns b, .btns b.on, .btns b.armed, .btns b.open { opacity: 1 } .btns b:hover, .btns b.open { color: #fff; background: rgba(44,74,94,.95) }
+.card:hover .btns b, .card.hot .btns b, .btns b.on, .btns b.armed, .btns b.open { opacity: 1 } .btns b:hover, .btns b.hot, .btns b.open { color: #fff; background: rgba(44,74,94,.95) }
 .btns b.on { color: #ffd23f } .btns b.on svg { fill: currentColor }
 .btns b.armed { width: auto; padding: 0 7px; color: #fff; background: rgb(220,60,60); font-size: 11px }
 .foot { display: flex; justify-content: space-between; gap: 10px; padding: 9px 14px 12px; font-size: 11px; color: #8fb2c6; border-top: 1px solid rgba(160,205,235,.1) }
@@ -2864,13 +2877,29 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
     if (why) add(t, 'div', 'why', why);
     else if (S.edit === c.id) { const ed = add(t, 'input', 'ed'); ed.maxLength = 60; ed.value = c.note || ''; ed.placeholder = 'A note'; ed.spellcheck = false; }
     else if (c.fav && c.note) add(t, 'div', 'note', c.note);
-    const b = add(pic, 'div', 'btns'), btn = (act, cls = '') => { const x = add(b, 'b', cls); x.dataset.act = act; x.innerHTML = icon(act); return x; };
+    const warm = !!hot && hot.id === c.id; // (under the mouse: render())
+    if (warm) d.classList.add('hot');
+    const b = add(pic, 'div', 'btns'), btn = (act, cls = '') => { const x = add(b, 'b', cls); x.dataset.act = act; x.innerHTML = icon(act); if (warm && hot.act === act) x.classList.add('hot'); return x; };
     if (c.players.length) btn('players', S.pop === c.id ? 'open' : '');
     btn('star', c.fav ? 'on' : '');
     if (c.fav) btn('pen');
     if (!mine) { const x = btn('bin', S.armed === c.id ? 'armed' : ''); if (S.armed === c.id) add(x, 'span', '', 'Sure?'); }
     return d;
   }
+  /*
+   * The card and the button under the mouse (his report 2026-12-12: "if you click any of the icons on a battle preview image, they all end up flashing once"): a
+   * click makes the list anew, and the browser only finds out a moment later that the mouse is over the NEW card: its buttons began unseen and faded in again.
+   * So the new card is told at once (class hot, as :hover looks), until the mouse goes somewhere else.
+   */
+  let hot = null; // ({ id, act })
+  const cool = () => { for (const x of root.querySelectorAll('.hot')) x.classList.remove('hot'); };
+  el.list.addEventListener('mouseover', (e) => {
+    const c = e.target && e.target.closest ? e.target.closest('.card') : null, b = c && e.target.closest('[data-act]'); // (in a card only its buttons have one)
+    const now = c ? { id: c.dataset.id, act: b ? b.dataset.act : '' } : null;
+    if (hot && (!now || now.id !== hot.id || now.act !== hot.act)) cool();
+    hot = now;
+  });
+  el.list.addEventListener('mouseleave', () => { hot = null; cool(); });
   /** The list as things are (only made anew when something changed: a card under the mouse would lose its click). */
   let drawn = '';
   function render(force = false) {

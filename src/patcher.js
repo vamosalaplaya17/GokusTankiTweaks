@@ -4318,22 +4318,57 @@ const REPLAY_PATCHES = [{
   },
 }, {
   /*
-   * Team chat is the recorder's team's: not seen from an enemy's eyes nor by the spectator (his wish 2026-12-10). The battle chat's way in for a team line (the class
-   * "BattleChatTeamMessage(" for the chat box, a line for the battle's own chat history):
-   * =function(t,n,i,r){this.<store>.<send>(new <Add>(new <Team>(t,n,i,r))),<toHud>(this,<line>(n,i))}
-   * window.__tkHud.teamLine() -> false: left out (replay-page.js). optional: without it, team lines are there in every view.
+   * Team chat is the recorder's team's: not seen from an enemy's eyes nor by the spectator (his wish 2026-12-10). window.__tkHud.teamLine() -> false: not shown
+   * (replay-page.js). Two ways:
+   * A (since 2026-12-12, his words: "if you spectate someone of the enemy team, you can't see your own team chat": the lines that were up BEFORE he went to the
+   *   enemy stayed until they faded, for good with "Shown for: always"). The chat on the battle's picture is a canvas the lines are drawn into as they come, so one
+   *   can't be taken out again; but the element can be made anew: its layout ends in <rebuild>(this), which empties it and asks the chat for its last lines again
+   *   ("onChatRebuild"). So the team line is left out where the ELEMENT takes it ("onTeamMessage": the chat itself keeps it), and window.__tkRpChat() = that
+   *   rebuild, called by the page when he goes to where team lines aren't seen and one was drawn:
+   *     return function(t,n){ -> if(...teamLine...)return; <- t.<at>=t.<x>().<now>();var i=new <TeamLine>(n.<a>,n.<b>);<el>(t).<add>(i)}(t,n),<Unit>};return n.callableName="onTeamMessage"
+   *     this.<rows>=<clamp>(<int>(this.<h>()/23),1,8);break;default:<x>()}<rebuild>(this)} -> the element emptied, made anew without asking, the lines asked for once
+   *   for all elements (the comment at the edit below; this also ends "the chat lines twice" after a resize / another view)
+   * B (before, and when A no longer fits): the battle chat's way in for a team line (the class "BattleChatTeamMessage(" for the chat box, a line for the battle's
+   *   own chat history) =function(t,n,i,r){this.<store>.<send>(new <Add>(new <Team>(t,n,i,r))),<toHud>(this,<line>(n,i))}: left out entirely; lines already up stay.
+   * optional: without it, team lines are there in every view.
    */
   id: 'replayTeamChat',
   optional: true,
   apply(code) {
     const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
+    const GUARD = 'if(window.__tkHud.teamLine&&!window.__tkHud.teamLine())return;';
+    if (code.includes(GUARD)) return { matches: 0 };
+    // A
+    const take = [...code.matchAll(new RegExp(`(return function\\(t,n\\)\\{)t\\.${W}=t\\.${W}\\(\\)\\.${W}\\(\\);var i=new ${W}\\(n\\.${W},n\\.${W}\\);${W}\\(t\\)\\.${W}\\(i\\)\\}\\(t,n\\),${W}\\};return n\\.callableName="onTeamMessage"`, 'g'))];
+    const lay = [...code.matchAll(new RegExp(`(this\\.${W}=${W}\\(${W}\\(this\\.${W}\\(\\)\\/23\\),1,8\\);break;default:${W}\\(\\)\\})(${W})\\(this\\)\\}`, 'g'))];
+    // (the rebuild itself: function <rebuild>(t){...its lines' buffers anew, empty...,t.<ask>(t.<rows>)}: <ask> = the "onChatRebuild" it was made with)
+    const fn = lay.length === 1 ? [...code.matchAll(new RegExp(`function ${esc(lay[0][2])}\\(t\\)\\{[^{}]*?(?:\\{[^{}]*\\}[^{}]*?)*,t\\.(${W})\\(t\\.(${W})\\)\\}`, 'g'))] : [];
+    if (take.length === 1 && lay.length === 1 && fn.length === 1 && code.split('callableName="onChatRebuild"').length === 2) {
+      /*
+       * A battle has TWO such elements, drawn at the same place, and each of them gets every line. As the game does it, an element made anew asks for the lines
+       * by itself: the other one, not made anew, gets them a second time ("the chat lines twice" after a window resize / another view, open since 2026-12-10), and
+       * with both made anew every line comes twice to both. So here an element is made anew WITHOUT asking, and right after (a microtask) window.__tkRpChat does
+       * it for all of them at once: every element anew (empty), the newest one asks, the lines come once to each. The page calls the same when team lines must
+       * go, and empties window.__tkRpChats when the battle is built again. (Emptying them line by line, the element's "onPopLineMessage", was tried first: an
+       * element holds more lines than it shows, the rest came back with the next line.)
+       */
+      const E = lay[0][2], ASK = fn[0][1], ROWS = fn[0][2];
+      const quiet = `function(o){var c=o.${ASK};o.${ASK}=function(){};try{${E}(o)}finally{o.${ASK}=c}}`;
+      const all = `(window.__tkRpChats=window.__tkRpChats||[]).indexOf(this)<0&&window.__tkRpChats.push(this);window.__tkRpChats.length>6&&window.__tkRpChats.splice(0,window.__tkRpChats.length-6);`
+        + `window.__tkRpChat=function(){var a=window.__tkRpChats||[],k,o,q=${quiet};window.__tkRpChatDue=0;for(k=0;k<a.length;k++)try{q(a[k])}catch(e){}if(a.length)try{o=a[a.length-1],o.${ASK}(o.${ROWS})}catch(e){}};`
+        + `(${quiet})(this);window.__tkRpChatDue||(window.__tkRpChatDue=1,Promise.resolve().then(function(){window.__tkRpChatDue&&window.__tkRpChat()}))}`;
+      const edits = [[take[0].index + take[0][1].length, 0, GUARD], [lay[0].index + lay[0][1].length, lay[0][0].length - lay[0][1].length, all]];
+      for (const [i, n, x] of edits.sort((a, b) => b[0] - a[0])) code = code.slice(0, i) + x + code.slice(i + n);
+      return { matches: 1, code };
+    }
+    // B
     const cls = classOf(code, 'BattleChatTeamMessage(');
     const key = cls && [...code.matchAll(new RegExp(`\\.\\$_\\$\\.(${W})=${esc(cls)}[,;}]`, 'g'))];
     if (!key || key.length !== 1) return { matches: 0, missing: `class ${!!cls}` };
     const l = [...code.matchAll(new RegExp(`(?<==function\\(t,n,i,r\\)\\{)(?=this\\.${W}\\.${W}\\(new ${W}\\(new (${W})\\(t,n,i,r\\)\\)\\),${W}\\(this,${W}\\(n,i\\)\\)\\})`, 'g'))]
       .filter((m) => new RegExp(`[,\\s]${esc(m[1])}=${W}\\.\\$_\\$\\.${esc(key[0][1])}[,;]`).test(code));
     if (l.length !== 1) return { matches: l.length };
-    return { matches: 1, code: `${code.slice(0, l[0].index)}if(window.__tkHud.teamLine&&!window.__tkHud.teamLine())return;${code.slice(l[0].index)}` };
+    return { matches: 1, code: `${code.slice(0, l[0].index)}${GUARD}${code.slice(l[0].index)}` };
   },
 }, {
   /*

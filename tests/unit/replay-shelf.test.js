@@ -336,7 +336,20 @@ test('panel: star, note, bin ("Sure?" for 3 s, only the replay); the players pop
     { name: 'Left', team: 'TEAM_B', score: 3, kills: 1, deaths: 0, gone: true }, { name: 'Never', team: 'TEAM_B', score: 0, kills: 0, deaths: 0, gone: true }];
   const cards = IDS.map((id) => card(id, { players }));
   const { s, P, q, click, later } = await panel({ cards, T: { shelf: { open: true } } });
+  // (the mouse is on the star it clicks: the list is made anew, and the new card and star are told at once that they are under the mouse; before, the buttons began unseen and faded in again)
+  const over = (t) => { for (const f of q('.list').heard.mouseover) f({ target: t }); };
+  over(q(`.card[data-id="${IDS[0]}"] [data-act=star] svg`) || q(`.card[data-id="${IDS[0]}"] [data-act=star]`));
+  const before = q(`.card[data-id="${IDS[0]}"]`);
   await click(`.card[data-id="${IDS[0]}"] [data-act=star]`);
+  assert.ok(q(`.card[data-id="${IDS[0]}"]`) !== before, 'made anew');
+  assert.deepEqual(s.root.querySelectorAll('.hot').map((x) => x.dataset.act || x.dataset.id), [IDS[0], 'star'], 'the card and its star, nothing else');
+  over(q(`.card[data-id="${IDS[0]}"] .txt`));
+  assert.deepEqual(s.root.querySelectorAll('.hot').map((x) => x.dataset.act || x.dataset.id), [], 'the mouse moved on: the browser\'s own hover again');
+  over(q(`.card[data-id="${IDS[0]}"] [data-act=star]`));
+  for (const f of q('.list').heard.mouseleave) f({});
+  await click(`.card[data-id="${IDS[0]}"] [data-act=star]`);
+  assert.equal(s.root.querySelectorAll('.hot').length, 0, 'the mouse is gone: nobody is told');
+  await click(`.card[data-id="${IDS[0]}"] [data-act=star]`); // (starred again, for what follows)
   assert.deepEqual(P.asked.find((a) => a[0] === 'tk:rp-star'), ['tk:rp-star', IDS[0], true]);
   assert.ok(q(`.card[data-id="${IDS[0]}"] [data-act=star]`).classList.contains('on'));
   await click(`.card[data-id="${IDS[0]}"] [data-act=pen]`);

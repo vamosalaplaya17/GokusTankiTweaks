@@ -1,6 +1,6 @@
 # Goku's Tanki Tweaks
 
-An unofficial desktop client for [Tanki Online](https://tankionline.com) with a battle HUD you can rearrange, and a set of quality-of-life tweaks for the lobby, the battle list, the garage and more.
+An unofficial desktop client for [Tanki Online](https://tankionline.com) with a battle HUD you can rearrange, replays of your battles, and a set of quality-of-life tweaks for the lobby, the battle list, the garage and more.
 
 It loads the official game and changes a few things on the way. The game itself, your account and the battles stay exactly as they are.
 
@@ -22,6 +22,7 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD (while you'
 - **Legacy Team Colors** (off by default): like in the Flash game, Alfa is red and Bravo blue, whichever team you're in: tanks, names, flags, radar, mines, chat, score, and in Tab and on the end screen Alfa on top, Bravo below.
 - A **see-through end screen**: the battlefield stays visible behind the results and the battle chat stays usable, with a strip on top (map, mode, result with your team's score in blue, duration) and your own stats as the panel's footer: damage dealt, damage taken, health restored, multi-hits (shots that hit two or more enemies at once), distance driven, and the supplies you used (with the game's supply icons). The GS numbers line up on their last digit. Kills / deaths are called K, D and K/D. **Look around**: hold Alt, click the battlefield and move the mouse to turn the camera around your tank (wheel: closer / further); "Reset camera" brings the game's view back. With many players each team scrolls on its own, and a button under the results saves a **screenshot** to Pictures › Goku's Tanki Tweaks (a small card shows it; a click opens the folder).
 - Your own name in Tab can be clicked like everyone else's (Copy name, Profile).
+- **No camera jumps** (F8 › In battle › Mouse, on by default): with mouse controls and mouse acceleration on, the game's camera sometimes jumps far to one side by itself, more often with a high mouse polling rate. The client takes those jumps out before the game sees them.
 
 **Lobby**
 - A darker look: the game's blue backgrounds (loading screen, battle list, settings ...) in dark grey.
@@ -38,7 +39,7 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD (while you'
 - Battle creation: option switches right in the list, all on / all off, number keys for the battle type and the game mode, and **battle presets** that create a battle in one click (Alt+C, arrow keys and Enter in their list). A preset's editor changes everything by battle creation's own rules: name and battle name, type, mode, map and theme (with a search), rank range, players, time, score and the options.
 - Garage: an item search (turrets and hulls together; paints with their rarity and your favourites), a tab bar under the items, a Paints card, number keys for the cards and the protection slots. Pick a protection slot (1-4 or a click) and the next module you equip replaces what's in it.
 - Augments, skins and shot colours: a search with suggestions (picture, equipped / price / owned), and one "n more to unlock" card instead of rows of locked "?" cards.
-- **Match history**: your battles with result, scoreboard, ranks and win rate, your own stats per battle (players who left can be shown or hidden); delete single battles, one category or all (Shift + click on a bin deletes without asking).
+- **Match history**: your battles with result, scoreboard, ranks and win rate, your own stats per battle (players who left can be shown or hidden); a search field that takes a battle link; a small green ▶ under the result of a recorded battle (a click plays its replay); delete single battles, one category or all (Shift + click on a bin deletes without asking).
 - **Account switcher**: switch between your accounts from the top bar, or open another account in a window of its own and play both side by side. Uses the game's own "remember me" login: no passwords are stored (see [Security and your data](#security-and-your-data)). **F2** opens it with a search ready (name or clan); the arrow keys go through the accounts, Enter switches, Shift + Enter (or Shift + click) opens one in its own window. Your main account is on top, the others by experience, or in your own order: drag them by their grip ("Reset order" next to the main account's star goes back to experience). Accounts open in another window are marked, and "Open all" opens all of them in windows of their own. In a battle, the pause menu's ACCOUNTS (F2) opens it too. The list shows when you last used each account. Windows in the background keep running at full speed (so a minimized window doesn't get the game's AFK pause). Every account keeps its own settings (HUD, controls, graphics ...); a new one starts with the default settings (your graphics taken over). Star one account as your main account: the others can import its settings with one click.
 - **Login screen**: logging in with another account loads its settings right away (one loading screen, not two); Log out and unticking "Remember me" ask first, saying what it means for the account switcher; the 2FA step has a Back link, and the fields are ready to type in.
 - **Profiles** (top of the game's Settings → GAME): several sets of all your settings per account (controls, mouse, graphics, sound, HUD and the client's), saved as you change them. Switch with a click, and share one as a code: pick what goes in (HUD layouts, the client's switches and keys, battle presets, the game's battle / controls / sound settings), then import it as a new profile or paste it into an existing one (also how you bring your setup to another account). Graphics are never in a code (they belong to each PC). A reset button puts the parts you pick back to the defaults. A small note confirms each change was saved.
@@ -48,6 +49,16 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD (while you'
 - Skips "Press any button to start".
 - While another window is in front: the taskbar button flashes when a battle starts or an invitation comes, and the game can be muted (off by default).
 - Fast reloads: the game script is prepared once per game version, in the background (F5 takes seconds less, and the other windows never stall meanwhile).
+
+**Replays**
+- **Record your battles** (F8 › In battle › Replays › Record battles: Never, Manual or Always). A battle is recorded as a small file, roughly 1 MB for 10 minutes with 8 players, from joining until you leave or the results are up. *Manual* (the default) keeps only what you choose: "Save replay" on the results screen, or "Keep the replay?" in a notice afterwards. *Always* keeps every battle, with switches to leave out battles you left or ended with score 0. You set how much space they may take (100 MB, 300 MB, 1 GB or Unlimited; the oldest go first, favourites never) and which folder they're in.
+- **A replay is the battle itself, played again** in a window of its own: in 3D, through your camera, in your team's colours, with the HUD you played it with. Not a video: you can look at it from anywhere. The window is never logged in and sends nothing to the game.
+- **The bar** (move the mouse; T keeps it up): pause, from the start, speed 0.1x to 2x (the sounds go with it), a timeline to click or drag, with the time under the mouse. Left / right jump 5 seconds, "," and "." step one frame; while paused, steps back are there at once (the last 11 seconds are kept as pictures, and the seconds before them load behind you). The timeline zooms (Alt + wheel) and keeps a marker where you clicked (Backspace jumps back to it).
+- **Views**: yours (F1), a free-flying **spectator** (F2: W A S D, Ctrl / Shift, drag to look around, also while paused), or **behind any other player** (F6 / F7, a click on their row in Tab, or the player button with a search; Q / E lift and lower the camera). **Auto switch** (F4) goes from player to player by itself, rather to somebody who is about to kill. In another view you see nothing that is yours: no supplies or overdrive, your tank has the name others see, the radar is the watched player's, and your team chat shows only through a teammate's eyes.
+- **Highlights** on the timeline: marks for the kills, deaths, multi kills and multi hits of whoever you watch, and for everybody's flags, gold boxes and the round's end. Click one to jump to 3 seconds before it, Up / Down for the previous / next, the star button chooses the kinds.
+- **Name plates and bars** as the watched player would see them, with switches for HP bars, reload bars and draw distance per team. In Railgun Master battles without supplies the replay works out the enemies' HP exactly (the game never sends it) and their Railguns' reload bars; in other battles enemies' HP stays unknown.
+- **The replay manager**: REPLAYS in the main menu, or R in a replay: all your replays, newest first, each with map, score, length, result, date, your score and K/D. A click plays one; the players' table, a star for favourites (with a note) and a bin are on each card. Groups, a search (map, mode, type, note, player, clan), a filter for battles you left or ended with score 0. The cogwheel has Autoplay (the next replay after a 5 second countdown), Repeat and Shuffle.
+- Other players' tanks drive smoothly although the game only gets their position a few times a second; recordings made with this version also keep how your game showed their hulls and turrets. Not in a replay yet: your own shots with Hammer, Isida, Tesla, Magnum and some of Striker's, Scorpion's and Gauss'; overdrives and control points as highlights.
 
 **Music**
 - A **Spotify panel** (F9): the song playing, a heart to add it to your Liked Songs, play / pause, next, shuffle, repeat, volume, plus keys for previous / play-pause / next. A short note shows the song when one starts by itself (autoplay, the queue). It shows where the song plays from, and lets you pick one of your playlists (with a search). Nothing playing, or Spotify not even open: "Play on this PC" (and the keys) start it on this PC, where you left off. Needs a one-time setup, see [Spotify panel](#spotify-panel).
@@ -68,7 +79,7 @@ The first time, log in to the game as usual. The client keeps its own login, sep
 Each release lists the SHA-256 checksum of its files (in its text and in `SHA256SUMS.txt`; GitHub also shows it next to each file). To check that your download is exactly the published file, open PowerShell in your Downloads folder and run:
 
 ```
-Get-FileHash .\GokusTankiTweaks-Setup-0.3.0.exe
+Get-FileHash .\GokusTankiTweaks-Setup-0.3.1.exe
 ```
 
 (with the name of the file you downloaded). The `Hash` it shows must match the release's, letter for letter (upper or lower case doesn't matter). If it doesn't, don't run the file.
@@ -109,6 +120,30 @@ To build the .exe files yourself: `npm run dist` (they land in `dist\`). It down
 | F12 | Developer tools |
 
 The client's keys (F8 to Ctrl+C in the table) can be changed in the game's Settings → Controls, group "Tanki Tweaks", key combinations with Ctrl / Alt / Shift included.
+
+**In a replay**
+
+| Key | What it does |
+|---|---|
+| Space, or a click on the picture | Pause / play |
+| ← / → | 5 seconds back / on |
+| , / . | One frame back / on |
+| Mouse wheel | Replay speed (0.1x to 2x) |
+| ↑ / ↓ | Previous / next highlight |
+| Backspace | Back to the marker on the timeline |
+| Alt + wheel / Ctrl + wheel over the timeline | Zoom the timeline / move along it |
+| T | The bar up / away |
+| F1 / F2 | Player's view (F1 again: your own) / spectator |
+| F6 / F7 | Follow the previous / next player |
+| F4 | Auto switch between players |
+| F3 | Smooth camera |
+| W A S D, left Ctrl / left Shift | Spectator: fly, up / down (right mouse button + wheel, or Alt + wheel: flight speed) |
+| Q / E | Behind another player: camera up / down |
+| Tab | The battle's players (a click next to a name follows that player) |
+| R | The replay manager |
+| V | Hide / show the HUD |
+| F11 | Fullscreen |
+| Esc, twice | Close the replay |
 
 ## Editing the HUD
 
@@ -167,12 +202,14 @@ The client remembers your Client ID and the login; next time, F9 is all you need
 | Client settings, match history, log | `hud-settings.json`, `match-history.json`, `hud-log.txt` | Plain: no logins. The settings, profiles and match history have a backup each (`.bak`); a damaged file is kept as `.broken` |
 | Crash logs | `crash-logs\crash-<date>_<time>.txt`, `freeze-…` | Plain text, the newest 30: versions, your PC's hardware and Windows version, the crash's place, the client's log. Account names, the Windows user and the PC's name are taken out; Windows' crash dump is read and deleted at once. Never sent |
 | Your background picture | `background.jpg`, `background.json` | A copy of the picture you chose, and which part of it shows |
+| Replays | `replays\*.tkreplay` (or the folder you chose), `replay-favs.json`, `replay-view.json` | Plain: what the game's server sent your client during the battle (so also the players' names and the chat), your camera and tank as they went, your HUD preset. No login. Never sent anywhere |
 | The game's own settings | the client's browser storage | Exactly as the game keeps them in any browser |
 
 - **No passwords are ever stored.** You type them only into the game's own login screen. The account switcher keeps the same "remember me" login the game itself saves when you tick that box, and the game's "trusted device" mark for two-factor login (2FA codes themselves are never stored).
 - The encrypted files can only be read by your Windows user on your PC: copied to another PC or another user, they're useless, and so is a copied data folder: it logs no one in. A program already running as you on your PC could read them, as it could read the logins in any browser.
 - Only the game's own page (`https://*.tankionline.com`) can ask the client for saved logins, Spotify or the clipboard. On any other page the client doesn't run at all.
 - Links the game opens (forum, payment ...) go to your normal browser. Players' profiles open in a separate window of the client with no access to anything of it (Esc closes it).
+- The replay window is sealed: it is never logged in, has no access to your saved logins, and every connection it asks for is answered by the client from the replay file (the game's own files are the only thing it loads from the game's site). Nothing you do in a replay reaches the game's servers.
 
 **Sharing codes.** HUD codes (`TKHUD1.…`) and profile codes (`TKPROF1.…`) are safe to post:
 - A HUD code holds one HUD preset: its name, which elements are hidden, and their positions and sizes.
@@ -203,6 +240,8 @@ The client writes a crash log and, after a crash of the game page, loads the gam
 | `src/accounts.js` | Saved accounts for the account switcher, and the encrypted logins of the game's windows |
 | `src/updater.js` | Looks for new versions and installs them |
 | `src/disk.js` | Reads and writes the client's own files, with a backup of the settings, profiles and match history |
+| `src/replays.js`, `src/replay-shelf.js` | Replay files: writing and reading them, the size limit, the folder; the replay manager's list, favourites and notes |
+| `src/replay-window.js`, `src/replay-tape.js`, `src/replay-page.js`, `src/replay-script.js` | The replay window (sealed), a file made ready to play, the script that plays it inside the game's page (a made-up server, the bar, the views), and the game script patched for replays, kept on the disk |
 | `src/freeze.js`, `src/crash.js` | Notice a frozen game, write the crash logs |
 | `scripts/uninstall.nsh` | The uninstaller's page (keep or remove your data) |
 | `scripts/make-icon.js` | Build step: the .exe's icon, made from the game's icon on its site (never stored here) |
@@ -211,6 +250,7 @@ The client writes a crash log and, after a crash of the game page, loads the gam
 - HTML parts of the HUD are moved with CSS, so changes show live.
 - Canvas parts (radar, supplies) are drawn by the game itself: the patches swap a few fixed numbers in the game script for calls into the client, which answers with your settings.
 - The game's service worker (a background cache) is removed at startup, as a cached script would skip the patches. The game runs fine without it.
+- A replay is not a video: the recorder writes down what the game's server sends during a battle, and the replay window feeds that to the real game again, with a made-up server in place of the real one. Going back in time builds the battle again and runs it forward to that moment, in well under a second.
 
 **Tests** (from the source): `npm test` checks every patch against the game's current script (downloaded into `.cache`, never into the repository), including a simulated game update, plus the settings, logins, profiles and share codes (a HUD with everything set comes through whole), updater and Spotify code. `npm run test:live` starts the real client and goes through the lobby features: menus, battle list, battle presets (everything but creating the battle), garage searches, settings, panels, friends and profiles (lobby only; only test presets and test profiles are changed, yours are put back; close other copies of the client first). `npm run test:battle` creates a private battle with only you in it and checks the battle features there (Tab, chat, HUD editor, pause menu, end screen ...; about 2 minutes). After a game update, `npm run game-check` says which patches no longer fit and what the update renamed.
 

@@ -523,11 +523,18 @@ window.addEventListener('resize', () => { hud._numLook = null; });
  * shows its key (friendsKey, F) as a label like the game's key labels, on the main menu too.
  */
 const FOOT_CLS = ['newsButton', 'chatButton', 'friendButton', 'clanButton'];
-/** The icon inside a footer button: its svg / img, else its smallest drawn child (the label sits at its corner). */
-function footIcon(host) {
+/**
+ * The icon inside a footer button: its svg / img, else its smallest drawn child (the label sits at its corner).
+ * label: for the key label: none while a picture of the button isn't there yet (his report 2026-12-12: "sometimes the visible hotkey is misplaced, especially while
+ * downloading assets": the game gives a picture its address only once it has the file, until then the img counts as complete and is 0 wide, so the smallest child
+ * was taken at once and the label sat at that; the same after 5 s of a slow download). Up to a minute, then as before.
+ */
+function footIcon(host, label = false) {
   const pic = host.querySelector('svg, img');
   if (pic && pic.getBoundingClientRect().width) return pic;
   const pics = [...host.querySelectorAll('svg, img')];
+  if (!host._tkSeen) host._tkSeen = Date.now();
+  if (label && pics.some((p) => p.tagName === 'IMG' && !(p.complete && p.naturalWidth)) && Date.now() - host._tkSeen < 60000) return null;
   // (a picture still loading (slow internet): none yet; the smallest child was another part of the button, the label sat
   // beside the ring, 0.2.14. Only an img that hasn't loaded: a picture that is just never drawn (a hidden badge) made the
   // battle list's strip wait for ever)
@@ -555,7 +562,9 @@ function keyBadge(host, text, attr) {
   if (b.textContent !== text) b.textContent = text;
   // (at the icon's top right corner, overlapping it a little: the button's box is wider than its icon; a scaled
   // copy measures in screen px, the label sits in its own px)
-  const icon = footIcon(host);
+  const icon = footIcon(host, true);
+  // (a picture that comes: placed at once, not at the next tick a second later)
+  for (const img of host.querySelectorAll('img')) if (!img._tkBadge) { img._tkBadge = true; img.addEventListener('load', () => { try { keyBadge(host, text, attr); } catch (e) { /* the tick does it */ } }); }
   if (!icon) { b.remove(); return; } // (back once its picture is drawn)
   const hr = host.getBoundingClientRect(), ir = icon.getBoundingClientRect();
   const k = host.offsetWidth ? hr.width / host.offsetWidth : 1;

@@ -89,3 +89,28 @@ test('hide HUD key (Alt+W): only the release of a press it took is kept; W on it
   assert.equal(ctx.toggled, 1);
   assert.equal(key('keyup', false), false);
 });
+
+test('a footer button\'s key label waits for the button\'s picture: an img the game hasn\'t given its file yet (complete, 0 wide) or one that loads for longer than 5 s is no reason to sit at another part of the button; for a minute, then as before; the strip\'s own measuring is as it was', () => {
+  let now = 1e6;
+  const { footIcon } = preloadFns(['footIcon'], { Date: { now: () => now } });
+  const el = (o) => ({ tagName: 'DIV', textContent: '', hasAttribute: () => false, getBoundingClientRect() { return { width: this.w || 0, height: this.h || 0 }; }, ...o });
+  const img = el({ tagName: 'IMG', complete: true, naturalWidth: 0 }), dot = el({ w: 8, h: 8 }), ring = el({ w: 40, h: 40 });
+  const host = () => ({ querySelector: () => img, querySelectorAll: (s) => (s === 'svg, img' ? [img] : [img, dot, ring]) });
+  const a = host();
+  assert.equal(footIcon(a, true), null, 'no file yet: the label waits');
+  assert.equal(footIcon(host()), dot, 'the strip: as before (the smallest part)');
+  img.complete = false;
+  now += 6000;
+  assert.equal(footIcon(a, true), null, 'a slow download, 6 s: still waits');
+  assert.equal(footIcon(a), dot, 'the strip gives up after 5 s as before');
+  img.complete = true; img.naturalWidth = 64; img.w = 40; img.h = 40;
+  assert.equal(footIcon(a, true), img, 'the picture is there');
+  // (a picture that never comes: after a minute as before)
+  img.naturalWidth = 0; img.w = 0;
+  const b = host();
+  assert.equal(footIcon(b, true), null);
+  now += 61000;
+  assert.equal(footIcon(b, true), dot);
+  // (a button without pictures: at once, as before)
+  assert.equal(footIcon({ querySelector: () => null, querySelectorAll: (s) => (s === 'svg, img' ? [] : [dot, ring]) }, true), dot);
+});

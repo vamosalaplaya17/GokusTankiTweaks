@@ -1298,6 +1298,7 @@ test('replay page: the radar is the watched one\'s: another player\'s centred on
   const v = new V3(1, 2, 3), tank = (lo) => ({ tkId: { lo, hi: 7 } }), mine = tank(1), xyz = (o) => [o.x, o.y, o.z];
   const away = () => (H._away ? [...H._away].sort() : []), REST = ['aimDot', 'effects', 'emoteButton', 'overdrive', 'ownBars', 'sideButtons', 'supplies'];
   P.window.__tkRpRadar = 1;
+  let redrawn = 0; P.window.__tkRpChat = () => { redrawn++; }; // (patch replayTeamChat: the chat on the picture made anew, team lines left out)
   assert.deepEqual([R.see().radar, H.radarAt(v) === v, H.radarAt(v, tank(2), mine) === v, xyz(H.radarAt(v, mine, mine))[0], H.teamLine()], [[true, true], true, true, 1e9, true],
     'his own view: the game\'s, his own tank without a mark as in the game; his team chat');
   assert.equal(H.radarFoe(), false, 'his colours');
@@ -1308,8 +1309,10 @@ test('replay page: the radar is the watched one\'s: another player\'s centred on
   assert.deepEqual([xyz(mid), xyz(H.radarAt(v, mine, mine)), xyz(H.radarAt(v, tank(2), mine))[0], away(), H.teamLine()], [[5000, 0, 100], [5000, 0, 100], 1e9, REST, true],
     'Anna\'s view: her radar, centred on her tank, the recorder\'s with a mark, hers without; nothing else of his; his team\'s chat is hers too');
   assert.equal(H.radarFoe(), false, 'a teammate\'s colours are the recorder\'s');
+  assert.equal(redrawn, 0, 'a team line was drawn, and she may see it: the chat stays');
   K('F6'); await P.run(16, 8);
   assert.deepEqual([who(), xyz(H.radarAt(v)), H.teamLine(), H.radarFoe()], ['Zed', [0, 9000, 100], false, true], 'an enemy\'s: his radar in his colours (his team blue), not the recorder\'s team chat');
+  assert.equal(redrawn, 1, 'the team lines that were up go with the view: the chat is made anew, once');
   P.window.__tkTeamLegacy = () => true;
   assert.equal(H.radarFoe(), false, 'Legacy Team Colors: Alfa red, Bravo blue whoever is watched');
   delete P.window.__tkTeamLegacy;
@@ -1317,6 +1320,7 @@ test('replay page: the radar is the watched one\'s: another player\'s centred on
   assert.deepEqual([away(), R.see().radar], [[...REST, 'radar'].sort(), [false, true]], 'switched off: no radar there');
   K('F2');
   assert.deepEqual([away(), H.teamLine(), H.radarFoe()], [REST, false, false], 'the spectator: a radar of his own (the recorder\'s colours), no team chat');
+  assert.equal(redrawn, 1, 'no team line was drawn since: not again');
   assert.deepEqual(xyz(H.radarAt(v)), [S().spot.p[0], S().spot.p[1], 100], 'centred on him, as high as the tank nearest to him');
   assert.equal(xyz(H.radarAt(v, tank(2), mine))[0], S().spot.p[0], 'every tank has its mark');
   R.setSee('radar', 1, false);
@@ -1325,6 +1329,10 @@ test('replay page: the radar is the watched one\'s: another player\'s centred on
   assert.ok(away().includes('radar'), 'a script that can\'t: never the recorder\'s radar in another view');
   K('F1'); await P.run(30, 8); K('F1'); await P.run(30, 8);
   assert.deepEqual([S().who, H._away, H.radarAt(v) === v, H.teamLine()], [null, null, true, true], 'back to the recorder: all his');
+  assert.equal(redrawn, 2, 'back where they are seen: the chat anew once more, with them');
+  K('F2');
+  assert.equal(redrawn, 3, 'one was drawn in his view again: gone for the spectator');
+  delete P.window.__tkRpChat; K('F1'); await P.run(30, 8); H.teamLine(); K('F2'); // (a script without that part: nothing to call, no error)
   assert.equal(S().errors, 0);
 });
 test('replay page: behind another player, Q lifts the camera and E lowers it while held, paused too; it stays so for the next player; in the recorder\'s own view the keys do nothing', async () => {
@@ -2018,6 +2026,8 @@ test('the replay window\'s patches: each found once in today\'s script, the resu
   assert.equal(r.code.split('window.__tkHud.away()').length - 1, 6, 'from outside: no reticle, no faded tank, its bars over it or gone, none of the player\'s own sounds, none of his damage numbers');
   assert.equal(r.code.split('titlesOff())||window.__tkHud.away())),n.').length - 1, 1, 'his damage numbers: hidden with V and from outside');
   assert.deepEqual(['window.__tkHud.radarAt?', 'window.__tkRpRadar=1', '!window.__tkHud.teamLine())return;', 'window.__tkHud.radarFoe()?i.equals('].map((x) => r.code.split(x).length - 1), [4, 1, 1, 1], 'the radar\'s middle, asked at both places and for each mark; team lines');
+  assert.equal((r.code.match(/return function\(t,n\)\{if\(window\.__tkHud\.teamLine&&!window\.__tkHud\.teamLine\(\)\)return;t\.[\w$]+=t\.[\w$]+\(\)\.[\w$]+\(\);var i=new [\w$]+\(n\.[\w$]+,n\.[\w$]+\);[\w$]+\(t\)\.[\w$]+\(i\)\}\(t,n\),[\w$]+\};return n\.callableName="onTeamMessage"/g) || []).length, 1, 'a team line is left out where the chat on the picture takes it (the chat itself keeps it)');
+  assert.equal((r.code.match(/\}\(window\.__tkRpChats=window\.__tkRpChats\|\|\[\]\)\.indexOf\(this\)<0&&window\.__tkRpChats\.push\(this\);window\.__tkRpChats\.length>6&&window\.__tkRpChats\.splice\(0,window\.__tkRpChats\.length-6\);window\.__tkRpChat=function\(\)\{var a=window\.__tkRpChats\|\|\[\],k,o,q=function\(o\)\{var c=o\.([\w$]+);o\.\1=function\(\)\{\};try\{([\w$]+)\(o\)\}finally\{o\.\1=c\}\};window\.__tkRpChatDue=0;for\(k=0;k<a\.length;k\+\+\)try\{q\(a\[k\]\)\}catch\(e\)\{\}if\(a\.length\)try\{o=a\[a\.length-1\],o\.\1\(o\.[\w$]+\)\}catch\(e\)\{\}\};\(function\(o\)\{var c=o\.\1;o\.\1=function\(\)\{\};try\{\2\(o\)\}finally\{o\.\1=c\}\}\)\(this\);window\.__tkRpChatDue\|\|\(window\.__tkRpChatDue=1,Promise\.resolve\(\)\.then\(function\(\)\{window\.__tkRpChatDue&&window\.__tkRpChat\(\)\}\)\)\},/g) || []).length, 1, 'the chat on the picture: an element is made anew without asking for its lines, then every element anew and the lines asked for once (two elements: no line twice)');
   assert.equal(r.code.split(',{tkSelf:!0})').length - 1, 2, 'the scope\'s two sounds are his own');
   for (const x of ['ReplayTank', '__tkRp', 'tkOver', 'tkSelf', '__tkHud.away', 'tkOwn', 'tkId', '__tkCast', '__tkHud.hull', '__tkHud.gun', 'tkTold', 'tkMost', '__tkHud.reload', 'radarAt', 'teamLine', 'radarFoe']) assert.ok(!game.includes(x), `${x} only in a replay`);
   const ids = patcher.ALL_PATCHES().map((p) => p.id);

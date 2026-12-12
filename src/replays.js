@@ -125,10 +125,12 @@ function records(raw, cut = false) {
   const who = []; // (kind 9: the tanks by their number, { id, had })
   const next = (l) => l.map((x) => { const z = num(); return x + (z % 2 ? -(z + 1) / 2 : z / 2); }), differ = (kind) => had[kind] = next(had[kind]);
   const take = (n) => { if (at + n > raw.length) throw END; const b = raw.subarray(at, at + n); at += n; return b; };
-  const num = () => { let v = 0, k = 1; for (let i = 0; i < 6; i++) { const b = take(1)[0]; v += (b & 127) * k; if (b < 128) return v; k *= 128; } throw new Error('damaged'); };
+  // (one byte: read where it is, not through a piece of the file made for it; a 34-minute recording has 3 million of them)
+  const byte = () => { if (at >= raw.length) throw END; return raw[at++]; };
+  const num = () => { let v = 0, k = 1; for (let i = 0; i < 6; i++) { const b = byte(); v += (b & 127) * k; if (b < 128) return v; k *= 128; } throw new Error('damaged'); };
   try {
     while (at < raw.length) {
-      const kind = take(1)[0]; ms += num();
+      const kind = byte(); ms += num();
       if (kind < 2) { const bits = num(), len = num(), map = take((bits + 7) >> 3); out.push({ kind, ms, bits, map, data: take(len) }); }
       else if (kind === 2) out.push({ kind, ms, obj: take(8).toString('hex'), method: take(8).toString('hex'), at: num() });
       else if (kind === 3) { const v = differ(3); out.push({ kind, ms, pos: v.slice(0, 3).map((x) => x / 2), rot: v.slice(3).map((x) => x / 4000) }); }
