@@ -289,6 +289,12 @@ async function api(method, p, retry = true, body = null) {
       : reason === 'NO_ACTIVE_DEVICE' || res.status === 404 ? 'No active Spotify device: start playing in the Spotify app first.'
         : (e && e.message) || `Spotify error ${res.status}`;
     if (res.status !== 404 && reason !== 'NO_ACTIVE_DEVICE') logErr(`${method} ${p.split('?')[0]}`, `${res.status} ${msg}`);
+    if (res.status === 403 && method !== 'GET' && p.startsWith('/me/player') && (reason === 'RESTRICTION_VIOLATED' || /restriction violated/i.test(msg))) {
+      const action = p.split('?')[0].split('/').pop();
+      const error = action === 'next' || action === 'previous' ? 'Skipping is unavailable right now. Try choosing a playlist.'
+        : action === 'play' ? 'Can’t start playback. Choose a playlist or start a song in Spotify.' : 'This control is unavailable right now.';
+      return { error, status: res.status };
+    }
     return { error: msg, status: res.status };
   }
   return { ok: true, data: json };
@@ -308,7 +314,9 @@ async function playerState(full = true) {
       refused: 'Spotify refused this account for this app. Log in with the account that made the app (it needs Premium), or add this one under User Management in the app’s settings.' };
   }
   if (r.error) return { loggedIn: true, error: r.error, retryAfter: r.retryAfter };
-  const d = r.data;
+  return playerInfo(r.data, full);
+}
+async function playerInfo(d, full) {
   if (!d || !d.item) return { loggedIn: true, active: !!(d && d.device), device: d && d.device ? d.device.name : null };
   const it = d.item;
   const imgs = (it.album && it.album.images) || it.images || [];
@@ -326,7 +334,7 @@ async function playerState(full = true) {
 }
 /*
  * The heart (0.2.20, his wish): is the song in your Liked Songs. Spotify's library endpoints since its February 2026 API
- * change (PUT / DELETE /me/library, GET /me/library/contains, by URI; /me/tracks is gone for apps like this one). Asked
+ * change (PUT / DELETE /me/library, GET /me/library/contains, by URI). Asked
  * once per song and again every 15 s (liked in the Spotify app meanwhile); null = unknown (older login, local file).
  */
 const likeable = (uri) => typeof uri === 'string' && /^spotify:(track|episode):[A-Za-z0-9]{10,40}$/.test(uri);
@@ -359,10 +367,13 @@ async function like(v) {
  * Liked Songs, a podcast) with its name; null = no context (a single song). Names asked once per context, kept.
  */
 const ctxNames = new Map(); // context uri -> name (null: couldn't be read)
+// The panel gets a fixed key. Spotify can report the collection as a playlist with an account-specific ID.
+const LIKED = { type: 'collection', uri: 'liked-songs', name: 'Liked Songs' };
+const likedCover = (p) => p?.images?.some((image) => image?.url?.startsWith('https://misc.scdn.co/liked-songs/'));
 async function contextOf(c, it) {
   if (!c || !c.uri) return null;
   const type = String(c.type || '').toLowerCase();
-  if (type === 'collection' || /:collection$/.test(c.uri)) return { type: 'collection', uri: c.uri, name: 'Liked Songs' };
+  if (type === 'collection' || /:collection$/.test(c.uri) || c.uri === 'spotify:collection:tracks') return LIKED;
   if (!ctxNames.has(c.uri)) {
     ctxNames.set(c.uri, null); // (asked once, also when it fails)
     const id = c.uri.split(':').pop();
@@ -370,15 +381,16 @@ async function contextOf(c, it) {
     if (type === 'album' && it.album && it.album.uri === c.uri) name = it.album.name;
     else if (type === 'show' && it.show && it.show.uri === c.uri) name = it.show.name;
     else if (/^[A-Za-z0-9]{10,40}$/.test(id) && ['playlist', 'album', 'artist', 'show'].includes(type)) {
-      const r = await api('GET', `/${type}s/${id}${type === 'playlist' ? '?fields=name' : ''}`);
-      if (r.ok && r.data && r.data.name) name = r.data.name;
+      const r = await api('GET', `/${type}s/${id}${type === 'playlist' ? '?fields=name,images' : ''}`);
+      if (r.ok && r.data) name = type === 'playlist' && likedCover(r.data) ? LIKED : r.data.name || null;
     }
     ctxNames.set(c.uri, name);
   }
-  return { type, uri: c.uri, name: ctxNames.get(c.uri) };
+  const name = ctxNames.get(c.uri);
+  return name === LIKED ? LIKED : { type, uri: c.uri, name };
 }
 /*
- * Your playlists (yours and the ones you follow), up to 200: [{ uri, name, count, cover, owner }]; { needLogin } when the
+ * Your playlists (yours and the ones you follow): [{ uri, name, count, cover, owner }]; { needLogin } when the
  * login lacks the permission (from before 0.2.17).
  */
 let lastListLog = '';
@@ -415,17 +427,35 @@ async function playlists() {
   }
   // (for the log: what Spotify says it has vs what came; a friend missed her own playlists, 0.2.25)
   if (lastListLog !== `${out.length}/${total}`) { lastListLog = `${out.length}/${total}`; log(`spotify: playlists ${out.length} shown of ${total == null ? '?' : total}`); }
+  // Only the count, once per list refresh. Spotify handles the whole collection, even for thousands of songs.
+  if (hasScope('user-library-read')) {
+    const saved = await api('GET', '/me/tracks?limit=1');
+    if (saved.loggedOut) return { error: NOT_IN };
+    const count = saved.data?.total;
+    if (Number.isSafeInteger(count) && count >= 0) out.unshift({ ...LIKED, count, owner: '' });
+  }
   return { ok: true, list: out };
 }
 /** A playlist (or album / artist) played from its start; no active device: this PC's Spotify first, as with the keys. */
 async function playContext(uri) {
-  if (typeof uri !== 'string' || !/^spotify:(playlist|album|artist):[A-Za-z0-9]{10,40}$/.test(uri)) return { error: 'bad playlist' };
+  let body;
+  if (uri === LIKED.uri) {
+    // Build the collection address here, never from a user ID supplied by the page.
+    const me = await api('GET', '/me');
+    if (me.loggedOut || me.error) return { error: me.error || NOT_IN };
+    const id = me.data?.id;
+    if (typeof id !== 'string' || !id || id.includes(':')) return { error: 'Couldn’t open Liked Songs.' };
+    body = { context_uri: `spotify:user:${id}:collection`, offset: { position: 0 }, position_ms: 0 };
+  } else {
+    if (typeof uri !== 'string' || !/^spotify:(playlist|album|artist):[A-Za-z0-9]{10,40}$/.test(uri)) return { error: 'bad playlist' };
+    body = { context_uri: uri };
+  }
   keyAt = Date.now();
-  let r = await api('PUT', '/me/player/play', true, { context_uri: uri });
+  let r = await api('PUT', '/me/player/play', true, body);
   if (noDevice(r)) {
-    const w = await wakeDevice(false);
+    const w = await wakeDevice('playlist');
     if (w.error) return { error: w.error };
-    r = await api('PUT', '/me/player/play', true, { context_uri: uri });
+    r = await api('PUT', '/me/player/play', true, body);
   }
   if (r.loggedOut) return { error: NOT_IN };
   if (r.error) return { error: r.error };
@@ -460,7 +490,8 @@ function spotifyRunning() {
   });
 }
 // (progress('starting'): Spotify isn't running and is being started now: the key's caller shows a note meanwhile, 0.2.18)
-async function wakeDevice(play = true, progress = () => {}) {
+async function wakeDevice(action = 'play', progress = () => {}) {
+  const play = action === 'play'; // skips and playlists start paused
   const host = os.hostname().toLowerCase();
   const pick = (r) => {
     const ds = ((r && r.data && r.data.devices) || []).filter((d) => d.id && !d.is_restricted);
@@ -484,6 +515,7 @@ async function wakeDevice(play = true, progress = () => {}) {
     for (let i = 0; i < 25 && !dev; i++) {
       await sleep(1000);
       r = await api('GET', '/me/player/devices');
+      if (r.loggedOut || r.retryAfter) return { error: r.error || NOT_IN };
       if (r.ok) dev = pick(r);
     }
     if (!dev) return { error: 'Spotify didn’t come up. Start it, then try again.' };
@@ -493,45 +525,60 @@ async function wakeDevice(play = true, progress = () => {}) {
   for (let i = 0; i < 10 && noDevice(t); i++) {
     await sleep(1000);
     r = await api('GET', '/me/player/devices');
+    if (r.loggedOut || r.retryAfter) return { error: r.error || NOT_IN };
     const d2 = r.ok ? pick(r) : null;
     if (d2) dev = d2;
     t = await api('PUT', '/me/player', true, { device_ids: [dev.id], play });
   }
-  if (t.error) return { error: t.error };
-  // (just started: the device list can still hold the closed app's entry, and Spotify takes the move to it without anything
-  // happening (0.2.18, his find: "playing" in 3.6 s, no sound). So it's checked that the player really is on it (and
-  // playing, when asked), and moved again until it is, up to 15 s)
-  // (calm about it, 0.2.18, his find: moving it again while it was just starting restarted the song: its first second
-  // twice. On our device already: nothing sent; still not playing after 3 s: only "play" once; not on it: moved again,
-  // every 3 s)
-  // (looked at every 0.4 s, so the song's note comes as soon as it plays (0.2.18, his find: it came late))
-  if (launched) {
-    let ok = false, resumed = false, movedAt = Date.now();
-    const t0 = Date.now();
-    while (!ok && Date.now() - t0 < 15000) {
-      await sleep(400);
-      const p = await api('GET', '/me/player');
-      const d = p.ok && p.data && p.data.device;
-      const ours = !!d && d.id === dev.id;
-      ok = ours && (!play || !!p.data.is_playing);
-      if (ok) break;
-      if (ours) {
-        if (play && Date.now() - t0 > 3000 && !resumed) { resumed = true; await api('PUT', `/me/player/play?device_id=${encodeURIComponent(dev.id)}`); }
-      } else if (Date.now() - movedAt > 3000) {
-        movedAt = Date.now();
-        r = await api('GET', '/me/player/devices');
-        const d2 = r.ok ? pick(r) : null;
-        if (d2) dev = d2;
-        await api('PUT', '/me/player', true, { device_ids: [dev.id], play });
+  if (t.loggedOut || t.error) return { error: t.error || NOT_IN };
+  // An idle app may report no player until it gets the first song. Let the playlist supply it.
+  if (action === 'playlist' && !launched) return { ok: true, device: dev.name };
+  return waitForPlayer(dev, play, launched ? pick : null);
+}
+
+// A successful transfer or play request can leave Spotify idle, even when the app was already open.
+// For a playlist or a skip we only need the device. For Play we need the actual playing song for the note.
+async function waitForPlayer(dev = null, play = true, repick = null) {
+  const start = Date.now(), limit = repick ? 15000 : 5000;
+  let resumed = false, why = 'no active device';
+  for (let i = 1; i <= Math.ceil(limit / 400) && Date.now() - start < limit; i++) {
+    await sleep(400);
+    const p = await api('GET', '/me/player?additional_types=episode');
+    if (p.loggedOut || p.error) return { error: p.error || NOT_IN };
+    const d = p.data;
+    const ours = d && (!dev || (d.device && d.device.id === dev.id));
+    if (ours) {
+      if (!play || (d.is_playing && d.item && d.item.name)) {
+        const state = await playerInfo(d, false);
+        if (dev) log(play ? 'spotify: playing on' : 'spotify: ready on', dev.type);
+        keyAt = Date.now();
+        return { ok: true, device: state.device, playing: !!state.playing, state };
+      }
+      why = d.item ? 'still paused' : 'no song';
+    } else {
+      why = d && d.device ? 'another device' : 'no active device';
+      // Just launched: the list sometimes still held the closed app's device.
+      if (repick && i % 8 === 0) {
+        const list = await api('GET', '/me/player/devices');
+        if (list.loggedOut || list.error) return { error: list.error || NOT_IN };
+        dev = repick(list) || dev;
+        const r = await api('PUT', '/me/player', true, { device_ids: [dev.id], play });
+        if (r.loggedOut || (r.error && !noDevice(r))) return { error: r.error || NOT_IN };
       }
     }
-    if (!ok) { log('spotify: started, but the player never took over'); return { error: 'Spotify didn’t take over. Try again in a moment.' }; }
+    // Give the transfer time. If the app is still idle, try Play once on the selected device.
+    // Don't move playback again when a song is starting (it would play the first second twice).
+    const idle = ours ? !d.is_playing : !repick && !d?.device;
+    if (dev && play && idle && !resumed && (i >= 8 || Date.now() - start >= 3000)) {
+      resumed = true;
+      const r = await api('PUT', `/me/player/play?device_id=${encodeURIComponent(dev.id)}`);
+      if (r.loggedOut || r.error) return { error: r.error || NOT_IN };
+    }
   }
-  log('spotify: playing on', dev.type);
-  // (what plays now, for the key's note right away; none yet: the key asks for it as before)
-  let state = null;
-  if (launched) { try { const st = await playerState(false); if (st && st.title) state = st; } catch (e) { /* asked later */ } }
-  return { ok: true, device: dev.name, state };
+  logErr(play ? 'play' : 'transfer', why);
+  return { error: why === 'still paused' || why === 'no song'
+    ? 'Playback didn’t start. Choose a playlist or start a song in Spotify.'
+    : 'Spotify didn’t take over. Try again in a moment.' };
 }
 
 const ACTIONS = {
@@ -579,7 +626,7 @@ async function songAfter(oldId = null, ms = 4000) {
   do {
     await sleep(400);
     st = await playerState(false);
-    if (st.retryAfter) return st; // (Spotify says wait: asking on changes nothing)
+    if (!st.loggedIn || st.error) return st;
     if (st.title && (!oldId || st.id !== oldId)) return st;
   } while (Date.now() < until);
   return st;
@@ -594,25 +641,18 @@ async function hotkey(action, progress = () => {}) {
       if (!st.loggedIn) return { error: NOT_IN };
       if (st.error) return { error: st.error };
       // (nothing active: this PC's Spotify plays, started first if it isn't running)
-      if (!st.active) {
-        const w = await wakeDevice(true, progress);
-        if (w.error) return { error: w.error };
-        keyAt = Date.now();
-        return { ok: true, playing: true, state: w.state || await songAfter() };
-      }
+      if (!st.active) return await wakeDevice('play', progress);
       const r = await (st.playing ? ACTIONS.pause() : ACTIONS.play());
       if (r.loggedOut) return { error: NOT_IN };
       // (the state still showed a device that's gone (Spotify closed a moment ago): playing = this PC's Spotify as above;
       // pausing = nothing plays anyway)
       if (noDevice(r)) {
         if (st.playing) return { ok: true, playing: false, state: { ...st, playing: false } };
-        const w = await wakeDevice(true, progress);
-        if (w.error) return { error: w.error };
-        keyAt = Date.now();
-        return { ok: true, playing: true, state: w.state || await songAfter() };
+        return await wakeDevice('play', progress);
       }
       if (r.error) return { error: r.error };
-      return { ok: true, playing: !st.playing, state: st };
+      if (!st.playing) return await waitForPlayer();
+      return { ok: true, playing: false, state: { ...st, playing: false } };
     }
     if (action !== 'prev' && action !== 'next') return { error: 'unknown action' };
     const before = await playerState(false);
@@ -623,30 +663,30 @@ async function hotkey(action, progress = () => {}) {
     let woke = false;
     if (!before.error && !before.active) {
       woke = true;
-      const w = await wakeDevice(false, progress);
+      const w = await wakeDevice('skip', progress);
       if (w.error) return { error: w.error };
-      const st = w.state || await songAfter();
-      oldId = st && st.title ? st.id : null;
+      oldId = w.state.id || null;
     }
     let r = await ACTIONS[action]();
     if (r.loggedOut) return { error: NOT_IN };
     // (no device after all (Spotify closed a moment ago, its state still showed it): this PC's Spotify, then the key again)
     if (noDevice(r)) {
       woke = true;
-      const w = await wakeDevice(false, progress);
+      const w = await wakeDevice('skip', progress);
       if (w.error) return { error: w.error };
-      const st = w.state || await songAfter();
-      oldId = st && st.title ? st.id : null;
+      oldId = w.state.id || null;
       r = await ACTIONS[action]();
       if (r.loggedOut) return { error: NOT_IN };
     }
     if (r.error) return { error: r.error };
     keyAt = Date.now();
     // (Spotify needs a moment before it reports the new song; "back" at a song's start can stay on it: then 1.5 s)
-    let st = await songAfter(oldId, oldId && action === 'prev' ? 1500 : 4000);
-    if (woke && st && !st.playing) {
+    const st = await songAfter(oldId, oldId && action === 'prev' ? 1500 : 4000);
+    if (!st.loggedIn || st.error) return { error: st.error || NOT_IN };
+    if (woke && !st.playing) {
       const p = await ACTIONS.play();
-      if (!p.error) st = { ...st, playing: true };
+      if (p.loggedOut || p.error) return { error: p.error || NOT_IN };
+      return await waitForPlayer();
     }
     return { ok: true, playing: !!st.playing, state: st };
   } catch (e) {

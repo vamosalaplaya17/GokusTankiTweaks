@@ -231,6 +231,30 @@ module.exports = async function menu(client) {
       if (await page.evaluate(() => window.__tkTest.settings().darkBg !== false) !== was) await box.dispatchEvent('click');
     }
     await expect(q, 'still searching after the clicks').toHaveValue('dark grey');
+    await q.fill('replays');
+    const modes = ui.locator('.found .choice', { hasText: 'Record battles' });
+    const original = await modes.locator('.active').getAttribute('data-v');
+    const choose = (mode) => modes.locator(`[data-v="${mode}"]`).dispatchEvent('click');
+    const ask = ui.locator('.found [data-show="replayMode"][data-show-is="manual"]');
+    const count = () => ui.locator('.found [data-show="replayMode"]:not([hidden])').count();
+    const checked = () => page.evaluate(() => window.__tkTest.settings().replayAskLeftZero !== false);
+    const previous = await checked();
+    try {
+      await choose('manual');
+      expect(await count()).toBe(1);
+      await expect(ask).not.toHaveAttribute('hidden');
+      await ask.locator('input').dispatchEvent('click');
+      expect(await checked()).toBe(!previous);
+      await choose('always');
+      expect(await count()).toBe(2);
+      await expect(ask).toBeHidden();
+      await choose('never');
+      expect(await count()).toBe(0);
+    } finally {
+      await choose('manual');
+      if (await checked() !== previous) await ask.locator('input').dispatchEvent('click');
+      await choose(original);
+    }
     await client.press('Escape');
     await expect(q).toHaveValue('');
     await expect(ui.locator('.tiles')).toBeVisible();

@@ -64,27 +64,33 @@ class FakeSpotify {
       return this.res(200, { devices: this.devices.map((d) => ({ ...d, is_active: d.id === this.activeId })) });
     }
     if (this.refuse && u.hostname === 'api.spotify.com') return this.res(403, { error: { status: 403, message: 'Check settings on developer.spotify.com/dashboard, the user may not be registered.' } });
+    if (method === 'GET' && p === '/me') return this.res(200, { id: 'my-account' });
+    if (method === 'GET' && p === '/me/tracks') return this.savedError || this.res(200, { total: this.liked.size });
     if (method === 'GET' && p === '/me/player') {
       if (!dev()) return this.res(204);
-      return this.res(200, { device: { ...dev(), volume_percent: 50 }, is_playing: this.playing, progress_ms: 1000, item: song(this.idx), shuffle_state: false, repeat_state: 'off', context: this.context });
+      if (this.playerError) return this.playerError;
+      return this.res(200, { device: { ...dev(), volume_percent: 50 }, is_playing: this.playing, progress_ms: 1000, item: this.empty ? null : song(this.idx), shuffle_state: false, repeat_state: 'off', context: this.context });
     }
     if (method === 'PUT' && p === '/me/player') {
       const id = body.device_ids && body.device_ids[0];
       if (!this.devices.some((d) => d.id === id)) return noDev();
       this.activeId = id;
-      this.playing = !!body.play;
+      this.playing = !!body.play && !this.transferPaused;
+      if (this.afterTransfer) this.afterTransfer();
       return this.res(204);
     }
     if (method === 'PUT' && p === '/me/player/play') {
       if (u.searchParams.get('device_id')) this.activeId = u.searchParams.get('device_id');
       if (!dev()) return noDev();
+      this.lastPlay = body;
       if (body.context_uri) { this.context = { type: body.context_uri.split(':')[1], uri: body.context_uri }; this.idx = 0; }
-      this.playing = true;
+      this.playing = !this.ignorePlay;
       return this.res(204);
     }
     if (method === 'PUT' && p === '/me/player/pause') { if (!dev()) return noDev(); this.playing = false; return this.res(204); }
     if (method === 'POST' && (p === '/me/player/next' || p === '/me/player/previous')) {
       if (!dev()) return noDev();
+      if (this.noSkip) return this.res(403, { error: { message: 'Player command failed: Restriction violated' } });
       this.idx = Math.max(0, this.idx + (p.endsWith('next') ? 1 : -1));
       return this.res(204);
     }
@@ -105,7 +111,7 @@ class FakeSpotify {
       return this.res(200);
     }
     const pl = p.match(/^\/playlists\/(\w+)$/);
-    if (method === 'GET' && pl) return this.res(200, { name: `List ${pl[1]}` });
+    if (method === 'GET' && pl) return this.res(200, this.playlistInfo || { name: `List ${pl[1]}` });
     return this.res(404, { error: { status: 404, message: 'not here' } });
   }
 }
@@ -178,6 +184,63 @@ test('nothing active, Spotify open on this PC: playback moves here and plays', a
   } finally { t.s.cleanup(); }
 });
 
+test('Spotify open but nothing to play: an accepted transfer or resume is not a song', async () => {
+  const t = spotify(new FakeSpotify({ devices: [PC] }));
+  try {
+    t.sp.empty = true;
+    for (const action of [() => t.hotkey('toggle'), () => t.hotkey('toggle'), () => t.call('wake')]) {
+      const r = await action();
+      assert.match(r.error, /playlist/i);
+      assert.ok(!r.playing && !r.ok);
+    }
+    assert.ok(!t.logs.some((s) => s.includes('playing on')));
+  } finally { t.s.cleanup(); }
+});
+
+test('Spotify accepts the transfer but stays paused: resume once, then check the song', async () => {
+  const t = spotify(new FakeSpotify({ devices: [PC] }));
+  try {
+    t.sp.transferPaused = true;
+    const r = await t.hotkey('toggle');
+    assert.equal(r.state.playing, true);
+    assert.equal(r.state.title, 'Alpha');
+    assert.equal(t.sp.calls.filter((c) => c === 'PUT /me/player/play?device_id=pc').length, 1);
+    t.sp.playing = false;
+    t.sp.ignorePlay = true;
+    assert.match((await t.hotkey('toggle')).error, /paused|start/i);
+  } finally { t.s.cleanup(); }
+});
+
+test('Spotify accepted the transfer but still reports no player: Play targets this PC once', async () => {
+  const t = spotify(new FakeSpotify({ devices: [PC] }));
+  try {
+    t.sp.afterTransfer = () => { t.sp.activeId = null; };
+    const r = await t.hotkey('toggle');
+    assert.equal(r.playing, true);
+    assert.equal(r.state.title, 'Alpha');
+    assert.equal(t.sp.calls.filter((c) => c === 'PUT /me/player/play?device_id=pc').length, 1);
+  } finally { t.s.cleanup(); }
+});
+
+test('a restriction on Next is explained, the original answer stays in the log', async () => {
+  const t = spotify(new FakeSpotify({ devices: [PC], activeId: 'pc' }));
+  try {
+    t.sp.noSkip = true;
+    assert.match((await t.hotkey('next')).error, /skip|next/i);
+    assert.ok(t.logs.some((s) => s.includes('403 Player command failed: Restriction violated')));
+    assert.equal((await t.call('state')).loggedIn, true);
+  } finally { t.s.cleanup(); }
+});
+
+test('Spotify says wait while checking a transfer: stop at once and show the wait', async () => {
+  const t = spotify(new FakeSpotify({ devices: [PC] }));
+  try {
+    t.sp.afterTransfer = () => { t.sp.playerError = t.sp.res(429, {}, { 'retry-after': '3600' }); };
+    assert.match((await t.hotkey('toggle')).error, /1 h/);
+    assert.equal(t.sp.calls.filter((c) => c.startsWith('GET /me/player?')).length, 2);
+  } finally { t.s.cleanup(); }
+});
+
 test('Spotify closed: it is started, the key waits until it really plays there', async () => {
   const t = spotify(new FakeSpotify({ devices: [], running: false, appearAfter: 3 }));
   try {
@@ -242,21 +305,61 @@ test('playlists: every page; an old login without the permission is asked to log
   try {
     const r = await t.call('playlists');
     assert.equal(r.ok, true);
-    assert.equal(r.list.length, 263);
-    assert.equal(r.list[262].name, 'L262');
+    assert.equal(r.list.length, 264);
+    assert.equal(r.list[0].count, 0);
+    assert.equal(r.list[263].name, 'L262');
   } finally { t.s.cleanup(); }
   // (Spotify gives 20 a page though 50 were asked for: still all of them; the list ended after the first 20 before 0.3.1)
   t = spotify(new FakeSpotify({ devices: [PC], activeId: 'pc', playlists: lists, pageMax: 20 }));
   try {
     const r = await t.call('playlists');
-    assert.equal(r.list.length, 263);
-    assert.deepEqual(r.list.map((p) => p.name), lists.map((p) => p.name), 'each once, in order');
+    assert.equal(r.list.length, 264);
+    assert.deepEqual(r.list.slice(1).map((p) => p.name), lists.map((p) => p.name), 'each once, in order');
     assert.ok(t.logs.some((l) => l.includes('playlists 263 shown of 263')), t.logs.join('\n'));
   } finally { t.s.cleanup(); }
   t = spotify(new FakeSpotify({ devices: [PC], activeId: 'pc', playlists: lists, scope: 'user-read-playback-state user-modify-playback-state' }));
   try {
     assert.deepEqual(await t.call('playlists'), { needLogin: true });
   } finally { t.s.cleanup(); }
+});
+
+test('Liked Songs: only the count, then the whole collection from the start on an idle PC', async () => {
+  const t = spotify(new FakeSpotify({ devices: [PC], liked: Array.from({ length: 2500 }, (_, i) => String(i)) }));
+  try {
+    const r = await t.call('playlists');
+    const row = r.list[0];
+    assert.equal(row.name, 'Liked Songs');
+    assert.equal(row.count, 2500);
+    assert.deepEqual(t.sp.calls.filter((c) => c.startsWith('GET /me/tracks')), ['GET /me/tracks?limit=1']);
+    assert.equal((await t.call('playContext', 'spotify:user:other:collection')).error, 'bad playlist');
+    assert.equal((await t.call('playContext', row.uri)).ok, true);
+    assert.deepEqual(t.sp.lastPlay, { context_uri: 'spotify:user:my-account:collection', offset: { position: 0 }, position_ms: 0 });
+    assert.equal((await t.call('state')).context.uri, row.uri);
+    assert.equal((await t.hotkey('next')).state.title, 'Bravo');
+  } finally { t.s.cleanup(); }
+});
+
+test('Liked Songs: recognise the playlist Spotify reports by its cover, not the name of a regular playlist', async () => {
+  const t = spotify(new FakeSpotify({ devices: [PC], activeId: 'pc', context: { type: 'playlist', uri: 'spotify:playlist:aaaaaaaaaaaa' } }));
+  try {
+    t.sp.playlistInfo = { name: 'Liked Songs', images: [] };
+    assert.equal((await t.call('state')).context.type, 'playlist');
+    t.sp.context.uri = 'spotify:playlist:bbbbbbbbbbbb';
+    t.sp.playlistInfo = { name: 'Lieblingssongs', images: [{ url: 'https://misc.scdn.co/liked-songs/liked-songs-300.png' }] };
+    assert.equal((await t.call('state')).context.uri, 'liked-songs');
+    assert.equal((await t.call('state')).context.type, 'collection');
+  } finally { t.s.cleanup(); }
+});
+
+test('a saved tracks quota or an old login leaves ordinary playlists available', async () => {
+  for (const scope of ['playlist-read-private', 'playlist-read-private user-library-read']) {
+    const t = spotify(new FakeSpotify({ devices: [PC], scope, playlists: [{ name: 'Solo', uri: 'spotify:playlist:abcdefghij12' }] }));
+    try {
+      t.sp.savedError = t.sp.res(429, {}, { 'retry-after': '3600' });
+      for (let i = 0; i < 2; i++) assert.deepEqual((await t.call('playlists')).list.map((p) => p.name), ['Solo']);
+      assert.equal(t.sp.calls.filter((c) => c.startsWith('GET /me/tracks')).length, scope.includes('user-library-read') ? 1 : 0);
+    } finally { t.s.cleanup(); }
+  }
 });
 
 test('the heart: liked state per song, like / unlike, an old login is asked to log in again', async () => {
@@ -293,6 +396,7 @@ test('play a playlist; a bad address is refused; nothing active: this PC first',
   const t = spotify(new FakeSpotify({ devices: [PC], activeId: null, running: true }));
   try {
     assert.deepEqual(await t.call('playContext', 'javascript:alert(1)'), { error: 'bad playlist' });
+    t.sp.afterTransfer = () => { t.sp.playerError = t.sp.res(204); }; // idle until given a song
     const r = await t.call('playContext', 'spotify:playlist:abcdefghij12');
     assert.equal(r.ok, true, r.error);
     assert.equal(t.sp.activeId, 'pc');

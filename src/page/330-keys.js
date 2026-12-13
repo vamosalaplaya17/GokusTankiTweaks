@@ -21,6 +21,7 @@ window.addEventListener('keydown', (e) => {
   try { ok = friendsKeyScreen(); } catch (err) { ok = false; }
   if (!ok) return;
   e.preventDefault(); e.stopImmediatePropagation();
+  battleListCopy();
   try { window.__tkFriends(); } catch (err) { hud.warn('friends key', err); }
 }, true);
 
@@ -111,6 +112,7 @@ window.addEventListener('keydown', (e) => {
     before = gameScreen(store);
   } catch (err) { return; }
   if (before !== 'Lobby.Battles.List') return;
+  battleListCopy();
   const focus = a ? `${a.tagName}${a.className && typeof a.className === 'string' ? '.' + a.className.split(' ')[0] : ''}` : 'none';
   setTimeout(() => {
     try {
@@ -230,8 +232,11 @@ function mmSearchTick() {
  * keyboard lock (mmEscLock) is held while one of them is open, else Esc would leave fullscreen first.
  */
 function escCloseTarget() {
-  // (in a battle only over its battle list: the footer opens news / chat / friends there too)
-  if ((accInBattle() && !hud._blOn) || panel || editLayer || hud._histOpen || hud._accOpen || document.querySelector('[data-tk-presets]')) return null;
+  if (panel || editLayer || hud._histOpen || hud._accOpen || document.querySelector('[data-tk-presets]')) return null;
+  // Friends replaces the list in the router, so _blOn is already false here. Use the same back step as in the lobby.
+  if (accInBattle() && !hud._blOn) {
+    return document.getElementById('tk-battlelistcopy') && /^Lobby\.Friends\./.test(gameScreen(lobbyStore())) ? 'screen' : null;
+  }
   const vis = (el) => !!el && el.getClientRects().length > 0;
   if (vis(document.querySelector('[class*="NewsComponentStyle-"]'))) return 'news';
   if (vis(document.querySelector('.ChatComponentStyle-closeArea'))) return 'chat';

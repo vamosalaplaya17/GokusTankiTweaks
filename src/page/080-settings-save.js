@@ -46,6 +46,7 @@ function savePayload() {
       histShowLeft: settings.histShowLeft !== false,
       replays: settings.replays === true,
       replayMode: recMode(),
+      replayAskLeftZero: settings.replayAskLeftZero !== false,
       replaySaveZero: settings.replaySaveZero !== false,
       replaySaveLeft: settings.replaySaveLeft !== false,
       replayMax: ['100', '1000', '0'].includes(settings.replayMax) ? settings.replayMax : '300',

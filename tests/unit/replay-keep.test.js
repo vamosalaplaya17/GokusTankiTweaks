@@ -276,6 +276,17 @@ test('main.js: Always keeps by the switches (score 0, left early), Manual asks, 
   assert.equal(decide(always({ replaySaveZero: false }), { result: 'win', players: [] }), 'keep', 'own row unknown: kept');
   assert.equal(decide(always({ replaySaveZero: false }), fine), 'keep');
   assert.equal(decide({ replayMode: 'manual' }, fine), 'ask');
+  const leftZero = { ...zero, result: 'left' };
+  const quiet = { replayMode: 'manual', replayAskLeftZero: false };
+  assert.equal(decide({}, leftZero), 'ask', 'default Manual still asks');
+  assert.equal(decide({ replayMode: 'manual', replayAskLeftZero: true, replaySaveZero: false, replaySaveLeft: false }, leftZero), 'ask', 'Always switches do not affect Manual');
+  assert.equal(decide(quiet, leftZero), 'drop');
+  assert.equal(decide(quiet, { players: [{ me: true, score: 0 }] }), 'drop', 'no result counts as leaving early');
+  assert.equal(decide(quiet, zero), 'ask', 'finished with zero');
+  assert.equal(decide(quiet, left), 'ask', 'left with points');
+  assert.equal(decide(quiet, { result: 'left', players: [{ score: 0 }] }), 'ask', 'only another player is known');
+  assert.equal(decide(quiet, { result: 'left', players: [{ me: true, score: null }] }), 'ask', 'unknown score');
+  assert.equal(decide(always({ replayAskLeftZero: false }), leftZero), 'keep', 'Manual switch does not affect Always');
   assert.equal(decide({ replayMode: 'never' }, left), 'keep', 'switched off in the battle: its file kept as before');
   assert.match(main, /replays\.finishAll\(\);\n {2}replays\.dropPending\(\);/, 'at the end, after the last recording ended');
   assert.equal(main.split('replays.dropPending()').length - 1, 1, 'not at the start: what a crash left waiting is asked about');
@@ -287,6 +298,23 @@ test('main.js: Always keeps by the switches (score 0, left early), Manual asks, 
   assert.match(main, /alive: \(id\) => \{ const wc = webContents\.fromId\(id\); return !!wc && !wc\.isDestroyed\(\); \}/);
   assert.match(main, /asks: \(id\) => \{[^\n]+=== 'manual'; \}/);
   assert.match(main, /await replays\.move\(to, [^\n]+\n\s+\(\) => replayKeepWrite\(\{ dir: custom \? to : '', max: replayKeepNow\(\)\.max \}\)\);/);
+});
+
+test('Manual: a zero-point exit is discarded without affecting history or another round waiting for Keep', async () => {
+  const { load } = require('./sandbox.js');
+  const s = load('src/main.js', { expose: ['replays', 'replayDir'], electron: { webContents: { fromId: () => null } } });
+  try {
+    const pg = s.page(7), first = `${HEX}-1700000000001`, second = `${HEX}-1700000000002`;
+    s.send('tk:settings-set', pg, { replayMode: 'manual', replayAskLeftZero: false });
+    for (const [key, result] of [[first, 'draw'], [second, 'left']]) {
+      rec(s.fns.replays, key);
+      s.send('tk:history-put', pg, { ...ENTRY, key, result, players: [{ me: true, score: 0 }] });
+      end(s.fns.replays, key);
+    }
+    assert.deepEqual(files(s.fns.replayDir()), [`${first}.tkpending`]);
+    assert.deepEqual((await s.invoke('tk:replay-pending', pg)).map((p) => p.key), [first]);
+    assert.equal((await s.invoke('tk:history-get', pg)).length, 2);
+  } finally { s.cleanup(); }
 });
 
 test('main.js: the size limit is the folder\'s, the same for every profile (the first one asked sets it, F8 changes it); a chosen folder that\'s gone is said: F8, the manager, the page', async () => {
@@ -353,5 +381,7 @@ test('page: the mode from the old switch until it\'s chosen; Never records nothi
   assert.match(src, /choice: 'replayMode'[^\n]*\['never', 'Never'\], \['manual', 'Manual'\], \['always', 'Always'\]/);
   assert.match(src, /feature: 'replaySaveZero'[^\n]*show: \{ replayMode: 'always' \}/);
   assert.match(src, /feature: 'replaySaveLeft'[^\n]*show: \{ replayMode: 'always' \}/);
+  assert.match(src, /feature: 'replayAskLeftZero'[^\n]*show: \{ replayMode: 'manual' \}/);
+  assert.match(src, /replayAskLeftZero: settings\.replayAskLeftZero !== false/);
   assert.match(src, /\['0', 'Unlimited'\]/);
 });

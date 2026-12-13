@@ -28,7 +28,7 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD (while you'
 - A darker look: the game's blue backgrounds (loading screen, battle list, settings ...) in dark grey.
 - **Your own background picture** behind the battle list: any shape, with the part shown and the zoom set in F8 › General.
 - **Settings as a panel** over the main menu, which stays visible behind them, blurred, with the hangar running (in a battle: over the battle, which keeps going). Compact tabs with icons, the arrow keys go through them, and a **search over all settings** ("shadow" finds Graphics → Dynamic shadows). A click beside the panel closes it.
-- The **friends list** and the pause menu's **Invite friends** look the same: a panel with the screen you came from blurred behind it. The friends requests tab: a title with the number of requests, ACCEPT in green.
+- Open **Friends** or **Invite friends** from the battle list to keep the list blurred behind the panel. Open **Invite friends** directly from the pause menu to see the live battle behind it. The Request tab shows the number of friend requests.
 - **Battle invitations** as a card: the time left as a thin strip, the inviter's name opens Copy name / Profile, and the battle's line (a lock for private ones, map, mode, type, score with the inviter's team in white) opens the battle list on that battle, private battles too. The answers to your own invitations look the same. All fade in and out.
 - Quick buttons in place of PLAY (Quick battle, Pro battles, Modes, event) and a favourite in one click.
 - Battle list: a map column, the fund at the end, sorting, arrow-key navigation, the mouse wheel anywhere on the screen (a long list scrolls; with Ctrl, or a short list, it goes battle by battle), friends shown per team. Match history, garage, friends and clan buttons next to the create button, folded behind a small tab (click it to slide them out). The battle's "View list" is on L, and Ctrl+C copies its link. Back from a screen opened over the list (a player's clan, the garage, friends ...) takes you back to the list, not to the main menu.
@@ -51,7 +51,7 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD (while you'
 - Fast reloads: the game script is prepared once per game version, in the background (F5 takes seconds less, and the other windows never stall meanwhile).
 
 **Replays**
-- **Record your battles** (F8 › In battle › Replays › Record battles: Never, Manual or Always). A battle is recorded as a small file, roughly 1 MB for 10 minutes with 8 players, from joining until you leave or the results are up. *Manual* (the default) keeps only what you choose: "Save replay" on the results screen, or "Keep the replay?" in a notice afterwards. *Always* keeps every battle, with switches to leave out battles you left or ended with score 0. You set how much space they may take (100 MB, 300 MB, 1 GB or Unlimited; the oldest go first, favourites never) and which folder they're in.
+- **Record your battles** (F8 › In battle › Replays › Record battles: Never, Manual or Always). A battle is recorded as a small file, roughly 1 MB for 10 minutes with 8 players, from joining until you leave or the results are up. *Manual* (the default) keeps only what you choose: "Save replay" on the results screen, or "Keep the replay?" in a notice afterwards. Turn off “Ask to save if you leave with 0 points” to discard those replays without a prompt. *Always* keeps every battle, with switches to leave out battles you left or ended with score 0. You set how much space they may take (100 MB, 300 MB, 1 GB or Unlimited; the oldest go first, favourites never) and which folder they're in.
 - **A replay is the battle itself, played again** in a window of its own: in 3D, through your camera, in your team's colours, with the HUD you played it with. Not a video: you can look at it from anywhere. The window is never logged in and sends nothing to the game.
 - **The bar** (move the mouse; T keeps it up): pause, from the start, speed 0.1x to 2x (the sounds go with it), a timeline to click or drag, with the time under the mouse. Left / right jump 5 seconds, "," and "." step one frame; while paused, steps back are there at once (the last 11 seconds are kept as pictures, and the seconds before them load behind you). The timeline zooms (Alt + wheel) and keeps a marker where you clicked (Backspace jumps back to it).
 - **Views**: yours (F1), a free-flying **spectator** (F2: W A S D, Ctrl / Shift, drag to look around, also while paused), or **behind any other player** (F6 / F7, a click on their row in Tab, or the player button with a search; Q / E lift and lower the camera). **Auto switch** (F4) goes from player to player by itself, rather to somebody who is about to kill. In another view you see nothing that is yours: no supplies or overdrive, your tank has the name others see, the radar is the watched player's, and your team chat shows only through a teammate's eyes.
@@ -61,7 +61,7 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD (while you'
 - Other players' tanks drive smoothly although the game only gets their position a few times a second; recordings made with this version also keep how your game showed their hulls and turrets. Not in a replay yet: your own shots with Hammer, Isida, Tesla, Magnum and some of Striker's, Scorpion's and Gauss'; overdrives and control points as highlights.
 
 **Music**
-- A **Spotify panel** (F9): the song playing, a heart to add it to your Liked Songs, play / pause, next, shuffle, repeat, volume, plus keys for previous / play-pause / next. A short note shows the song when one starts by itself (autoplay, the queue). It shows where the song plays from, and lets you pick one of your playlists (with a search). Nothing playing, or Spotify not even open: "Play on this PC" (and the keys) start it on this PC, where you left off. Needs a one-time setup, see [Spotify panel](#spotify-panel).
+- The **Spotify panel** (F9) shows the current song and where it plays from. Click the playlist row to search your playlists or play **Liked Songs** from the top of the list. The heart adds or removes the current song. The panel has play / pause, next, shuffle, repeat and volume, with keys for previous / play-pause / next. A short note shows the song when one starts by itself (autoplay, the queue). If Spotify is idle or closed, “Play on this PC” and the keys try to resume where you left off. For the one-time setup, see [Spotify panel](#spotify-panel).
 
 ## Install (Windows)
 
@@ -79,7 +79,7 @@ The first time, log in to the game as usual. The client keeps its own login, sep
 Each release lists the SHA-256 checksum of its files (in its text and in `SHA256SUMS.txt`; GitHub also shows it next to each file). To check that your download is exactly the published file, open PowerShell in your Downloads folder and run:
 
 ```
-Get-FileHash .\GokusTankiTweaks-Setup-0.3.1.exe
+Get-FileHash .\GokusTankiTweaks-Setup-0.3.2.exe
 ```
 
 (with the name of the file you downloaded). The `Hash` it shows must match the release's, letter for letter (upper or lower case doesn't matter). If it doesn't, don't run the file.
@@ -106,6 +106,7 @@ To build the .exe files yourself: `npm run dist` (they land in `dist\`). It down
 | Alt+H | HUD wheel: tapped, the next HUD of your wheel; held, a wheel to pick one |
 | V | Hide / show the whole battle HUD |
 | F | Friends list (main menu and battle list) |
+| I | Invite friends to the selected battle (battle list) |
 | G | Garage (main menu and battle list) |
 | M | Match history, open / close (main menu and battle list) |
 | F2 | Account switcher (in it: type to search, arrow keys, Enter to switch, Shift+Enter for a window of its own) |
@@ -191,7 +192,11 @@ The client remembers your Client ID and the login; next time, F9 is all you need
 
 ## Security and your data
 
-**What is stored, and where.** Everything stays on your PC, in `%APPDATA%\Goku's Tanki Tweaks` (versions before 0.2.0 used `Tanki HUD Client`: that folder is moved over once, so nothing gets lost). Nothing is sent anywhere except to Tanki Online itself, to GitHub (only to look for a new version of the client), to Spotify if you use the Spotify panel, and what you write yourself in the F8 menu's feedback form (with an anonymous install number, no name or account).
+**What is stored, and where.** The client keeps its files on your PC in `%APPDATA%\Goku's Tanki Tweaks`. It connects to Tanki Online, checks GitHub for updates and connects to Spotify if you use the Spotify panel.
+
+**F8 → Send feedback** sends your message and a random installation ID through Cloudflare to a Discord channel. You can include a screenshot and client details. Check your screenshot for personal information before sending. The client does not attach your account name or login.
+
+To limit spam, the relay allows one submission per minute and 20 per UTC day per installation and network address. People sharing a connection may share a limit. Cloudflare sees your IP address. The relay saves keyed hashes of the address and installation ID with counters and timestamps, and cleans up inactive records daily. It does not store a copy of the message or picture.
 
 | What | File | How it's kept |
 |---|---|---|
@@ -200,6 +205,7 @@ The client remembers your Client ID and the login; next time, F9 is all you need
 | Spotify login | `spotify-auth.json` | **Encrypted** the same way |
 | Profiles (your settings per account) | `profiles.json` | Plain: only settings, no logins |
 | Client settings, match history, log | `hud-settings.json`, `match-history.json`, `hud-log.txt` | Plain: no logins. The settings, profiles and match history have a backup each (`.bak`); a damaged file is kept as `.broken` |
+| Feedback | `feedback.json` | Random installation ID, last successful send time and daily count |
 | Crash logs | `crash-logs\crash-<date>_<time>.txt`, `freeze-…` | Plain text, the newest 30: versions, your PC's hardware and Windows version, the crash's place, the client's log. Account names, the Windows user and the PC's name are taken out; Windows' crash dump is read and deleted at once. Never sent |
 | Your background picture | `background.jpg`, `background.json` | A copy of the picture you chose, and which part of it shows |
 | Replays | `replays\*.tkreplay` (or the folder you chose), `replay-favs.json`, `replay-view.json` | Plain: what the game's server sent your client during the battle (so also the players' names and the chat), your camera and tank as they went, your HUD preset. No login. Never sent anywhere |

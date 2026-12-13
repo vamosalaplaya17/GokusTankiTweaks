@@ -94,6 +94,7 @@ function realListFooter(list) {
       const kind = FOOT_CLS.find((c) => li.classList.contains(`FooterComponentStyle-${c}`));
       const real = kind && lf.querySelector(`.FooterComponentStyle-${kind}`);
       if (!real) return;
+      if (kind === 'friendButton') battleListCopy();
       if (kind === 'clanButton') { hud._footRet = { kind: 'clan', at: Date.now(), phase: 'away' }; clanWatch(); }
       real.click();
     });

@@ -7,8 +7,11 @@ out/
 Thumbs.db
 desktop.ini
 
-# secrets packed into the build but never committed (the feedback webhook)
+# Local deployment secrets. Never packaged or committed.
 src/secrets.json
+.dev.vars
+.dev.vars.*
+.wrangler/
 
 # notes for Claude Code (kept locally, not published)
 CLAUDE.md

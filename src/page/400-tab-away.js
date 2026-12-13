@@ -117,29 +117,30 @@ function tabAwayRows() {
   for (const td of cells) {
     const tr = td.parentElement;
     if (!tr) continue;
-    const t = (td.textContent || '').replace(/\s*\d+:\d\d\s*$/, '').trim();
+    // Keep the timer out of textContent. "Player7" + "1:30" used to lose the 7 on the next observer pass,
+    // so the row stopped matching and the watcher removed and re-added its own timer forever.
+    const t = (td.textContent || '').trim();
     const a = away.find((x) => x.name && (t === x.name || t.endsWith(` ${x.name}`) || t.endsWith(`]${x.name}`)));
     let tm = td.querySelector('[data-tk-awayt]');
     if (!a) { if (tr.hasAttribute('data-tk-away')) tr.removeAttribute('data-tk-away'); tr.removeAttribute('data-tk-awaygone'); if (tm) tm.remove(); continue; }
     if (!tr.hasAttribute('data-tk-away')) tr.setAttribute('data-tk-away', '');
     tr.toggleAttribute('data-tk-awaygone', a.state === 'gone');
-    if (a.state === 'check') { if (tm) tm.remove(); continue; }
+    if (a.state !== 'away') { if (tm) tm.remove(); continue; }
     const left = Math.max(0, Math.ceil(AWAY_KICK_S - (Date.now() - a.at) / 1000));
     const txt = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
     if (!tm) {
       tm = document.createElement('span');
-      tm.setAttribute('data-tk-awayt', '');
       // (a click on the timer isn't a click on the name: the game's player menu only from the name, his find 0.2.19)
       for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'contextmenu']) tm.addEventListener(t, (e) => e.stopPropagation());
-      const host = [...td.querySelectorAll('*')].reverse().find((x) => x.children.length === 0 && (x.textContent || '').trim()) || td;
-      (host.parentElement || td).append(tm);
+      const host = [...td.querySelectorAll('*')].reverse().find((x) => x.children.length === 0 && (x.textContent || '').trim());
+      (host?.parentElement || td).append(tm);
     }
-    if (tm.textContent !== txt) tm.textContent = txt;
+    if (tm.getAttribute('data-tk-awayt') !== txt) tm.setAttribute('data-tk-awayt', txt);
   }
   if (!document.getElementById('tk-away-css')) {
     const st = document.createElement('style');
     st.id = 'tk-away-css';
-    st.textContent = 'tr[data-tk-awaygone] { display: none !important; } tr[data-tk-away] > td { opacity: .45; } [data-tk-awayt] { cursor: default; margin-left: .5em; font-size: .85em; color: rgba(255,255,255,.85); font-variant-numeric: tabular-nums; }';
+    st.textContent = 'tr[data-tk-awaygone] { display: none !important; } tr[data-tk-away] > td { opacity: .45; } [data-tk-awayt] { cursor: default; margin-left: .5em; font-size: .85em; color: rgba(255,255,255,.85); font-variant-numeric: tabular-nums; } [data-tk-awayt]::after { content: attr(data-tk-awayt); }';
     document.head.append(st);
   }
 }

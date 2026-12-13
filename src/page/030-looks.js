@@ -258,6 +258,9 @@ html[data-tk-setov] body:has([data-tk-panel]) [data-tk-panelov="root"] { backdro
 html[data-tk-setov] body:has([data-tk-panel]) #root { isolation: isolate; }
 html[data-tk-setov] #app-root:has([data-tk-panel]) > canvas:not(#tankPreviewCanvas) { z-index: -1 !important; }
 html[data-tk-setov] body:has([data-tk-panel]):not(:has(.BattleComponentStyle-canvasContainer [data-tk-panel])) #tk-menucopy[data-tk-for="menu"] { display: block; }
+/* Keep the list above the battle canvas. Isolate the preview and tabs so they can't paint over the panel. */
+#tk-battlelistcopy { display: none; position: absolute; inset: 0; isolation: isolate; overflow: hidden; background: #000; pointer-events: none; }
+html[data-tk-setov] .BattleComponentStyle-canvasContainer:has([data-tk-panel]) > #tk-battlelistcopy { display: block; }
 /* (the card: a layer behind the block's contents, measured from them (panelMeasure: --tk-pl / -pt / -pw / -ph); the game's
    block keeps its own sizes: padding on it squeezed Invitations (rows cut off, INVITE outside), and the friends list's
    column is centred by its size) */

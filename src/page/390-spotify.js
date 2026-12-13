@@ -118,6 +118,7 @@ const SP_CSS = `
 .tks-pl .pc { flex: none; width: 40px; height: 40px; border-radius: 4px; background: rgba(255,255,255,.06) center/cover no-repeat; display: flex;
   align-items: center; justify-content: center; color: rgba(255,255,255,.25); }
 .tks-pl .pc svg { width: 18px; height: 18px; }
+.tks-pl .pc.liked { background: linear-gradient(135deg, #4818e8, #b5dace); color: white; }
 .tks-pl .n { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tks-pl .m { margin-top: 2px; font-size: 11px; color: rgba(255,255,255,.45); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tks-pl-none { padding: 8px 6px; color: rgba(255,255,255,.5); }
@@ -248,15 +249,25 @@ async function spPoll() {
   if (s && s.retryAfter) wait = Math.min(30000, Math.max(1000, s.retryAfter * 1000));
   // (a like on its way: the heart stays as clicked, the answer may still be the old one)
   if (s && !s.error && sp.liking && sp.state && s.uri === sp.state.uri) s.liked = sp.state.liked;
-  if (s && !s.error) { sp.state = s; sp.at = Date.now(); sp.err = ''; } else if (s && s.error) { sp.state = { ...(sp.state || {}), loggedIn: s.loggedIn !== false }; sp.err = s.error; }
+  if (s && !s.error) {
+    sp.state = s; sp.at = Date.now();
+    if (!(sp.errUntil > sp.at)) sp.err = '';
+  } else if (s && s.error) { sp.state = { ...(sp.state || {}), loggedIn: s.loggedIn !== false }; sp.err = s.error; }
   spRender();
   sp.timer = setTimeout(spPoll, wait);
+}
+// A successful poll right after a refused command used to clear its message before you could read it.
+function spActionError(message) {
+  sp.err = message;
+  sp.errUntil = Date.now() + 4000;
+  spRender();
 }
 /** A button's action, then the state again soon (Spotify needs a moment). */
 async function spDo(action, value, optimistic) {
   if (optimistic && sp.state) { optimistic(sp.state); sp.at = Date.now(); spRender(); }
   const r = await spCall(action, value);
-  if (r && r.error) { sp.err = r.error; spRender(); }
+  if (r && r.error) spActionError(r.error);
+  else sp.errUntil = 0;
   clearTimeout(sp.timer);
   sp.timer = setTimeout(spPoll, 350);
 }
@@ -291,6 +302,7 @@ function spDraw() {
   // gone once a login waited, and showed the client's own app's ID): every user's own Spotify app (his call: the client has
   // none). Waiting: Cancel (a Spotify error page never answers). Login errors stay until the next try.
   if (s && s.loggedIn === false) {
+    sp.lists = null;
     if (s.refused && !sp.waiting) sp.loginErr = s.refused;
     const lerr = sp.loginErr ? `<div class="tks-err">${histEsc(sp.loginErr)}</div>` : '';
     const key = `login|${sp.waiting}|${sp.loginErr || ''}|${!!sp.guide}|${s.clientId || ''}`;
@@ -367,7 +379,7 @@ function spDraw() {
       sp.waking = true; sp.err = ''; spRender();
       const r = await spCall('wake');
       sp.waking = false;
-      if (r && r.error) sp.err = r.error;
+      if (r && r.error) spActionError(r.error);
       spPoll();
     });
     body.querySelector('[data-out]').addEventListener('click', async () => { await spCall('logout'); sp.state = null; spPoll(); });
@@ -498,6 +510,7 @@ async function spLike() {
     if (r && r.needLogin) r = { error: 'Spotify didn’t give the permission.' };
   }
   sp.liking = false;
+  if (r && r.ok) sp.listsAt = 0;
   if (sp.state && sp.state.uri === uri) sp.state.liked = r && r.ok ? r.liked : !on;
   sp.err = r && r.error ? r.error : '';
   spRender();
@@ -616,7 +629,8 @@ function spListsFill(keep = false) {
     el.className = `tks-pl${p.uri === cur ? ' cur' : ''}`;
     el.dataset.uri = p.uri;
     const meta = [p.count != null ? `${p.count} song${p.count === 1 ? '' : 's'}` : '', p.owner].filter(Boolean).join(' · ');
-    el.innerHTML = `<div class="pc">${SP_ICON.list}</div><div style="min-width:0;flex:1"><div class="n">${histEsc(p.name || 'Playlist')}</div><div class="m">${histEsc(meta)}</div></div>`;
+    const cover = p.type === 'collection' ? `<div class="pc liked">${SP_ICON.heart}</div>` : `<div class="pc">${SP_ICON.list}</div>`;
+    el.innerHTML = `${cover}<div style="min-width:0;flex:1"><div class="n">${histEsc(p.name || 'Playlist')}</div><div class="m">${histEsc(meta)}</div></div>`;
     el.addEventListener('click', () => spListsPlay(p.uri));
     el.addEventListener('mousemove', () => { if (sp.pl === o && o.hl !== i) spListsHl(i, false); });
     if (p.cover) { el._cover = p.cover; io.observe(el); }
@@ -649,6 +663,7 @@ function spListsMove(d) {
 }
 function spListsPlay(uri) {
   spPlClose();
+  if (sp.lists?.some((p) => p.uri === uri && p.type === 'collection' && p.count === 0)) return spActionError('No liked songs yet.');
   sp.err = '';
   spRender();
   spDo('playContext', uri);

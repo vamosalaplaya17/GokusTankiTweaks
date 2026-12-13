@@ -77,6 +77,7 @@ const DEFAULT_SETTINGS = {
   replayMode: '',        // replays (0.3.1): 'never', 'manual' (kept when you say so: the end screen's button, the notice after the battle), 'always'; '' = the old switch on: 'always', else 'manual' (the default since 2026-12-11, his wish)
   replaySaveZero: true,  // Always: battles where your score was 0 are saved too
   replaySaveLeft: true,  // Always: battles you left before the end are saved too
+  replayAskLeftZero: true, // Manual: ask before discarding a battle you left with score 0
   replayMax: '300',      // all replays together at most so many MB, the oldest go first ('0': no limit). The profile's copy: the limit that counts is the folder's (replay-dir.json max, replayMaxOf)
   accounts: true,        // account switcher button in the top bar (accounts.json)
   tweakedBanner: true,   // the TWEAKED board on the game's logo (main menu), dropping in after a start / F5
@@ -1577,10 +1578,14 @@ const replays = replayFiles.store({
   // (what a finished recording becomes: by the settings of the window that recorded it)
   decide(e, id) {
     const wc = webContents.fromId(id), s = wc && !wc.isDestroyed() ? settingsFor(wc) : settings, mode = replayModeOf(s);
-    if (mode === 'manual') return 'ask';
-    if (mode !== 'always') return 'keep'; // (switched off in the battle: its file ends there, kept as before)
     const me = Array.isArray(e.players) ? e.players.find((x) => x && x.me) : null;
-    if (s.replaySaveLeft === false && (!e.result || e.result === 'left')) return 'drop';
+    const left = !e.result || e.result === 'left';
+    if (mode === 'manual') {
+      if (s.replayAskLeftZero === false && left && me && (me.score === 0 || me.score === '0')) return 'drop';
+      return 'ask';
+    }
+    if (mode !== 'always') return 'keep'; // (switched off in the battle: its file ends there, kept as before)
+    if (s.replaySaveLeft === false && left) return 'drop';
     if (s.replaySaveZero === false && me && !Number(me.score)) return 'drop';
     return 'keep';
   },
@@ -1879,19 +1884,20 @@ function chatFont(name) {
 
 /*
  * Feedback (0.2.5, his design: built as if the client were public): a player's bug report or idea goes to a channel
- * of his Discord server through a webhook (FEEDBACK_WEBHOOK). Contents: Bug / Idea, the text, an anonymous number of
+ * of his Discord server through a Cloudflare Worker. Contents: Bug / Idea, the text, an anonymous number of
  * the install (spam from one place stands out), optionally the client's details (version, patches, Windows, screen,
  * which screen they were on; no account, no names) and a picture the player adds (pasted or dropped into the form; the
  * page makes it a JPEG). Discord pings (@everyone ...) are switched off for these messages. At most
  * one a minute and 20 a day per PC (feedback.json in userData).
- * The webhook's address (0.2.17) is NOT in the code: src/secrets.json { "feedbackWebhook": "<url>" }, ignored by git,
- * packed into the build (files: src/**). Missing: "Feedback isn't set up in this version". It is in the built client by
- * nature: if it is ever misused, delete it in Discord, make a new one and put it into secrets.json.
+ * The Worker holds the webhook, enforces its own limits and builds the Discord message.
  */
-const FEEDBACK_WEBHOOK = (() => {
-  try { return String(JSON.parse(fs.readFileSync(path.join(__dirname, 'secrets.json'), 'utf8')).feedbackWebhook || ''); } catch { return ''; }
+const FEEDBACK_URL = (() => {
+  try {
+    const url = require('./feedback-url.json').url;
+    if (/^https:\/\/gtt-feedback\.[a-z0-9-]+\.workers\.dev\/feedback$/.test(url)) return url;
+  } catch { /* local build without an endpoint */ }
+  return '';
 })();
-const WEBHOOK_RE = /^https:\/\/(?:canary\.|ptb\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/;
 const feedbackFile = () => path.join(app.getPath('userData'), 'feedback.json');
 function feedbackLimits() {
   try { return JSON.parse(fs.readFileSync(feedbackFile(), 'utf8')) || {}; } catch { return {}; }
@@ -1904,10 +1910,10 @@ function feedbackWait(lim = feedbackLimits()) {
   return ago < 0 ? 0 : Math.max(0, Math.ceil((60000 - ago) / 1000)); // (ago < 0: the PC's clock was ahead then)
 }
 // (the form asks when it opens: set up at all, and how long to wait: its countdown ring)
-ipcMain.handle('tk:feedback-ready', (e) => (fromGame(e) ? { ready: WEBHOOK_RE.test(FEEDBACK_WEBHOOK), wait: feedbackWait() } : { ready: false, wait: 0 }));
+ipcMain.handle('tk:feedback-ready', (e) => (fromGame(e) ? { ready: !!FEEDBACK_URL, wait: feedbackWait() } : { ready: false, wait: 0 }));
 ipcMain.handle('tk:feedback-send', async (e, d) => {
   if (!fromGame(e) || !d || typeof d !== 'object') return { error: 'Not available here' };
-  if (!WEBHOOK_RE.test(FEEDBACK_WEBHOOK)) return { error: 'Feedback isn\'t set up in this version' };
+  if (!FEEDBACK_URL) return { error: 'Feedback isn\'t set up in this version' };
   const kind = d.kind === 'idea' ? 'idea' : 'bug';
   const text = typeof d.text === 'string' ? d.text.trim().slice(0, 1500) : '';
   if (text.length < 3) return { error: 'Write a few words first' };
@@ -1920,9 +1926,7 @@ ipcMain.handle('tk:feedback-send', async (e, d) => {
   // (no name field, his choice: a name typed in could be anyone's. Instead an anonymous number of this install, made
   // once at random, tied to no account: repeated spam from one place can be told apart; said in the form)
   if (!lim.id || !/^[0-9a-f]{8}$/.test(lim.id)) lim.id = require('crypto').randomBytes(4).toString('hex');
-  // The message (0.2.5, his wish: tidier): the text as a quote, the details in two rows of three (Discord puts three
-  // inline fields side by side), the sender small in the footer beside the time.
-  const fields = [];
+  let details;
   if (d.details && typeof d.details === 'object') {
     const s = (v, n = 60) => String(v == null ? '' : v).replace(/[`*_~|>]/g, '').slice(0, n) || '?';
     const rep = patchReports.get(e.sender.id) || [];
@@ -1932,40 +1936,30 @@ ipcMain.handle('tk:feedback-send', async (e, d) => {
     const [maj, , build] = require('os').release().split('.').map(Number);
     const win = maj === 10 && build >= 22000 ? `11 (build ${build})` : maj === 10 ? `10 (build ${build})` : require('os').release();
     const scale = Number(d.details.scale);
-    fields.push(
-      { name: 'Version', value: `${app.getVersion()} (${how})`, inline: true },
-      { name: 'Windows', value: win, inline: true },
-      { name: 'Patches', value: !rep.length ? '⚠️ not patched' : failed.length ? `⚠️ ${rep.length - failed.length}/${rep.length}\n${failed.join(', ').slice(0, 300)}` : `✅ ${rep.length}/${rep.length}`, inline: true },
-      { name: 'Screen', value: s(d.details.where), inline: true },
-      { name: 'Window', value: s(d.details.window, 20).replace('x', '×'), inline: true },
-      { name: 'Display', value: `${s(d.details.screen, 20).replace('x', '×')}${scale > 0 ? ` at ${Math.round(scale * 100)}%` : ''}`, inline: true },
-    );
+    details = {
+      version: `${app.getVersion()} (${how})`, windows: win,
+      patches: !rep.length ? '⚠️ not patched' : failed.length ? `⚠️ ${rep.length - failed.length}/${rep.length}\n${failed.join(', ').slice(0, 300)}` : `✅ ${rep.length}/${rep.length}`,
+      screen: s(d.details.where), window: s(d.details.window, 20).replace('x', '×'),
+      display: `${s(d.details.screen, 20).replace('x', '×')}${scale > 0 ? ` at ${Math.round(scale * 100)}%` : ''}`,
+    };
   }
   // (the picture the player added: the page made it a JPEG of at most 1600 px; checked to be one, at most 4 MB)
   const pic = d.image instanceof Uint8Array ? Buffer.from(d.image) : null;
   const shot = pic && pic.length > 100 && pic.length <= 4 * 1024 * 1024 && pic[0] === 0xff && pic[1] === 0xd8 && pic[2] === 0xff ? { jpg: pic } : null;
-  const quoted = text.split('\n').map((l) => `> ${l}`).join('\n');
-  const embed = { title: kind === 'idea' ? '💡 Idea' : '🐞 Bug report', description: quoted, color: kind === 'idea' ? 0x2ea8ff : 0xff6b5c, fields,
-    footer: { text: `install #${lim.id} · Goku's Tanki Tweaks` }, timestamp: new Date().toISOString(),
-    ...(shot ? { image: { url: 'attachment://screenshot.jpg' } } : {}) };
-  // (no pings of any kind from a player's text)
-  const payload = { username: "Goku's Tanki Tweaks", allowed_mentions: { parse: [] }, embeds: [embed] };
+  const report = JSON.stringify({ kind, text, id: lim.id, details });
+  // One line of JSON, then the optional JPEG. No base64 expansion or multipart parsing on the Worker.
+  const body = shot ? Buffer.concat([Buffer.from(report + '\n'), shot.jpg]) : Buffer.from(report);
   try {
-    let res;
-    if (embed.image) {
-      // (multipart by hand: the message as payload_json, the picture as files[0])
-      const b = `----tkfeedback${Date.now().toString(36)}`;
-      const body = Buffer.concat([
-        Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="payload_json"\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(payload)}\r\n`),
-        Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="files[0]"; filename="screenshot.jpg"\r\nContent-Type: image/jpeg\r\n\r\n`),
-        shot.jpg, Buffer.from(`\r\n--${b}--\r\n`)]);
-      res = await net.fetch(`${FEEDBACK_WEBHOOK}?wait=true`, { method: 'POST', headers: { 'Content-Type': `multipart/form-data; boundary=${b}` }, body, signal: AbortSignal.timeout(90000) });
-    } else {
-      res = await net.fetch(`${FEEDBACK_WEBHOOK}?wait=true`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(30000) });
+    const res = await net.fetch(FEEDBACK_URL, { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/octet-stream' },
+      body, signal: AbortSignal.timeout(shot ? 90000 : 30000) });
+    if (res.status === 429) {
+      const retry = Math.min(86400, Math.max(1, Number(res.headers.get('Retry-After')) || 60));
+      return retry > 60 ? { error: 'Feedback limit reached. Try again later.' }
+        : { error: 'Wait a moment before sending another one', wait: retry };
     }
-    if (!res.ok) throw new Error(res.status === 429 ? 'Discord asks to slow down: try again in a minute' : `Discord answered ${res.status}`);
+    if (!res.ok) return { error: 'Feedback could not be delivered. Try again later.' };
     try { fs.writeFileSync(feedbackFile(), JSON.stringify({ id: lim.id, last: now, day: today, count: count + 1 })); } catch { /* limits not kept */ }
-    log(`feedback sent (${kind}${embed.image ? ', with picture' : ''})`);
+    log(`feedback sent (${kind}${shot ? ', with picture' : ''})`);
     return { ok: true };
   } catch (err) {
     const msg = String(err && err.message || err);

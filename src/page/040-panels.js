@@ -19,6 +19,7 @@ function battleExtrasPlace() {
     const cont = document.querySelector('.BattleComponentStyle-canvasContainer');
     const panel = cont && (cont.querySelector('[data-tk-panel]') || cont.querySelector(SET_BLOCK));
     layer = panel ? panel.closest('[data-tk-panelov="root"]') || panel.closest('.BattleComponentStyle-canvasContainer > div') : null;
+    if (layer && layer.previousElementSibling?.id === 'tk-battlelistcopy') layer = layer.previousElementSibling;
   }
   // (and the pause menu, his wish: its dark layer hid the blink entirely (they hid themselves under anything of the
   // game's). It isn't in the battle's layer but in the game's box layer (#modal-root, z-index 60, probed in his battle):
@@ -152,8 +153,13 @@ function panelOverlay() {
     for (const x of chain) x.setAttribute('data-tk-panelov', x === root ? 'root' : '');
     if (!root && chain.length) chain[chain.length - 1].setAttribute('data-tk-panelov', 'root');
     const overBattle = accInBattle();
-    if (overBattle) { try { if (window.__tkBattleFront) window.__tkBattleFront(); if (window.__tkBattleShow) window.__tkBattleShow(); } catch (err) { /* stays */ } }
-    else menuCopyShow('menu');
+    if (overBattle) {
+      if (root?.parentElement.classList.contains('BattleComponentStyle-canvasContainer')) menuCopyShow('battleList', root);
+      // Only a panel opened directly over the battle needs the live battle as its background.
+      if (!document.getElementById('tk-battlelistcopy')) {
+        try { if (window.__tkBattleFront) window.__tkBattleFront(); if (window.__tkBattleShow) window.__tkBattleShow(); } catch (err) { /* stays */ }
+      }
+    } else menuCopyShow('menu');
   }
   try { panelMeasure(); } catch (err) { /* next change */ }
 }

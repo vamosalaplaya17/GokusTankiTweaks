@@ -264,7 +264,7 @@ function feedbackForm() {
   const form = h('div', { class: 'fb' }, kinds, area, count, drop,
     tick('details', 'Add client details', 'Version, patch status, Windows version, screen size and which screen you were on. Never your account.'),
     h('div', { class: 'sendrow' }, send, ring, tip),
-    h('div', { class: 'count' }, 'Sent anonymously, with a random number of this install.'));
+    h('div', { class: 'count' }, 'Sent via Cloudflare to Discord with a random installation ID.'));
   // (crash logs (src/crash.js): only once there are any)
   ipcRenderer.invoke('tk:crash-logs').then((n) => {
     if (!n) return;

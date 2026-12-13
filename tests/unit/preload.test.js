@@ -108,6 +108,53 @@ test('battle presets: the numbers always in the game\'s ranges (999 players)', (
   assert.equal(fit({ maxPlayers: '999' }, { limits: () => { throw new Error('x'); } })[0], '99');
 });
 
+test('Tab: a countdown after a numeric nickname suffix never changes the name or re-triggers the row watcher', () => {
+  let now = 0, timer = null, changes = 0, css;
+  const attrs = () => {
+    const m = new Map();
+    return {
+      hasAttribute: (k) => m.has(k), getAttribute: (k) => m.get(k), setAttribute: (k, v) => m.set(k, v),
+      toggleAttribute: (k, on) => on ? m.set(k, '') : m.delete(k), removeAttribute: (k) => m.delete(k),
+    };
+  };
+  const tr = attrs();
+  const td = {
+    parentElement: tr,
+    get textContent() { return '[ABC]Player007' + (timer?.textContent || ''); },
+    querySelector: () => timer, querySelectorAll: () => [{ children: [], textContent: 'Player007', parentElement: td }],
+    append(el) { changes++; timer = el; },
+  };
+  const document = {
+    querySelectorAll: () => [td], getElementById: () => css, head: { append(el) { css = el; } },
+    createElement: () => ({ ...attrs(), addEventListener() {}, remove() { changes++; timer = null; } }),
+  };
+  const player = { name: 'Player007', state: 'check', at: now };
+  const tabAway = { map: new Map([[1, player]]) };
+  const { tabAwayRows: render } = preloadFns(['AWAY_KICK_S', 'tabAwayRows'], { tabAway, document, Date: { now: () => now } });
+  render();
+  assert.ok(tr.hasAttribute('data-tk-away'));
+  assert.equal(timer, null);
+  player.state = 'away';
+  render();
+  render(); // MutationObserver immediately sees the inserted span.
+  assert.equal(changes, 1);
+  assert.match(css.textContent, /content: attr\(data-tk-awayt\)/);
+  for (const [ms, time] of [[0, '1:30'], [1000, '1:29'], [31000, '0:59'], [90000, '0:00']]) {
+    now = ms;
+    render();
+    assert.equal(timer.getAttribute('data-tk-awayt'), time);
+    assert.equal(td.textContent, '[ABC]Player007');
+    assert.equal(changes, 1);
+  }
+  player.state = 'gone';
+  render();
+  assert.ok(tr.hasAttribute('data-tk-awaygone'));
+  assert.equal(timer, null);
+  tabAway.map.clear();
+  render();
+  assert.ok(!tr.hasAttribute('data-tk-awaygone') && !tr.hasAttribute('data-tk-away'));
+});
+
 test('Legacy Team Colors in Tab: the rows each team shows when there is no room for all', () => {
   const { legacyTabShare: f } = preloadFns(['legacyTabShare']);
   assert.deepEqual([...f(4, 8, 24)], [4, 8], 'all fit');
@@ -549,14 +596,16 @@ test('end screen (240 endKeepPlace): Save replay left of the screenshot button o
 
 test('I on the battle list (330): Invite friends clicked only when the game didn\'t take the key', () => {
   const play = ({ after = 'Lobby.Battles.List', screen = 'Lobby.Battles.List', key = {}, focus = null, usable = true, panel = null } = {}) => {
-    let on = null, now = screen, clicks = 0, wait = null;
+    let on = null, now = screen, clicks = 0, wait = null, copied = 0;
     const log = [];
     vm.runInNewContext(block('window.addEventListener(', "e.code !== 'KeyI'", '}, true);'), {
       window: { addEventListener: (_, f) => { on = f; } }, document: { activeElement: focus }, keyWait: null, panel, editLayer: null,
       inviteTarget: () => ({ el: { click: () => { clicks++; } } }), copyLinkUsable: () => usable, hud: { warn: (w, e) => { throw e; } },
+      battleListCopy: () => { copied++; assert.equal(now, 'Lobby.Battles.List'); },
       lobbyStore: () => ({}), gameScreen: () => now, ipcRenderer: { send: (ch, t) => log.push(t) }, setTimeout: (f) => { wait = f; },
     });
     on({ code: 'KeyI', ...key });
+    assert.equal(copied, wait ? 1 : 0, 'capture once before the key reaches the game, only for a usable invitation');
     now = after;
     if (wait) wait();
     return [clicks, log.length];
@@ -569,4 +618,31 @@ test('I on the battle list (330): Invite friends clicked only when the game didn
   assert.deepStrictEqual(play({ focus: { tagName: 'INPUT' } }), [0, 0], 'typing');
   assert.deepStrictEqual(play({ panel: {} }), [0, 0], 'F8 open');
   assert.deepStrictEqual(play({ usable: false }), [0, 0], 'the button greyed or covered');
+});
+
+test('Invite friends: only the invitation half of the battle preview captures the list, never a direct pause invitation', () => {
+  let click;
+  const list = {}, copies = [];
+  const hud = { _blOn: true, warn: (_, err) => { throw err; } };
+  const settings = { settingsOverlay: true };
+  const document = { querySelector: () => list, addEventListener(type, fn, capture) {
+    assert.equal(type, 'click');
+    assert.ok(capture);
+    click = fn;
+  } };
+  const { battleListCopy } = preloadFns(['battleListCopy'], { hud, settings, document, menuCopyTake: (...args) => copies.push(args) });
+  vm.runInNewContext(block('document.addEventListener(', 'BattleInfoComponentStyle-invite > :last-child', '}, true);'),
+    { document, hud, battleListCopy });
+  const target = { closest: () => true };
+  click({ target: { closest: () => false } });
+  assert.equal(copies.length, 0);
+  click({ target });
+  assert.deepEqual(copies, [['battleList', list]]);
+  hud._blOn = false;
+  click({ target });
+  battleListCopy();
+  hud._blOn = true;
+  settings.settingsOverlay = false;
+  click({ target });
+  assert.equal(copies.length, 1);
 });

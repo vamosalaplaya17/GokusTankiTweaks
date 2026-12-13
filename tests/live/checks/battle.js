@@ -157,6 +157,8 @@ module.exports = async function battle(client) {
   keep.hist = await T(() => window.__tkTest.history());
   const mine = (keep.set.battlePresets || []).filter((p) => !/^TKTEST /.test(String(p.label || '')));
   const RUN = { custom: true, battleTimer: true, tabHide: {}, tabSides: true, legacyTeams: false, battleList: true, endScreen: true, endShot: true, matchHistory: true, replays: true, copyButtons: true, numberKeys: true };
+  if (wanted('Friends from the battle list') || wanted('Invite friends from the battle list')) Object.assign(RUN, { settingsOverlay: true, friendsKey: { code: 'KeyF' } });
+  if (only) RUN.replayMode = 'never'; // Focused runs skip the replay check.
   const hadClip = await clip.read(client);
   const shots = path.join(__dirname, '..', '..', '..', 'test-results'); // (looked at by hand)
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-battle-'));
@@ -382,6 +384,60 @@ module.exports = async function battle(client) {
       expect(await inBattle()).toBe(true);
     });
 
+    // Open the panel only. Never select anyone or send an invitation.
+    const panelFromList = async (name, via) => {
+      const invite = name === 'Invite friends';
+      const selector = invite ? '[data-tk-panel="invite"]' : '[data-tk-panel="friends"]';
+      await pauseMenu();
+      await client.press('b');
+      await poll(async () => (await state()).list, { timeout: 15000 }).toBe(true);
+      await expect(card).toBeVisible();
+      await blur();
+      if (via === 'key') await client.press(invite ? 'i' : 'f');
+      else if (invite) await page.locator('.BattleComponentStyle-canvasContainer .BattleInfoComponentStyle-invite > :last-child:not(:first-child)').click();
+      else {
+        const strip = page.locator('.BattleComponentStyle-canvasContainer [data-tk-lfstrip][data-ok]').first();
+        if (await strip.getAttribute('data-open') === null) await strip.locator('[data-tk-lftab]').click();
+        await strip.locator('.FooterComponentStyle-friendButton').click();
+      }
+      await expect(page.locator(selector)).toBeVisible({ timeout: 6000 });
+      await page.waitForTimeout(350);
+      await page.screenshot({ path: path.join(shots, `${name.toLowerCase()} over list ${via}.png`) });
+      const behind = () => T((sel) => {
+        const layer = document.querySelector(sel)?.closest('[data-tk-panelov="root"]');
+        const host = layer?.previousElementSibling;
+        const list = host?.shadowRoot?.querySelector('.ProBattlesComponentStyle-battlesContainer, .ProBattlesComponentStyle-scrollBattlePick');
+        return !!(host?.inert && list?.getBoundingClientRect().width && getComputedStyle(host).isolation === 'isolate'
+          && getComputedStyle(layer).backdropFilter.includes('blur'));
+      }, selector);
+      await poll(behind, { timeout: 2500 }).toBe(true);
+      await blur();
+      if (!invite && via === 'key') {
+        await client.press('e');
+        await poll(() => screen(page)).toBe('Lobby.Friends.Request');
+        await expect(page.locator('[data-tk-reqtitle]')).toBeVisible();
+        await poll(behind).toBe(true);
+        await page.screenshot({ path: path.join(shots, 'friends requests.png') });
+        await client.press('q');
+        await poll(() => screen(page)).toBe('Lobby.Friends.List');
+        await expect(page.locator('.FriendListComponentStyle-scrollCommunity')).toBeVisible();
+        await poll(behind).toBe(true);
+      }
+      await client.press('Escape');
+      await expect(page.locator('#tk-battlelistcopy')).toHaveCount(0, { timeout: 3000 });
+      await poll(async () => (await state()).list, { timeout: 4000 }).toBe(true);
+      await poll(() => screen(page)).toBe('Lobby.Battles.List');
+      await expect(page.locator('.ProBattlesComponentStyle-battlesContainer').first()).toBeVisible({ timeout: 5000 });
+      await expect(card).toBeVisible({ timeout: 5000 });
+      await client.press('Escape');
+      await poll(() => screen(page)).toBe('Battle');
+      await expect(page.locator(HUD).first()).toBeVisible();
+      await page.waitForTimeout(600); // Let backToBattle's 500 ms fallback finish before reopening the list.
+    };
+    for (const name of ['Friends', 'Invite friends']) for (const via of ['key', 'button']) {
+      await inside(`${name} from the battle list (${via}): the list behind the panel, Esc back to the list`, () => panelFromList(name, via));
+    }
+
     await inside('pause menu: the account switcher (F2) opens and closes, you stay in the battle', async () => {
       await pauseMenu();
       await client.press('F2');
@@ -395,7 +451,8 @@ module.exports = async function battle(client) {
     await inside('pause menu: Invite friends (F) as a panel over the battle, Esc back', async () => {
       await pauseMenu();
       await client.press('f');
-      await expect(page.locator('[data-tk-panel]').first()).toBeVisible({ timeout: 10000 });
+      await expect(page.locator('[data-tk-panel="invite"]')).toBeVisible({ timeout: 10000 });
+      await expect(page.locator('#tk-battlelistcopy')).toHaveCount(0);
       expect(await inBattle()).toBe(true);
       await blur();
       await client.press('Escape');

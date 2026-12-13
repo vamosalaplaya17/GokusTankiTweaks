@@ -1,5 +1,5 @@
 /*
- * Release checks (npm run test:release; skipped in a plain npm test): no DIAG left, the feedback webhook file there,
+ * Release checks (npm run test:release; skipped in a plain npm test): no DIAG left, feedback relay configured,
  * no trace files, the changelog's top entry is exactly this version.
  */
 const test = require('node:test');
@@ -21,9 +21,16 @@ test('no DIAG logging left', opts, () => {
   assert.deepStrictEqual(hits, []);
 });
 
-test('src/secrets.json is there (the feedback form needs it in the build)', opts, () => {
-  const s = JSON.parse(fs.readFileSync(path.join(ROOT, 'src', 'secrets.json'), 'utf8'));
-  assert.ok(typeof s.feedbackWebhook === 'string' && s.feedbackWebhook.startsWith('https://'));
+test('public builds exclude the local webhook file', () => {
+  const { files } = require('../../package.json').build;
+  assert.ok(files.includes('!src/secrets.json') && files.indexOf('!src/secrets.json') > files.indexOf('src/**/*'));
+  assert.ok(!fs.readFileSync(path.join(ROOT, 'src', 'main.js'), 'utf8').includes('secrets.json'));
+});
+
+test('feedback is configured for the public Worker', opts, () => {
+  const config = require('../../src/feedback-url.json');
+  assert.deepEqual(Object.keys(config), ['url']);
+  assert.match(config.url, /^https:\/\/gtt-feedback\.[a-z0-9-]+\.workers\.dev\/feedback$/);
 });
 
 test('no trace files in the repo folder', opts, () => {

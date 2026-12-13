@@ -6,14 +6,28 @@
  * lookups (the client's and the game's) never find it, and nothing in it can be clicked; the page's style rules are copied
  * into it so it looks the same.
  */
-const menuCopy = { node: null, at: 0, shown: 0, kind: '' };
-// (kind 'menu': the main menu, for the settings; 'invite': the screen Invitations was opened from (the battle list), 0.2.19)
+const menuCopy = { node: null, at: 0, shown: 0, kind: '', scroll: [] };
+// In a battle the router replaces the list inside canvasContainer. Take just that screen before Friends or Invite friends.
+function battleListCopy() {
+  if (settings.settingsOverlay === false || !hud._blOn) return;
+  try {
+    const list = document.querySelector('.BattleComponentStyle-canvasContainer :is(.ProBattlesComponentStyle-battlesContainer, .ProBattlesComponentStyle-scrollBattlePick, [data-tk-lfstrip])');
+    if (list) menuCopyTake('battleList', list);
+  } catch (err) { hud.warn('panel: battle list copy', err); }
+}
 function menuCopyTake(kind = 'menu', from = null) {
   // (from: an element of the screen to copy (the battle list); else the main menu)
   const play = from || document.querySelector(`.${MS}playButtonContainer`);
-  const scr = play && play.closest('#app-root > div');
+  const scr = play && play.closest(kind === 'battleList' ? '.BattleComponentStyle-canvasContainer > div' : '#app-root > div');
   if (!scr) return;
   const copy = scr.cloneNode(true);
+  // cloneNode leaves scroll positions at zero. Restore them once the copy has a layout.
+  const scroll = [];
+  if (from) {
+    const boxes = '.TableComponentStyle-tBody, .ProBattlesComponentStyle-scrollBattlePick, .ProBattlesComponentStyle-battlesContainer';
+    const copies = copy.querySelectorAll(boxes);
+    scr.querySelectorAll(boxes).forEach((el, i) => { if (el.scrollTop) scroll.push([copies[i], el.scrollTop]); });
+  }
   const cell = accFullscreenCell();
   const bar = cell && topBarOf(cell);
   if (bar && scr.contains(bar)) {
@@ -52,20 +66,24 @@ function menuCopyTake(kind = 'menu', from = null) {
     wrap.append(c);
   }
   menuCopy.node = wrap;
+  menuCopy.scroll = scroll;
   menuCopy.at = Date.now();
   menuCopy.kind = kind;
 }
-function menuCopyShow(kind = 'menu') {
+function menuCopyShow(kind = 'menu', layer = null) {
   if (!menuCopy.node || menuCopy.kind !== kind || menuCopy.shown === menuCopy.at || Date.now() - menuCopy.at > 10000) return;
   const root = document.getElementById('root');
   if (!root) return;
-  let host = document.getElementById('tk-menucopy');
+  const id = layer ? 'tk-battlelistcopy' : 'tk-menucopy';
+  let host = document.getElementById(id);
   if (!host) {
     host = document.createElement('div');
-    host.id = 'tk-menucopy';
+    host.id = id;
+    host.inert = true;
     host.attachShadow({ mode: 'open' });
-    root.insertBefore(host, document.getElementById('modal-root'));
+    if (!layer) root.insertBefore(host, document.getElementById('modal-root'));
   }
+  if (layer) layer.parentElement.insertBefore(host, layer);
   // (the page's style rules: the game's own and the client's; sheets that can't be read are left out. Rules starting at
   // html / body can't reach into the copy: the game's white texts ("body span, body p ... { color: white }") come from the
   // copy root's white instead (rewritten to :host they outranked the game's class rules: other sizes))
@@ -76,8 +94,14 @@ function menuCopyShow(kind = 'menu') {
   host.shadowRoot.adoptedStyleSheets = [sheet];
   host.shadowRoot.replaceChildren(menuCopy.node);
   host.setAttribute('data-tk-for', kind);
+  for (const [el, top] of menuCopy.scroll) el.scrollTop = top;
   menuCopy.shown = menuCopy.at;
+  if (layer) { menuCopy.node = null; menuCopy.scroll = []; }
 }
+// The preview row holds Copy link first and Invite friends last. Capture the click before the game replaces the list.
+document.addEventListener('click', (e) => {
+  if (hud._blOn && e.target.closest?.('.BattleInfoComponentStyle-invite > :last-child:not(:first-child)')) battleListCopy();
+}, true);
 document.addEventListener('pointerdown', (e) => {
   if (settings.settingsOverlay === false || e.button !== 0 || !e.target.closest) return;
   // (the battle list: only its buttons (the strip's friends icon, the footer): not on every pick of a battle)
@@ -116,6 +140,13 @@ document.addEventListener('pointerover', (e) => {
 // still null then. The first changes add the darker background's style before the loading screen is drawn)
 new MutationObserver(() => {
   if (!document.documentElement) return;
+  const behind = document.getElementById('tk-battlelistcopy');
+  if (behind && !PANELS.some((p) => behind.parentElement.querySelector(p.card))) behind.remove();
+  // An ignored key must never leave a pending list behind Invite friends opened later from pause.
+  if (menuCopy.kind === 'battleList' && menuCopy.node && document.querySelector('.BattleHudComponentStyle-hudContainer')) {
+    menuCopy.node = null;
+    menuCopy.scroll = [];
+  }
   try { if (!document.getElementById('tk-darkbg')) darkBg(); } catch (err) { /* next change */ }
   try { bgPicPlace(); } catch (err) { /* the tick */ } // (with the battle list itself, before it's drawn)
   try { if (settings.chatLogCard !== false && !document.getElementById('tk-chatcard')) chatLogCard(); } catch (err) { /* next change */ }
