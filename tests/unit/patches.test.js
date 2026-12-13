@@ -43,6 +43,29 @@ test('patches on the current game script', async (t) => {
   t.diagnostic(`game script ${name}${offline ? ' (offline: the newest cached one)' : ''}`);
   const first = applyPatches(code);
 
+  await t.test('invitation replies keep one timer through redraws, even without button listeners', () => {
+    const props = first.code.match(/([\w$]+)\.tkNote=([\w$]+) instanceof ([\w$]+)\?\2:null,/);
+    const timer = first.code.match(/\(function\(p,n\)\{var k=p\.tkNote[^}]+\}\)/);
+    assert.ok(props && timer);
+    const context = { window: {} };
+    const attach = vm.runInNewContext(`(${props[1]},${props[2]},${props[3]})=>{${props[0].slice(0, -1)}}`, context);
+    const start = vm.runInNewContext(timer[0], context);
+    class Reply {}
+    const reply = new Reply();
+    const mount = (note, now) => {
+      const p = { buttonYesListener: null, buttonCloseListener: null };
+      attach(p, note, Reply);
+      return start(p, now);
+    };
+    assert.equal(mount(reply, 1000), 1000);
+    assert.equal(mount(reply, 3990), 1000);
+    assert.equal(mount(reply, 4001), 1000);
+    assert.equal(mount(new Reply(), 4100), 4100);
+    const other = {};
+    assert.equal(mount(other, 4200), 4200);
+    assert.equal(mount(other, 4300), 4300);
+  });
+
   for (const r of first.report) {
     await t.test(`patch ${r.id}`, () => assert.ok(r.ok, `"${r.label}" matched ${r.matches} times (must be exactly 1)`));
   }

@@ -1170,7 +1170,11 @@ function drive(w, t, game) {
   return d;
 }
 // (the players' search field: its letters are for nobody else, the client's HUD neither (V). Before everybody who listens)
-for (const k of ['keydown', 'keyup', 'keypress']) window.addEventListener(k, (e) => { if (typed(e)) e.stopImmediatePropagation(); }, true);
+for (const k of ['keydown', 'keyup', 'keypress']) window.addEventListener(k, (e) => {
+  if (!typed(e)) return;
+  if (k === 'keyup' && e.code === 'KeyT') timelineKey = '';
+  e.stopImmediatePropagation();
+}, true);
 let own = null; // (the own tank in this frame)
 /**
  * The player's HUD: the client's page script with his settings. It reaches nobody: what it asks is answered from T.client or never, what it sends goes
@@ -1614,11 +1618,12 @@ function tabMark() {
 // ------------------------------------------------------------------- the two views
 // 1 = a player's: the recorder: what he saw (with keyboard controls the game's camera follows the turret, and so does the recorded one). 2 = the spectator's. Not the game's own one:
 // that hangs on the replay's clock, it would stand still with it and crawl in slow motion. Its numbers are the game's ("FreeCamera", "SpectatorCamera"): units and seconds
-const FLY = { speed: 10000, push: 14000, brake: 4, stop: 0.35, look: (0.1 * Math.PI) / 180, steep: 1.5393804, softTurn: 0.1, softGo: 0.22 }; // (softTurn, softGo: the smooth camera, s each of its two steps takes; push: speeding up; brake: the other way round it's so much harder; stop: s until it stands; look: per pixel of the mouse)
+const FLY = { speed: 10000, vertical: 0.8, push: 14000, brake: 4, stop: 0.35, look: (0.1 * Math.PI) / 180, steep: 1.5393804, softTurn: 0.1, softGo: 0.22 }; // (softTurn, softGo: the smooth camera, s each of its two steps takes; push: speeding up; brake: the other way round it's so much harder; stop: s until it stands; look: per pixel of the mouse)
 const WAYS = { KeyW: [0, 1], KeyS: [0, -1], KeyD: [1, 1], KeyA: [1, -1], ControlLeft: [2, 1], ShiftLeft: [2, -1] }; // (0 = where it looks, 1 = to the right, 2 = up)
-const PACES = [0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1, 1.25, 1.5, 2, 2.5, 3, 4]; // (the right mouse button or Alt + the mouse wheel: how fast he flies)
-const RATES = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]; // (the mouse wheel: how fast the replay plays; his wish 2026-12-10, before: the wheel = how fast he flies)
+const PACES = [0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1, 1.25, 1.5, 2, 2.5, 3, 4]; // spectator flight
+const RATES = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]; // playback
 const held = new Set(); // (keys)
+let timelineKey = ''; // T toggles the bar on release unless the wheel used it for playback speed.
 let pace = PACES.includes(T && T.flying && T.flying.pace) ? T.flying.pace : 1, smooth = !!(T && T.flying && T.flying.smooth), wheel = 0, wheelFly = false;
 let hudOff = false, eyes = 1, spot = null, seen = null, turn = null, turnEnd = 0, flewAt = 0, fresh = 0; // (fresh: frames to draw although it stands still; spot: the spectator's camera, spotAt; seen: the last one of the player's; turn: the mouse turns the view { x, y: what's not used yet, cx, cy: where it was last, way: how far, down: the button is held, from: way when it was pressed, locked: the window has the mouse, until Esc })
 /** The spectator's camera standing there: p = x y z, r = pitch roll yaw, v = its speed (on, side, up), aim = where the mouse points (pitch, yaw); half, vHalf = the smooth camera's first step. */
@@ -1870,7 +1875,8 @@ function fly() {
     const [on, side, up] = s.v.map((v) => v * dt), flat = Math.cos(s.r[0]), sin = Math.sin(s.r[2]), cos = Math.cos(s.r[2]);
     s.p[0] += -sin * flat * on + cos * side;
     s.p[1] += cos * flat * on + sin * side;
-    s.p[2] += Math.sin(s.r[0]) * on + up;
+    // Scale only Ctrl / Shift travel so flying forward still follows the camera's aim.
+    s.p[2] += Math.sin(s.r[0]) * on + up * FLY.vertical;
     moves = moves || faces || s.v.some(Boolean);
   }
   // (Q / E: the camera behind another player higher / lower, as the game's keys do for the own tank; his wish 2026-12-09)
@@ -1915,7 +1921,7 @@ function tabKey(down) {
   if (tabTook && spot && !turn && lockMouse) { turn = { down: false, from: 0, x: 0, y: 0, cx: 0, cy: 0, way: 0, locked: false }; takeMouse(); }
   tabTook = false;
 }
-window.addEventListener('blur', () => { tabTook = false; held.clear(); endTurn(); });
+window.addEventListener('blur', () => { tabTook = false; timelineKey = ''; held.clear(); endTurn(); });
 // (another size: the game's picture is empty until it draws again, the kept ones don't fit. The client lays its HUD out again a moment later, by the replay's clock: standing still, that never comes)
 let sized = 0;
 window.addEventListener('resize', () => {
@@ -1933,7 +1939,17 @@ for (const k of [...KEYS, ...MOUSE]) {
   window.addEventListener(k, (e) => {
     if (KEYS.includes(k) && e.code === 'Tab') { tabKey(k === 'keydown'); return; }
     let own_ = false; // (the browser may do its part: the players' search field and list)
-    try { if (k === 'keydown') key(e); else if (k === 'keyup') held.delete(e.code); else if (!KEYS.includes(k)) own_ = mouse(k, e); } catch (err) { oops('bar', err); }
+    try {
+      if (k === 'keydown') key(e);
+      else if (k === 'keyup') {
+        held.delete(e.code);
+        if (e.code === 'KeyT') {
+          const tap = timelineKey === 'tap';
+          timelineKey = '';
+          if (tap) toggleBar();
+        }
+      } else if (!KEYS.includes(k)) own_ = mouse(k, e);
+    } catch (err) { oops('bar', err); }
     e.stopImmediatePropagation();
     if (e.cancelable && own_ !== true) e.preventDefault();
   }, { capture: true, passive: false });
@@ -1955,10 +1971,13 @@ function key(e) {
   if (e.code === 'F4') { if (!e.repeat && !e.altKey && playing && !dead) { const on = !auto; setAuto(on); hint(`Auto switch ${on ? 'on' : 'off'}`); } return; }
   if (e.code === 'F6' || e.code === 'F7') { next_(e.code === 'F6' ? -1 : 1); return; }
   if (e.code === 'F3') { if (spot && !e.repeat) { setSmooth(!smooth); hint(`Smooth camera ${smooth ? 'on' : 'off'}`); } return; }
-  if (e.code === 'KeyT') { if (!e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey) toggleBar(); return; }
+  if (e.code === 'KeyT') {
+    if (!e.repeat && !e.altKey && !e.metaKey && (!e.ctrlKey || (spot && held.has('ControlLeft')))) timelineKey = 'tap';
+    return;
+  }
   if (e.code === 'KeyR') { if (!e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey && shelf) { shelf.toggle(); if (playing) wake(); } return; }
   if (/Enter$/.test(e.code) && nextUp && !e.repeat) { goNext(); return; }
-  if (WAYS[e.code] || e.code === 'KeyQ' || e.code === 'KeyE') { if (!e.metaKey) held.add(e.code); return; } // (with Alt held too: Alt + the wheel is the flight speed, his report 2026-12-10)
+  if (WAYS[e.code] || e.code === 'KeyQ' || e.code === 'KeyE') { if (!e.metaKey) held.add(e.code); return; }
   if (!KEY[e.code] || (e.ctrlKey && !(spot && held.has('ControlLeft'))) || e.altKey || e.metaKey || (e.repeat && e.code === 'Space')) return;
   KEY[e.code]();
   wake();
@@ -2188,12 +2207,12 @@ function buildBar() {
   const host = document.createElement('div'), root = host.attachShadow({ mode: 'open' });
   root.innerHTML = `<style>${CSS}</style><div class="bar"><div data-do="play">${svg('pause', 'a')}${svg('play', 'b')}</div><div data-do="start">${svg('start')}</div>
 <div data-do="menu">${svg('cog')}<span></span></div><div class="time at"></div><div class="line way"><i></i><i class="done"></i><p></p><q></q><b></b><s></s><div class="zoom"><span><u class="l"></u><u class="r"></u></span><em class="here on"></em><em class="cue"></em></div></div><div class="time all"></div><div data-do="marks">${svg('marks')}</div><div data-do="cam">${svg('cam')}</div><div data-do="players">${svg('players')}</div><div data-do="set">${svg('set')}</div><div data-do="shelf">${svg('list')}<u>R</u></div><div data-do="hide">${svg('hide')}<u>T</u></div>
-<div class="menu views"><div data-do="view" data-n="1">Player's view<u>F1</u></div><div data-do="view" data-n="2">Spectator<u>F2</u></div><div data-do="smooth"><span>Smooth camera</span><em></em><u>F3</u></div><div class="how">W A S D to fly<br>Left Ctrl up, left Shift down<br>Right mouse button + wheel for the speed<br>Drag to look around, Esc to stop</div></div>
+<div class="menu views"><div data-do="view" data-n="1">Player's view<u>F1</u></div><div data-do="view" data-n="2">Spectator<u>F2</u></div><div data-do="smooth"><span>Smooth camera</span><em></em><u>F3</u></div><div class="how">W A S D to fly<br>Left Ctrl up, left Shift down<br>Wheel for flight speed<br>T + wheel for playback speed<br>Drag to look around, Esc to stop</div></div>
 <div class="menu marks"><div class="whose"><span>Highlights</span><i></i></div>${MARKS.map(([k, text, mine], i) => `<div data-do="mark" data-k="${k}" class="${!mine && MARKS[i - 1][2] ? 'every' : ''}"><b class="${PIN_SHAPE[k] || ''}"></b><span>${text}</span><u></u><em></em></div>`).join('')}<div data-do="snap" class="every">${svg('snap')}<span>Snap to highlight</span><em></em></div><div class="keys"><span>Previous / next</span><u>\u2191</u><u>\u2193</u></div><div class="keys zoomkey"><span>Back to the marker</span><u>Backspace</u></div><div class="keys zoomkey"><span>Zoom the timeline</span><u>Alt + wheel</u></div><div class="keys zoomkey"><span>Move along it</span><u>Ctrl + wheel</u></div></div>
 <div class="menu players"><input type="text" placeholder="Search" maxlength="40" spellcheck="false" autocomplete="off"><div class="list"></div><div data-do="auto"><span>Auto switch</span><em></em><u>F4</u></div><div class="keys"><span>Previous / next</span><u>F6</u><u>F7</u></div></div>
 <div class="menu see${RAIL ? '' : ' no'}"><div class="grid"><span></span><b>Your team</b><b>Enemy team</b>${[['hp', 'HP bar'], ['gun', 'Reload bar'], ['far', 'Unlimited draw distance']].map(([k, text]) => `<span>${k === 'far' ? svg('far') : `<i class="${k}"></i>`}${text}</span><div data-do="see" data-k="${k}" data-s="0"><em></em></div><div data-do="see" data-k="${k}" data-s="1"><em></em></div>`).join('')}</div><div class="how">Enemies' HP, others' reload: Railgun Master only</div><div class="more">${[['hide', 0, 'chat', 'Hide chat'], ['hide', 1, 'tip', 'Hide tooltips'], ['radar', 0, 'radar', 'Player\'s radar'], ['radar', 1, 'radar', 'Spectator\'s radar'], ['info', 0, 'players', 'Player info'], ['info', 1, 'fps', 'FPS & ping']].map(([k, s, n, text]) => `<div data-do="see" data-k="${k}" data-s="${s}">${svg(n)}${text}<em></em></div>`).join('')}</div></div>
 <div class="menu speed"><div class="now"></div><div class="line slide"><i></i><i class="done"></i><b></b></div><div class="ends"><span>0.1x</span><span>1x</span><span>2x</span></div>
-<div class="speeds">${SPEEDS.map((x) => `<div data-do="speed" data-x="${x}">${x}x</div>`).join('')}</div><div class="how">Or the mouse wheel</div><div class="pms">${[['auto', 'Autoplay'], ['repeat', 'Repeat'], ['shuffle', 'Shuffle']].map(([k, t]) => `<div data-do="pm" data-k="${k}"><span>${t}</span><em></em></div>`).join('')}</div></div>
+<div class="speeds">${SPEEDS.map((x) => `<div data-do="speed" data-x="${x}">${x}x</div>`).join('')}</div><div class="how">T + wheel for playback speed</div><div class="pms">${[['auto', 'Autoplay'], ['repeat', 'Repeat'], ['shuffle', 'Shuffle']].map(([k, t]) => `<div data-do="pm" data-k="${k}"><span>${t}</span><em></em></div>`).join('')}</div></div>
 <div class="next"><div data-do="next"><div class="np"><img alt=""></div><div class="nt"><span>NEXT</span><i></i></div><svg class="ring" viewBox="0 0 30 30"><circle class="bg" cx="15" cy="15" r="13"/><circle class="run" cx="15" cy="15" r="13"/></svg></div><div data-do="nextx">Cancel</div></div></div>`;
   const q = (s) => root.querySelector(s);
   bar = { host, root, box: q('.bar'), who: q('[data-do=players]'), people: q('.menu.players'), search: q('input'), list: q('.list'), auto: q('[data-do=auto]'), listed: '', found: [], play: q('[data-do=play]'), at: q('.at'), all: q('.all'), line: q('.way'), done: q('.way .done'), pins: q('.way p'), pinSign: '', near: null, snap: null, downX: 0, star: q('[data-do=marks]'), hl: q('.menu.marks'), whose: q('.whose i'), rows: [...root.querySelectorAll('[data-do=mark]')], snapRow: q('[data-do=snap]'), zoom: q('.zoom'), thumb: q('.zoom span'), zoomL: q('.zoom .l'), zoomR: q('.zoom .r'), zoomNow: q('.zoom em.here'), zoomCue: q('.zoom em.cue'), cue: q('.way q'), pinView: '', knob: q('.way b'), tip: q('.way s'), button: q('[data-do=menu]'), label: q('[data-do=menu] span'),
@@ -2278,7 +2297,7 @@ function stays(e) {
 /** Where on a line the mouse is, 0 - 1. */
 const part = (line, e) => { const r = line.getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientX - r.left) / (r.width || 1))); };
 // the timeline's zoom (his ask 2026-12-10: the markers too close to pick one; all of the battle is the farthest out): Alt + the mouse wheel over the timeline zooms in / out,
-// Ctrl + the wheel (or sideways) goes along it (his keys, 2026-12-10; the wheel alone is the replay's speed there too). The marker is put in the middle (his wish 2026-12-10); the scroll bar's thumb
+// Ctrl + the wheel (or sideways) goes along it. The marker is put in the middle (his wish 2026-12-10); the scroll bar's thumb
 // is placed by its middle (as the marker's tick is), so the two stay one over the other also at its least width. Round the marker (his ask 2026-12-10, as in DaVinci Resolve: it stays where it is on the screen and the timeline grows round it), else where it is; neither in sight: round the mouse. Zoomed in, a scroll bar under it: its thumb is what's shown, moved = along, its ends pulled = wider / narrower, a click beside it = there.
 // It follows the time when that goes out at its right end (playing), and shows where a jump went; scrolled away from the time by him: it stays
 const ZOOM = { least: 20000, step: 0.8, thumb: 24, notch: 60 }; // (least: ms shown at most zoomed in; step: per wheel notch; thumb: px at least)
@@ -2357,6 +2376,7 @@ function pinColour(m) {
 }
 const PIN_SHAPE = { home: 'f', flags: 'f', gold: 'g', round: 'r', full: 'u', thin: 'd' }, PIN_RANK = ['kills', 'deaths', 'hits', 'multi', 'flags', 'home', 'full', 'thin', 'gold', 'round'];
 function mouse(k, e) {
+  if (k === 'wheel' && timelineKey) timelineKey = 'wheel';
   // (the spectator looks around: not for the bar. The mouse is put back where it was afterwards: not a move either)
   if (turn && (k === 'mousemove' || k === 'pointermove')) {
     if (k === 'mousemove') return;
@@ -2385,10 +2405,14 @@ function mouse(k, e) {
   if (!bar || !playing || dead) return;
   if (tab) { if (k === 'pointerdown') { pressed = false; openMenu(''); } if (k === 'click' && way.includes(tab)) follow(tabRow(way)); if (k !== 'pointerup') return; }
   if (menu === 'players' && (way.includes(bar.list) || way.includes(bar.search)) && ['wheel', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'mousemove', 'pointermove'].includes(k)) { inside = true; pressed = false; return true; }
-  if (k === 'wheel' && way.includes(bar.line) && !(e.buttons & 2) && (e.altKey || e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY))) { zoomWheelBy(e); return; } // (over the timeline: Alt = its zoom, Ctrl / sideways = along it)
   if (k === 'wheel') {
-    const by =e.deltaY || (e.shiftKey ? e.deltaX : 0), fly = !!e.altKey || !!(e.buttons & 2); // (with Shift held, on the way down, it scrolls sideways; fly: the right mouse button or Alt held = how fast he flies)
-    if (!by || (fly && !spot)) return;
+    if (!timelineKey && way.includes(bar.line) && !(e.buttons & 2) && (e.altKey || e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY))) {
+      zoomWheelBy(e);
+      return;
+    }
+    const by = e.deltaY || (e.shiftKey ? e.deltaX : 0); // Shift while descending can send the wheel sideways.
+    if (!by || (!spot && !timelineKey && (e.altKey || (e.buttons & 2)))) return;
+    const fly = !!spot && !timelineKey;
     if (wheel * by < 0 || fly !== wheelFly) wheel = 0;
     wheelFly = fly;
     wheel += e.deltaMode ? Math.sign(by) * 100 : by; // (a touchpad: many small ones)

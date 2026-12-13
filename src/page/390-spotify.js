@@ -20,7 +20,8 @@ const SP_ICON = {
   heartOff: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.41 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.41 19.58 3 16.5 3zm-4.4 15.55-.1.1-.1-.1C7.14 14.24 4 11.39 4 8.5 4 6.5 5.5 5 7.5 5c1.54 0 3.04.99 3.57 2.36h1.87C13.46 5.99 14.96 5 16.5 5c2 0 3.5 1.5 3.5 3.5 0 2.89-3.14 5.74-7.9 10.05z"/></svg>',
 };
 const SP_CSS = `
-[data-tk-spotify] { position: fixed; z-index: 2147480500; width: 340px; border-radius: 10px; overflow: hidden; font-family: RubikRegular, sans-serif;
+[data-tk-spotify] { position: fixed; z-index: 2147480500; width: 340px; max-width: 100vw; max-height: calc(100vh - 8px); box-sizing: border-box;
+  border-radius: 10px; overflow: hidden auto; font-family: RubikRegular, sans-serif;
   font-size: 13px; color: #fff; background: linear-gradient(180deg, #0f2533 0%, #08151d 100%); border: 1px solid rgba(255,255,255,.12);
   box-shadow: 0 14px 40px rgba(0,0,0,.6); user-select: none; opacity: 0; translate: 0 14px; transition: opacity .2s ease, translate .2s ease; }
 [data-tk-spotify].tks-in { opacity: 1; translate: 0 0; }
@@ -104,6 +105,8 @@ const SP_CSS = `
 [data-tk-spdrop] { position: fixed; z-index: 2147480501; display: flex; flex-direction: column; gap: 8px; padding: 8px; border-radius: 8px; box-sizing: border-box;
   font-family: RubikRegular, sans-serif; font-size: 13px; color: #fff; background: #0c1e2a; border: 1px solid rgba(30,215,96,.45);
   box-shadow: 0 14px 40px rgba(0,0,0,.65); user-select: none; }
+@keyframes tkSpDropIn { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: no-preference) { [data-tk-spdrop] { animation: tkSpDropIn .12s ease-out; } }
 [data-tk-spdrop].up { flex-direction: column-reverse; }
 [data-tk-spdrop] * { box-sizing: border-box; }
 [data-tk-spdrop] svg { display: block; }
@@ -159,7 +162,10 @@ function openSpotify() {
   head.addEventListener('pointerdown', (e) => {
     if (e.target.closest('button')) return;
     const r = el.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
-    const move = (ev) => { el.style.left = `${Math.max(0, Math.min(innerWidth - r.width, ev.clientX - dx))}px`; el.style.top = `${Math.max(0, Math.min(innerHeight - 40, ev.clientY - dy))}px`; el.style.bottom = 'auto'; };
+    const move = (ev) => {
+      el.style.bottom = 'auto';
+      spFit(ev.clientX - dx, ev.clientY - dy);
+    };
     const up = () => { window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true);
       // (only dragged: just a click on the bar saved no height, and from the next start the panel opened below the screen, 0.3.0)
       const x = parseFloat(el.style.left), y = parseFloat(el.style.top);
@@ -172,11 +178,18 @@ function openSpotify() {
   // (places from before 0.2.25 (no v) dropped once: back to the default, his wish with the bigger login page)
   const sv = settings.spotifyPos, pos = sv && sv.v === 2 && Number.isFinite(sv.x) && Number.isFinite(sv.y) ? sv : null;
   if (pos && pos.x >= 0 && pos.x < innerWidth - 60 && pos.y >= 0 && pos.y < innerHeight - 40) { el.style.left = `${pos.x}px`; el.style.top = `${pos.y}px`; }
-  else { el.style.left = `${Math.round((innerWidth - 340) / 2)}px`; el.style.bottom = '40px'; }
+  else { el.style.left = '0px'; el.style.bottom = '40px'; }
   document.body.append(el);
   // (slides up and fades in)
   requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('tks-in')));
   sp.el = el;
+  // Loading, the player, login and errors all have different heights. Fit before paint on each size change.
+  sp.size = new ResizeObserver(() => {
+    if (sp.el !== el) return;
+    spFit();
+    if (sp.pl) spPlPlace(sp.pl.el, sp.pl.row);
+  });
+  sp.size.observe(el);
   sp.err = '';
   spRender();
   spPoll();
@@ -221,6 +234,7 @@ function spDropFocus(always = false) {
 }
 function closeSpotify() {
   window.removeEventListener('pointerdown', spOutside, true);
+  if (sp.size) { sp.size.disconnect(); sp.size = null; }
   spDropFocus(true);
   clearTimeout(sp.timer); clearInterval(sp.tick);
   spPlClose(); // (the playlist list goes with it)
@@ -281,11 +295,18 @@ function spProgress() {
   if (dot) dot.style.left = pct;
   if (t.length === 2) { t[0].textContent = spTime(now); t[1].textContent = `-${spTime(s.duration - now)}`; }
 }
-function spFit() {
+function spFit(x, y) {
   const el = sp.el;
-  if (!el || !el.style.top || el.style.top === 'auto') return;
-  const r = el.getBoundingClientRect();
-  if (r.bottom > innerHeight - 8) el.style.top = `${Math.max(0, Math.round(innerHeight - 8 - r.height))}px`;
+  if (!el) return;
+  // Layout sizes ignore the slide-in animation. Keep the default bottom anchor until dragged.
+  const right = Math.max(0, innerWidth - el.offsetWidth), bottom = Math.max(0, innerHeight - el.offsetHeight);
+  if (y == null && !el.style.top) {
+    el.style.left = `${Math.round(right / 2)}px`;
+    el.style.bottom = `${Math.min(40, bottom)}px`;
+    return;
+  }
+  el.style.left = `${Math.max(0, Math.min(right, x ?? parseFloat(el.style.left)))}px`;
+  el.style.top = `${Math.max(0, Math.min(bottom - 8, y ?? parseFloat(el.style.top)))}px`;
 }
 function spRender() {
   spDraw();
@@ -360,7 +381,6 @@ function spDraw() {
     if (dash) dash.addEventListener('click', () => window.open('https://developer.spotify.com/dashboard'));
     const cu = body.querySelector('[data-copyuri]');
     if (cu) cu.addEventListener('click', () => { ipcRenderer.send('tk:copy', 'http://127.0.0.1:43821/callback'); cu.textContent = 'Copied'; cu.classList.add('ok'); setTimeout(() => { cu.textContent = 'Copy'; cu.classList.remove('ok'); }, 1500); });
-    spFit();
     return;
   }
   if (!s) { if (body._key !== 'wait') { body._key = 'wait'; body.innerHTML = '<div class="tks-msg">Asking Spotify…</div>'; } return; }
@@ -531,15 +551,7 @@ function spPlOpen(row) {
   d.innerHTML = '<input class="tks-pl-q" data-tk-input spellcheck="false" placeholder="Search playlists">'
     + '<div class="tks-pl-list"><div class="tks-pl-none">Loading playlists…</div></div>';
   spShield(d);
-  // (as wide as its row; where there's more room, at most 380 px high)
-  const r = row.getBoundingClientRect();
-  const below = innerHeight - r.bottom - 12, above = r.top - 12;
-  const up = below < 380 && above > below;
-  d.classList.toggle('up', up);
-  d.style.left = `${Math.round(r.left)}px`;
-  d.style.width = `${Math.round(r.width)}px`;
-  d.style.maxHeight = `${Math.max(120, Math.min(380, up ? above : below))}px`;
-  if (up) d.style.bottom = `${Math.round(innerHeight - r.top + 4)}px`; else d.style.top = `${Math.round(r.bottom + 4)}px`;
+  spPlPlace(d, row);
   document.body.append(d);
   sp.pl = { el: d, row, rows: [], hl: -1, io: null, cur: null };
   row.classList.add('open');
@@ -550,6 +562,17 @@ function spPlOpen(row) {
   q._onKey = (e) => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); spListsMove(e.key === 'ArrowDown' ? 1 : -1); } };
   setTimeout(() => { try { q.focus(); } catch (e) { /* */ } }, 0);
   spListsLoad();
+}
+function spPlPlace(d, row) {
+  const r = row.getBoundingClientRect();
+  const below = innerHeight - r.bottom - 12, above = r.top - 12;
+  const up = below < 380 && above > below;
+  d.classList.toggle('up', up);
+  d.style.left = `${Math.round(r.left)}px`;
+  d.style.width = `${Math.round(r.width)}px`;
+  d.style.maxHeight = `${Math.min(380, up ? above : below)}px`;
+  d.style.bottom = up ? `${Math.round(innerHeight - r.top + 4)}px` : '';
+  d.style.top = up ? '' : `${Math.round(r.bottom + 4)}px`;
 }
 function spPlClose() {
   const o = sp.pl;
@@ -569,7 +592,7 @@ function spPlSync() {
   o.cur = cur;
   o.el.querySelectorAll('.tks-pl').forEach((x) => x.classList.toggle('cur', x.dataset.uri === cur));
 }
-window.addEventListener('resize', () => spPlClose());
+window.addEventListener('resize', () => { spPlClose(); spFit(); });
 async function spListsLoad() {
   const o = sp.pl;
   if (!o) return;

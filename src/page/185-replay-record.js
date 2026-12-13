@@ -299,7 +299,8 @@ const recKeys = new Set(); // (the rounds recorded in this page: the end screen'
  * Manual (0.3.1, his wish 2026-12-10): after a battle, in the lobby, a notice at the bottom right like the update's asks about what wasn't kept on the end screen:
  * Keep / Discard. It stays until it's answered or the next battle begins (main.js throws them away then, and when the client closes: never answered = discarded).
  */
-let recPend = []; // (main.js tk:replay-pending: [{ key, map, mode, start }])
+let recPend = []; // (main.js tk:replay-pending: [{ key, map, mode, duration }])
+const recPendLabel = (p) => [p.map, modeShort(p.mode), p.duration == null ? '' : fmtDur(p.duration)].filter(Boolean).join(' ');
 const recPendAsk = () => ipcRenderer.invoke('tk:replay-pending').then((l) => { recPend = Array.isArray(l) ? l : []; recPendNotice(); }).catch(() => {});
 ipcRenderer.on('tk:replay-pending', recPendAsk);
 recPendAsk();
@@ -327,13 +328,11 @@ function recPendNotice() {
   if (el.style.bottom !== bottom) el.style.bottom = bottom;
   if (el._key === key) return;
   el._key = key;
-  const when = (t) => { const d = new Date(t); return t ? `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` : ''; };
-  const what = (p) => [p.map, modeShort(p.mode), when(p.start)].filter(Boolean).join(' ');
   const n = l.length;
   el.innerHTML = `<div class="row"><div class="ic">${KEEP_NOTE_ICON}</div><div class="tx"><div class="t"></div><div class="s"></div></div></div>`
     + '<div class="b"><button class="main" data-a="keep">Keep</button><button data-a="drop">Discard</button></div>';
   el.querySelector('.t').textContent = n === 1 ? 'Keep the replay?' : `Keep ${n} replays?`;
-  el.querySelector('.s').textContent = n === 1 ? what(l[0]) : l.slice(0, 3).map(what).join(' · ') + (n > 3 ? ' …' : '');
+  el.querySelector('.s').textContent = l.slice(0, 3).map(recPendLabel).join(' · ') + (n > 3 ? ' …' : '');
   if (fresh) requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('in')));
   el.onclick = async (e) => {
     const a = e.target.closest('[data-a]');

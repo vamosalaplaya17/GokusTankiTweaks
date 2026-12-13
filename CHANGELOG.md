@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.3
+
+- In replay spectator mode, scroll to change flight speed. Flying up and down is 20% slower. In player view, scrolling still changes playback speed.
+- Hold T and scroll to change playback speed in any replay view. Tap T to show or hide the timeline.
+- The F9 Spotify panel stays on screen when it grows after loading or you resize the game. The playlist menu fades in quickly.
+- The replay prompt shows how long you played in each battle.
+- Redrawing an invitation reply no longer restarts its countdown. This could make the same decline appear repeatedly.
+
 ## 0.3.2
 
 - The F8 feedback form now sends reports and screenshots through Cloudflare with server-side spam protection.

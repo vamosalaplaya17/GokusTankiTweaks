@@ -79,7 +79,7 @@ The first time, log in to the game as usual. The client keeps its own login, sep
 Each release lists the SHA-256 checksum of its files (in its text and in `SHA256SUMS.txt`; GitHub also shows it next to each file). To check that your download is exactly the published file, open PowerShell in your Downloads folder and run:
 
 ```
-Get-FileHash .\GokusTankiTweaks-Setup-0.3.2.exe
+Get-FileHash .\GokusTankiTweaks-Setup-0.3.3.exe
 ```
 
 (with the name of the file you downloaded). The `Hash` it shows must match the release's, letter for letter (upper or lower case doesn't matter). If it doesn't, don't run the file.
@@ -129,16 +129,17 @@ The client's keys (F8 to Ctrl+C in the table) can be changed in the game's Setti
 | Space, or a click on the picture | Pause / play |
 | ← / → | 5 seconds back / on |
 | , / . | One frame back / on |
-| Mouse wheel | Replay speed (0.1x to 2x) |
+| Mouse wheel | Spectator flight speed in F2, playback speed in player view |
+| Hold T + wheel | Playback speed in any view (0.1x to 2x) |
 | ↑ / ↓ | Previous / next highlight |
 | Backspace | Back to the marker on the timeline |
 | Alt + wheel / Ctrl + wheel over the timeline | Zoom the timeline / move along it |
-| T | The bar up / away |
+| Tap T | Show or hide the replay bar |
 | F1 / F2 | Player's view (F1 again: your own) / spectator |
 | F6 / F7 | Follow the previous / next player |
 | F4 | Auto switch between players |
 | F3 | Smooth camera |
-| W A S D, left Ctrl / left Shift | Spectator: fly, up / down (right mouse button + wheel, or Alt + wheel: flight speed) |
+| W A S D, left Ctrl / left Shift | Spectator flight, up / down |
 | Q / E | Behind another player: camera up / down |
 | Tab | The battle's players (a click next to a name follows that player) |
 | R | The replay manager |

@@ -1661,7 +1661,11 @@ ipcMain.handle('tk:replay-info', (e) => (fromGame(e) ? replays.info() : null));
 ipcMain.handle('tk:replay-pending', (e) => {
   if (!fromGame(e)) return [];
   const hist = loadHistory();
-  return replays.pending().map((p) => { const x = hist.find((h) => h && h.key === p.key) || {}; return { key: p.key, map: String(x.map || '').slice(0, 60), mode: String(x.mode || '').slice(0, 12), start: Number(x.start) || 0 }; });
+  return replays.pending().map((p) => {
+    const x = hist.find((h) => h && h.key === p.key) || {};
+    const duration = Number.isFinite(x.start) && Number.isFinite(x.end) && x.end >= x.start ? x.end - x.start : null;
+    return { key: p.key, map: String(x.map || '').slice(0, 60), mode: String(x.mode || '').slice(0, 12), duration };
+  });
 });
 // (the end screen's button and the notice: how = 'keep' / 'undo' / 'drop' -> 'kept' / 'waits' / 'gone' / 'later')
 ipcMain.handle('tk:replay-keep', (e, key, how) => {

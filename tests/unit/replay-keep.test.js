@@ -308,11 +308,17 @@ test('Manual: a zero-point exit is discarded without affecting history or anothe
     s.send('tk:settings-set', pg, { replayMode: 'manual', replayAskLeftZero: false });
     for (const [key, result] of [[first, 'draw'], [second, 'left']]) {
       rec(s.fns.replays, key);
-      s.send('tk:history-put', pg, { ...ENTRY, key, result, players: [{ me: true, score: 0 }] });
+      s.send('tk:history-put', pg, { ...ENTRY, key, result, start: 1700000000001, end: 1700000123001, players: [{ me: true, score: 0 }] });
       end(s.fns.replays, key);
     }
     assert.deepEqual(files(s.fns.replayDir()), [`${first}.tkpending`]);
-    assert.deepEqual((await s.invoke('tk:replay-pending', pg)).map((p) => p.key), [first]);
+    const pending = await s.invoke('tk:replay-pending', pg);
+    assert.deepEqual(pending.map((p) => p.key), [first]);
+    assert.equal(pending[0].duration, 123000);
+    const { recPendLabel } = require('./preload-fns.js').preloadFns(['MODE_SHORT', 'modeShort', 'fmtDur', 'recPendLabel']);
+    assert.equal(recPendLabel(pending[0]), 'Sandbox CTF 2:03');
+    assert.equal(recPendLabel({ ...pending[0], duration: 3661000 }), 'Sandbox CTF 1:01:01');
+    assert.equal(recPendLabel({ ...pending[0], duration: null }), 'Sandbox CTF');
     assert.equal((await s.invoke('tk:history-get', pg)).length, 2);
   } finally { s.cleanup(); }
 });

@@ -1032,6 +1032,7 @@ test('replay page: F2 = the spectator: from where the player looks, flies in rea
   assert.ok(Math.abs(on[0] * Math.cos(yaw) + on[1] * Math.sin(yaw)) < 3 && Math.hypot(...on) > 600, `where it looks: ${on}`);
   assert.ok(Math.abs(-side[0] * Math.sin(yaw) + side[1] * Math.cos(yaw)) < 3 && side[0] * Math.cos(yaw) + side[1] * Math.sin(yaw) > 600 && side[2] === 0, `to the right: ${side}`);
   assert.ok(up[0] === 0 && up[1] === 0 && up[2] > 600 && Math.abs(down[2] + up[2]) < 60, `up: ${up}, down: ${down}`);
+  assert.ok(Math.abs(up[2] / Math.hypot(...side) - 0.8) < 0.02, 'Ctrl and Shift move 20% slower than strafing');
   assert.ok(Math.abs(both[0] - on[0]) < 60 && Math.abs(both[1] - on[1]) < 60 && both[2] > on[2] + 600, `up and on: ${both}`);
   assert.ok(Math.abs(S().pos - at) <= 10, `the replay stands: ${at} -> ${S().pos}`);
   P.window.__tkReplay.setSpeed(0.1);
@@ -1187,7 +1188,7 @@ test('replay page: the spectator: the right mouse button or Alt + the mouse whee
   assert.ok(soon > 0 && soon < 0.3 && Math.abs(was - yaw() - 200 * px) < 1e-6, `${soon}, then ${was - yaw()}`);
   assert.equal(S().errors, 0);
 });
-test('replay page: the mouse wheel changes how fast the replay plays, in every view, step by step from wherever the slider stands; T holds the bar up and puts it away', async () => {
+test('replay page: wheel adjusts flight in spectator mode, playback in player view. Hold T for playback or tap T for the bar', async () => {
   const P = page(tape([...LONG(), cam(1400, 50, 0.6)].sort((x, y) => x.ms - y.ms)), null, filmed), S = () => P.window.__tkReplay(), R = P.window.__tkReplay, way = { composedPath: () => [], button: 0 };
   await connect(P); say(P, 1);
   for (const f of P.watchers) f();
@@ -1204,9 +1205,25 @@ test('replay page: the mouse wheel changes how fast the replay plays, in every v
   hit(P, 'wheel', { ...way, deltaY: -10, deltaMode: 0 }); assert.equal(S().speed, 0.1, 'a touchpad: not with every bit');
   wheel(1, { altKey: true }); wheel(1, { buttons: 2 });
   assert.deepEqual([S().speed, S().pace], [0.1, 1], 'with Alt or the right mouse button: nothing in his own view');
+  const tDown = (more = {}) => hit(P, 'keydown', { code: 'KeyT', ...more });
+  const tUp = () => hit(P, 'keyup', { code: 'KeyT' });
+  tDown(); wheel(1); tUp();
+  assert.deepEqual([S().speed, S().pace, S().pinned], [0.25, 1, false], 'T + wheel works in player view too');
+  wheel(-1);
+  camNow(P);
   hit(P, 'keydown', { code: 'F2' });
-  wheel(4);
-  assert.deepEqual([S().speed, S().pace], [1, 1], 'the spectator: the same, flying as fast as before');
+  assert.equal(S().eyes, 2, 'spectator camera active');
+  tDown(); hit(P, 'blur', {}); tUp();
+  wheel(1);
+  assert.deepEqual([S().speed, S().pace, R.told()], [0.1, 1.25, 'Flight speed 1.25x']);
+  tDown();
+  wheel(3);
+  tDown({ repeat: true });
+  wheel(1, { composedPath: () => [R.bar().line] });
+  tUp();
+  assert.deepEqual([S().speed, S().pace, S().pinned], [1, 1.25, false], 'T + wheel on the picture and timeline leaves the bar alone');
+  wheel(-1);
+  assert.deepEqual([S().speed, S().pace], [1, 1], 'wheel changes flight again as soon as T is released');
   const a = S().pos; await P.run(1000, 8);
   R.setSpeed(0.5); const b = S().pos; await P.run(1000, 8);
   assert.ok(Math.abs(b - a - 1000) < 20 && Math.abs(S().pos - b - 500) < 20, 'and it plays so');
@@ -1214,18 +1231,20 @@ test('replay page: the mouse wheel changes how fast the replay plays, in every v
   // T
   await P.run(4000, 8);
   assert.deepEqual([S().up, S().pinned], [false, false], 'nothing moved: no bar');
-  hit(P, 'keydown', { code: 'KeyT' }); await P.run(6000, 8);
+  tDown(); tUp(); await P.run(6000, 8);
   assert.deepEqual([S().up, S().pinned], [true, true], 'T: up, and it stays');
-  hit(P, 'keydown', { code: 'KeyT', repeat: true }); hit(P, 'keydown', { code: 'KeyT', ctrlKey: true }); await P.run(16, 8);
+  tDown({ repeat: true }); tUp(); tDown({ ctrlKey: true }); tUp(); await P.run(16, 8);
   assert.equal(S().up, true, 'not held down, not with Ctrl');
-  hit(P, 'keydown', { code: 'KeyT' }); await P.run(16, 8);
+  tDown(); wheel(1); tUp();
+  assert.deepEqual([S().speed, S().pinned], [1.25, true], 'adjusting playback keeps the bar pinned');
+  tDown(); tUp(); await P.run(16, 8);
   assert.deepEqual([S().up, S().pinned], [false, false], 'T again: away');
   hit(P, 'pointermove', { ...way, clientX: 300, clientY: 300 }); await P.run(16, 8);
   assert.equal(S().up, true, 'the mouse brings it back as before');
   await P.run(3000, 8);
   assert.equal(S().up, false, 'for a while');
   hit(P, 'pointermove', { ...way, clientX: 320, clientY: 300 }); await P.run(16, 8);
-  hit(P, 'keydown', { code: 'KeyT' }); await P.run(16, 8);
+  tDown(); tUp(); await P.run(16, 8);
   assert.deepEqual([S().up, S().pinned], [false, false], 'up by the mouse: T puts it away');
   assert.equal(S().errors, 0);
 });

@@ -10,6 +10,21 @@ const path = require('path');
 const vm = require('vm');
 const { preloadFns, block, PRELOAD_LINES, whereCode } = require('./preload-fns.js');
 
+test('Spotify fits the expanded player, drag and smaller windows while keeping the default bottom anchor', () => {
+  const el = { style: { top: '560px', left: '800px' }, offsetWidth: 340, offsetHeight: 100 };
+  const { spFit } = preloadFns(['spFit'], { sp: { el }, innerWidth: 960, innerHeight: 680 });
+  spFit();
+  assert.deepEqual(el.style, { top: '560px', left: '620px' });
+  el.offsetHeight = 325;
+  spFit();
+  assert.equal(el.style.top, '347px');
+  spFit(-20, 650);
+  assert.deepEqual(el.style, { top: '347px', left: '0px' });
+  el.style = {};
+  spFit();
+  assert.deepEqual(el.style, { bottom: '40px', left: '310px' });
+});
+
 test('histEsc: the four HTML characters, nothing else; null and undefined = empty', () => {
   const { histEsc } = preloadFns(['histEsc']);
   assert.equal(histEsc('<a href="x">Tom & Jerry</a>'), '&lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&lt;/a&gt;');

@@ -2636,16 +2636,19 @@ const FRIEND_MENU_PATCHES = [{
    * start), written into its <progress>, at 0 it removes the notification. Unmounting it only dropped its Y / N keys,
    * not the loop: when the game rebuilt the box (a fresh one, bar full again), the old loop ran on and closed it early.
    * Now unmounting also stops the loop.
-   * And the time goes on through rebuilds (his wish, "switching menus resets the bar"): the box noted its start when it
-   * was built; now the start belongs to the notification (its Yes / Close functions: the same object while the
-   * notification lives in the store), so a rebuilt box takes the first start over (WeakMap window.__tkNoteT).
-   * Notifications without buttons keep the game's start.
+   * Replies to invitations have no Yes / Close listeners. The game gives the box a fresh key on each redraw,
+   * so use the queued user notification itself for the start time, including those three-second replies.
    */
   id: 'inviteTimer',
   label: 'Invitation box: bar and closing agree',
   apply(code) {
     if (code.includes('/*tk-invt*/')) return { matches: 0 };
     const N = '[\\w$]+';
+    const props = [...code.matchAll(/(?<note>[\w$]+) instanceof (?<user>[\w$]+)&&\k<note>\.[\w$]+,(?<p>[\w$]+)\.displayClanTag=[\w$]+,\k<p>\.timeInMs=\k<note>\.[\w$]+,\k<p>\.buttonYesListener=\k<note>\.[\w$]+,\k<p>\.buttonCloseListener=\k<note>\.[\w$]+,/g)];
+    if (props.length !== 1) return { matches: 0, missing: 'notification props' };
+    const { note, user, p } = props[0].groups;
+    const after = props[0].index + props[0][0].length;
+    code = code.slice(0, after) + `${p}.tkNote=${note} instanceof ${user}?${note}:null,` + code.slice(after);
     // the loop: t.<raf>=window.requestAnimationFrame(... n.props.timeInMs ...)
     const loop = [...code.matchAll(new RegExp(`function (?<fn>${N})\\(t\\)\\{var n,i=window;t\\.(?<raf>${N})=i\\.requestAnimationFrame\\(\\(n=t,function\\(t\\)\\{var i=n\\.props\\.timeInMs`, 'g'))];
     if (loop.length !== 1) return { matches: 0, missing: 'loop' };
@@ -2653,7 +2656,7 @@ const FRIEND_MENU_PATCHES = [{
     const mount = [...code.matchAll(new RegExp(`this\\.(?<st>${N})=(?<now>${N})\\(\\),null==this\\.props\\.timeInMs\\|\\|${loop[0].groups.fn.replace(/\$/g, '\\$')}\\(this\\)`, 'g'))];
     if (mount.length !== 1) return { matches: 0, missing: 'mount' };
     const mt = mount[0];
-    const keep = `this.${mt.groups.st}=(function(p,n){var k=p.buttonYesListener||p.buttonCloseListener;if(!k)return n;`
+    const keep = `this.${mt.groups.st}=(function(p,n){var k=p.tkNote||p.buttonYesListener||p.buttonCloseListener;if(!k)return n;`
       + `var M=window.__tkNoteT||(window.__tkNoteT=new WeakMap);M.has(k)||M.set(k,n);return M.get(k)})(this.props,${mt.groups.now}())`;
     code = code.slice(0, mt.index) + keep + code.slice(mt.index + `this.${mt.groups.st}=${mt.groups.now}()`.length);
     const raf = loop[0].groups.raf.replace(/\$/g, '\\$');
