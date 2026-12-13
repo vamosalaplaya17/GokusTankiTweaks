@@ -19,9 +19,67 @@ const T = ipcRenderer.sendSync('tk:rp-tape'); // (the tape, the game's settings,
 const tape = T && T.tape;
 const real = { now: performance.now.bind(performance), raf: window.requestAnimationFrame.bind(window), timeout: window.setTimeout.bind(window), Date };
 const say = (what, text = '') => ipcRenderer.send('tk:rp-say', what, String(text).slice(0, 600));
+// Protect search fields and favourite notes from single-letter Spotify bindings.
+window.addEventListener('focusin', e => { if (/^(INPUT|TEXTAREA)$/.test(e.composedPath()[0]?.tagName)) say('editing', 'on'); }, true);
+window.addEventListener('focusout', () => say('editing', 'off'), true);
 if (tape) { window.__tkRpMe = tape.me; window.__tkRpAlfa = tape.alfa; } // (patches replayMe, replayTeam: whose eyes)
 let errors = 0;
 const oops = (where, e) => { if (++errors <= 5) say('error', `${where}: ${(e && (e.stack || e.message)) || e}`); };
+// The picker and the player share the same Spotify panel. Install it before the replay replaces
+// the clock, so polling, dragging and notes work even when paused. No game IPC in this scope.
+const music = T && T.spotifyUI ? replayMusic(T.spotifyUI) : null;
+function replayMusic(source) {
+  try {
+    const host = document.createElement('div'), root = host.attachShadow({ mode: 'open' });
+    host.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;cursor:default';
+    const ensureHost = () => { if (!host.isConnected) document.documentElement.append(host); };
+    const h = (tag, attrs, ...children) => {
+      const el = document.createElement(tag);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+      el.append(...children);
+      return el;
+    };
+    root.append(h('style', {}, '[data-tk-spotify],[data-tk-spdrop]{pointer-events:auto;cursor:default} [data-out]{display:none!important} .tk-spnote{bottom:92px!important;left:var(--middle,50%)!important}'));
+    const room = () => window.__tkReplay?.shelf?.()?.edge() || innerWidth;
+    const env = {
+      root, h, ensureHost, settings: {}, save() {}, hud: { warn: oops },
+      histEsc: text => { const el = document.createElement('span'); el.textContent = text; return el.innerHTML; },
+      Date: real.Date, requestAnimationFrame: real.raf, setTimeout: real.timeout,
+      setInterval: window.setInterval.bind(window), clearInterval: window.clearInterval.bind(window), clearTimeout: window.clearTimeout.bind(window),
+      ipcRenderer: {
+        send() {},
+        invoke: (_, { action, value }) => ipcRenderer.invoke('tk:rp-spotify', action, value),
+        on: (channel, handler) => ipcRenderer.on(channel, (...args) => {
+          ensureHost();
+          host.style.setProperty('--middle', Math.max(Math.min(220, innerWidth / 2), room() / 2) + 'px');
+          handler(...args);
+        }),
+      },
+    };
+    const ui = new Function(...Object.keys(env), `"use strict";\n${source}\nreturn { sp, spOutside, closeSpotify };\n//# sourceURL=replay-spotify.js`)(...Object.values(env));
+    const { sp } = ui;
+    sp.layer = root;
+    sp.room = room;
+    sp.onPanel = open => {
+      say('spotify', open ? 'on' : 'off');
+      if (open && tape) { endTurn(); openMenu(''); wake(); }
+    };
+    ipcRenderer.on('tk:rp-spotify-esc', () => {
+      if (sp.pl) sp.pl.el.querySelector('input')._onEscape();
+      else if (sp.el) ui.closeSpotify();
+    });
+    // The replay consumes pointer events in capture. Run the panel's outside-click check first.
+    window.addEventListener('pointerdown', e => { if (sp.el) ui.spOutside(e); }, true);
+    window.addEventListener('keydown', e => {
+      const input = root.activeElement;
+      if (!input || input.tagName !== 'INPUT') return;
+      if (e.key === 'Enter' && input._onEnter) { e.preventDefault(); input._onEnter(); }
+      if (input._onKey) input._onKey(e);
+      e.stopImmediatePropagation();
+    }, true);
+    return { owns: e => e.composedPath().includes(host), open: () => !!sp.el };
+  } catch (e) { oops('Spotify panel', e); return null; }
+}
 // (the main menu's REPLAYS: the manager without a replay, nothing of the game here; stage 6, shelfAlone at the end)
 if (T && T.alone) { shelfAlone(T, say, ipcRenderer); return; }
 
@@ -117,6 +175,24 @@ for (const C of [window.WebGL2RenderingContext, window.WebGLRenderingContext]) {
 // picture is slower or faster. The game gives a sound its speed once, before it starts ("createBufferSource", playbackRate.value), so it's that times the replay's.
 // The game's second kind of sound, a file played as it comes in ("new Audio"), gets the same (streams).
 const sounds = new Map(), streams = new Set(); // a sound that plays -> the speed the game gave it; the files that play
+let volume = Number.isInteger(T?.volume) ? T.volume : 100, lastVolume = volume || 100, output = null;
+window.__tkRpOutput = (context) => {
+  try {
+    const node = context.createGain();
+    node.gain.value = volume / 100;
+    node.connect(context.destination);
+    output = node;
+    return node;
+  } catch (e) { oops('volume', e); return context.destination; }
+};
+function setVolume(value) {
+  if (value === volume) return;
+  volume = value;
+  if (volume) lastVolume = volume;
+  // Smooth the tiny steps while dragging. The page mute on pause and seek still wins.
+  if (output) output.gain.setTargetAtTime(volume / 100, output.context.currentTime, 0.008);
+  say('volume', volume);
+}
 let tune = 1;
 function tuneStream(m) { m.preservesPitch = false; m.defaultPlaybackRate = tune; m.playbackRate = tune; } // (default: a file that's still to load begins with that one)
 function setTune(x) {
@@ -1387,6 +1463,8 @@ function setSee(k, s, on) {
 }
 /** Another player's view (followed, and his tank is there). */
 const other = () => eyes === 1 && !!who && chasing;
+// In a replay the game has no local tank. Use the tank under the camera for the carried flag.
+window.__tkRpFlag = (carrier) => eyes === 1 && carrier != null && idOf(carrier) === (other() ? who : ME);
 /** The recorder's tank has the plate others see: in another player's view and as the spectator, for whom it is a tank like every other. */
 const plated = () => eyes === 2 || other();
 function teamed() { const me = players().find((p) => p.me); return !!me && /_[AB]$/.test(me.team); }
@@ -1618,7 +1696,7 @@ function tabMark() {
 // ------------------------------------------------------------------- the two views
 // 1 = a player's: the recorder: what he saw (with keyboard controls the game's camera follows the turret, and so does the recorded one). 2 = the spectator's. Not the game's own one:
 // that hangs on the replay's clock, it would stand still with it and crawl in slow motion. Its numbers are the game's ("FreeCamera", "SpectatorCamera"): units and seconds
-const FLY = { speed: 10000, vertical: 0.8, push: 14000, brake: 4, stop: 0.35, look: (0.1 * Math.PI) / 180, steep: 1.5393804, softTurn: 0.1, softGo: 0.22 }; // (softTurn, softGo: the smooth camera, s each of its two steps takes; push: speeding up; brake: the other way round it's so much harder; stop: s until it stands; look: per pixel of the mouse)
+const FLY = { speed: 10000, vertical: 0.9, push: 14000, brake: 4, stop: 0.35, look: (0.1 * Math.PI) / 180, steep: 1.5393804, softTurn: 0.1, softGo: 0.22 }; // (softTurn, softGo: the smooth camera, s each of its two steps takes; push: speeding up; brake: the other way round it's so much harder; stop: s until it stands; look: per pixel of the mouse)
 const WAYS = { KeyW: [0, 1], KeyS: [0, -1], KeyD: [1, 1], KeyA: [1, -1], ControlLeft: [2, 1], ShiftLeft: [2, -1] }; // (0 = where it looks, 1 = to the right, 2 = up)
 const PACES = [0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1, 1.25, 1.5, 2, 2.5, 3, 4]; // spectator flight
 const RATES = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]; // playback
@@ -1921,7 +1999,7 @@ function tabKey(down) {
   if (tabTook && spot && !turn && lockMouse) { turn = { down: false, from: 0, x: 0, y: 0, cx: 0, cy: 0, way: 0, locked: false }; takeMouse(); }
   tabTook = false;
 }
-window.addEventListener('blur', () => { tabTook = false; timelineKey = ''; held.clear(); endTurn(); });
+window.addEventListener('blur', () => { slide = false; tabTook = false; timelineKey = ''; held.clear(); endTurn(); });
 // (another size: the game's picture is empty until it draws again, the kept ones don't fit. The client lays its HUD out again a moment later, by the replay's clock: standing still, that never comes)
 let sized = 0;
 window.addEventListener('resize', () => {
@@ -1934,9 +2012,10 @@ window.addEventListener('resize', () => {
 
 // ------------------------------------------------------------------- the window: nothing in the game can be clicked or pressed (but Tab), a text over it
 const KEYS = ['keydown', 'keyup', 'keypress'];
-const MOUSE = ['mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu', 'wheel', 'pointerdown', 'pointerup', 'mousemove', 'pointermove', 'touchstart', 'touchmove', 'touchend'];
+const MOUSE = ['mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu', 'wheel', 'pointerdown', 'pointerup', 'pointercancel', 'mousemove', 'pointermove', 'touchstart', 'touchmove', 'touchend'];
 for (const k of [...KEYS, ...MOUSE]) {
   window.addEventListener(k, (e) => {
+    if (music && music.owns(e)) return;
     if (KEYS.includes(k) && e.code === 'Tab') { tabKey(k === 'keydown'); return; }
     let own_ = false; // (the browser may do its part: the players' search field and list)
     try {
@@ -2080,6 +2159,13 @@ svg { width: 16px; height: 16px; fill: currentColor; pointer-events: none }
 .menu.on { opacity: 1; visibility: visible; transform: none; transition: opacity .15s, transform .15s }
 /* (the speed's is on the left, beside play: 9 + 36 + 10 + 32 + 10 + 78 / 2 - 264 / 2) */
 .menu.speed { left: 4px }
+.menu.volume { left: 68px; width: 208px; padding: 10px 16px 6px }
+.volume-row { display: flex; align-items: center; gap: 7px; color: #dcebf4 }
+.volume-row span { flex: 1 }
+.volume-row b { font-weight: 500; font-variant-numeric: tabular-nums }
+[data-do=volume], [data-do=mute] { width: 32px; height: 32px; margin-left: -4px; border-radius: 50% }
+[data-do=volume] svg, [data-do=mute] svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round }
+.quiet-audio .a, [data-do=volume]:not(.quiet-audio) .b, [data-do=mute]:not(.quiet-audio) .b { display: none }
 .now { text-align: center; font-size: 18px; font-variant-numeric: tabular-nums }
 .ends span { flex: 1; text-align: center } .ends span:first-child { text-align: left } .ends span:last-child { text-align: right }
 .ends { display: flex; margin: -4px 0 12px; font-size: 11px; color: #8fb2c6 }
@@ -2162,6 +2248,8 @@ ICON.marks = 'M8 1.9l1.8 3.8 4.1.5-3 2.9.8 4.1L8 11.2l-3.7 2 .8-4.1-3-2.9 4.1-.5
 ICON.snap = 'M3.500 2.500h3v5.500a1.500 1.500 0 0 0 3 0V2.500h3v5.500a4.500 4.500 0 0 1-9 0zM3.500 5.200h3M9.500 5.200h3';
 ICON.fps = 'M2.500 11.500a5.500 5.500 0 1 1 11 0M8 11.500l2.800-3.600';
 ICON.list = 'M2.500 4h8M2.500 8h8M2.500 12h4.500M10.500 9.800v4.400l3.500-2.200z';
+ICON.speaker = 'M1 6h3l4-3.5v11L4 10H1zM10.5 5.5a3.7 3.7 0 0 1 0 5M12.5 3.5a6.5 6.5 0 0 1 0 9';
+ICON.silent = 'M1 6h3l4-3.5v11L4 10H1zM11 6l4 4M15 6l-4 4';
 // (the playback menu's cogwheel, his word: eight teeth round a ring)
 ICON.cog = (() => { const p = []; for (let i = 0; i < 8; i++) for (const [r, d] of [[5.2, -0.3], [7, -0.17], [7, 0.17], [5.2, 0.3]]) { const b = (i / 8) * 2 * Math.PI + d; p.push(`${(8 + r * Math.cos(b)).toFixed(2)} ${(8 + r * Math.sin(b)).toFixed(2)}`); } return `M${p.join('L')}zM8 5.800a2.200 2.200 0 1 0 0 4.400a2.200 2.200 0 0 0 0-4.400z`; })();
 ICON.players = 'M8 7.600a2.800 2.800 0 1 0 0-5.600a2.800 2.800 0 0 0 0 5.600zM2.800 14c0-2.600 2.300-4.200 5.200-4.200s5.200 1.600 5.200 4.200';
@@ -2202,20 +2290,27 @@ const clock = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${
 // (the slider: 1x in its middle, 0.1x on the left, 2x on the right, in steps of 0.05)
 const speedOf = (f) => (Math.abs(f - 0.5) < 0.03 ? 1 : Math.round((f < 0.5 ? 0.1 + 1.8 * f : 2 * f) * 20) / 20);
 const placeOf = (x) => (x < 1 ? (x - 0.1) / 1.8 : x / 2);
+function adjustSlider(e) {
+  if (slide === 'volume') setVolume(Math.round(part(bar.level, e) * 100));
+  else setSpeed(speedOf(part(bar.slide, e)));
+}
 function buildBar() {
   if (!document.documentElement || bar) return;
   const host = document.createElement('div'), root = host.attachShadow({ mode: 'open' });
   root.innerHTML = `<style>${CSS}</style><div class="bar"><div data-do="play">${svg('pause', 'a')}${svg('play', 'b')}</div><div data-do="start">${svg('start')}</div>
-<div data-do="menu">${svg('cog')}<span></span></div><div class="time at"></div><div class="line way"><i></i><i class="done"></i><p></p><q></q><b></b><s></s><div class="zoom"><span><u class="l"></u><u class="r"></u></span><em class="here on"></em><em class="cue"></em></div></div><div class="time all"></div><div data-do="marks">${svg('marks')}</div><div data-do="cam">${svg('cam')}</div><div data-do="players">${svg('players')}</div><div data-do="set">${svg('set')}</div><div data-do="shelf">${svg('list')}<u>R</u></div><div data-do="hide">${svg('hide')}<u>T</u></div>
+<div data-do="menu">${svg('cog')}<span></span></div><div data-do="volume" aria-label="Replay volume">${svg('speaker', 'a')}${svg('silent', 'b')}</div><div class="time at"></div><div class="line way"><i></i><i class="done"></i><p></p><q></q><b></b><s></s><div class="zoom"><span><u class="l"></u><u class="r"></u></span><em class="here on"></em><em class="cue"></em></div></div><div class="time all"></div><div data-do="marks">${svg('marks')}</div><div data-do="cam">${svg('cam')}</div><div data-do="players">${svg('players')}</div><div data-do="set">${svg('set')}</div><div data-do="shelf">${svg('list')}<u>R</u></div><div data-do="hide">${svg('hide')}<u>T</u></div>
 <div class="menu views"><div data-do="view" data-n="1">Player's view<u>F1</u></div><div data-do="view" data-n="2">Spectator<u>F2</u></div><div data-do="smooth"><span>Smooth camera</span><em></em><u>F3</u></div><div class="how">W A S D to fly<br>Left Ctrl up, left Shift down<br>Wheel for flight speed<br>T + wheel for playback speed<br>Drag to look around, Esc to stop</div></div>
 <div class="menu marks"><div class="whose"><span>Highlights</span><i></i></div>${MARKS.map(([k, text, mine], i) => `<div data-do="mark" data-k="${k}" class="${!mine && MARKS[i - 1][2] ? 'every' : ''}"><b class="${PIN_SHAPE[k] || ''}"></b><span>${text}</span><u></u><em></em></div>`).join('')}<div data-do="snap" class="every">${svg('snap')}<span>Snap to highlight</span><em></em></div><div class="keys"><span>Previous / next</span><u>\u2191</u><u>\u2193</u></div><div class="keys zoomkey"><span>Back to the marker</span><u>Backspace</u></div><div class="keys zoomkey"><span>Zoom the timeline</span><u>Alt + wheel</u></div><div class="keys zoomkey"><span>Move along it</span><u>Ctrl + wheel</u></div></div>
 <div class="menu players"><input type="text" placeholder="Search" maxlength="40" spellcheck="false" autocomplete="off"><div class="list"></div><div data-do="auto"><span>Auto switch</span><em></em><u>F4</u></div><div class="keys"><span>Previous / next</span><u>F6</u><u>F7</u></div></div>
 <div class="menu see${RAIL ? '' : ' no'}"><div class="grid"><span></span><b>Your team</b><b>Enemy team</b>${[['hp', 'HP bar'], ['gun', 'Reload bar'], ['far', 'Unlimited draw distance']].map(([k, text]) => `<span>${k === 'far' ? svg('far') : `<i class="${k}"></i>`}${text}</span><div data-do="see" data-k="${k}" data-s="0"><em></em></div><div data-do="see" data-k="${k}" data-s="1"><em></em></div>`).join('')}</div><div class="how">Enemies' HP, others' reload: Railgun Master only</div><div class="more">${[['hide', 0, 'chat', 'Hide chat'], ['hide', 1, 'tip', 'Hide tooltips'], ['radar', 0, 'radar', 'Player\'s radar'], ['radar', 1, 'radar', 'Spectator\'s radar'], ['info', 0, 'players', 'Player info'], ['info', 1, 'fps', 'FPS & ping']].map(([k, s, n, text]) => `<div data-do="see" data-k="${k}" data-s="${s}">${svg(n)}${text}<em></em></div>`).join('')}</div></div>
+<div class="menu volume"><div class="volume-row"><div data-do="mute" aria-label="Mute or restore replay audio">${svg('speaker', 'a')}${svg('silent', 'b')}</div><span>Volume</span><b></b></div><div class="line level"><i></i><i class="done"></i><b></b></div></div>
 <div class="menu speed"><div class="now"></div><div class="line slide"><i></i><i class="done"></i><b></b></div><div class="ends"><span>0.1x</span><span>1x</span><span>2x</span></div>
 <div class="speeds">${SPEEDS.map((x) => `<div data-do="speed" data-x="${x}">${x}x</div>`).join('')}</div><div class="how">T + wheel for playback speed</div><div class="pms">${[['auto', 'Autoplay'], ['repeat', 'Repeat'], ['shuffle', 'Shuffle']].map(([k, t]) => `<div data-do="pm" data-k="${k}"><span>${t}</span><em></em></div>`).join('')}</div></div>
 <div class="next"><div data-do="next"><div class="np"><img alt=""></div><div class="nt"><span>NEXT</span><i></i></div><svg class="ring" viewBox="0 0 30 30"><circle class="bg" cx="15" cy="15" r="13"/><circle class="run" cx="15" cy="15" r="13"/></svg></div><div data-do="nextx">Cancel</div></div></div>`;
   const q = (s) => root.querySelector(s);
   bar = { host, root, box: q('.bar'), who: q('[data-do=players]'), people: q('.menu.players'), search: q('input'), list: q('.list'), auto: q('[data-do=auto]'), listed: '', found: [], play: q('[data-do=play]'), at: q('.at'), all: q('.all'), line: q('.way'), done: q('.way .done'), pins: q('.way p'), pinSign: '', near: null, snap: null, downX: 0, star: q('[data-do=marks]'), hl: q('.menu.marks'), whose: q('.whose i'), rows: [...root.querySelectorAll('[data-do=mark]')], snapRow: q('[data-do=snap]'), zoom: q('.zoom'), thumb: q('.zoom span'), zoomL: q('.zoom .l'), zoomR: q('.zoom .r'), zoomNow: q('.zoom em.here'), zoomCue: q('.zoom em.cue'), cue: q('.way q'), pinView: '', knob: q('.way b'), tip: q('.way s'), button: q('[data-do=menu]'), label: q('[data-do=menu] span'),
+    speaker: q('[data-do=volume]'), volume: q('.menu.volume'), mute: q('[data-do=mute]'), percent: q('.volume-row b'),
+    level: q('.level'), levelDone: q('.level .done'), levelKnob: q('.level b'),
     shelfBtn: q('[data-do=shelf]'), pms: [...root.querySelectorAll('[data-do=pm]')], next: q('.next'), nextImg: q('[data-do=next] img'), nextName: q('[data-do=next] .nt i'), nextRun: q('.ring .run'), nextSign: '', right: -1,
     menu: q('.menu.speed'), gear: q('[data-do=set]'), see: q('.menu.see'), sees: [...root.querySelectorAll('[data-do=see]')], cam: q('[data-do=cam]'), views: q('.menu.views'), view: [...root.querySelectorAll('[data-do=view]')], smooth: q('[data-do=smooth]'), now: q('.menu.speed .now'), slide: q('.slide'), slideDone: q('.slide .done'), slideKnob: q('.slide b'), speeds: [...root.querySelectorAll('[data-do=speed]')] };
   for (const r of bar.rows) { const c = PIN[r.dataset.k] ?? '#4aa3ff'; if (c) r.querySelector('b').style.setProperty('--c', c); } // (flags: as his team's look)
@@ -2273,7 +2368,7 @@ function hint(text, ms = 1000, left = false) {
   hinted.host.toggleAttribute('on', true);
   real.timeout(() => { if (hinted.n === n) hinted.host.toggleAttribute('on', false); }, ms);
 }
-/** The speed's menu, the views', the players', the bars' settings, the highlights' ('speed', 'views', 'players', 'see', 'marks', '' = none). */
+/** Only one timeline menu at a time. An empty string closes it. */
 function openMenu(which) { if (menu !== which) { menu = which; tellEsc(); } }
 let escMine = false;
 /** Whose is Esc: the page's (a menu is open, the mouse turns the view) or the window's, which closes with the second one? */
@@ -2376,6 +2471,7 @@ function pinColour(m) {
 }
 const PIN_SHAPE = { home: 'f', flags: 'f', gold: 'g', round: 'r', full: 'u', thin: 'd' }, PIN_RANK = ['kills', 'deaths', 'hits', 'multi', 'flags', 'home', 'full', 'thin', 'gold', 'round'];
 function mouse(k, e) {
+  if (k === 'pointercancel') { slide = false; drag = scroll = null; pressed = false; return; }
   if (k === 'wheel' && timelineKey) timelineKey = 'wheel';
   // (the spectator looks around: not for the bar. The mouse is put back where it was afterwards: not a move either)
   if (turn && (k === 'mousemove' || k === 'pointermove')) {
@@ -2411,7 +2507,7 @@ function mouse(k, e) {
       return;
     }
     const by = e.deltaY || (e.shiftKey ? e.deltaX : 0); // Shift while descending can send the wheel sideways.
-    if (!by || (!spot && !timelineKey && (e.altKey || (e.buttons & 2)))) return;
+    if (!by || (!spot && !timelineKey)) return;
     const fly = !!spot && !timelineKey;
     if (wheel * by < 0 || fly !== wheelFly) wheel = 0;
     wheelFly = fly;
@@ -2427,19 +2523,20 @@ function mouse(k, e) {
     const over_ = drag == null && !slide && !scroll && way.includes(bar.line) && !way.includes(bar.zoom);
     hover = over_ ? timeAt(e) : null;
     bar.near = over_ ? markAt(e) : null;
-    if (slide) setSpeed(speedOf(part(bar.slide, e)));
+    if (slide) adjustSlider(e);
   }
   if (k === 'pointerdown') {
     pressed = !menu && !way.includes(bar.host); // (with the menu open a click beside it only closes that)
-    if (menu && ![bar.menu, bar.button, bar.views, bar.cam, bar.people, bar.who, bar.see, bar.gear, bar.hl, bar.star].some((x) => way.includes(x))) openMenu('');
+    if (menu && ![bar.menu, bar.volume, bar.speaker, bar.button, bar.views, bar.cam, bar.people, bar.who, bar.see, bar.gear, bar.hl, bar.star].some((x) => way.includes(x))) openMenu('');
     if (way.includes(bar.next)) pressed = false;
     if (turn) { turn.down = true; turn.from = turn.way; } else if (pressed && spot) turn = { down: true, from: 0, x: 0, y: 0, cx: e.clientX, cy: e.clientY, way: 0, locked: false };
     if (e.button !== 0) return;
     if (way.includes(bar.zoom)) { if (bar.zoom.setPointerCapture) bar.zoom.setPointerCapture(e.pointerId); grabScroll(e, way); return; }
-    const l = way.find((x) => x === bar.line || x === bar.slide);
+    const l = way.find((x) => x === bar.line || x === bar.slide || x === bar.level);
     if (!l) return;
     if (l.setPointerCapture) l.setPointerCapture(e.pointerId); // (goes on beside it)
-    if (l === bar.line) { const m = SNAP ? markAt(e) : null; bar.snap = m; bar.downX = e.clientX; drag = m ? Math.max(tape.from, m.t - HL.lead) : timeAt(e); } else { slide = true; setSpeed(speedOf(part(l, e))); }
+    if (l === bar.line) { const m = SNAP ? markAt(e) : null; bar.snap = m; bar.downX = e.clientX; drag = m ? Math.max(tape.from, m.t - HL.lead) : timeAt(e); }
+    else { slide = l === bar.level ? 'volume' : 'speed'; adjustSlider(e); }
   }
   if (k === 'pointerup') { const to = drag; drag = null; bar.snap = null; slide = false; scroll = null; if (to != null) { setCue(to); jump(to); } }
   if (k !== 'click') return;
@@ -2448,6 +2545,8 @@ function mouse(k, e) {
   if (b.dataset.do === 'play') toggle();
   if (b.dataset.do === 'start') jump(tape.from);
   if (b.dataset.do === 'menu') openMenu(menu === 'speed' ? '' : 'speed');
+  if (b.dataset.do === 'volume') openMenu(menu === 'volume' ? '' : 'volume');
+  if (b.dataset.do === 'mute') setVolume(volume ? 0 : lastVolume);
   if (b.dataset.do === 'cam') openMenu(menu === 'views' ? '' : 'views');
   if (b.dataset.do === 'players') openMenu(menu === 'players' ? '' : 'players');
   if (b.dataset.do === 'set') openMenu(menu === 'see' ? '' : 'see');
@@ -2473,13 +2572,13 @@ function draw() {
   roomStep();
   tellEsc();
   // (held up with T: not over Tab's last rows; the manager's panel open: up)
-  const on = playing && !dead && !gone && ((over && !view) || drag != null || slide || scroll || inside || menu === 'players' || (jumping && !hush) || real.now() - awake < 2500 || (pinned && !tabOpen()) || !!(shelf && shelf.isOpen()));
+  const on = playing && !dead && !gone && ((over && !view) || drag != null || !!slide || scroll || inside || menu === 'players' || (jumping && !hush) || real.now() - awake < 2500 || (pinned && !tabOpen()) || !!(shelf && shelf.isOpen()));
   barUp = on;
   if (on !== bar.host.hasAttribute('on')) bar.host.toggleAttribute('on', on);
   // (the mouse pointer: with the bar, and without it (put away) as long as the mouse moves)
-  const see = on || !playing || dead || real.now() - moved < 2500;
+  const see = on || !playing || dead || (music && music.open()) || real.now() - moved < 2500;
   if (see !== arrow) { arrow = see; document.documentElement.style.cursor = see ? '' : 'none'; }
-  if (!on) { hover = null; bar.near = null; openMenu(''); bar.menu.classList.remove('on'); bar.views.classList.remove('on'); bar.people.classList.remove('on'); bar.see.classList.remove('on'); bar.hl.classList.remove('on'); if (bar.root.activeElement) bar.root.activeElement.blur(); shown = ''; return; }
+  if (!on) { hover = null; bar.near = null; openMenu(''); bar.volume.classList.remove('on'); bar.menu.classList.remove('on'); bar.views.classList.remove('on'); bar.people.classList.remove('on'); bar.see.classList.remove('on'); bar.hl.classList.remove('on'); if (bar.root.activeElement) bar.root.activeElement.blur(); shown = ''; return; }
   if (menu === 'players') drawPlayers();
   drawNext();
   const len = tape.end - tape.from || 1, at = Math.min(len, Math.max(0, (view ? view.f.t : pos()) - tape.from)), stands = paused || (over && !view), to = Math.min(len, drag != null ? drag - tape.from : goal != null && !refill ? goal - tape.from : at); // (refill: the run behind a kept picture isn't where he is)
@@ -2488,7 +2587,7 @@ function draw() {
   // (the label: at a highlight what it is, at its moment)
   const pin = drag != null ? bar.snap : hover != null ? bar.near : null, tip = pin ? pin.t : drag != null ? drag : hover, tipAt = tip == null ? null : Math.min(len, Math.max(0, tip - tape.from));
   const whom = watched(), pins = shownMarks(), pinSign = JSON.stringify([whom, MARK_ON, pins.length, pins.length && pinColour(pins.find((m) => m.side) || pins[0])]);
-  const now_ = [vSign, !!scroll, SNAP, cue, pinSign, pin ? `${pin.t} ${pin.k}` : '', menu === 'marks' ? nameOf(whom) : '', Math.round(X(at) * 20), Math.round(X(to) * 20), clock(to), stands, speed, menu, eyes, who, !!auto, smooth, drag != null, slide, tipAt == null ? '' : Math.round(X(tipAt) * 20), JSON.stringify(SEE), menu === 'see' ? bar.sees.map((x) => +seeCan(x.dataset.k, Number(x.dataset.s))).join('') : '', shelf ? JSON.stringify([shelf.isOpen(), shelf.sw.auto, shelf.sw.repeat, shelf.sw.shuffle]) : ''].join();
+  const now_ = [vSign, !!scroll, SNAP, cue, pinSign, pin ? `${pin.t} ${pin.k}` : '', menu === 'marks' ? nameOf(whom) : '', Math.round(X(at) * 20), Math.round(X(to) * 20), clock(to), stands, speed, volume, !!output, menu, eyes, who, !!auto, smooth, drag != null, slide, tipAt == null ? '' : Math.round(X(tipAt) * 20), JSON.stringify(SEE), menu === 'see' ? bar.sees.map((x) => +seeCan(x.dataset.k, Number(x.dataset.s))).join('') : '', shelf ? JSON.stringify([shelf.isOpen(), shelf.sw.auto, shelf.sw.repeat, shelf.sw.shuffle]) : ''].join();
   if (now_ === shown) return;
   shown = now_;
   bar.tip.classList.toggle('on', tipAt != null);
@@ -2533,7 +2632,17 @@ function draw() {
   bar.all.textContent = clock(len);
   bar.play.classList.toggle('stands', stands);
   bar.line.classList.toggle('held', drag != null);
-  bar.slide.classList.toggle('held', slide);
+  bar.slide.classList.toggle('held', slide === 'speed');
+  bar.speaker.style.display = output ? '' : 'none';
+  bar.speaker.classList.toggle('on', menu === 'volume');
+  bar.volume.classList.toggle('on', menu === 'volume');
+  bar.level.classList.toggle('held', slide === 'volume');
+  bar.speaker.classList.toggle('quiet-audio', !volume);
+  bar.mute.classList.toggle('quiet-audio', !volume);
+  if (bar.lastLevel !== volume) {
+    bar.lastLevel = volume;
+    bar.percent.textContent = bar.levelDone.style.width = bar.levelKnob.style.left = `${volume}%`;
+  }
   bar.button.classList.toggle('on', menu === 'speed');
   bar.cam.classList.toggle('on', menu === 'views');
   bar.cam.classList.toggle('other', eyes !== 1);
@@ -2605,7 +2714,7 @@ async function goNext() {
     const c = shelf.nextCard();
     if (!c) break;
     n.card = c;
-    const why = await shelf.play(c.id);
+    const why = await shelf.play(c.id, true);
     if (!why) return; // (the window loads it now)
     if (why === 'busy') break;
     hint(why, 2000);
@@ -2829,7 +2938,8 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
   el.find.value = typeof carry.search === 'string' ? carry.search : '';
   const typedNow = () => String(el.find.value || '').trim().toLowerCase();
   el.find.addEventListener('input', () => { S.drawn = null; render(); });
-  const keepSw = () => { o.say('shelf', JSON.stringify(sw)); };
+  // The main-menu picker is always visible here. Its open state must never carry over to playback.
+  const keepSw = () => { o.say('shelf', JSON.stringify(o.alone ? { ...sw, open: false } : sw)); };
 
   // what the cards say
   const clockOf = (ms) => { const s = Math.max(0, Math.round((ms || 0) / 1000)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60; return h ? `${h}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}` : `${m}:${String(x).padStart(2, '0')}`; };
@@ -3011,13 +3121,18 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
     if (await o.invoke('tk:rp-del', c.id)) { S.cards = S.cards.filter((x) => x !== c); if (S.pop === c.id) popSet(null); render(); } else flash('Not deleted');
   }
   /** Plays a card's replay in this window: what plays now goes (the window loads it as any replay). -> '' or why not (the card turns pale, its reason on it). */
-  async function play(id) {
+  async function play(id, automatic = false) {
     if (S.busy || id === o.id) return 'busy';
     S.busy = id; render();
+    // The next page reads the saved switches as it starts, before invoke can return here.
+    const close = !automatic && !o.alone && sw.open;
+    if (o.alone) keepSw();
+    else if (close) setOpen(false);
     o.say('carry', JSON.stringify({ speed: o.speed ? o.speed() : 1, search: String(el.find.value || ''), played: [...S.played].slice(-1000) }));
     let why = '';
     try { const r = await o.invoke('tk:rp-open', id); why = typeof r === 'string' ? r.slice(0, 120) : ''; } catch (e) { why = 'This replay can\'t be played'; }
     S.busy = null;
+    if (why && close && !sw.open) setOpen(true);
     if (why) { S.failed.set(id, why.replace(/^This replay (is|can't)/, (m, v) => (v === 'is' ? 'It\'s' : 'Can\'t'))); flash(why); if (S.drawn === id) S.drawn = null; }
     render();
     return why || '';

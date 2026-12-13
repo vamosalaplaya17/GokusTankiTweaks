@@ -1032,7 +1032,7 @@ test('replay page: F2 = the spectator: from where the player looks, flies in rea
   assert.ok(Math.abs(on[0] * Math.cos(yaw) + on[1] * Math.sin(yaw)) < 3 && Math.hypot(...on) > 600, `where it looks: ${on}`);
   assert.ok(Math.abs(-side[0] * Math.sin(yaw) + side[1] * Math.cos(yaw)) < 3 && side[0] * Math.cos(yaw) + side[1] * Math.sin(yaw) > 600 && side[2] === 0, `to the right: ${side}`);
   assert.ok(up[0] === 0 && up[1] === 0 && up[2] > 600 && Math.abs(down[2] + up[2]) < 60, `up: ${up}, down: ${down}`);
-  assert.ok(Math.abs(up[2] / Math.hypot(...side) - 0.8) < 0.02, 'Ctrl and Shift move 20% slower than strafing');
+  assert.ok(Math.abs(up[2] / Math.hypot(...side) - 0.9) < 0.02, 'Ctrl and Shift move 10% slower than strafing');
   assert.ok(Math.abs(both[0] - on[0]) < 60 && Math.abs(both[1] - on[1]) < 60 && both[2] > on[2] + 600, `up and on: ${both}`);
   assert.ok(Math.abs(S().pos - at) <= 10, `the replay stands: ${at} -> ${S().pos}`);
   P.window.__tkReplay.setSpeed(0.1);
@@ -1188,14 +1188,48 @@ test('replay page: the spectator: the right mouse button or Alt + the mouse whee
   assert.ok(soon > 0 && soon < 0.3 && Math.abs(was - yaw() - 200 * px) < 1e-6, `${soon}, then ${was - yaw()}`);
   assert.equal(S().errors, 0);
 });
-test('replay page: wheel adjusts flight in spectator mode, playback in player view. Hold T for playback or tap T for the bar', async () => {
+test('replay volume changes before pointerup, stays independent of speed and restores after mute', async () => {
+  const P = page(tape(LONG()), null, (w, d, p) => { filmed(w, d, p); p.T = { volume: 35 }; });
+  const node = { gain: { setTargetAtTime(v) { this.value = v; } }, context: { currentTime: 1 }, connect(to) { this.to = to; } };
+  const ctx = { createGain: () => node, destination: {} };
+  assert.equal(P.window.__tkRpOutput(ctx), node);
+  assert.equal(node.to, ctx.destination);
+  assert.equal(node.gain.value, 0.35);
+  await connect(P); say(P, 1);
+  for (const f of P.watchers) f();
+  await P.run(1000, 8);
+  const R = P.window.__tkReplay, b = R.bar();
+  b.level.getBoundingClientRect = () => ({ left: 10, width: 100 });
+  const drag = (kind, clientX) => hit(P, kind, { clientX, button: 0, composedPath: () => [b.level, b.volume, b.host] });
+  const click = k => hit(P, 'click', { composedPath: () => [{ dataset: { do: k } }, b.host] });
+  click('volume');
+  drag('pointerdown', 30);
+  assert.equal(node.gain.value, 0.2);
+  drag('pointermove', 85);
+  assert.equal(node.gain.value, 0.75);
+  drag('pointerup', 85);
+  drag('pointermove', 65);
+  assert.equal(node.gain.value, 0.75);
+  assert.equal(R().speed, 1);
+  click('mute'); assert.equal(node.gain.value, 0);
+  click('mute'); assert.equal(node.gain.value, 0.75);
+  assert.deepEqual(P.said.filter(([what]) => what === 'volume').map(([, value]) => value), ['20', '75', '0', '75']);
+});
+
+test('replay page: plain wheel only adjusts spectator flight. Hold T for playback or tap T for the bar', async () => {
   const P = page(tape([...LONG(), cam(1400, 50, 0.6)].sort((x, y) => x.ms - y.ms)), null, filmed), S = () => P.window.__tkReplay(), R = P.window.__tkReplay, way = { composedPath: () => [], button: 0 };
   await connect(P); say(P, 1);
   for (const f of P.watchers) f();
   await P.run(4000, 8);
   const wheel = (n, more = {}) => { for (let i = 0; i < Math.abs(n); i++) hit(P, 'wheel', { ...way, deltaY: -Math.sign(n) * 100, deltaMode: 0, ...more }); };
+  const tDown = (more = {}) => hit(P, 'keydown', { code: 'KeyT', ...more });
+  const tUp = () => hit(P, 'keyup', { code: 'KeyT' });
+  wheel(2);
+  wheel(-1, { composedPath: () => [R.bar().line] });
+  assert.deepEqual([S().speed, S().pace], [1, 1], 'player view ignores plain wheel on the picture and timeline');
+  tDown();
   wheel(1);
-  assert.deepEqual([S().speed, S().pace, R.told()], [1.25, 1, 'Speed 1.25x'], 'his own view: a step up');
+  assert.deepEqual([S().speed, S().pace, R.told()], [1.25, 1, 'Speed 1.25x'], 'T + wheel: a step up');
   wheel(9);
   assert.deepEqual([S().speed, R.told()], [2, 'Speed 2x'], 'no further than the slider goes');
   wheel(-3); assert.equal(S().speed, 1.25);
@@ -1203,13 +1237,14 @@ test('replay page: wheel adjusts flight in spectator mode, playback in player vi
   R.setSpeed(0.6); wheel(-1); assert.equal(S().speed, 0.5);
   wheel(-9); assert.equal(S().speed, 0.1);
   hit(P, 'wheel', { ...way, deltaY: -10, deltaMode: 0 }); assert.equal(S().speed, 0.1, 'a touchpad: not with every bit');
+  tUp();
   wheel(1, { altKey: true }); wheel(1, { buttons: 2 });
   assert.deepEqual([S().speed, S().pace], [0.1, 1], 'with Alt or the right mouse button: nothing in his own view');
-  const tDown = (more = {}) => hit(P, 'keydown', { code: 'KeyT', ...more });
-  const tUp = () => hit(P, 'keyup', { code: 'KeyT' });
   tDown(); wheel(1); tUp();
   assert.deepEqual([S().speed, S().pace, S().pinned], [0.25, 1, false], 'T + wheel works in player view too');
   wheel(-1);
+  assert.equal(S().speed, 0.25, 'plain wheel does nothing after releasing T');
+  tDown(); wheel(-1); tUp();
   camNow(P);
   hit(P, 'keydown', { code: 'F2' });
   assert.equal(S().eyes, 2, 'spectator camera active');
@@ -1273,6 +1308,22 @@ const following = async (more = [], meta = undefined) => {
   await P.run(6000, 8);
   return { P, S, who };
 };
+
+test('replay page: only the player under the camera carries a small flag, nobody in spectator mode', async () => {
+  const { P } = await following([], { entry: { acc: '700000001' } });
+  const small = P.window.__tkRpFlag, me = { lo: 1, hi: 7 }, teammate = { lo: 2, hi: 7 };
+  const flags = () => [small(me), small(teammate), small(null)];
+  assert.deepEqual(flags(), [true, false, false]);
+  const view = async (code) => { hit(P, 'keydown', { code }); await P.run(24, 8); };
+  await view('F6');
+  assert.deepEqual(flags(), [false, true, false]);
+  await view('F2');
+  assert.deepEqual(flags(), [false, false, false]);
+  await view('F1');
+  assert.deepEqual(flags(), [false, true, false]);
+  await view('F1');
+  assert.deepEqual(flags(), [true, false, false]);
+});
 
 test('replay page: F6 / F7 = another player, from behind his turret; F2 starts there, F1 goes back to him, once more to the recorder', async () => {
   const { P, S, who } = await following(), near = (a, b, d = 1) => a.every((x, i) => Math.abs(x - b[i]) <= d), mine = P.cam, K = (code) => hit(P, 'keydown', { code });
@@ -1999,6 +2050,19 @@ test('replay window: the replay\'s switches (flight, bars, chat / tooltips, high
   a.cleanup();
 });
 
+test('replay window: the bundled panel contains Spotify controls and notes without the game menu or settings listeners', () => {
+  const { fns, cleanup } = load('src/replay-window.js', { expose: ['spotifyPanelSource'] });
+  try {
+    const source = fns.spotifyPanelSource({ code: read('src/preload.js') });
+    assert.match(source, /tk:toggle-spotify/);
+    assert.match(source, /tk:spotify-hotkey/);
+    assert.doesNotMatch(source, /tk:settings|tk:toggle-menu|require\(/);
+    assert.doesNotThrow(() => new Function(source));
+    assert.equal(fns.spotifyPanelSource(null), '');
+    assert.equal(fns.spotifyPanelSource({ code: source }), '', 'ignore incomplete panels');
+  } finally { cleanup(); }
+});
+
 test('replay window: only GETs of the game\'s page and static files leave it', () => {
   const { fns, cleanup } = load('src/replay-window.js', { expose: ['allowed'] });
   const ok = (u, m = 'GET') => fns.allowed(m, u);
@@ -2016,6 +2080,8 @@ test('the replay window\'s patches: each found once in today\'s script, the resu
   const { code } = await gameScript();
   const r = patcher.replayScript(code);
   assert.deepEqual(r.failed, []);
+  assert.equal(r.code.split('window.__tkRpFlag(').length, 2, 'one carried flag renderer');
+  assert.equal(r.code.split('window.__tkRpOutput(').length, 2, 'one replay audio output');
   assert.ok(r.code.includes('window.__tkHud.cam(') && r.code.includes('window.__tkVec='));
   const game = patcher.applyPatches(code).code;
   assert.ok(r.hud, 'with the client\'s patches: the player\'s HUD');
@@ -2054,7 +2120,7 @@ test('the replay window\'s patches: each found once in today\'s script, the resu
   // (a second copy of a place: nothing is guessed)
   const twice = code + code;
   assert.deepEqual(patcher.REPLAY_PATCHES.filter((p) => { try { return (p.apply(twice) || {}).code; } catch { return false; } }).map((p) => p.id), []);
-  assert.deepEqual(patcher.replayScript('').slow, ['replayFx', 'replayBlow', 'replayEmoji', 'replayFeed', 'replaySeed', 'replayPlate', 'replayRadar', 'replayTeamChat'], 'what only makes it faster doesn\'t stop a replay when it no longer fits');
+  assert.deepEqual(patcher.replayScript('').slow, ['replayFx', 'replayBlow', 'replayVolume', 'replayFlag', 'replayEmoji', 'replayFeed', 'replaySeed', 'replayPlate', 'replayRadar', 'replayTeamChat'], 'missing optional patches do not stop playback');
   assert.deepEqual(patcher.replayScript('').failed, ['endCamera', 'replayWatch', 'replayTank', 'replayFollow', 'replayPrefs', 'replayMe', 'replayTeam', 'replayBars', 'replayNumbers', 'replayScore', 'replayHud', 'replayParts', 'replayDot', 'replayScope', 'replaySound', 'replayNoUser', 'replayStay', 'replayDraw', 'replayLook', 'replayAgain']);
   const names = patcher.pageNames(read('src/replay-page.js'));
   assert.ok(Object.keys(names.classes).length >= 5);

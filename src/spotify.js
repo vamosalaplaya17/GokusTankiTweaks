@@ -748,4 +748,16 @@ function register(ipcMain, logger, fromGame = () => false) {
   });
 }
 
-module.exports = { register, hotkey, watch };
+// The replay window can control the existing session. Account setup and changes stay in the game.
+const REPLAY_ACTIONS = new Set(['state', 'wake', 'playlists', 'playContext', 'like', 'play', 'pause', 'next', 'prev', 'shuffle', 'repeat', 'volume', 'seek', 'cover']);
+async function replayAction(action, value) {
+  if (!REPLAY_ACTIONS.has(action)) return { error: 'Not available in replays' };
+  try {
+    const r = await ACTIONS[action](value);
+    if (r && r.loggedIn === false) return { loggedIn: false };
+    if (r && r.needLogin) return { error: 'Log in again from F9 in the game window.' };
+    return r;
+  } catch (e) { return { error: (e && e.message) || 'failed' }; }
+}
+
+module.exports = { register, hotkey, watch, replayAction };

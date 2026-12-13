@@ -56,7 +56,7 @@ const SWITCH = {
   // (the manager, stage 6: its panel open, the group shown, the playback menu's three switches)
   shelf: (o) => ({ open: !!(o && o.open === true), group: ['all', 'fav', 'friends'].includes(o && o.group) ? o.group : 'all', auto: !!(o && o.auto === true), repeat: !!(o && o.repeat === true), shuffle: !!(o && o.shuffle === true), showLeft: !(o && o.showLeft === false), showZero: !(o && o.showZero === false) }),
 };
-let shelfSet = SWITCH.shelf({});
+let shelfSet = SWITCH.shelf({}), volume = 100, editing = false, spotifyOpen = false;
 /*
  * From one replay to the next in this window (the manager, Autoplay), not kept on the disk: the replay's speed, what's typed in the panel's search, the
  * replays Shuffle has played (none twice until all were), where the list was scrolled to.
@@ -74,12 +74,13 @@ function readView() {
   // off at first). Kept from it: only what differed from how it was at first then. Since then the page says only what differs)
   if (isObj(d.marks) && Object.keys(MARKS_THEN).every((k) => k in d.marks)) d.marks = Object.fromEntries(Object.entries(d.marks).filter(([k, v]) => MARKS_THEN[k] !== v));
   flying = SWITCH.flying(d.flying); see = SWITCH.see(d.see); marks = SWITCH.marks(d.marks); shelfSet = SWITCH.shelf(d.shelf);
+  volume = Number.isInteger(d.volume) && d.volume >= 0 && d.volume <= 100 ? d.volume : 100;
 }
 const MARKS_THEN = { kills: true, deaths: true, multi: true, hits: true, home: true, flags: false, gold: true, round: true, snap: true };
 /** Written a moment after the last change (the mouse wheel changes the flight speed notch by notch). */
 function keepView(log) {
   clearTimeout(viewTimer);
-  viewTimer = setTimeout(() => { try { disk.write(viewFile(), JSON.stringify({ flying, see, marks, shelf: shelfSet }), { sync: false }); } catch (err) { if (log) log('replay window: switches not kept:', String((err && err.message) || err)); } }, 500);
+  viewTimer = setTimeout(() => { try { disk.write(viewFile(), JSON.stringify({ flying, see, marks, shelf: shelfSet, volume }), { sync: false }); } catch (err) { if (log) log('replay window: switches not kept:', String((err && err.message) || err)); } }, 500);
 }
 let win = null, job = null; // job = { script, tape, game, log, code (promise) }; the manager without a replay: { log, shelf: true }
 let ctx = null; // (what the window was opened with: log, icon, game, client, script, shelf (main.js replayShelf: the list, star, note, remove, file, check, ready); the next replay is opened with it)
@@ -225,7 +226,7 @@ function openShelf(o) {
 }
 /** Our own page loaded in it (the count of the game's loads starts again: a second one of its own = it wanted to start again). */
 function go(url) {
-  loads = 0; plays = false; escOn = false; asked = 0;
+  loads = 0; plays = false; escOn = false; editing = false; spotifyOpen = false; asked = 0;
   win.webContents.setAudioMuted(true); // (until it plays: a later round is run up to first)
   win.webContents.loadURL(url).catch(() => {}); // (a failed one: did-fail-load)
 }
@@ -235,6 +236,13 @@ function stop(text, why) {
   if (job) job.log('replay window:', why || text);
   if (!win || win.isDestroyed()) return;
   if (ctx && ctx.shelf) { job = { shelf: true, log: job ? job.log : () => {} }; cur = { alone: true, say: text }; go(SHELF); } else win.webContents.loadURL(NOTE(text)).catch(() => {});
+}
+// Only UI from our bundled preload. The manager has no game or client HUD of its own.
+function spotifyPanelSource(client) {
+  const code = client && client.code;
+  const start = code ? code.indexOf('// BEGIN shared Spotify panel') : -1;
+  const end = start < 0 ? -1 : code.indexOf('// END shared Spotify panel', start);
+  return end > start ? code.slice(start, end) : '';
 }
 /** The replay window (made once; the next replay plays in it). */
 function windowFor(o, title) {
@@ -249,7 +257,8 @@ function windowFor(o, title) {
   });
   const me = win, wc = win.webContents, log = (...a) => (job || o).log(...a);
   wc.ipc.on('tk:rp-tape', (ev) => {
-    const base = { flying, see, marks, shelf: shelfSet, carry, legacy: !!(ctx && ctx.client && ctx.client.settings && ctx.client.settings.legacyTeams), ram: { all: os.totalmem(), free: os.freemem() } };
+    const base = { flying, see, marks, shelf: shelfSet, volume, carry, legacy: !!(ctx && ctx.client && ctx.client.settings && ctx.client.settings.legacyTeams), ram: { all: os.totalmem(), free: os.freemem() } };
+    if (ctx && ctx.spotifyInput) base.spotifyUI = spotifyPanelSource(ctx.client);
     if (!cur || cur.alone) { ev.returnValue = { ...base, alone: true, say: (cur && cur.say) || '' }; return; }
     const cl = cur.client;
     ev.returnValue = { ...base, id: cur.id, about: cur.about, tape: cur.tape, game: cur.job.game, client: cl ? { code: cl.code, settings: { ...hudOf(cur.meta, cl.settings), ...NOT_HERE }, version: cl.version } : null };
@@ -257,6 +266,12 @@ function windowFor(o, title) {
   wc.ipc.handle('tk:rp-font', (_ev, name) => { const cl = cur && cur.client; return cl && cl.font && typeof name === 'string' ? cl.font(name) : null; });
   wc.ipc.on('tk:rp-say', (_ev, what, text) => {
     if (what === 'esc') { escOn = text === 'on'; return; }
+    if (what === 'editing') { editing = text === 'on'; return; }
+    if (what === 'spotify') { spotifyOpen = text === 'on'; return; }
+    if (what === 'volume') {
+      if (/^(?:\d{1,2}|100)$/.test(text)) { volume = Number(text); keepView(log); }
+      return;
+    }
     if (what === 'playing') plays = true;
     if (what === 'stuck') plays = false;
     if (what === 'flying') { const [pace, smooth] = String(text).split(' '); flying = SWITCH.flying({ pace, smooth: smooth === 'true' }); keepView(log); return; }
@@ -264,6 +279,10 @@ function windowFor(o, title) {
     if (what === 'carry') { try { carry = CARRY(JSON.parse(String(text))); } catch { /* as it was */ } return; }
     if (what === 'sound') { wc.setAudioMuted(text !== 'on'); return; } // (off: paused, jumping, slow)
     log(`replay window: ${String(what).slice(0, 20)} ${String(text).slice(0, 600)}`.trim());
+  });
+  wc.ipc.handle('tk:rp-spotify', (ev, action, value) => {
+    if (ev.senderFrame !== wc.mainFrame || !ctx || !ctx.spotifyAction || (!spotifyOpen && action !== 'cover')) return { error: 'Not available' };
+    return ctx.spotifyAction(action, value);
   });
   // the manager's panel (stage 6): its messages, on this window alone. A replay is named by its file's name, checked in main.js; never a path
   const S = () => ctx && ctx.shelf, named = (x) => typeof x === 'string' && replays.NAME.test(x);
@@ -289,6 +308,12 @@ function windowFor(o, title) {
   wc.on('render-process-gone', (_ev, d) => { if (d.reason !== 'clean-exit') stop('The replay stopped', `page process gone: ${d.reason}`); });
   wc.on('before-input-event', (ev, i) => {
     if (i.type !== 'keyDown') return;
+    if (ctx && ctx.spotifyInput && ctx.spotifyInput(i, ctx.from, editing, wc)) { ev.preventDefault(); return; }
+    if (i.key === 'Escape' && spotifyOpen) {
+      ev.preventDefault();
+      if (!i.isAutoRepeat) wc.send('tk:rp-spotify-esc');
+      return;
+    }
     if (i.key === 'Escape' && escOn) { asked = 0; return; }
     if (i.key === 'Escape') {
       // (while it plays: the first one goes to the page, which says so at the top; the second within 3 s (ESC_MS there) closes. Loading, or a text instead of it: at once)
@@ -311,6 +336,8 @@ module.exports = {
   open, openShelf, allowed, prepare, SCRIPT, SWITCH, CARRY,
   /** Is this the replay window (a BrowserWindow / its webContents)? */
   is: (x) => !!win && !win.isDestroyed() && (x === win || x === win.webContents),
+  focusedSpotify: () => win && !win.isDestroyed() && win.isFocused() && ctx && ctx.spotifyInput ? { from: ctx.from, target: win.webContents } : null,
+  closeSpotify: () => { if (spotifyOpen && win && !win.isDestroyed()) win.webContents.send('tk:spotify-close'); },
   close: () => { if (win && !win.isDestroyed()) win.close(); },
   /** Replays were deleted or added elsewhere (the match history): the manager's list anew. */
   changed: () => { if (win && !win.isDestroyed()) win.webContents.send('tk:rp-changed'); },

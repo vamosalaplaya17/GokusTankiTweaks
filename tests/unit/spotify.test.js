@@ -38,6 +38,21 @@ function spotify(server, again = null) {
 /** A request that never answers (only its time limit ends it). */
 const hang = (init) => new Promise((_res, rej) => { init.signal.addEventListener('abort', () => rej(init.signal.reason)); });
 
+test('replays use the existing Spotify session for playback without access to account management', async () => {
+  const sp = spotify(url => url.includes('/api/token')
+    ? sp.json(200, { access_token: 'A1', expires_in: 3600 }) : sp.json(200, PLAYING));
+  try {
+    const request = sp.s.exports.replayAction;
+    for (const action of ['login', 'logout', 'check', 'cancel', 'constructor', 'unknown']) {
+      assert.ok((await request(action)).error);
+    }
+    assert.equal(sp.calls.length, 0);
+    assert.equal((await request('state')).title, 'Song');
+    await request('volume', 32);
+    assert.match(sp.calls.at(-1), /volume_percent=32$/);
+  } finally { sp.s.cleanup(); }
+});
+
 test('a connection that never answers: an error after the time limit, not a hang; the next request works', async () => {
   let dead = true;
   const sp = spotify((url, init) => {

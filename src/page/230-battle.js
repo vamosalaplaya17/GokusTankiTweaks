@@ -331,21 +331,16 @@ window.addEventListener('wheel', (e) => {
     const oy = getComputedStyle(el).overflowY;
     if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1) return;
   }
-  const px0 = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+  const px0 = wheelPx(e);
   // A long list (scroll bar): the plain wheel scrolls it as usual (his pick), also with the mouse elsewhere on the screen:
-  // smoothly, towards a target quick notches add up to (each smooth scroll started from where the last one was); over the
+  // gliding towards a target quick notches add up to (wheelGlide, 0.3.4: was a smooth scrollTo per notch, which stalled); over the
   // list the browser's own scrolling. Ctrl + wheel goes through the battles (taken from the browser: it would zoom the
   // page). A short list: battle by battle either way.
   if (!e.ctrlKey && scroller && scroller.scrollHeight > scroller.clientHeight + 1) {
     if (scroller.contains(e.target)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    const base = scroller._tkTo != null ? scroller._tkTo : scroller.scrollTop;
-    const to = Math.max(0, Math.min(scroller.scrollHeight - scroller.clientHeight, base + px0));
-    scroller._tkTo = to;
-    scroller.scrollTo({ top: to, behavior: 'smooth' });
-    clearTimeout(scroller._tkToT);
-    scroller._tkToT = setTimeout(() => { scroller._tkTo = null; }, 450);
+    wheelGlide(scroller, px0);
     return;
   }
   const px = px0;

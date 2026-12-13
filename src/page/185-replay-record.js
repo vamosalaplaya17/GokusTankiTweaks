@@ -294,11 +294,15 @@ function recTick() {
 // (F5 / the window closed: what the last seconds brought)
 window.addEventListener('pagehide', () => { if (REC.cur) recSend(REC.cur, false); });
 const recKeys = new Set(); // (the rounds recorded in this page: the end screen's Save replay is there for them)
+const endKeepSeen = new Set(); // (the rounds whose end screen showed Save replay (240): never asked about in the lobby)
 
 /*
- * Manual (0.3.1, his wish 2026-12-10): after a battle, in the lobby, a notice at the bottom right like the update's asks about what wasn't kept on the end screen:
- * Keep / Discard. It stays until it's answered or the next battle begins (main.js throws them away then, and when the client closes: never answered = discarded).
+ * Manual (0.3.1, his wish 2026-12-10): after a battle, in the lobby, a notice at the bottom right like the update's asks about what wasn't kept:
+ * Keep / Discard. Only battles left before their result: a round whose end screen showed Save replay is thrown away unasked (0.3.4). Unanswered for 15 s it goes as Discard (0.3.4, his
+ * pick; a line along its bottom shrinks meanwhile; it waits while the mouse is on it or the client isn't the window in front). Also discarded: the next battle
+ * begins (main.js throws them away then) or the client closes.
  */
+const KEEP_NOTE_MS = 15000;
 let recPend = []; // (main.js tk:replay-pending: [{ key, map, mode, duration }])
 const recPendLabel = (p) => [p.map, modeShort(p.mode), p.duration == null ? '' : fmtDur(p.duration)].filter(Boolean).join(' ');
 const recPendAsk = () => ipcRenderer.invoke('tk:replay-pending').then((l) => { recPend = Array.isArray(l) ? l : []; recPendNotice(); }).catch(() => {});
@@ -309,10 +313,20 @@ function recPendNotice() {
   let el = document.querySelector('[data-tk-keepnote]');
   if (el && el._going) el = null;
   const inLobby = !!document.body && !accInBattle() && !!accFullscreenCell();
+  // (a round whose end screen showed Save replay and wasn't saved there: not wanted, thrown away here, never asked (0.3.4, his wish). Still being
+  // recorded ('later'): main tells again once it waits, then it goes)
+  const seen = inLobby ? recPend.filter((p) => endKeepSeen.has(p.key)) : [];
+  if (seen.length) {
+    recPend = recPend.filter((p) => !seen.includes(p));
+    for (const p of seen) ipcRenderer.invoke('tk:replay-keep', p.key, 'drop').catch(() => {});
+  }
   const l = inLobby ? recPend : [];
   if (!l.length) { if (el) updHide(el); return; }
   if (!document.getElementById('tk-keepnote-css')) {
-    const st = document.createElement('style'); st.id = 'tk-keepnote-css'; st.textContent = UPD_CSS.split('[data-tk-update]').join('[data-tk-keepnote]'); document.head.append(st);
+    const st = document.createElement('style'); st.id = 'tk-keepnote-css';
+    st.textContent = UPD_CSS.split('[data-tk-update]').join('[data-tk-keepnote]')
+      + '[data-tk-keepnote] .tm { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: rgba(118,255,51,.75); transform-origin: left; }';
+    document.head.append(st);
   }
   const key = l.map((p) => p.key).join(',');
   const fresh = !el;
@@ -330,20 +344,36 @@ function recPendNotice() {
   el._key = key;
   const n = l.length;
   el.innerHTML = `<div class="row"><div class="ic">${KEEP_NOTE_ICON}</div><div class="tx"><div class="t"></div><div class="s"></div></div></div>`
-    + '<div class="b"><button class="main" data-a="keep">Keep</button><button data-a="drop">Discard</button></div>';
+    + '<div class="b"><button class="main" data-a="keep">Keep</button><button data-a="drop">Discard</button></div><div class="tm"></div>';
   el.querySelector('.t').textContent = n === 1 ? 'Keep the replay?' : `Keep ${n} replays?`;
   el.querySelector('.s').textContent = l.slice(0, 3).map(recPendLabel).join(' · ') + (n > 3 ? ' …' : '');
   if (fresh) requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('in')));
-  el.onclick = async (e) => {
-    const a = e.target.closest('[data-a]');
-    if (!a || el._busy) return;
+  const answer = async (how) => {
+    if (el._busy) return;
     el._busy = true;
-    const how = a.getAttribute('data-a');
     for (const p of l) await ipcRenderer.invoke('tk:replay-keep', p.key, how).catch(() => {});
     recPend = recPend.filter((p) => !l.includes(p));
     updHide(el);
     if (how === 'keep') histReplaysAgain();
   };
+  el.onclick = (e) => {
+    const a = e.target.closest('[data-a]');
+    if (a) answer(a.getAttribute('data-a'));
+  };
+  // (15 s from now, again in full when what it asks about changed; only counted while it can be seen and the mouse isn't on it)
+  const tm = el.querySelector('.tm'), me = {};
+  el._timer = me;
+  let left = KEEP_NOTE_MS, last = performance.now();
+  const tick = (now) => {
+    if (el._timer !== me || el._going || el._busy || !el.isConnected) return;
+    const dt = Math.min(100, now - last);
+    last = now;
+    if (document.visibilityState === 'visible' && document.hasFocus() && !el.matches(':hover')) left -= dt;
+    tm.style.transform = `scaleX(${Math.max(0, left / KEEP_NOTE_MS)})`;
+    if (left <= 0) { answer('drop'); return; }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
 }
 setInterval(() => { try { recPendNotice(); } catch (e) { /* next time */ } }, 1000);
 

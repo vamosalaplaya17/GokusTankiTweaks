@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.4
+
+- Spotify shortcuts, the F9 panel and song notifications follow focus between the game and the replay window, including the replay picker.
+- Use the speaker on the replay timeline to adjust or mute replay audio. Replays remember your volume.
+- Replay and Spotify volume now change while you drag their sliders.
+- The mouse wheel only changes flight speed in spectator mode. Hold T and scroll to change playback speed in either view.
+- Flying up and down as a spectator is a little faster.
+- Choosing a replay from the main menu or the R panel closes the list. If the replay can't open, the list stays available.
+- The flag looks smaller and partly transparent when the player you're watching carries it. In free flight, it stays full size.
+- An open friends list scrolls with the mouse wheel wherever the mouse is: in the lobby, in Invite friends and in a battle's battle list.
+- Scrolling a long battle list with the mouse outside the list is smoother.
+- Save replay on the results screen is green and pulses until you click it.
+- A replay you didn't save on the results screen is discarded when you leave. The lobby only asks about battles you left before the results.
+- The lobby's "Keep the replay?" notice discards the replay after 15 seconds without an answer. It waits while the mouse is on it.
+
 ## 0.3.3
 
 - In replay spectator mode, scroll to change flight speed. Flying up and down is 20% slower. In player view, scrolling still changes playback speed.

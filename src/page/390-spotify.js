@@ -5,6 +5,7 @@
  * (spotify.js); this page only asks ('tk:spotify') and shows the answer. Draggable by its top bar
  * (settings.spotifyPos). Spotify is asked once a second while it's open; the bar runs on in between.
  */
+// BEGIN shared Spotify panel
 const SP_ICON = {
   note: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z"/></svg>',
   prev: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zM9.5 12 18 6v12z"/></svg>',
@@ -145,9 +146,9 @@ function openSpotify() {
   if (sp.el || settings.spotify === false) return;
   try { const nn = root && root.querySelector('.tk-spnote'); if (nn) nn.classList.remove('in'); } catch (e) { /* no note */ }
   sp.lockEl = null;
-  const held = document.pointerLockElement;
+  const held = !sp.layer && document.pointerLockElement;
   if (held) { sp.lockEl = held; try { document.exitPointerLock(); } catch (e) { /* nothing held */ } }
-  if (!document.getElementById('tk-spotify-css')) { const st = document.createElement('style'); st.id = 'tk-spotify-css'; st.textContent = SP_CSS; document.head.append(st); }
+  if (!(sp.layer || document).getElementById('tk-spotify-css')) { const st = document.createElement('style'); st.id = 'tk-spotify-css'; st.textContent = SP_CSS; (sp.layer || document.head).append(st); }
   const el = document.createElement('div');
   el.setAttribute('data-tk-spotify', '');
   el.innerHTML = `<div class="tks-head"><span class="tks-logo">${SP_ICON.note}</span><span class="tks-name">SPOTIFY</span><span class="tks-dev"></span>`
@@ -161,6 +162,7 @@ function openSpotify() {
   const head = el.querySelector('.tks-head');
   head.addEventListener('pointerdown', (e) => {
     if (e.target.closest('button')) return;
+    if (sp.layer) head.setPointerCapture(e.pointerId);
     const r = el.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
     const move = (ev) => {
       el.style.bottom = 'auto';
@@ -179,10 +181,11 @@ function openSpotify() {
   const sv = settings.spotifyPos, pos = sv && sv.v === 2 && Number.isFinite(sv.x) && Number.isFinite(sv.y) ? sv : null;
   if (pos && pos.x >= 0 && pos.x < innerWidth - 60 && pos.y >= 0 && pos.y < innerHeight - 40) { el.style.left = `${pos.x}px`; el.style.top = `${pos.y}px`; }
   else { el.style.left = '0px'; el.style.bottom = '40px'; }
-  document.body.append(el);
+  (sp.layer || document.body).append(el);
   // (slides up and fades in)
   requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('tks-in')));
   sp.el = el;
+  if (sp.onPanel) sp.onPanel(true);
   // Loading, the player, login and errors all have different heights. Fit before paint on each size change.
   sp.size = new ResizeObserver(() => {
     if (sp.el !== el) return;
@@ -226,7 +229,7 @@ function spOutside(e) {
 }
 /** The keyboard out of the panel, unless a text field has it (search, Client ID). */
 function spDropFocus(always = false) {
-  const a = document.activeElement;
+  const a = (sp.layer || document).activeElement;
   const el = sp.el || a && a.closest && a.closest('[data-tk-spotify]');
   if (!a || !el || !el.contains(a)) return;
   if (!always && a.tagName === 'INPUT' && a.type !== 'range') return;
@@ -251,6 +254,7 @@ function closeSpotify() {
   const el = sp.el;
   if (el) { el.classList.remove('tks-in'); el.style.pointerEvents = 'none'; setTimeout(() => el.remove(), 220); }
   sp.el = null;
+  if (sp.onPanel) sp.onPanel(false);
 }
 async function spPoll() {
   clearTimeout(sp.timer);
@@ -264,6 +268,7 @@ async function spPoll() {
   // (a like on its way: the heart stays as clicked, the answer may still be the old one)
   if (s && !s.error && sp.liking && sp.state && s.uri === sp.state.uri) s.liked = sp.state.liked;
   if (s && !s.error) {
+    if (s.canVolume && s.volume != null && sp.volTarget != null && (sp.volSending || sp.volTimer || Date.now() < sp.volUntil)) s.volume = sp.volTarget;
     sp.state = s; sp.at = Date.now();
     if (!(sp.errUntil > sp.at)) sp.err = '';
   } else if (s && s.error) { sp.state = { ...(sp.state || {}), loggedIn: s.loggedIn !== false }; sp.err = s.error; }
@@ -285,6 +290,37 @@ async function spDo(action, value, optimistic) {
   clearTimeout(sp.timer);
   sp.timer = setTimeout(spPoll, 350);
 }
+// Send the first movement immediately. While Spotify catches up, keep just the latest
+// position. Mute uses the same queue so an old slider request can't undo it.
+function spVolume(value) {
+  sp.volTarget = value;
+  sp.volUntil = Date.now() + 1500;
+  if (sp.state) sp.state.volume = value;
+  spVolumeSend();
+}
+async function spVolumeSend() {
+  if (sp.volSending || sp.volTimer) return;
+  const wait = (sp.volAfter || 0) - Date.now();
+  if (wait > 0) {
+    sp.volTimer = setTimeout(() => { sp.volTimer = null; spVolumeSend(); }, wait);
+    return;
+  }
+  sp.volSending = true;
+  sp.volAfter = Date.now() + 200;
+  const value = sp.volTarget;
+  try { await spDo('volume', value); }
+  finally {
+    sp.volSending = false;
+    if (value !== sp.volTarget) spVolumeSend();
+  }
+}
+function spDrawVolume(body, value) {
+  const box = body.querySelector('.tks-vol'), vol = box.querySelector('input');
+  if (+vol.value !== value) vol.value = value;
+  box.querySelector('.tks-pct').textContent = `${value}%`;
+  const mute = box.querySelector('[data-mute]'), icon = value === 0 ? 'mute' : 'vol';
+  if (mute._k !== icon) { mute._k = icon; mute.innerHTML = SP_ICON[icon]; }
+}
 function spProgress() {
   const s = sp.state;
   if (!sp.el || !s || !s.active || !s.duration) return;
@@ -301,8 +337,9 @@ function spFit(x, y) {
   // Layout sizes ignore the slide-in animation. Keep the default bottom anchor until dragged.
   const right = Math.max(0, innerWidth - el.offsetWidth), bottom = Math.max(0, innerHeight - el.offsetHeight);
   if (y == null && !el.style.top) {
-    el.style.left = `${Math.round(right / 2)}px`;
-    el.style.bottom = `${Math.min(40, bottom)}px`;
+    const room = sp.room ? sp.room() : innerWidth;
+    el.style.left = `${Math.round(Math.max(0, room - el.offsetWidth) / 2)}px`;
+    el.style.bottom = `${Math.min(sp.layer ? 92 : 40, bottom)}px`;
     return;
   }
   el.style.left = `${Math.max(0, Math.min(right, x ?? parseFloat(el.style.left)))}px`;
@@ -323,6 +360,11 @@ function spDraw() {
   // gone once a login waited, and showed the client's own app's ID): every user's own Spotify app (his call: the client has
   // none). Waiting: Cancel (a Spotify error page never answers). Login errors stay until the next try.
   if (s && s.loggedIn === false) {
+    if (sp.layer) {
+      body._key = 'replay-login';
+      body.innerHTML = '<div class="tks-msg">Log in to Spotify from F9 in the game window.</div>';
+      return;
+    }
     sp.lists = null;
     if (s.refused && !sp.waiting) sp.loginErr = s.refused;
     const lerr = sp.loginErr ? `<div class="tks-err">${histEsc(sp.loginErr)}</div>` : '';
@@ -433,21 +475,17 @@ function spDraw() {
     // repeat: off -> the playlist -> this song -> off (as in Spotify)
     body.querySelector('[data-a="repeat"]').addEventListener('click', () => { const order = ['off', 'context', 'track']; const v = order[(order.indexOf(sp.state && sp.state.repeat) + 1) % 3]; spDo('repeat', v, (x) => { x.repeat = v; }); });
     const vol = body.querySelector('.tks-vol input');
-    let volTimer = null;
     vol.addEventListener('input', () => {
-      sp.volUntil = Date.now() + 2000;
-      body.querySelector('.tks-vol .tks-pct').textContent = `${vol.value}%`;
-      if (sp.state) sp.state.volume = +vol.value;
-      clearTimeout(volTimer);
-      volTimer = setTimeout(() => spDo('volume', +vol.value), 200);
+      spVolume(+vol.value);
+      spDrawVolume(body, +vol.value);
     });
     // the speaker: mute, and back to the volume before
     body.querySelector('[data-mute]').addEventListener('click', () => {
       const cur = sp.state ? sp.state.volume : 0;
       const v = cur > 0 ? 0 : (sp.lastVol || 50);
       if (cur > 0) sp.lastVol = cur;
-      sp.volUntil = Date.now() + 2000;
-      spDo('volume', v, (x) => { x.volume = v; });
+      spVolume(v);
+      spDrawVolume(body, v);
     });
     body.querySelector('[data-out]').addEventListener('click', async () => { await spCall('logout'); sp.state = null; spPoll(); });
   }
@@ -490,14 +528,7 @@ function spDraw() {
   
   const volBox = body.querySelector('.tks-vol');
   volBox.style.display = s.canVolume && s.volume != null ? '' : 'none';
-  if (s.volume != null && Date.now() > sp.volUntil) {
-    const vol = volBox.querySelector('input');
-    if (+vol.value !== s.volume) vol.value = s.volume;
-    volBox.querySelector('.tks-pct').textContent = `${s.volume}%`;
-  }
-  const mk = s.volume === 0 ? 'mute' : 'vol';
-  const mute = volBox.querySelector('[data-mute]');
-  if (mute._k !== mk) { mute._k = mk; mute.innerHTML = SP_ICON[mk];  }
+  if (s.volume != null) spDrawVolume(body, s.volume);
   // where the song plays from (Spotify's context): the playlist's / album's name; a single song: an invitation to pick one
   const c = s.context;
   const kind = c ? SP_CTX[c.type] || '' : '';
@@ -552,7 +583,7 @@ function spPlOpen(row) {
     + '<div class="tks-pl-list"><div class="tks-pl-none">Loading playlists…</div></div>';
   spShield(d);
   spPlPlace(d, row);
-  document.body.append(d);
+  (sp.layer || document.body).append(d);
   sp.pl = { el: d, row, rows: [], hl: -1, io: null, cur: null };
   row.classList.add('open');
   const q = d.querySelector('.tks-pl-q');
@@ -705,6 +736,7 @@ function spCoverInto(el, url) {
   img.src = url;
 }
 ipcRenderer.on('tk:toggle-spotify', () => { try { toggleSpotify(); } catch (e) { hud.warn('spotify panel', e); } });
+ipcRenderer.on('tk:spotify-close', () => { if (sp.el) closeSpotify(); });
 /*
  * After a Spotify key (default Ctrl+F10 / F11 / F12, main.js) or a song starting by itself: a small card at the bottom
  * centre for 2.5 s (0.2.14: was the top; none while the F9 panel is open), in the F9 panel's look (0.2.12, his wish: the pill was plain): the cover with what happened on it
@@ -787,6 +819,7 @@ ipcRenderer.on('tk:spotify-hotkey', (_e, action, r) => {
     hud._spNoteTimer = setTimeout(() => n.classList.remove('in'), r && r.starting ? 20000 : 2500);
   } catch (e) { hud.warn('spotify key note', e); }
 });
+// END shared Spotify panel
 // Another window (a second account) saved settings: taken over here, so this window's next save doesn't put its
 // old copy back. (The F8 menu, if open, shows them from its next opening; the HUD's look right away.)
 ipcRenderer.on('tk:settings', (_e, next) => {

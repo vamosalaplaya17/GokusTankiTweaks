@@ -164,3 +164,77 @@ function panelOverlay() {
   try { panelMeasure(); } catch (err) { /* next change */ }
 }
 
+
+/*
+ * The wheel scrolls an open friends list from anywhere on the screen (0.3.4, his wish): the lobby's friends list (FRIENDS
+ * and REQUEST), Invite friends (the pause menu's and the battle list's) and the friends list opened from a battle's
+ * battle list. The game's classes, not the panel look: also with that switched off. Over the list's own scroll box the
+ * browser scrolls as usual. Not over something else that scrolls itself (the lobby chat ...), not with a game window over
+ * the list, not with a client window open, not with Ctrl / Alt / Shift.
+ */
+const FRIEND_LISTS = `.FriendListComponentStyle-containerFriends, ${INVW_BLOCK}`;
+/** The card's scroll box: the tallest one inside that can scroll now (kept on the card while it still can). */
+function friendScrollBox(card) {
+  const ok = (el) => !!el && el.isConnected && card.contains(el) && el.scrollHeight > el.clientHeight + 1
+    && /^(auto|scroll)$/.test(getComputedStyle(el).overflowY);
+  if (ok(card._tkScroll)) return card._tkScroll;
+  let best = null;
+  for (const el of [card, ...card.querySelectorAll('*')]) if (ok(el) && (!best || el.clientHeight > best.clientHeight)) best = el;
+  card._tkScroll = best;
+  return best;
+}
+/** The wheel's distance in px (lines / pages as the browser counts them). */
+const wheelPx = (e) => (e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY);
+/*
+ * A wheel notch as a glide (0.3.4, friends list beside the list; the battle list's long list too): every frame part of the way to the target (frame-rate
+ * independent ease-out), so quick notches add up without the stalls of a smooth scrollTo restarted with each one (his
+ * "glitchy"). The other way round: from where the list is now (it turns at once). Moved by anything else meanwhile (the
+ * wheel over the list, the game): that wins, the glide stops. (Sending the notch back in through Electron's
+ * sendInputEvent at the list's middle mixed with the real wheel's scroll sequence: a quick turn stopped scrolling.)
+ */
+function wheelGlide(el, px) {
+  const g = el._tkGlide;
+  const live = g && Math.abs(el.scrollTop - g.set) <= 1.5;
+  let from = live ? g.to : el.scrollTop;
+  if (live && Math.sign(px) !== Math.sign(g.to - el.scrollTop)) from = el.scrollTop;
+  const to = Math.max(0, Math.min(el.scrollHeight - el.clientHeight, from + px));
+  if (live) { g.to = to; return; }
+  const st = el._tkGlide = { to, pos: el.scrollTop, set: el.scrollTop, t: performance.now() };
+  const step = (now) => {
+    if (el._tkGlide !== st || !el.isConnected) return;
+    // (someone else scrolled it: theirs)
+    if (Math.abs(el.scrollTop - st.set) > 1.5) { el._tkGlide = null; return; }
+    const dt = Math.min(64, now - st.t);
+    st.t = now;
+    st.pos += (st.to - st.pos) * (1 - Math.exp(-dt / 55));
+    if (Math.abs(st.to - st.pos) < 0.5) st.pos = st.to;
+    el.scrollTop = st.pos;
+    st.set = el.scrollTop;
+    if (st.pos === st.to) { el._tkGlide = null; return; }
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+// (capture on the window: before the game and the battle list's wheel; stopPropagation, not Immediate: the client's other
+// window listeners (closing the chat's copy menu ...) still see it)
+window.addEventListener('wheel', (e) => {
+  if (panel || editLayer || keyWait || e.altKey || e.shiftKey || e.ctrlKey || e.metaKey || !e.deltaY) return;
+  if (wheelSt.el || hud._presetOpen || hud._histOpen || hud._accOpen || document.querySelector('[data-tk-presets], [data-tk-hist], [data-tk-spotify]')) return;
+  const card = [...document.querySelectorAll(FRIEND_LISTS)].find((x) => x.getClientRects().length);
+  if (!card) return;
+  const box = friendScrollBox(card);
+  if (!box || box.contains(e.target)) return;
+  // (nothing of the game over it: tested in the middle of the part of the box you see)
+  const br = box.getBoundingClientRect();
+  const top = Math.max(br.top, 0), bottom = Math.min(br.bottom, innerHeight), left = Math.max(br.left, 0), right = Math.min(br.right, innerWidth);
+  if (bottom - top < 10 || right - left < 10) return;
+  if (!freeAt(card, { left, top, width: right - left, height: bottom - top })) return;
+  for (let el = e.target; el && el.nodeType === 1 && el !== document.body; el = el.parentElement) {
+    if (el === card) break;
+    const oy = getComputedStyle(el).overflowY;
+    if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1) return;
+  }
+  e.preventDefault();
+  e.stopPropagation();
+  try { wheelGlide(box, wheelPx(e)); } catch (err) { hud.warn('friends list wheel', err); }
+}, { capture: true, passive: false });

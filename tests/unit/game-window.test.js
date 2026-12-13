@@ -44,7 +44,7 @@ async function client() {
     if (o.signal) o.signal.addEventListener('abort', () => no(o.signal.reason));
     fetches.push({ ok: (t) => ok(new Response(t)), fail: no });
   }) } };
-  s = load('src/main.js', { expose: ['createWindow', 'patchReports'], electron });
+  s = load('src/main.js', { expose: ['createWindow', 'patchReports', 'replaySpotifyInput', 'spotify', 'settingsFor'], electron });
   // (an error thrown inside one of the client's timers = Electron's message box)
   const flush = () => { try { s.flush(); } catch (e) { errors.push(e); } };
   const win = s.fns.createWindow();
@@ -56,6 +56,34 @@ async function client() {
   const answers = () => wc.debugger.cmds.filter(([m]) => m !== 'Fetch.enable').map(([m, id]) => `${m.replace('Fetch.', '')} ${id}`);
   return { s, win, wc, nav, key, flush, fetches, errors, answers, report: () => s.fns.patchReports.get(wc.id) || [], send: (ch, v) => s.send(ch, s.page(wc.id), v) };
 }
+
+test('replay shortcuts use the game bindings but send notes and F9 only to the replay', async () => {
+  const { s, win, wc } = await client();
+  const { replaySpotifyInput, spotify, settingsFor } = s.fns;
+  const actions = [], messages = [];
+  spotify.hotkey = async (action, starting) => { actions.push(action); starting(); return { ok: true }; };
+  const replay = { isDestroyed: () => false, send: (...args) => messages.push(args.slice(0, 2)) };
+  const key = (code, extra = {}, editing = false) => replaySpotifyInput({ code, ...extra }, win, editing, replay);
+  assert.equal(key('F11'), false);
+  assert.equal(key('F12'), false);
+  assert.equal(key('F11', { control: true }), true);
+  assert.equal(key('F11', { control: true, isAutoRepeat: true }), true);
+  await Promise.resolve();
+  assert.deepEqual(messages, [['tk:spotify-hotkey', 'starting'], ['tk:spotify-hotkey', 'toggle']]);
+  assert.equal(key('F9'), true);
+  assert.deepEqual(messages.at(-1), ['tk:toggle-spotify']);
+  assert.deepEqual(wc.got.filter(ch => ch.includes('spotify')), ['tk:spotify-close']);
+  const prefs = settingsFor(wc);
+  prefs.spotifyNextKey = { code: 'KeyN' };
+  assert.equal(key('KeyN', {}, true), false);
+  assert.equal(key('KeyN'), true);
+  assert.equal(key('F12', { control: true }), false);
+  prefs.spotifyHotkeys = false;
+  assert.equal(key('F11', { control: true }), false);
+  prefs.spotify = false;
+  assert.equal(key('F9'), false);
+  assert.deepEqual(actions, ['toggle', 'next']);
+});
 
 test('game script: patched and handed over; the report is the page\'s', async () => {
   const c = await client();

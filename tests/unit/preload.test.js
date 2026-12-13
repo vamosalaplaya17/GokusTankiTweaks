@@ -10,6 +10,65 @@ const path = require('path');
 const vm = require('vm');
 const { preloadFns, block, PRELOAD_LINES, whereCode } = require('./preload-fns.js');
 
+test('battle log records garage changes and one exit check per window without item IDs', () => {
+  const logs = [], later = [], items = [{ category: 'WEAPON', mounted: true, id: 101 }, { category: 'ARMOR', mounted: true, id: 102 }];
+  const page = () => preloadFns(['battleTrace', 'battleGear', 'longHex'], {
+    hud: {}, garageData: () => items, ipcRenderer: { send: (_, msg) => logs.push(msg) },
+    setTimeout: fn => later.push(fn), lobbyStore: () => ({}), gameScreen: () => 'Lobby.Home',
+    document: { querySelector: () => null }, accFullscreenCell: () => null,
+  }).battleTrace;
+  const first = page(), second = page();
+  first(true, 'Battle');
+  second(true, 'Battle');
+  second(true, 'Garage');
+  second(true, 'Garage.ItemInfo');
+  items[0].id = 103;
+  second(true, 'Garage');
+  second(true, 'Battle');
+  second(true, 'Battle');
+  second(false);
+  second(false);
+  assert.equal(later.length, 1);
+  later.shift()();
+  assert.deepEqual(logs, [
+    'battle garage opened', 'battle garage -> Battle, turret or hull changed=true',
+    'battle exit from Battle, list return=false', 'battle exit +5s: Lobby.Home, top bar=false, list=false, pending=false',
+  ]);
+  first(false);
+  first(true, 'Battle');
+  later.shift()();
+  assert.equal(logs.length, 5, 'no late snapshot in the next battle');
+});
+
+test('Spotify sends volume during a drag, keeps the last value and orders mute after a slow request', async () => {
+  const sp = { state: { volume: 70 } }, sent = [], timers = [], replies = [];
+  let now = 0;
+  const { spVolume } = preloadFns(['spVolume', 'spVolumeSend'], {
+    sp, Date: { now: () => now },
+    setTimeout: (fn, delay) => timers.push({ fn, at: now + delay }),
+    spDo: (action, value) => new Promise(resolve => { sent.push([action, value]); replies.push(resolve); }),
+  });
+  spVolume(65);
+  assert.deepEqual(sent, [['volume', 65]], 'first movement goes out immediately');
+  replies.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  now = 40; spVolume(60);
+  now = 120; spVolume(45);
+  now = 180; spVolume(30);
+  assert.equal(sp.state.volume, 30);
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].at, 200, 'the timer does not restart on input');
+  now = 200; timers.shift().fn();
+  assert.deepEqual(sent.at(-1), ['volume', 30]);
+  now = 240; spVolume(25);
+  now = 450; spVolume(0);
+  assert.equal(sent.length, 2, 'only one volume request at a time');
+  replies.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sent, [['volume', 65], ['volume', 30], ['volume', 0]]);
+  replies.shift()();
+});
+
 test('Spotify fits the expanded player, drag and smaller windows while keeping the default bottom anchor', () => {
   const el = { style: { top: '560px', left: '800px' }, offsetWidth: 340, offsetHeight: 100 };
   const { spFit } = preloadFns(['spFit'], { sp: { el }, innerWidth: 960, innerHeight: 680 });

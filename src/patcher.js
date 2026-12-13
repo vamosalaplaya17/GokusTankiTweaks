@@ -4197,6 +4197,41 @@ const REPLAY_PATCHES = [{
     return { matches: 1, code: `${code.slice(0, at)}(!window.__tkRpBlow||window.__tkRpBlow(t.${l[0][3]}().tkId))&&${code.slice(at)}\n;window.__tkRpBlowOk=1;` };
   },
 }, {
+  // Both streams and buffered sounds reach one master gain. Keep the game's fades intact.
+  id: 'replayVolume',
+  optional: true,
+  apply(code) {
+    if (code.includes('window.__tkRpOutput')) return { matches: 0 };
+    const outputs = [...code.matchAll(/this\.([\w$]+)\.connect\((this\.[\w$]+)\.destination\)/g)]
+      .filter(([, master, context]) => code.includes(`this.${master}=${context}.createGain()`));
+    if (outputs.length !== 1) return { matches: 0 };
+    const [match, master, context] = outputs[0];
+    return { matches: 1, code: code.replace(match, () => `this.${master}.connect(window.__tkRpOutput(${context}))`) };
+  },
+}, {
+  // The game's carried flag is smaller and translucent for the local tank. A replay has no LocalTank.
+  // Use the existing scale and opacity setters, including the game's separate occlusion multiplier.
+  id: 'replayFlag',
+  optional: true,
+  apply(code) {
+    if (code.includes('window.__tkRpFlag')) return { matches: 0 };
+    const alpha = [...code.matchAll(/function (?<update>[\w$]+)\(t\)\{t\.(?<mesh>[\w$]+)\(\)\.[\w$]+\(t\.[\w$]+\*t\.(?<factor>[\w$]+)\)\}function (?<set>[\w$]+)\(t,n,i\)\{t\.(?<state>[\w$]+)=n,t\.\k<factor>=i\?\.5:1,t\.[\w$]+\(t\.\k<state>,i\),\k<update>\(t\)\}/g)];
+    if (alpha.length !== 1) return { matches: 0 };
+    const { update, mesh, factor, set, state } = alpha[0].groups;
+    const take = [...code.matchAll(/this\.(?<carrier>[\w$]+)=t,this\.(?<local>[\w$]+)=!0,(?<set>[\w$]+)\(this,(?<taken>[\w$]+)\(\),!0\),this\.[\w$]+\(\)/g)]
+      .filter(m => m.groups.set === set);
+    if (take.length !== 1) return { matches: 0 };
+    const { carrier, local, taken } = take[0].groups;
+    const draw = [...code.matchAll(/this\.([\w$]+)\(\)\.([\w$]+)\(this\.([\w$]+)\.equals\(([\w$]+)\(\)\)&&this\.([\w$]+)\?\.6:1\)/g)]
+      .filter(m => m[1] === mesh && m[3] === state && m[4] === taken && m[5] === local);
+    if (draw.length !== 1) return { matches: 0 };
+    const at = draw[0].index;
+    const render = `var tkSmall=this.${state}.equals(${taken}())&&window.__tkRpFlag(this.${carrier});`
+      + `if(this.${factor}!==(tkSmall?.5:1)){this.${factor}=tkSmall?.5:1;${update}(this)}`
+      + `this.${mesh}().${draw[0][2]}(tkSmall?.6:1)`;
+    return { matches: 1, code: code.slice(0, at) + render + code.slice(at + draw[0][0].length) };
+  },
+}, {
   /*
    * A bug of the game's battle chat that a jump runs into: the emoji of the chat lines are kept in a hash set, "EmojiDisplayData(texture=, xOffset=, lineIndex=)", whose
    * hash counts the line; with every new chat line each one's lineIndex is raised where it sits in the set. Many lines at once (a jump over minutes of chat with emoji)

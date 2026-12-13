@@ -709,13 +709,16 @@ async function endShotTake(b) {
 }
 /*
  * Save replay (0.3.1, his wish 2026-12-10; Record battles: Manual): the screenshot button's glass, left of it, with its words (no tip). A click keeps this round's
- * replay (main.js tk:replay-keep: still being recorded = kept as it ends), again = not kept: then the notice after the battle asks. Not clicked: asked then too.
+ * replay (main.js tk:replay-keep: still being recorded = kept as it ends), again = not kept. Not clicked: not kept, the lobby's notice doesn't ask about
+ * a round whose end screen showed it (0.3.4, his wish: endKeepSeen, 185 recPendNotice; it asks only about battles left before their result).
+ * 0.3.4 (his "i often end up forgetting"): until it's clicked it's green with a soft pulse round it; saved: calm again.
  */
 const KEEP_ICON = {
   save: '<svg viewBox="0 0 24 24" width="1.15em" height="1.15em" fill="currentColor"><path d="M8 5.5v13l10.500-6.500z"/></svg>',
   done: '<svg viewBox="0 0 24 24" width="1.15em" height="1.15em" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19.5 7"/></svg>',
 };
 let endKeepWas = { key: null, on: false }; // (this round's: kept or not, also when the button is made again)
+const KEEP_RING = (a, r) => `0 .6em 2em rgba(0,0,0,.45), 0 0 0 ${r}em rgba(118,255,51,${a})`;
 function endKeepButton() {
   let b = document.querySelector('[data-tk-endkeep]');
   const m = hud._match;
@@ -724,6 +727,7 @@ function endKeepButton() {
   const r = table && table.getBoundingClientRect();
   if (!r || !r.width) { if (b) b.remove(); return; }
   if (endKeepWas.key !== m.key) endKeepWas = { key: m.key, on: false };
+  endKeepSeen.add(m.key);
   if (!b) {
     b = document.createElement('div');
     b.setAttribute('data-tk-endkeep', '');
@@ -733,11 +737,16 @@ function endKeepButton() {
     b.innerHTML = '<span class="i" style="display:flex"></span><span class="t" style="font-size:.9em"></span>';
     const look = (over) => {
       const on = endKeepWas.on;
-      b.style.borderColor = on ? 'rgba(118,255,51,.55)' : over ? 'rgba(118,255,51,.7)' : 'rgba(191,213,255,.16)';
-      b.style.color = on ? '#76ff33' : over ? '#fff' : 'rgba(220,232,255,.85)';
-      b.style.background = over ? 'rgba(20,40,54,.9)' : 'rgba(3,14,22,.8)';
-      b.querySelector('.i').innerHTML = on ? KEEP_ICON.done : KEEP_ICON.save;
+      b.style.borderColor = on ? 'rgba(118,255,51,.55)' : over ? 'rgba(118,255,51,.95)' : 'rgba(118,255,51,.7)';
+      b.style.color = on ? '#76ff33' : '#fff';
+      b.style.background = on ? (over ? 'rgba(20,40,54,.9)' : 'rgba(3,14,22,.8)') : over ? 'rgba(40,84,22,.95)' : 'rgba(24,54,18,.9)';
+      const i = b.querySelector('.i');
+      i.innerHTML = on ? KEEP_ICON.done : KEEP_ICON.save;
+      i.style.color = '#76ff33';
       b.querySelector('.t').textContent = on ? 'Replay saved' : 'Save replay';
+      // (a ring that grows and fades round it, every 1.6 s, while it isn't saved)
+      if (!on && !b._pulse) b._pulse = b.animate([{ boxShadow: KEEP_RING(.55, 0) }, { boxShadow: KEEP_RING(0, .6) }], { duration: 1600, iterations: Infinity, easing: 'ease-out' });
+      if (on && b._pulse) { b._pulse.cancel(); b._pulse = null; }
     };
     b._look = look;
     b.addEventListener('mouseenter', () => look(true));

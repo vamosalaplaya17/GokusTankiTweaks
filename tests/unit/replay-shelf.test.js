@@ -310,6 +310,8 @@ test('panel: kept open or closed, groups and search; the playing card pale with 
   const carry = P.said.find(([w]) => w === 'carry');
   assert.deepEqual(JSON.parse(carry[1]), { speed: 1.5, search: 'snip', played: [IDS[0], IDS[1]] });
   assert.deepEqual(P.asked.find((a) => a[0] === 'tk:rp-open'), ['tk:rp-open', IDS[4]]);
+  assert.equal(s.isOpen(), false, 'selecting another recording closes the R panel');
+  s.toggle();
   // Esc closes it, kept closed; R / the button: toggle()
   assert.equal(s.esc(), true);
   assert.equal(s.isOpen(), false);
@@ -321,12 +323,14 @@ test('panel: kept open or closed, groups and search; the playing card pale with 
 test('panel: a card that can\'t be played: pale with its reason, no click; one that fails when opened gets its reason', async () => {
   const cards = IDS.map((id, i) => card(id, { why: i === 2 ? 'From an older version of the game' : '' }));
   const { s, P, q, click } = await panel({ cards, answer: { 'tk:rp-open': () => 'This replay is from an older version of the game' } });
+  s.setOpen(true);
   assert.ok(q(`.card[data-id="${IDS[2]}"]`).classList.contains('bad'));
   assert.match(q(`.card[data-id="${IDS[2]}"] .why`).textContent, /older version/);
   await click(`.card[data-id="${IDS[2]}"] .txt`);
   assert.equal(P.asked.filter((a) => a[0] === 'tk:rp-open').length, 0);
   await click(`.card[data-id="${IDS[3]}"] .txt`);
   assert.equal(s.failed(IDS[3]), true);
+  assert.equal(s.isOpen(), true, 'failed selection leaves the list available');
   assert.ok(q(`.card[data-id="${IDS[3]}"]`).classList.contains('bad'));
   assert.match(q(`.card[data-id="${IDS[3]}"] .why`).textContent, /^It's from an older version/);
 });
@@ -413,6 +417,27 @@ test('panel: Autoplay\'s next one: the playable card below the playing one in th
     }
     // (4 playable: the first 4 all different, the 5th starts anew)
     assert.equal(new Set(order.slice(0, 4)).size, 4, order.join(' '));
+  }
+});
+
+test('panel: starting from the main menu clears saved open state even after changing filters', async () => {
+  for (const filter of [false, true]) {
+    const { s, P, click } = await panel({ alone: true, T: { alone: true, shelf: { open: true, auto: true } } });
+    if (filter) {
+      await click('[data-act=filter]');
+      await click('[data-act=f][data-f="showZero"]');
+      await click('[data-act=filter]');
+    }
+    await click(`.card[data-id="${IDS[0]}"] .txt`);
+    assert.ok(P.asked.some(([ch]) => ch === 'tk:rp-open'));
+    assert.equal(s.isOpen(), true, 'the picker remains visible until replaced');
+    const saved = P.said.filter(([what]) => what === 'shelf').at(-1);
+    assert.ok(saved, 'sent the new panel state');
+    const shelf = JSON.parse(saved[1]);
+    assert.equal(shelf.showZero, !filter);
+    assert.equal(shelf.auto, true);
+    const next = await panel({ T: { shelf } });
+    assert.equal(next.s.isOpen(), false, 'playback starts with the panel closed');
   }
 });
 

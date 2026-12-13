@@ -194,6 +194,46 @@ function blOpenOnMine(store) {
   store.cas(nav.list());
   if (mine) blRevealSelected();
 }
+
+// Only at garage boundaries. Compare locally, never log the inventory or item IDs.
+function battleGear() {
+  const items = garageData();
+  if (!items) return null;
+  const ids = ['WEAPON', 'ARMOR'].map(cat => longHex(items.find(i => i.mounted && i.category === cat)?.id));
+  return ids.every(Boolean) ? ids.join('/') : null;
+}
+
+// Use the existing leave watch. No extra polling or navigation when a return stalls.
+function battleTrace(inBattle, screen) {
+  const prev = hud._battleScreen;
+  if (inBattle) {
+    if (!screen || screen === prev) return;
+    hud._battleScreen = screen;
+    const garage = /^Garage(\.|$)/;
+    if (garage.test(screen) && !garage.test(prev)) {
+      hud._battleGear = battleGear();
+      ipcRenderer.send('tk:log', 'battle garage opened');
+    } else if (!garage.test(screen) && garage.test(prev)) {
+      const before = hud._battleGear, after = battleGear();
+      hud._battleGear = null;
+      const changed = before && after ? before !== after : 'unknown';
+      ipcRenderer.send('tk:log', `battle garage -> ${screen}, turret or hull changed=${changed}`);
+    }
+    return;
+  }
+  if (!prev) return;
+  hud._battleScreen = '';
+  hud._battleGear = null;
+  ipcRenderer.send('tk:log', `battle exit from ${prev}, list return=${!!hud._blLeft}`);
+  setTimeout(() => {
+    try {
+      if (hud._battleScreen) return; // already in another battle
+      const store = lobbyStore(), screenNow = gameScreen(store) || 'unknown';
+      const list = !!document.querySelector('.ProBattlesComponentStyle-battlesContainer');
+      ipcRenderer.send('tk:log', `battle exit +5s: ${screenNow}, top bar=${!!accFullscreenCell()}, list=${list}, pending=${!!hud._blLeft}`);
+    } catch (e) { /* page closing */ }
+  }, 5000);
+}
 /*
  * Out of the battle while its battle list was up (0.2.14, his wish): left with the bar's leave button or kicked for being
  * AFK, the in-battle list stayed in its "over a battle" state (Back to the battle, its bar) in the lobby. While that list
@@ -214,6 +254,7 @@ function blLeaveWatch() {
     // battle list; out of it, the same way out: the battle list on it, the screen history emptied, the kick box shown)
     let scr = '';
     try { scr = gameScreen(lobbyStore()); } catch (e) { scr = ''; }
+    try { battleTrace(true, scr); } catch (e) { /* logging only */ }
     if (!hud._blOn && scr && !/^Battle/.test(scr)) {
       try {
         const s = nav.matchSnap && nav.matchSnap(store);
@@ -243,6 +284,7 @@ function blLeaveWatch() {
     } catch (e) { /* next tick */ }
     return;
   }
+  try { battleTrace(false); } catch (e) { /* logging only */ }
   const L = hud._blLeft;
   if (!L) return;
   if (hud._joining || hud._joinTarget != null) { hud._blLeft = null; return; }

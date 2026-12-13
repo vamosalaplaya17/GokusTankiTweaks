@@ -1001,9 +1001,7 @@ function createWindow(acc = null) {
     const sk = spotifyHotkey(input, ws, contents.id);
     if (sk) {
       event.preventDefault();
-      // (Spotify being started meanwhile: the page shows "Starting Spotify…" until the key's result comes, 0.2.18)
-      const starting = () => { if (!contents.isDestroyed()) contents.send('tk:spotify-hotkey', 'starting', { ok: true, starting: true }); };
-      if (!input.isAutoRepeat) spotify.hotkey(sk, starting).then((r) => { if (!contents.isDestroyed()) contents.send('tk:spotify-hotkey', sk, r); }).catch(() => {});
+      if (!input.isAutoRepeat) playSpotifyKey(contents, sk);
       return;
     }
     // (held down: once. F5 held reloaded the game, and logged in, many times a second; the menu key opened and closed it)
@@ -1013,7 +1011,7 @@ function createWindow(acc = null) {
       if (!held) contents.send('tk:toggle-menu');
     } else if (isSpotifyKey(input, ws, contents.id)) {
       event.preventDefault();
-      if (!held) contents.send('tk:toggle-spotify');
+      if (!held) { replayWindow.closeSpotify(); contents.send('tk:toggle-spotify'); }
     } else if (input.key === 'F5' || (input.control && key === 'r' && !input.shift)) {
       event.preventDefault();
       if (held) return;
@@ -1745,7 +1743,8 @@ ipcMain.handle('tk:replay-play', async (e, key) => {
 /** What the replay window is opened with (the window it was asked in: its settings, HUD, game settings); the manager opens the next replay with it too. */
 const replayCtx = (wc) => {
   replayMaxOf(settingsFor(wc)); // (set, if it never was)
-  return { log, from: BrowserWindow.fromWebContents(wc), icon: keptIcon(), game: replayGame(wc), script: replayCode.code, client: replayClient(wc),
+  return { log, from: BrowserWindow.fromWebContents(wc), spotifyInput: replaySpotifyInput, spotifyAction: spotify.replayAction,
+    icon: keptIcon(), game: replayGame(wc), script: replayCode.code, client: replayClient(wc),
     shelf: { ...replayShelfApi, get limit() { return REPLAY_MAX[replayKeepNow().max]; } } }; // (as it is when the list is asked for: F8 may change it while the window is open)
 };
 // The main menu's REPLAYS (stage 6): the replay window with the manager's panel, no replay yet
@@ -1816,11 +1815,42 @@ function isSpotifyKey(input, s = settings, id = 0) {
   return !!k && k.code === input.code && !!k.ctrl === !!input.control && !!k.alt === !!input.alt && !!k.shift === !!input.shift
     && !(typing.has(id) && !k.ctrl && !k.alt && TYPES.test(k.code));
 }
+function playSpotifyKey(wc, action) {
+  const tell = (what, result) => { if (!wc.isDestroyed()) wc.send('tk:spotify-hotkey', what, result); };
+  spotify.hotkey(action, () => tell('starting', { ok: true, starting: true }))
+    .then(result => tell(action, result)).catch(() => {});
+}
+// Only native key events reach this callback. Use the opening game's bindings, but show everything in the replay.
+function replaySpotifyInput(input, from, editing, target) {
+  const game = from && !from.isDestroyed() ? from : gameWindows()[0];
+  if (!game || game.webContents.isDestroyed() || input.meta) return false;
+  if (editing && !input.control && !input.alt && TYPES.test(input.code)) return false;
+  const wc = game.webContents, s = settingsFor(wc);
+  const action = spotifyHotkey(input, s, wc.id);
+  if (!action && !isSpotifyKey(input, s, wc.id)) return false;
+  if (!input.isAutoRepeat) {
+    if (action) playSpotifyKey(target, action);
+    else {
+      wc.send('tk:spotify-close');
+      target.send('tk:toggle-spotify');
+    }
+  }
+  return true;
+}
 spotify.register(ipcMain, (...parts) => log(...parts), fromGame);
 // a new song by itself (autoplay ...): the same note as the Spotify keys, in every game window (the page leaves it out
 // with the Spotify feature off)
 spotify.watch((st) => {
-  for (const w of BrowserWindow.getAllWindows()) {
+  const replay = replayWindow.focusedSpotify();
+  if (replay) {
+    const game = replay.from && !replay.from.isDestroyed() ? replay.from : gameWindows()[0];
+    if (game) {
+      const s = settingsFor(game.webContents);
+      if (s.spotify !== false && s.spotifyAutoNote !== false) replay.target.send('tk:spotify-hotkey', 'auto', { ok: true, playing: true, state: st });
+    }
+    return;
+  }
+  for (const w of gameWindows()) {
     const wc = w.webContents;
     if (!wc.isDestroyed()) wc.send('tk:spotify-hotkey', 'auto', { ok: true, playing: true, state: st });
   }
