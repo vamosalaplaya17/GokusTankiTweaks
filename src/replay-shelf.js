@@ -89,7 +89,7 @@ function shelf({ store, userData, log, script = () => 'unknown' }) {
     const cards = out.map(({ card, why }) => {
       const s = card.script ? state(card.script) : 'gone';
       const c = { ...card, fav: !!fv[card.id], note: fv[card.id] ? fv[card.id].note : '', pic: card.map && pc[card.map] ? pc[card.map] : '',
-        why: why || (!card.script ? 'Can\'t be played' : s === 'gone' ? 'From an older version of the game' : '') };
+        why: why || (!card.script ? 'Can\'t be played' : s === 'gone' ? 'Game version unavailable' : '') };
       return c;
     });
     // (round: which round of its battle (same battle id, by their start), 0 = the only one)

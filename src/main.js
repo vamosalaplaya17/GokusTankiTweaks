@@ -20,6 +20,7 @@ const disk = require('./disk');
 const replayFiles = require('./replays');
 const replayWindow = require('./replay-window');
 const replayScripts = require('./replay-script');
+const { setImmediate: yieldToGame } = require('node:timers/promises');
 const replayShelf = require('./replay-shelf');
 
 // Same address the official client loads (EU servers).
@@ -625,6 +626,11 @@ function patchedScript(url, skip, fetchOriginal) {
       report.push({ id: 'gameNames', label: 'Game parts found by name', ok: !gone.length, names: true, checked: nm.checked,
         parts: [...new Set(gone.flatMap((g) => g.parts))] });
     }
+    // Keep the unmodified official build separately. Recording and game startup never wait for disk writes.
+    const live = /^https:\/\/s\.eu\.tankionline\.com\/static\/js\/(main\.[0-9a-f]{6,20}\.js)(?:\?|$)/.exec(url);
+    if (live && report.some(p => p.id === 'replayRec' && p.ok)) {
+      setImmediate(() => preserveReplayBuilds(live[1], original).catch(e => log('replay: game builds not saved:', e.message)));
+    }
     return { report, body: Buffer.from(r.code, 'utf8').toString('base64') };
   })();
   patchJobs.set(key, job);
@@ -687,7 +693,7 @@ async function interceptGameScript(contents) {
       const skip = String(process.env.TK_SKIP_PATCHES || '').split(',').map((x) => x.trim()).filter(Boolean);
       const ua = contents.getUserAgent();
       const { report, body, cached } = await patchedScript(request.url, skip, () => fetchScript(request.url, { 'User-Agent': ua }));
-      tell(report.map((r) => ({ ...r, script: request.url.split('/').pop() })));
+      tell(report.map((r) => ({ ...r, script: request.url.split('?')[0].split('/').pop() })));
       log(cached ? 'patched (kept)' : 'patched', request.url, report.map((r) => `${r.id}:${r.skipped ? 'SKIPPED' : r.ok ? 'ok' : r.broke ? 'BROKE THE SCRIPT, left out' : 'FAILED(' + r.matches + ')'}`).join(' '));
 
       await dbg.sendCommand('Fetch.fulfillRequest', {
@@ -1504,6 +1510,25 @@ function saveNow() {
   replays.finishAll();
   replays.dropPending(); // (Manual: a recording nobody kept is discarded as the client closes)
 }
+// Invitation history lives only in this process. A profile can be shared by several
+// accounts, so require the signed-in account on this particular game window.
+const sessionInvites = new Map();
+ipcMain.handle('tk:invites', (e, account, entry) => {
+  if (!fromGame(e) || !account || winKey.get(e.sender.id) !== account) return null;
+  const rows = sessionInvites.get(account) || [];
+  if (!entry) return rows;
+  const { battle, name, map, mode, priv } = entry;
+  if (typeof battle !== 'string' || !/^[0-9a-f]{1,16}$/.test(battle)) return null;
+  if (entry.finished === true) {
+    for (const row of rows) if (row.battle === battle) row.finished = true;
+    return true;
+  }
+  if (![name, map, mode].every(v => typeof v === 'string' && v.length <= 160) || !name.trim()) return null;
+  rows.unshift({ battle, name, map, mode, priv: !!priv, at: Date.now() });
+  sessionInvites.set(account, rows);
+  return true;
+});
+
 ipcMain.handle('tk:history-get', (e) => (fromGame(e) ? loadHistory() : []));
 // (the match history's bin: these battles out of the file; -> how many are left)
 ipcMain.handle('tk:history-delete', (e, keys) => {
@@ -1603,20 +1628,25 @@ let scriptSignNow = null; // (worked out once: the list asks for every card, 300
 const scriptSign = () => scriptSignNow || (scriptSignNow = require('crypto').createHash('sha1').update(patcherCode()).digest('hex').slice(0, 12));
 /** What's known of a game version's script: kept here (patched), there on the game's server, gone; 'unknown' = asked now, the list is told when it's gone. */
 function scriptState(name) {
-  try { if (fs.existsSync(path.join(app.getPath('userData'), 'replay-script', `${name}.${scriptSign()}`))) return 'ok'; } catch { /* asked */ }
+  if (replayCode.has(name)) return 'ok';
   if (scriptSeen.has(name)) return scriptSeen.get(name);
   scriptCheck(name).then((why) => { if (why) replayWindow.changed(); }).catch(() => {});
   return 'unknown';
 }
 /** '' = it can be played (or nobody knows: the window says it then), else why not. Asked of the game's server without its content (HEAD). */
 async function scriptCheck(name) {
+  if (!replayScripts.SCRIPT.test(name)) return 'Invalid game version';
+  if (replayCode.has(name)) return '';
   if (scriptAsking.has(name)) return scriptAsking.get(name);
   const ask = (async () => {
-    try { if (fs.existsSync(path.join(app.getPath('userData'), 'replay-script', `${name}.${scriptSign()}`))) return ''; } catch { /* asked */ }
-    if (scriptSeen.get(name) === 'gone') return 'This replay is from an older version of the game';
+    if (scriptSeen.get(name) === 'gone') return 'The game version for this replay is unavailable';
     try {
       const r = await net.fetch(`https://s.eu.tankionline.com/static/js/${name}`, { method: 'HEAD', signal: AbortSignal.timeout(8000) });
-      if (r.status === 404 || r.status === 403) { scriptSeen.set(name, 'gone'); return 'This replay is from an older version of the game'; }
+      if (r.status === 404 || r.status === 403) {
+        if (replayCode.has(name)) return '';
+        scriptSeen.set(name, 'gone');
+        return 'The game version for this replay is unavailable';
+      }
       if (r.ok) scriptSeen.set(name, 'ok');
     } catch (err) { log('replay: game script not asked:', String((err && err.message) || err)); }
     return '';
@@ -1740,10 +1770,35 @@ ipcMain.handle('tk:replay-play', async (e, key) => {
   if (!bytes) return 'This replay is gone';
   return replayWindow.open({ bytes, id: path.basename(file, replayFiles.EXT), ...replayCtx(e.sender) });
 });
+// Only the game window that opened the replay knows this account's friends and
+// can navigate to a clan. A late reply from another account cannot answer it.
+let replayPlayerSeq = 0;
+const replayPlayerRequests = new Map();
+ipcMain.on('tk:replay-players-result', (ev, token, result) => {
+  const pending = replayPlayerRequests.get(token);
+  if (!pending || ev.sender !== pending.wc || ev.senderFrame !== ev.sender.mainFrame || !fromGame(ev)) return;
+  pending.done(result);
+});
+function replayPlayers(wc, action, players) {
+  if (action === 'copy') { clipboard.writeText(players[0].name); return true; }
+  if (wc.isDestroyed() || !isGamePage(wc.getURL())) return null;
+  const token = ++replayPlayerSeq;
+  return new Promise(resolve => {
+    const done = value => {
+      clearTimeout(timer);
+      replayPlayerRequests.delete(token);
+      resolve(value);
+    };
+    const timer = setTimeout(() => done(null), 6500);
+    replayPlayerRequests.set(token, { wc, done });
+    try { wc.send('tk:replay-players', token, action, players); } catch { done(null); }
+  });
+}
 /** What the replay window is opened with (the window it was asked in: its settings, HUD, game settings); the manager opens the next replay with it too. */
 const replayCtx = (wc) => {
   replayMaxOf(settingsFor(wc)); // (set, if it never was)
   return { log, from: BrowserWindow.fromWebContents(wc), spotifyInput: replaySpotifyInput, spotifyAction: spotify.replayAction,
+    players: (action, players) => replayPlayers(wc, action, players),
     icon: keptIcon(), game: replayGame(wc), script: replayCode.code, client: replayClient(wc),
     shelf: { ...replayShelfApi, get limit() { return REPLAY_MAX[replayKeepNow().max]; } } }; // (as it is when the list is asked for: F8 may change it while the window is open)
 };
@@ -1772,14 +1827,51 @@ function replayGame(wc) {
   // (no first-time Controls box; the game leaves the graphics alone instead of lowering them by itself)
   return { ...out, control_help_shown_key: 'true', user_changed_graphics_settings: 'true' };
 }
+// Include favourites and pending manual saves. Yield between batches of headers so a long history never stalls a battle.
+async function replayBuilds() {
+  const folder = replayDir(), names = new Set();
+  if (replayMoving) return null;
+  let files;
+  try { files = await fs.promises.readdir(folder); }
+  catch (e) { return e.code === 'ENOENT' && !replayKeepNow().dir ? names : null; }
+  let at = Date.now();
+  for (const f of files) {
+    const ext = path.extname(f);
+    if ((ext !== replayFiles.EXT && ext !== replayFiles.PEND) || !replayFiles.NAME.test(f.slice(0, -ext.length))) continue;
+    try {
+      const { script } = replayFiles.metaOf(path.join(folder, f)).meta;
+      if (typeof script === 'string' && replayScripts.SCRIPT.test(script)) names.add(script);
+    } catch (e) { if (e.code) return null; } // unavailable drive or a file moved while reading
+    if (Date.now() - at >= 6) { await yieldToGame(); at = Date.now(); }
+  }
+  return replayMoving || folder !== replayDir() ? null : names;
+}
+
+async function preserveReplayBuilds(live, original) {
+  await replayCode.source(live, original);
+  const names = await replayBuilds();
+  if (!names) return;
+  // Upgrade existing libraries one version at a time, never one download per recording.
+  for (const name of names) {
+    if (name === live || replayCode.archived(name)) continue;
+    try {
+      await replayCode.source(name);
+      if (scriptSeen.get(name) === 'gone') replayWindow.changed();
+    } catch (e) { log('replay: game build not archived', name, e.message); }
+  }
+  await replayCode.trim();
+}
+
 /** The game's script `name` ("main.<hash>.js", the version a battle was recorded with), patched for the replay window; kept on the disk too. */
 const replayCode = replayScripts.keep({
   dir: () => path.join(app.getPath('userData'), 'replay-script'),
-  sign: () => require('crypto').createHash('sha1').update(patcherCode()).digest('hex').slice(0, 12),
+  sign: scriptSign,
+  needed: replayBuilds,
   log: (...parts) => log(...parts),
-  async make(name) {
-    let original;
-    try { original = await fetchScript(`https://s.eu.tankionline.com/static/js/${name}`, {}); } catch (err) { throw Object.assign(err, { gone: /^HTTP 40[34]/.test(String(err && err.message)) }); }
+  async download(name) {
+    try { return await fetchScript(`https://s.eu.tankionline.com/static/js/${name}`, {}); } catch (err) { throw Object.assign(err, { gone: /^HTTP 40[34]/.test(String(err && err.message)) }); }
+  },
+  async make(name, original) {
     const t0 = Date.now(), r = await patchInWorker(original, [], 'replayScript');
     if (r.failed.length) throw new Error(`patches failed: ${r.failed.join(', ')}`);
     log(`replay script: made in ${Date.now() - t0} ms${r.slow && r.slow.length ? `, without ${r.slow.join(', ')} (optional parts that no longer fit the game's script: replays play, slower or less safe in jumps)` : ''}`);

@@ -203,10 +203,17 @@ function battleGear() {
   return ids.every(Boolean) ? ids.join('/') : null;
 }
 
-// Use the existing leave watch. No extra polling or navigation when a return stalls.
+// A direct exit can leave the game on an empty Battle or BattleResult screen even after the lobby
+// has its list. Check once, on the same store. Never interrupt a join or a replay.
+function directBattleExit() {
+  // The replay page installs this hook for its entire lifetime, including between seeks.
+  return !hud._blLeft && !hud._blOn && !hud._joining && hud._joinTarget == null && !window.__tkRpSkip;
+}
+
 function battleTrace(inBattle, screen) {
   const prev = hud._battleScreen;
   if (inBattle) {
+    hud._battleExit = null;
     if (!screen || screen === prev) return;
     hud._battleScreen = screen;
     const garage = /^Garage(\.|$)/;
@@ -225,12 +232,24 @@ function battleTrace(inBattle, screen) {
   hud._battleScreen = '';
   hud._battleGear = null;
   ipcRenderer.send('tk:log', `battle exit from ${prev}, list return=${!!hud._blLeft}`);
+  const canRecover = (prev === 'Battle' || prev === 'BattleResult') && directBattleExit();
+  const exit = { at: Date.now(), screen: prev, store: canRecover ? lobbyStore() : null };
+  hud._battleExit = exit;
   setTimeout(() => {
     try {
-      if (hud._battleScreen) return; // already in another battle
+      if (hud._battleExit !== exit) return; // a new battle invalidates even a short gap between exits
+      hud._battleExit = null;
       const store = lobbyStore(), screenNow = gameScreen(store) || 'unknown';
       const list = !!document.querySelector('.ProBattlesComponentStyle-battlesContainer');
-      ipcRenderer.send('tk:log', `battle exit +5s: ${screenNow}, top bar=${!!accFullscreenCell()}, list=${list}, pending=${!!hud._blLeft}`);
+      const bar = !!accFullscreenCell();
+      ipcRenderer.send('tk:log', `battle exit +5s: ${screenNow}, top bar=${bar}, list=${list}, pending=${!!hud._blLeft}`);
+      if (!store || store !== exit.store || screenNow !== exit.screen || bar || list || !directBattleExit() || endScreenUp()) return;
+      const nav = window.__tkNav;
+      if (!nav || !nav.list || nav.inBattle(store) || !nav.loaded(store) || !window.__tkResetBack) return;
+      if (hud._modal && hud._modal.at > exit.at - 6000) return; // GoTo would dismiss an alert
+      window.__tkResetBack(store);
+      store.cas(nav.list());
+      ipcRenderer.send('tk:log', `battle exit: opened the loaded list from an empty ${screenNow} screen`);
     } catch (e) { /* page closing */ }
   }, 5000);
 }
@@ -284,7 +303,7 @@ function blLeaveWatch() {
     } catch (e) { /* next tick */ }
     return;
   }
-  try { battleTrace(false); } catch (e) { /* logging only */ }
+  try { battleTrace(false); } catch (e) { /* keep the regular list return independent */ }
   const L = hud._blLeft;
   if (!L) return;
   if (hud._joining || hud._joinTarget != null) { hud._blLeft = null; return; }

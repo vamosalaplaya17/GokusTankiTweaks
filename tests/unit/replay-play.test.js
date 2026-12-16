@@ -234,6 +234,22 @@ test('replay page: a made-up server; the battle comes at its recorded times and 
   assert.deepEqual(P.said.map((x) => x.join(' ')), ['playing ', 'sound on', 'waited 5900 ms for the game at 0:01.5', 'sound off', 'over 0 errors'], 'a long wait goes into the log');
 });
 
+test('replay page: a later round cannot fast-forward the one-minute loading timeout', async () => {
+  const P = page({ ...tape([...START, inn(450000, [6])]), from: 321000 });
+  const w = P.window, fired = [];
+  w.setTimeout(() => fired.push('loader'), 60000);
+  const cleared = w.setTimeout(() => fired.push('cleared'), 60000);
+  await connect(P);
+  say(P, 1);
+  w.setTimeout(() => fired.push('battle'), 60000);
+  await P.run(1000);
+  assert.ok(w.__tkReplay().playing && w.__tkReplay().pos >= 321000);
+  assert.deepEqual(fired, ['battle'], 'battle timers still follow the recording');
+  w.clearTimeout(cleared);
+  await P.run(60000, 100);
+  assert.deepEqual(fired, ['battle', 'loader'], 'only an uncancelled loader times out after a real minute');
+});
+
 test('replay page: a game that never loads what the recording did: says so instead of standing there', async () => {
   const P = page(tape([...START, out(1500, bytes(SPACE, LOADED, [0, 0, 0, 2]), 1, [0]), inn(1600, [6])]));
   await connect(P);
@@ -286,6 +302,26 @@ test('replay page: the own tank goes its recorded way, turret and zoom too; wher
   assert.ok(at(2025).x > 8990);
   assert.equal(at(1300).fov, 1.05, 'the game\'s own zoom');
   assert.ok(at(1425).fov < 1 && at(1425).fov > 0.5 && Math.abs(at(1600).fov - 0.5) < 1e-6);
+});
+
+test('replay camera stays still when a wreck bounces before the next camera sample', async () => {
+  // 264 ms between camera samples. The moving tank was sampled 50 ms earlier.
+  const camera = (ms, z) => ({ kind: 3, ms, pos: [-560, -1134, z], rot: [-0.596, 0, -0.453] });
+  const hull = (ms, x, z) => ({ ...tank(ms, x), pos: [x, 0, z] });
+  const list = [camera(1000, 1165.5), camera(1264, 1166), camera(1319, 1169.5),
+    hull(1000, 0, 56), hull(1214, -4, 67), hull(1264, -6, 80.25), hull(1319, -9, 89.75)];
+  const P = page(tape([...START, ...list, inn(5000, [1])].sort((a, b) => a.ms - b.ms)));
+  await connect(P); say(P, 1);
+  let count = 0;
+  for (let i = 0; i < 200; i++) {
+    await P.run(2);
+    const { pos, cam } = P.window.__tkReplay();
+    if (pos < 1150 || pos > 1264) continue;
+    count++;
+    assert.ok(Math.abs(cam[0] + 560) < 0.001 && Math.abs(cam[1] + 1134) < 0.001, 'no sideways shake');
+    assert.ok(cam[2] >= 1165.4 && cam[2] <= 1166, `at ${pos} ms the camera rose to ${cam[2]}`);
+  }
+  assert.ok(count > 40);
 });
 
 test('replay page: a fast turn goes round the tank, not across the circle (his flick: 44 degrees between two points, the tank swung on the screen)', async () => {
@@ -1835,6 +1871,58 @@ test('replay page: the auto switch knows what comes: not to somebody who dies in
   assert.equal(S().errors, 0);
 });
 
+test('replay scoreboards colour current friends, keep names separate from following and address players by index', async () => {
+  const P = page(tape(LONG()), null, (w, d, p) => {
+    followed(w, d, p);
+    p.T = { id: 'match', roster: ['Anna', 'bert'] };
+    p.answer = (_ch, _id, action) => action === 'marks' ? [{ friend: false }, { friend: true, clan: true }] : true;
+    w.innerWidth = 900; w.innerHeight = 600;
+  });
+  await connect(P); say(P, 1);
+  for (const f of P.watchers) f();
+  P.draws();
+  await P.run(3000, 8);
+  const d = P.document, find = d.querySelector, tab = {}, marked = 'data-tk-rp-friend';
+  const name = textContent => {
+    const attrs = new Set();
+    return { textContent, matches: s => s.includes('nicknameCell'), hasAttribute: a => attrs.has(a),
+      toggleAttribute: (a, on) => on ? attrs.add(a) : attrs.delete(a),
+      getBoundingClientRect: () => ({ left: 880, top: 550, bottom: 575 }) };
+  };
+  const n = name('[ABC] bert'), result = name('[ABC]bert'), row = { tagName: 'TR', querySelector: () => n, hasAttribute: () => false };
+  d.querySelector = s => s.startsWith('.BattleTabStatisticComponentStyle-container') ? tab : find(s);
+  d.querySelectorAll = s => s.includes('BattleKillBoardComponentStyle-tableContainer') ? [result] : s === '.BattleTabStatisticComponentStyle-container tr' ? [row] : [];
+  let menu;
+  d.documentElement.append = el => { if (el.children.length) menu = el; };
+  const create = d.createElement;
+  d.createElement = tag => {
+    const el = create(tag);
+    el.append = child => el.children.push(child);
+    el.getBoundingClientRect = () => ({ width: 130, height: 100 });
+    return el;
+  };
+  await P.run(300, 8);
+  assert.ok(n.hasAttribute(marked) && result.hasAttribute(marked));
+  const click = (...path) => hit(P, 'click', { button: 0, isTrusted: true, composedPath: () => path });
+  click(n, row, tab);
+  assert.deepEqual(menu.children.map(b => b.textContent), ['Copy name', 'Profile', 'View clan']);
+  assert.deepEqual([menu.style.left, menu.style.top], ['764px', '446px']);
+  hit(P, 'keyup', { code: 'Tab' });
+  n.textContent = 'Anna';
+  await P.run(200, 8);
+  assert.ok(!n.hasAttribute(marked), 'a re-used row loses its highlight');
+  click(menu.children[0], menu);
+  assert.deepEqual(P.asked.at(-1), ['tk:rp-player', 'match', 'copy', 1], 'still targets the player clicked before the sort');
+  click(n, row, tab);
+  assert.deepEqual(menu.children.map(b => b.textContent), ['Copy name', 'Profile']);
+  click(menu.children[1], menu);
+  assert.deepEqual(P.asked.at(-1), ['tk:rp-player', 'match', 'profile', 0]);
+  click(result);
+  click(menu.children[2], menu);
+  assert.deepEqual(P.asked.at(-1), ['tk:rp-player', 'match', 'clan', 1]);
+  const s = P.window.__tkReplay();
+  assert.ok(!s.paused && !s.who && !s.errors);
+});
 test('replay page: a click on a Tab row beside the name follows him; none in Tab pauses', async () => {
   const { P, S, who } = await following(), find = P.document.querySelector, tab = {};
   P.document.querySelector = (s) => (s.startsWith('.BattleTabStatisticComponentStyle-container') ? tab : find(s));
@@ -2098,6 +2186,20 @@ test('the replay window\'s patches: each found once in today\'s script, the resu
   assert.equal(r.code.split(/;else if\(null!=this\.tkGun\)[\w$]+\.[\w$]+\(this\.tkGun\);else\{/).length - 1, 1,'and filled with that number');
   assert.ok(r.code.includes(';(window.__tkRpAgain||!(') && r.code.split('window.__tkRpAgain?0:').length === 2, 'a jump back leaves the battle from every screen, the results too (else: a white screen)');
   for (const x of ['recReload', 'recAim', 'recDot', 'recOther', 'recWho']) assert.ok(!r.code.includes(x) && game.includes(`window.__tkHud.${x}(`), x);
+  {
+    const patch = patcher.REPLAY_PATCHES.find(x => x.id === 'replayTrail');
+    // Read the array filled at the end of replayTank's draw step and find its getter.
+    const array = /window\.__tkHud\.gun\(.{1,450}?,this\.([\w$]+)\[o\]\)\}while\(u<s\)/.exec(r.code)?.[1];
+    assert.ok(array, 'the recorded pose feeds a set of visual transforms');
+    const getter = [...r.code.matchAll(/\.([\w$]+)=function\(t\)\{return this\.([\w$]+)\[t\]\}/g)].find(m => m[2] === array)?.[1];
+    assert.ok(getter);
+    const trail = s => [...s.matchAll(/callableName="onRemoteShot"/g)].map(m => s.slice(m.index - 410, m.index)).find(x => x.includes(',5e4,16,'));
+    const reads = s => trail(s).split('.' + getter + '(0)').length - 1;
+    assert.equal(reads(r.code), 2, 'both trail reads follow the pose on screen');
+    assert.equal(reads(game), 0, 'live rendering stays untouched');
+    assert.equal(patch.apply(r.code).code, r.code, 'idempotent');
+    assert.equal(patch.apply(game + trail(game) + 'callableName="onRemoteShot"').code, undefined, 'ambiguous match left alone');
+  }
   assert.equal(r.code.split('{if(window.__tkRpFx&&window.__tkRpFx())return null;var n=this.').length - 1, 1, 'no particles are born far before a jump\'s goal');
   assert.deepEqual([r.failed, r.slow], [[], []]);
   assert.equal(r.code.split(/\{if\(\(!window\.__tkRpBlow\|\|window\.__tkRpBlow\(t\.[\w$]+\(\)\.tkId\)\)&&!t\./).length - 1, 1, 'a critical kill\'s turret flies off only when the replay page says so (not off a tank that is back)');
@@ -2120,7 +2222,7 @@ test('the replay window\'s patches: each found once in today\'s script, the resu
   // (a second copy of a place: nothing is guessed)
   const twice = code + code;
   assert.deepEqual(patcher.REPLAY_PATCHES.filter((p) => { try { return (p.apply(twice) || {}).code; } catch { return false; } }).map((p) => p.id), []);
-  assert.deepEqual(patcher.replayScript('').slow, ['replayFx', 'replayBlow', 'replayVolume', 'replayFlag', 'replayEmoji', 'replayFeed', 'replaySeed', 'replayPlate', 'replayRadar', 'replayTeamChat'], 'missing optional patches do not stop playback');
+  assert.deepEqual(patcher.replayScript('').slow, ['replayTrail', 'replayFx', 'replayBlow', 'replayVolume', 'replayFlag', 'replayEmoji', 'replayFeed', 'replaySeed', 'replayPlate', 'replayRadar', 'replayTeamChat'], 'missing optional patches do not stop playback');
   assert.deepEqual(patcher.replayScript('').failed, ['endCamera', 'replayWatch', 'replayTank', 'replayFollow', 'replayPrefs', 'replayMe', 'replayTeam', 'replayBars', 'replayNumbers', 'replayScore', 'replayHud', 'replayParts', 'replayDot', 'replayScope', 'replaySound', 'replayNoUser', 'replayStay', 'replayDraw', 'replayLook', 'replayAgain']);
   const names = patcher.pageNames(read('src/replay-page.js'));
   assert.ok(Object.keys(names.classes).length >= 5);
@@ -2155,31 +2257,33 @@ test('replay script: made once, kept on the disk, made again when damaged or for
   const { keep } = require('../../src/replay-script.js');
   const dir = path.join(fs.mkdtempSync(path.join(require('os').tmpdir(), 'tk-rs-')), 'replay-script');
   const made = [], said = [];
-  let sign = 'a';
-  const fresh = () => keep({ dir: () => dir, sign: () => sign, log: (...x) => said.push(x.join(' ')), make: async (n) => { made.push(n); if (n === 'gone') throw Object.assign(new Error('HTTP 404'), { gone: true }); return `code of ${n} – ä\n`; } });
+  const m1 = 'main.11111111.js', m2 = 'main.22222222.js', gone = 'main.deadbeef.js';
+  const a = 'aaaaaaaaaaaa', b = 'bbbbbbbbbbbb';
+  let sign = a;
+  const fresh = () => keep({ dir: () => dir, sign: () => sign, download: async () => 'original', log: (...x) => said.push(x.join(' ')), make: async (n) => { made.push(n); if (n === gone) throw Object.assign(new Error('HTTP 404'), { gone: true }); return `code of ${n} – ä\n`; } });
   const has = async (f) => { for (let i = 0; i < 200 && !fs.existsSync(path.join(dir, f)); i++) await new Promise((r) => setTimeout(r, 5)); };
   try {
-    const k = fresh(), [x, y] = await Promise.all([k.code('m1'), k.code('m1')]);
-    assert.equal(x, 'code of m1 – ä\n'); assert.equal(y, x); assert.deepEqual(made, ['m1'], 'asked twice, made once');
-    await has('m1.a');
-    assert.equal(await fresh().code('m1'), x, 'the next start'); assert.equal(made.length, 1);
+    const k = fresh(), [x, y] = await Promise.all([k.code(m1), k.code(m1)]);
+    assert.equal(x, 'code of main.11111111.js – ä\n'); assert.equal(y, x); assert.deepEqual(made, [m1], 'asked twice, made once');
+    await has(m1 + '.' + a);
+    assert.equal(await fresh().code(m1), x, 'the next start'); assert.equal(made.length, 1);
     // cut off, emptied, one letter changed
-    const whole = fs.readFileSync(path.join(dir, 'm1.a'));
+    const whole = fs.readFileSync(path.join(dir, m1 + '.' + a));
     for (const bad of [whole.subarray(0, 50), Buffer.alloc(0), Buffer.alloc(whole.length), Buffer.concat([whole.subarray(0, 45), Buffer.from('X'), whole.subarray(46)])]) {
-      fs.writeFileSync(path.join(dir, 'm1.a'), bad);
+      fs.writeFileSync(path.join(dir, m1 + '.' + a), bad);
       const n = made.length;
-      assert.equal(await fresh().code('m1'), x); assert.equal(made.length, n + 1);
-      for (let i = 0; i < 200 && !fs.readFileSync(path.join(dir, 'm1.a')).equals(whole); i++) await new Promise((r) => setTimeout(r, 5));
+      assert.equal(await fresh().code(m1), x); assert.equal(made.length, n + 1);
+      for (let i = 0; i < 200 && !fs.readFileSync(path.join(dir, m1 + '.' + a)).equals(whole); i++) await new Promise((r) => setTimeout(r, 5));
     }
-    sign = 'b';
-    await fresh().code('m1'); assert.equal(made.length, 6, 'another patcher'); await has('m1.b');
-    await fresh().code('m2'); await has('m2.b');
-    for (let i = 0; i < 200 && fs.readdirSync(dir).length > 2; i++) await new Promise((r) => setTimeout(r, 5));
-    assert.equal(fs.readdirSync(dir).length, 2); assert.ok(fs.existsSync(path.join(dir, 'm2.b')));
+    sign = b;
+    await fresh().code(m1); assert.equal(made.length, 6, 'another patcher'); await has(m1 + '.' + b);
+    await fresh().code(m2); await has(m2 + '.' + b);
+    for (let i = 0; i < 200 && fs.readdirSync(dir).filter(f => /\.[ab]{12}$/.test(f)).length > 2; i++) await new Promise((r) => setTimeout(r, 5));
+    assert.equal(fs.readdirSync(dir).filter(f => /\.[ab]{12}$/.test(f)).length, 2); assert.ok(fs.existsSync(path.join(dir, m2 + '.' + b)));
     // gone on the server: said, and tried again the next time
     const g = fresh();
-    for (let i = 0; i < 2; i++) await assert.rejects(g.code('gone'), (e) => e.gone);
-    assert.equal(made.filter((n) => n === 'gone').length, 2);
+    for (let i = 0; i < 2; i++) await assert.rejects(g.code(gone), (e) => e.gone);
+    assert.equal(made.filter((n) => n === gone).length, 2);
   } finally { fs.rmSync(path.dirname(dir), { recursive: true, force: true }); }
 });
 

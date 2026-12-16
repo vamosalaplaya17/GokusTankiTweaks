@@ -156,6 +156,9 @@ new MutationObserver(() => {
   if (document.querySelector('[data-tk-behind]') || document.querySelector('.BattleComponentStyle-canvasContainer :is([data-tk-panel], ' + SET_BLOCK + '), #modal-root [class*="BattlePauseMenuComponentStyle-"]')) { try { battleExtrasPlace(); } catch (err) { /* the tick */ } }
   if (settings.settingsOverlay !== false && PANELS.some((p) => document.querySelector(`${p.card}:not([data-tk-panel])`))) { try { settingsOverlay(); panelOverlay(); } catch (err) { /* next change */ } }
   else if (document.querySelector('[data-tk-panel]')) { try { panelMeasure(); } catch (err) { /* next change */ } }
+  if (invHistory.tab || document.querySelector(FRIEND_LISTS)) {
+    try { invHistoryTabs(); } catch (err) { hud.warn('invitation history', err); }
+  }
   // (the profiles box the moment the GAME tab is built, before it's drawn: from the 1 s tick it came a moment late and
   // everything below jumped down, his find 0.2.19)
   if (document.querySelector('.GameSettingsStyle-gameSettingsBlock')) { try { profileManager(); } catch (err) { /* the tick */ } }

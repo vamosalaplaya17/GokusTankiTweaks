@@ -114,7 +114,7 @@ test('shelf: a card per file out of its meta; by time alone, the newest first, w
     assert.equal(by[k1].players.length, 4);
     assert.equal(by[k3].type, 'Matchmaking');
     assert.equal(by[k3].why, 'Can\'t be played', 'no script it knows');
-    assert.equal(by[k2].why, 'From an older version of the game');
+    assert.equal(by[k2].why, 'Game version unavailable');
     assert.equal(by[`${HEX3}-1700000060000`].why, 'Not a replay');
     // the texts in a file are capped
     const c = cardOf({ name: k1, key: k1, size: 1, at: 1 }, { entry: { map: 'x'.repeat(500), players: [{ name: 'n'.repeat(99), clan: 'c'.repeat(99), rank: 1e9, team: 'EVIL', me: 'yes' }] } }, 0);
@@ -172,6 +172,63 @@ test('shelf: the maps\' pictures from the lobby, only the game\'s own pictures; 
     assert.ok(PIC.test(good));
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(ud, 'map-pics.json'), 'utf8')), { Sandbox: good });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(ud, { recursive: true, force: true }); }
+});
+
+test('replay player actions use the opening window, a plain name and current friend and clan IDs', async t => {
+  const { preloadFns } = require('./preload-fns');
+  const app = load('src/main.js', { expose: ['replayPlayers', 'replayPlayerRequests'] });
+  const replay = load('src/replay-window.js', { expose: ['replayRoster'] });
+  t.after(() => { app.cleanup(); replay.cleanup(); });
+  const rows = replay.fns.replayRoster([
+    { name: 'A', id: 'a', cid: '11', url: 'https://other.invalid/' },
+    { name: 'B', id: 'b', cid: '12' }, { name: 'C', id: 'c', cid: '13' },
+    { name: 'D', id: 'd' }, { name: 'X\nY' }, null,
+  ]);
+  assert.equal(rows.length, 4);
+  assert.deepEqual(rows[0], { name: 'A', id: 'a', cid: '11' });
+  class Long { constructor(lo, hi = 0) { this.lo = lo; this.hi = hi; } }
+  const game = app.page(), other = app.page(), opened = [], profiles = [];
+  const wc = game.sender;
+  wc.mainFrame = game.senderFrame;
+  other.sender.mainFrame = other.senderFrame;
+  let screen = 'Lobby.Home', active = false;
+  const store = {}, nav = {
+    inBattle: () => active, me: () => ({ id: new Long(14), clan: 'ABC' }),
+    friendIds: () => [new Long(10)], clans: () => [[10, 25], [11, 0], [13, 30], [14, 30]].map(pair => pair.map(n => new Long(n))),
+    showClan(s, id) { assert.equal(s, store); opened.push(id.lo); screen = 'Lobby.Clans.Info'; },
+  };
+  const page = preloadFns(['histFriends', 'histClans', 'longHex', 'hexLong', 'replayPlayerAction'], {
+    window: { __tkNav: nav, __tkProfile: (_s, name) => 'https://ratings.tankionline.com/en/user/' + name },
+    lobbyStore: () => store, gameScreen: () => screen, ipcRenderer: { send: (...a) => profiles.push(a) },
+    footRun: i => { opened.push('footer' + i); screen = 'Lobby.SelfClans.Info'; },
+  });
+  wc.send = async (ch, token, action, list) => {
+    assert.equal(ch, 'tk:replay-players');
+    const result = 'tk:replay-players-result';
+    app.send(result, other, token, 'wrong window');
+    app.send(result, { ...game, senderFrame: other.senderFrame }, token, 'wrong frame');
+    app.send(result, game, token, structuredClone(await page.replayPlayerAction(action, list)));
+  };
+  const ask = (action, i) => app.fns.replayPlayers(wc, action, i == null ? rows : [rows[i]]);
+  assert.deepEqual(await ask('marks'), [
+    { friend: true, clan: true }, { friend: false, clan: false }, { friend: false, clan: true }, { friend: false, clan: true },
+  ]);
+  assert.equal(ask('copy', 0), true);
+  assert.equal(app.fake.clipboard(), 'A');
+  assert.equal(await ask('profile', 1), true);
+  assert.deepEqual(profiles, [['tk:open-profile', 'https://ratings.tankionline.com/en/user/B']]);
+  assert.equal(await ask('clan', 0), true);
+  assert.equal(await ask('clan', 1), null);
+  assert.equal(await ask('clan', 2), true);
+  assert.equal(await ask('clan', 3), true);
+  active = true; screen = 'Battle';
+  assert.equal(await ask('clan', 0), 'battle');
+  assert.deepEqual(opened, [25, 19, 'footer3'], 'live ID, recorded fallback, own clan');
+  wc.send = () => {};
+  const pending = ask('marks');
+  app.flush();
+  assert.equal(await pending, null);
+  assert.equal(app.fns.replayPlayerRequests.size, 0);
 });
 
 test('replay window: the manager\'s page without a replay and the maps\' pictures; a picture is never the game\'s script or page', () => {

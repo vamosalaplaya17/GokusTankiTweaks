@@ -2809,6 +2809,37 @@ const FRIEND_MENU_PATCHES = [{
       + `mode:null==tkB.${g.mode}?null:String(tkB.${g.mode}),priv:!!tkB.${g.priv},pro:!!tkB.${g.pro},at:Date.now()}}catch(e){}` + code.slice(at) };
   },
 }, {
+  // The invitation handler waits for the sender's name before posting its notification.
+  // Capture this particular invitation in its own closure, even when two arrive together.
+  id: 'inviteHistory',
+  label: 'Incoming battle invitations in Friends',
+  apply(code) {
+    if (code.includes('window.__tkHud.inviteReceived(')) return { matches: 0 };
+    const start = code.indexOf('window.__tkInviteBattle={from:n,');
+    if (start < 0) return { matches: 0 };
+    const head = code.slice(start, start + 650);
+    const ready = /return function\(t,n\)\{if\(null==n\.([\w$]+)\)return [\w$]+;var i,r=function\(t,n,i\)/.exec(head);
+    if (!ready || !head.slice(0, ready.index).includes('null==i?null:i.')) return { matches: 0 };
+    const at = start + ready.index + ready[0].indexOf(';var i,r=') + 1;
+    const call = 'try{if(tkIncoming&&window.__tkHud){window.__tkHud.inviteReceived(tkIncoming,n.' + ready[1] + ');tkIncoming=null}}catch(tkErr){}';
+    return { matches: 1, code: code.slice(0, start) + 'var tkIncoming=' + code.slice(start, at) + call + code.slice(at) };
+  },
+}, {
+  // A private link can only be checked by the game when the player opens it.
+  // Observe the specific missing-battle alert, independent of the UI language.
+  id: 'inviteMissing',
+  label: 'Finished private battles in invitation history',
+  apply(code) {
+    if (code.includes('window.__tkHud.inviteMissing(')) return { matches: 0 };
+    const key = [...code.matchAll(/\)\.([\w$]+)=function\(\)\{var t=[\w$]+;return this\.[\w$]+\.[\w$]+\(this,[\w$]+\("BATTLE_NOT_FOUND_MESSAGE",/g)];
+    if (key.length !== 1) return { matches: key.length };
+    const setters = [...code.matchAll(/function [\w$]+\(t\)\{return t\.[\w$]+\(\)\.titleLocalizationKey=[\w$]+\(\)\.[\w$]+\(\),t\.[\w$]+\(\)\.messageLocalizationKey=[\w$]+\(\)\.([\w$]+)\(\),/g)]
+      .filter(m => m[1] === key[0][1]);
+    if (setters.length !== 1) return { matches: setters.length };
+    const at = setters[0].index + setters[0][0].indexOf('{') + 1;
+    return { matches: 1, code: code.slice(0, at) + 'try{window.__tkHud&&window.__tkHud.inviteMissing()}catch(tkErr){}' + code.slice(at) };
+  },
+}, {
   id: 'battleShown',
   label: 'The battle is drawn behind the settings',
   /*
@@ -4160,6 +4191,29 @@ const REPLAY_PATCHES = [{
     const l = [...code.matchAll(new RegExp(`(?<=,this\\.(${W})=i,)(?=${W}\\(this\\.\\1,${W}\\)<0\\)\\{this\\.${W}=t;try\\{this\\.${W}\\.${W}\\(${W},${W}\\)\\}catch)`, 'g'))];
     if (l.length !== 1) return { matches: l.length };
     return { matches: 1, code: `${code.slice(0, l[0].index)}window.__tkRpLook&&window.__tkRpLook()||${code.slice(l[0].index)}` };
+  },
+}, {
+  /*
+   * Railgun trails in a replay: the remote effect reads a simulation transform twice.
+   * The replay draws the tank at the recorded, interpolated pose (replayTank).
+   * A small discrepancy clipped the trail at the ramp before the visible impact.
+   * The render loop fills a second array just before the two getters. Use its
+   * getter only in this effect. No changes to the hit events or the live client.
+   */
+  id: 'replayTrail',
+  optional: true,
+  apply(code) {
+    // Identify the two getters by the render loop's output, not their names.
+    const pairs = [...code.matchAll(/,this\.([\w$]+)\[o\]\)\}while\(u<s\)\},([\w$]+\([\w$]+\))\.([\w$]+)=function\(t\)\{return this\.[\w$]+\[t\]\},\2\.[\w$]+=function\(t,n\)\{[^{}]{1,130}\},\2\.([\w$]+)=function\(t\)\{return this\.\1\[t\]\}/g)];
+    if (pairs.length !== 1) return { matches: pairs.length };
+    const [, , , sim, draw] = pairs[0];
+    const effects = [...code.matchAll(/!function\(t,n,i\)\{var r=([\w$]+\(t\)\.([\w$]+)\(0\)),e=n\.[\w$]+;null!=e\?[^{}]{1,200}\}\(t,n\.[\w$]+,[^{}]{1,60};var i=\1;t\.[\w$]+\(\)\.[\w$]+\([^{}]{1,85},5e4,16,[^{}]{1,240}\}\(s,t\),[\w$]+\}\)\.callableName="onRemoteShot"/g)];
+    if (effects.length !== 1) return { matches: effects.length };
+    const m = effects[0];
+    if (m[2] === draw) return { matches: 1, code };
+    if (m[2] !== sim) return { matches: 0 };
+    const changed = m[0].replaceAll(m[1], () => m[1].replace('.' + sim + '(', () => '.' + draw + '('));
+    return { matches: 1, code: code.slice(0, m.index) + changed + code.slice(m.index + m[0].length) };
   },
 }, {
   /*

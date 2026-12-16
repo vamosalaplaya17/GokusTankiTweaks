@@ -233,6 +233,8 @@ function mmSearchTick() {
  */
 function escCloseTarget() {
   if (panel || editLayer || hud._histOpen || hud._accOpen || document.querySelector('[data-tk-presets]')) return null;
+  // Let the game close a missing-battle alert before backing out of History.
+  if (document.querySelector('[data-tk-invhistory]') && document.querySelector('#modal-root')?.innerText.trim()) return null;
   // Friends replaces the list in the router, so _blOn is already false here. Use the same back step as in the lobby.
   if (accInBattle() && !hud._blOn) {
     return document.getElementById('tk-battlelistcopy') && /^Lobby\.Friends\./.test(gameScreen(lobbyStore())) ? 'screen' : null;

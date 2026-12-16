@@ -106,8 +106,15 @@ const timers = new Map();
 let ids = 1;
 function later(f, ms, args, every) {
   const id = ids++, wait = Math.max(0, Number(ms) || 0);
-  timers.set(id, { f, at: vNow() + wait, args, every: every ? Math.max(4, wait) : 0 });
-  real.timeout(due, wait);
+  // The game's loader arms a one-minute disconnect timeout before the battle starts.
+  // Fast-forwarding to a later round can cross that minute before the loader unmounts.
+  // Use real time for this startup timeout, even with an older cached game script.
+  const loader = !every && wait === 60000 && !playing && started == null;
+  timers.set(id, { f, at: loader ? Infinity : vNow() + wait, args, every: every ? Math.max(4, wait) : 0 });
+  real.timeout(loader ? () => {
+    const timer = timers.get(id);
+    if (timer) { timer.at = vNow(); due(); }
+  } : due, wait);
   return id;
 }
 window.setTimeout = (f, ms, ...a) => later(f, ms, a, false);
@@ -1061,23 +1068,27 @@ const FOV = (() => {
   return best;
 })();
 const turnZ = (x, y, a) => [x * Math.cos(a) - y * Math.sin(a), x * Math.sin(a) + y * Math.cos(a)];
+// Sample the horizontal pivot and offset on the same camera timestamps. The
+// tank can start moving while the camera is still (e.g. a wreck bouncing).
+// Adding its independently timed motion back would shake the view in that gap.
+// A turn around the vertical axis never changes the recorded camera height.
 const camRel = (() => {
-  const n = tape.camMs.length, c = tape.cam, out = new Float32Array(n * 3).fill(NaN);
+  const n = tape.camMs.length, c = tape.cam, out = new Float32Array(n * 4).fill(NaN);
   for (let k = 0; k < n; k++) {
     const t = tape.camMs[k];
     if (!tankAt.knows(t)) continue;
     const p = tankAt(t), [x, y] = turnZ(c[k * 6] - p[0], c[k * 6 + 1] - p[1], -c[k * 6 + 5]);
-    out.set([x, y, c[k * 6 + 2] - p[2]], k * 3);
+    out.set([x, y, p[0], p[1]], k * 4);
   }
-  return track(tape.camMs, out, 3, undefined, false);
+  return track(tape.camMs, out, 4, undefined, false);
 })();
 function camAt(t) {
   const c = camOwn(t);
   if (!c || !tankAt.knows(t)) return c;
   const o = camRel(t);
   if (!o || !o.every(Number.isFinite)) return c; // (no tank at one of the points it's made of)
-  const p = tankAt(t), [x, y] = turnZ(o[0], o[1], c[5]);
-  return [p[0] + x, p[1] + y, p[2] + o[2], c[3], c[4], c[5]];
+  const [x, y] = turnZ(o[0], o[1], c[5]);
+  return [o[2] + x, o[3] + y, c[2], c[3], c[4], c[5]];
 }
 const now = () => (started == null ? null : atStand(frameAt) - started);
 /*
@@ -1664,6 +1675,86 @@ function setMark(k, on) {
 }
 function setSnap(on) { SNAP = !!on; sayMarks(); }
 
+// Match only a recorded nickname, with or without the displayed clan tag.
+// The game window resolves the IDs. The replay receives flags for these rows.
+const scoreNames = new Map((T.roster || []).map((name, i) => [name, i]));
+const RESULT_NAME = '.BattleKillBoardComponentStyle-tableContainer tbody td[class*="BattleKillBoardComponentStyle-col1"] span';
+let scoreMarks = [], scorePending = false, scoreVisible = false, scoreRead = -Infinity;
+const scoreIndex = el => scoreNames.get(el.textContent.trim().replace(/^\[[^\]]+\]\s*/, ''));
+function refreshScores() {
+  if (scorePending || real.now() - scoreRead < 1500) return;
+  scorePending = true;
+  scoreRead = real.now();
+  ipcRenderer.invoke('tk:rp-player', T.id, 'marks').then(marks => {
+    scoreMarks = Array.isArray(marks) ? marks : [];
+  }).catch(() => {}).finally(() => { scorePending = false; });
+}
+window.addEventListener('focus', () => { scoreRead = -Infinity; scoreVisible = false; });
+if (scoreNames.size) refreshScores(); // have the clan choice ready for the first click
+function markScoreName(el) {
+  const i = scoreIndex(el);
+  el.toggleAttribute('data-tk-rp-name', i != null);
+  el.toggleAttribute('data-tk-rp-friend', !!scoreMarks[i]?.friend);
+}
+
+// Keep the menu up after Tab is released. Its index stays with the clicked
+// player even when the game re-sorts the table.
+let scoreMenu = null;
+function closeScoreMenu() {
+  if (!scoreMenu) return;
+  scoreMenu.box.remove();
+  scoreMenu = null;
+  tellEsc();
+}
+function openScoreMenu(el, index) {
+  closeScoreMenu();
+  openMenu('');
+  const box = document.createElement('div');
+  box.setAttribute('data-tk-rp-menu', '');
+  const item = (action, text) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.dataset.playerAction = action; b.textContent = text;
+    box.append(b);
+  };
+  item('copy', 'Copy name');
+  item('profile', 'Profile');
+  if (scoreMarks[index]?.clan) item('clan', 'View clan');
+  document.documentElement.append(box);
+  const r = el.getBoundingClientRect(), m = box.getBoundingClientRect();
+  box.style.left = Math.max(6, Math.min(r.left, window.innerWidth - m.width - 6)) + 'px';
+  box.style.top = Math.max(6, r.bottom + m.height + 10 <= window.innerHeight ? r.bottom + 4 : r.top - m.height - 4) + 'px';
+  scoreMenu = { box, index };
+  tellEsc();
+}
+async function scoreAction(action, index) {
+  let ok;
+  try { ok = await ipcRenderer.invoke('tk:rp-player', T.id, action, index); } catch { /* game closed */ }
+  if (ok === 'battle') hint('Return to the lobby to view the clan', 2600);
+  else if (!ok) hint(action === 'copy' ? 'Couldn’t copy name' : 'Unavailable in the game client', 2200);
+  else if (action === 'copy') hint('Copied ' + T.roster[index], 1600);
+  else if (action === 'clan') hint('Clan opened in the game client', 2500);
+}
+function scoreMouse(way, k, e) {
+  if (scoreMenu && way.includes(scoreMenu.box)) {
+    if (k === 'click' && e.isTrusted) {
+      const action = way.find(x => x.dataset?.playerAction)?.dataset.playerAction, index = scoreMenu.index;
+      closeScoreMenu();
+      if (action) scoreAction(action, index);
+    }
+    return true;
+  }
+  if (k === 'pointerdown' && scoreMenu) {
+    closeScoreMenu();
+    if (!way.some(x => x.matches?.('[data-tk-rp-name]'))) return true;
+  }
+  if (!playing || dead || !e.isTrusted || !['pointerdown', 'pointerup', 'click'].includes(k)) return false;
+  const name = way.find(x => x.matches?.('.BattleTabStatisticComponentStyle-nicknameCell span, ' + RESULT_NAME));
+  const index = name && scoreIndex(name);
+  if (index == null) return false;
+  if (k === 'click') openScoreMenu(name, index);
+  return true;
+}
+
 /** A row of Tab that was clicked, beside the name: whose? */
 function tabRow(way) {
   const row = way.find((x) => x.tagName === 'TR'), name = row && row.querySelector('.BattleTabStatisticComponentStyle-nicknameCell span');
@@ -1684,9 +1775,17 @@ function tabMark() {
   if (r - tabMarkAt < 150 || typeof document.querySelectorAll !== 'function') return; // (a page that isn't there yet)
   tabMarkAt = r;
   const tab = tabOpen(), him = other() ? players().find((p) => p.id === who) : null;
+  if (scoreNames.size) {
+    const results = document.querySelectorAll(RESULT_NAME);
+    const visible = !!(tab || results.length);
+    if (visible && (!scoreVisible || real.now() - scoreRead > 15000)) refreshScores();
+    scoreVisible = visible;
+    for (const el of results) markScoreName(el);
+  }
   if (!tab && !document.querySelector('[data-tk-rp-who]')) return;
   for (const row of document.querySelectorAll('.BattleTabStatisticComponentStyle-container tr')) {
     const name = row.querySelector('.BattleTabStatisticComponentStyle-nicknameCell span'), t = name ? name.textContent.trim() : '';
+    if (name && scoreNames.size) markScoreName(name);
     const it = !!him && !!t && (t === him.name || t.endsWith(` ${him.name}`) || t.endsWith(`]${him.name}`))
       && !players().some((p) => p !== him && p.name.length > him.name.length && (t === p.name || t.endsWith(` ${p.name}`) || t.endsWith(`]${p.name}`)));
     if (row.hasAttribute('data-tk-rp-who') !== it) row.toggleAttribute('data-tk-rp-who', it);
@@ -1996,13 +2095,14 @@ function takeMouse() { turn.locked = true; inside = false; tellEsc(); const p = 
 let tabTook = false;
 function tabKey(down) {
   if (down) { if (turn && turn.locked) { endTurn(); tabTook = true; } return; }
-  if (tabTook && spot && !turn && lockMouse) { turn = { down: false, from: 0, x: 0, y: 0, cx: 0, cy: 0, way: 0, locked: false }; takeMouse(); }
+  if (tabTook && !scoreMenu && spot && !turn && lockMouse) { turn = { down: false, from: 0, x: 0, y: 0, cx: 0, cy: 0, way: 0, locked: false }; takeMouse(); }
   tabTook = false;
 }
-window.addEventListener('blur', () => { slide = false; tabTook = false; timelineKey = ''; held.clear(); endTurn(); });
+window.addEventListener('blur', () => { closeScoreMenu(); slide = false; tabTook = false; timelineKey = ''; held.clear(); endTurn(); });
 // (another size: the game's picture is empty until it draws again, the kept ones don't fit. The client lays its HUD out again a moment later, by the replay's clock: standing still, that never comes)
 let sized = 0;
 window.addEventListener('resize', () => {
+  closeScoreMenu();
   const n = ++sized;
   if (!playing || dead) return;
   if (view) quietly(view.f.t); else if (!jumping) cut();
@@ -2036,6 +2136,7 @@ for (const k of [...KEYS, ...MOUSE]) {
 const VIEWS = { F1: 1, F2: 2 }, ESC_MS = 3000;
 const KEY = { Space: toggle, ArrowLeft: () => jump(here() - 5000), ArrowRight: () => jump(here() + 5000), Comma: () => nudge(-1000 / 60), Period: () => nudge(1000 / 60), ArrowUp: () => markJump(-1), ArrowDown: () => markJump(1), Backspace: () => toCue() };
 function key(e) {
+  if (scoreMenu) { closeScoreMenu(); if (e.code === 'Escape') return; }
   if (e.code === 'Escape') {
     const mine = escMine;
     endTurn();
@@ -2372,7 +2473,7 @@ function hint(text, ms = 1000, left = false) {
 function openMenu(which) { if (menu !== which) { menu = which; tellEsc(); } }
 let escMine = false;
 /** Whose is Esc: the page's (a menu is open, the mouse turns the view) or the window's, which closes with the second one? */
-function tellEsc() { const on = !!menu || !!(turn && turn.locked) || !!(shelf && shelf.wantsEsc()) || !!(nextUp && nextUp.run); if (on !== escMine) { escMine = on; say('esc', on ? 'on' : 'off'); } }
+function tellEsc() { const on = !!scoreMenu || !!menu || !!(turn && turn.locked) || !!(shelf && shelf.wantsEsc()) || !!(nextUp && nextUp.run); if (on !== escMine) { escMine = on; say('esc', on ? 'on' : 'off'); } }
 /** Seen for a while again. */
 function wake() { gone = null; awake = real.now(); }
 /** T (his wish 2026-12-10): the bar up, and it stays until T again or its own button; up already: away, until the mouse moves again. */
@@ -2488,6 +2589,7 @@ function mouse(k, e) {
   if ((k === 'mousemove' || k === 'pointermove') && real.now() - turnEnd < 150) return;
   if (k === 'mousemove' || k === 'pointermove' || k === 'click') { moved = real.now(); mouseAt = [e.clientX, e.clientY]; }
   const way = e.composedPath ? e.composedPath() : [], tab = playing && !dead && bar && !way.includes(bar.host) && tabOpen();
+  if (scoreNames.size && scoreMouse(way, k, e)) { pressed = false; return; }
   // (the manager's panel: its own clicks, its list scrolls with the wheel (not the replay's speed there), its fields are typed in; nothing of it reaches the game or pauses the replay)
   if (shelf && way.includes(shelf.host)) {
     if (k === 'pointerdown' && menu) openMenu('');
@@ -2576,7 +2678,7 @@ function draw() {
   barUp = on;
   if (on !== bar.host.hasAttribute('on')) bar.host.toggleAttribute('on', on);
   // (the mouse pointer: with the bar, and without it (put away) as long as the mouse moves)
-  const see = on || !playing || dead || (music && music.open()) || real.now() - moved < 2500;
+  const see = on || scoreMenu != null || !playing || dead || (music && music.open()) || real.now() - moved < 2500;
   if (see !== arrow) { arrow = see; document.documentElement.style.cursor = see ? '' : 'none'; }
   if (!on) { hover = null; bar.near = null; openMenu(''); bar.volume.classList.remove('on'); bar.menu.classList.remove('on'); bar.views.classList.remove('on'); bar.people.classList.remove('on'); bar.see.classList.remove('on'); bar.hl.classList.remove('on'); if (bar.root.activeElement) bar.root.activeElement.blur(); shown = ''; return; }
   if (menu === 'players') drawPlayers();
@@ -2822,6 +2924,14 @@ new MutationObserver((_l, o) => {
   s.textContent = `${HIDE} { display: none !important; } [data-tk-live] { opacity: 0 !important; } [data-tk-film], [data-tk-film] * { animation: none !important; transition: none !important; }
     html[data-tk-rp-spec] .BattleTabStatisticComponentStyle-selectedRowBackGround { background-color: var(--row-background-color) !important; }
     html[data-tk-rp-spec] [data-tk-rp-who] { background-color: var(--selected-row-background-color) !important; }
+    html body span[data-tk-rp-name] { cursor: pointer !important; pointer-events: auto !important; }
+    html body span[data-tk-rp-name]:hover { text-decoration: underline !important; }
+    html body span[data-tk-rp-friend], html body span[data-tk-rp-friend] * { color: rgb(255,221,44) !important; }
+    [data-tk-rp-menu] { position: fixed; z-index: 2147483000; min-width: 9em; padding: .3em; border-radius: .5em; background: rgba(12,14,16,.98);
+      border: 1px solid rgba(255,255,255,.12); box-shadow: 0 .8em 2em rgba(0,0,0,.6); font: 14px RubikRegular, sans-serif; }
+    [data-tk-rp-menu] button { display: block; width: 100%; padding: .45em .8em; border: 0; border-radius: .35em; cursor: pointer;
+      color: white; font: inherit; text-align: left; white-space: nowrap; background: transparent; }
+    [data-tk-rp-menu] button:hover { background: rgba(255,255,255,.10); }
     html[data-tk-rp-nochat] .BattleChatComponentStyle-rootDesktop { display: none !important; }`; // (the spectator's Tab: the recorder's row like the others, seenAs(); the followed player's marked instead, tabMark())
   document.documentElement.append(s);
   buildLoad();

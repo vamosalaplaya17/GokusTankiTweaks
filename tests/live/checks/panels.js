@@ -92,6 +92,30 @@ module.exports = async function panels(client) {
     await poll(() => screen(page)).toBe('Lobby.Home');
   });
 
+  await check('Friends History: Q/E cycles through three tabs and a finished invitation is disabled', async () => {
+    await home(client);
+    await openFriends(client);
+    const history = page.locator('[data-tk-invhistory]');
+    await page.keyboard.press('q');
+    await expect(history).toBeVisible();
+    await page.evaluate(() => window.__tkHud.inviteReceived({ battle: 123, map: 'Island (Sport)', mode: 'CTF' }, 'History test'));
+    const row = history.locator('button').filter({ hasText: 'History test' }).first();
+    await expect(row).toBeDisabled();
+    await expect(row).toContainText('Finished');
+    await page.keyboard.press('e');
+    await expect(history).toHaveCount(0);
+    await page.keyboard.press('e');
+    await poll(() => screen(page)).toBe('Lobby.Friends.Request');
+    await page.keyboard.press('e');
+    await expect(history).toBeVisible();
+    await expect(row).toBeDisabled();
+    await page.keyboard.press('q');
+    await expect(page.locator('[data-tk-reqtitle]')).toBeVisible();
+    await page.locator('[data-tk-invtab]').click();
+    await clickBeside(page);
+    await poll(() => screen(page)).toBe('Lobby.Home');
+  });
+
   await check('friends list from the battle list (F): the battle list behind, in its own place, presets button too', async () => {
     await home(client);
     await page.evaluate(() => { const s = window.__tkTest.store(); s.cas(window.__tkNav.list()); window.__tkNav.request(s); });

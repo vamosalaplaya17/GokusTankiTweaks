@@ -29,7 +29,9 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD (while you'
 - **Your own background picture** behind the battle list: any shape, with the part shown and the zoom set in F8 › General.
 - **Settings as a panel** over the main menu, which stays visible behind them, blurred, with the hangar running (in a battle: over the battle, which keeps going). Compact tabs with icons, the arrow keys go through them, and a **search over all settings** ("shadow" finds Graphics → Dynamic shadows). A click beside the panel closes it.
 - Open **Friends** or **Invite friends** from the battle list to keep the list blurred behind the panel. Open **Invite friends** directly from the pause menu to see the live battle behind it. The Request tab shows the number of friend requests.
-- **Battle invitations** as a card: the time left as a thin strip, the inviter's name opens Copy name / Profile, and the battle's line (a lock for private ones, map, mode, type, score with the inviter's team in white) opens the battle list on that battle, private battles too. The answers to your own invitations look the same. All fade in and out.
+- **Battle invitations** show a countdown strip, the inviter's name and the battle details. Click the name to copy it or open the player's profile. Click the battle to view it in the Battle List. A lock marks private battles.
+- **Friends → History** lists invitations newest first, with the inviter, map preview, mode, format and time. Switch tabs with Q/E or open **History** in the Invite friends picker, even during a battle. Click an active invitation to view the battle without joining. Finished battles are greyed out. A private battle may only be marked finished after you open its link because it’s hidden from the public list. History stays separate for each account, survives F5 and account switches, and clears when you quit the client.
+- If the screen stays blank after leaving a battle or its results, the client opens the Battle List after five seconds if the list has loaded.
 - Quick buttons in place of PLAY (Quick battle, Pro battles, Modes, event) and a favourite in one click.
 - Battle list: a map column, the fund at the end, sorting, arrow-key navigation, the mouse wheel anywhere on the screen (a long list scrolls; with Ctrl, or a short list, it goes battle by battle), friends shown per team. Match history, garage, friends and clan buttons next to the create button, folded behind a small tab (click it to slide them out). The battle's "View list" is on L, and Ctrl+C copies its link. Back from a screen opened over the list (a player's clan, the garage, friends ...) takes you back to the list, not to the main menu.
 - **F** opens your friends list (main menu and battle list), **G** the garage and **M** the match history (both too); **Esc** closes the news, the lobby chat, the friends list and the clan page.
@@ -51,6 +53,7 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD (while you'
 - Fast reloads: the game script is prepared once per game version, in the background (F5 takes seconds less, and the other windows never stall meanwhile).
 
 **Replays**
+- **After a game update**, the client uses the exact game script recorded for each battle. It saves a compressed copy locally and tries to recover missing versions for older recordings. If you back up your replays, keep the `replay-script` folder from the client data directory too. Playback still needs Tanki's page and game assets. A recording alone can't restore a game build that has disappeared from both the server and your PC.
 - **Record your battles** (F8 › In battle › Replays › Record battles: Never, Manual or Always). A battle is recorded as a small file, roughly 1 MB for 10 minutes with 8 players, from joining until you leave or the results are up. *Manual* (the default) keeps only what you choose: "Save replay" on the results screen (not saved there = discarded), or "Keep the replay?" in a notice afterwards for a battle you left before its results (unanswered for 15 seconds = discarded). Turn off “Ask to save if you leave with 0 points” to discard those replays without a prompt. *Always* keeps every battle, with switches to leave out battles you left or ended with score 0. You set how much space they may take (100 MB, 300 MB, 1 GB or Unlimited; the oldest go first, favourites never) and which folder they're in.
 - **A replay is the battle itself, played again** in a window of its own: in 3D, through your camera, in your team's colours, with the HUD you played it with. Not a video: you can look at it from anywhere. The window is never logged in and sends nothing to the game.
 - **The bar** (move the mouse; T keeps it up): pause, from the start, speed 0.1x to 2x (the sounds go with it), a timeline to click or drag, with the time under the mouse. Left / right jump 5 seconds, "," and "." step one frame; while paused, steps back are there at once (the last 11 seconds are kept as pictures, and the seconds before them load behind you). The speaker opens a live volume slider. Click the speaker inside it to mute or restore the sound. Replay volume is saved separately. The timeline zooms (Alt + wheel) and keeps a marker where you clicked (Backspace jumps back to it).
@@ -76,13 +79,13 @@ The first time, log in to the game as usual. The client keeps its own login, sep
 
 ### Check your download (optional)
 
-Each release lists the SHA-256 checksum of its files (in its text and in `SHA256SUMS.txt`; GitHub also shows it next to each file). To check that your download is exactly the published file, open PowerShell in your Downloads folder and run:
+Each release includes SHA-256 checksums for both executables in the release notes and in `SHA256SUMS.txt`. To verify your download, open PowerShell in your Downloads folder and run the following command using the name of the file you downloaded.
 
 ```
-Get-FileHash .\GokusTankiTweaks-Setup-0.3.3.exe
+Get-FileHash .\GokusTankiTweaks-Setup-0.3.5.exe
 ```
 
-(with the name of the file you downloaded). The `Hash` it shows must match the release's, letter for letter (upper or lower case doesn't matter). If it doesn't, don't run the file.
+Compare the displayed `Hash` with the checksum for that file in the release. Uppercase and lowercase letters are equivalent. If the values differ, don't run the file.
 
 ### From the source code
 
@@ -141,11 +144,13 @@ The client's keys (F8 to Ctrl+C in the table) can be changed in the game's Setti
 | F3 | Smooth camera |
 | W A S D, left Ctrl / left Shift | Spectator flight, up / down |
 | Q / E | Behind another player: camera up / down |
-| Tab | The battle's players (a click next to a name follows that player) |
+| Tab | Click a nickname for Copy name, Profile or View clan. Click beside the name to follow that player. |
 | R | The replay manager |
 | V | Hide / show the HUD |
 | F11 | Fullscreen |
 | Esc, twice | Close the replay |
+
+Friends on the account that opened the replay appear in yellow on Tab and the results screen. Both tables have the nickname menu. Profiles open in a separate window. **View clan** appears when the client knows the clan ID and opens the clan in the original game window. If you're playing a battle there, return to the lobby first.
 
 ## Editing the HUD
 
@@ -210,6 +215,7 @@ To limit spam, the relay allows one submission per minute and 20 per UTC day per
 | Crash logs | `crash-logs\crash-<date>_<time>.txt`, `freeze-…` | Plain text, the newest 30: versions, your PC's hardware and Windows version, the crash's place, the client's log. Account names, the Windows user and the PC's name are taken out; Windows' crash dump is read and deleted at once. Never sent |
 | Your background picture | `background.jpg`, `background.json` | A copy of the picture you chose, and which part of it shows |
 | Replays | `replays\*.tkreplay` (or the folder you chose), `replay-favs.json`, `replay-view.json` | Plain: what the game's server sent your client during the battle (so also the players' names and the chat), your camera and tank as they went, your HUD preset. No login. Never sent anywhere |
+| Replay game versions | `replay-script` | Compressed originals and prepared scripts shared by all recordings of a build. Stored separately from the recording size limit. |
 | The game's own settings | the client's browser storage | Exactly as the game keeps them in any browser |
 
 - **No passwords are ever stored.** You type them only into the game's own login screen. The account switcher keeps the same "remember me" login the game itself saves when you tick that box, and the game's "trusted device" mark for two-factor login (2FA codes themselves are never stored).
@@ -258,6 +264,8 @@ The client writes a crash log and, after a crash of the game page, loads the gam
 - Canvas parts (radar, supplies) are drawn by the game itself: the patches swap a few fixed numbers in the game script for calls into the client, which answers with your settings.
 - The game's service worker (a background cache) is removed at startup, as a cached script would skip the patches. The game runs fine without it.
 - A replay is not a video: the recorder writes down what the game's server sends during a battle, and the replay window feeds that to the real game again, with a made-up server in place of the real one. Going back in time builds the battle again and runs it forward to that moment, in well under a second.
+
+**Checking a game update** — Run `npm run game-check` for the live game and `npm run game-check:replays` for replay compatibility across builds saved in `.cache/game`. Missing required patches fail the check. Optional feature gaps are listed separately. Test playback with an actual recording from each available build before relying on compatibility.
 
 **Tests** (from the source): `npm test` checks every patch against the game's current script (downloaded into `.cache`, never into the repository), including a simulated game update, plus the settings, logins, profiles and share codes (a HUD with everything set comes through whole), updater and Spotify code. `npm run test:live` starts the real client and goes through the lobby features: menus, battle list, battle presets (everything but creating the battle), garage searches, settings, panels, friends and profiles (lobby only; only test presets and test profiles are changed, yours are put back; close other copies of the client first). `npm run test:battle` creates a private battle with only you in it and checks the battle features there (Tab, chat, HUD editor, pause menu, end screen ...; about 2 minutes). After a game update, `npm run game-check` says which patches no longer fit and what the update renamed.
 

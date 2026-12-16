@@ -107,6 +107,8 @@ for (const t of ['pointerdown', 'keydown']) window.addEventListener(t, () => { s
 function screenSee(name) {
   const w = screenWatch;
   if (!name || name === w.prev) return;
+  // Once the game leaves the exit screen, even a return to it is a new destination.
+  if (hud._battleExit && name !== hud._battleExit.screen) hud._battleExit.store = null;
   const now = performance.now(), clan = !!(hud._footRet && hud._footRet.kind === 'clan');
   if (name === 'Lobby.Battles.List' && w.prev && w.prev !== 'Lobby.Home') w.listAt = now;
   else if (name === 'Lobby.Home' && w.prev === 'Lobby.Battles.List' && w.listAt && now - w.listAt < 1500 && w.input < w.listAt && !clan && !accInBattle()) {

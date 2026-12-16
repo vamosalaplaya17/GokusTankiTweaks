@@ -7,7 +7,7 @@
  * - a storage of its own (STORE), emptied each time, never logged in; its page script is replay-page.js, not the client's (src/page)
  * - of the network only GETs of the game's page and its static files, without cookies; the server's config is answered here, everything else refused; every
  *   real WebSocket is refused (the page has a made-up one anyway)
- * - main.js fromGame() says no to it: none of the client's messages (logins, settings, clipboard ...) work from here. Its own two are heard on this window alone
+ * - main.js fromGame() says no to it. Its own messages are heard on this window alone. Player actions take a roster index, never arbitrary clipboard text or links.
  *
  * It runs the game version the battle was recorded with (meta.script): old scripts stay on the game's static server for a while. Gone there = can't be played.
  */
@@ -21,7 +21,7 @@ const { tape, maxPeople } = require('./replay-tape');
 
 const STORE = 'persist:tkreplay'; // (kept on the disk for the game's files alone: each replay would load them again)
 const STATIC = 's.eu.tankionline.com', CONFIG = 'replay.tankionline.com';
-const SCRIPT = /^main\.[0-9a-f]{6,20}\.js$/;
+const { SCRIPT } = require('./replay-script');
 const URL_ = `https://tankionline.com/play/?server=1&config-template=https://${CONFIG}/config.xml&skipEntranceAnyKey=true&locale=en`;
 const XML = `<?xml version="1.0"?><cfg><status>normal</status><server address="${CONFIG}" wsProtocol="WSS"><webSocketPorts><port>443</port></webSocketPorts></server></cfg>`;
 
@@ -168,6 +168,18 @@ function hudOf(meta, settings) {
   const presets = settings.presets && typeof settings.presets === 'object' ? settings.presets : {};
   return { ...settings, custom: true, preset: id, presets: { ...presets, [id]: data } };
 }
+// Old recordings already contain the match-history roster. Never forward a replay's
+// arbitrary metadata to the game window, even when the file came from a friend.
+function replayRoster(players) {
+  const hex = v => typeof v === 'string' && /^-?[a-f0-9]{1,16}$/.test(v) && v !== '0' ? v : '';
+  const list = [];
+  for (const p of Array.isArray(players) ? players.slice(0, 512) : []) {
+    if (typeof p?.name !== 'string' || !p.name.trim() || p.name.length > 64 || /[\x00-\x1f\x7f]/.test(p.name)) continue;
+    list.push({ name: p.name.trim(), id: hex(p.id), cid: hex(p.cid) });
+  }
+  return list;
+}
+
 /**
  * Opens a replay file's bytes. o = { bytes, id (its file's name: the manager marks it as playing), from (the window it was asked in), icon, game (the game's
  * settings for it), log, script(name) -> promise of the patched script's text, client (for the player's HUD: { code: the client's page script, settings,
@@ -205,11 +217,12 @@ async function open(o) {
   const about = { map: text(e.map), mode: (typeof e.mode === 'string' && Object.prototype.hasOwnProperty.call(MODE, e.mode) ? MODE[e.mode] : null) ?? text(e.mode), size: people ? `${people}v${people}` : '',
     type: e.mm ? 'Matchmaking' : type === 'PRO battles' ? 'PRO battle' : type, at: start || 0,
     link: id ? `#/battle=${id}` : '' };
-  cur = { about, meta: r.meta, tape: t, client: o.client, job: mine, id: replays.NAME.test(String(o.id)) ? o.id : '' };
+  cur = { about, meta: r.meta, tape: t, client: o.client, job: mine, id: replays.NAME.test(String(o.id)) ? o.id : '',
+    roster: o.players ? replayRoster(e.players) : [] };
   windowFor(o, `Replay${about.map ? ` – ${about.map}` : ''}`);
   o.log(`replay window: ${name}, ${Math.round(t.end / 1000)} s from ${Math.round(t.from / 1000)} s, ${t.ms.length} steps, ${t.camMs.length} cameras`);
   go(URL_);
-  code.catch((err) => { if (cur && cur.job === mine) stop(err && err.gone ? 'This replay is from an older version of the game' : 'This replay can\'t be played', `game script ${name}: ${String((err && err.message) || err)}`); });
+  code.catch((err) => { if (cur && cur.job === mine) stop(err && err.gone ? 'The game version for this replay is unavailable' : 'This replay can\'t be played', `game script ${name}: ${String((err && err.message) || err)}`); });
   return '';
 }
 /** The manager without a replay (the main menu's REPLAYS): the window with its panel open, "Select a replay to watch" where the replay would be. No game is loaded for it. */
@@ -261,7 +274,13 @@ function windowFor(o, title) {
     if (ctx && ctx.spotifyInput) base.spotifyUI = spotifyPanelSource(ctx.client);
     if (!cur || cur.alone) { ev.returnValue = { ...base, alone: true, say: (cur && cur.say) || '' }; return; }
     const cl = cur.client;
-    ev.returnValue = { ...base, id: cur.id, about: cur.about, tape: cur.tape, game: cur.job.game, client: cl ? { code: cl.code, settings: { ...hudOf(cur.meta, cl.settings), ...NOT_HERE }, version: cl.version } : null };
+    ev.returnValue = { ...base, id: cur.id, roster: cur.roster.map(p => p.name), about: cur.about, tape: cur.tape, game: cur.job.game, client: cl ? { code: cl.code, settings: { ...hudOf(cur.meta, cl.settings), ...NOT_HERE }, version: cl.version } : null };
+  });
+  wc.ipc.handle('tk:rp-player', (ev, id, action, index) => {
+    if (ev.senderFrame !== wc.mainFrame || !cur || cur.alone || cur.job !== job || cur.id !== id || !ctx?.players) return null;
+    if (action === 'marks') return ctx.players(action, cur.roster);
+    if (!['copy', 'profile', 'clan'].includes(action) || !Number.isInteger(index) || !cur.roster[index]) return null;
+    return ctx.players(action, [cur.roster[index]]);
   });
   wc.ipc.handle('tk:rp-font', (_ev, name) => { const cl = cur && cur.client; return cl && cl.font && typeof name === 'string' ? cl.font(name) : null; });
   wc.ipc.on('tk:rp-say', (_ev, what, text) => {

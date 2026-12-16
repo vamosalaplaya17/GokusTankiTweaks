@@ -127,7 +127,7 @@ function panelMeasureOne(block) {
     // (the card ends the side gap below the buttons, whatever of the game's reaches lower)
     bo = low();
   }
-  bo = friends && block.querySelector('.FriendListComponentStyle-scrollCommunity') ? maxBottom : Math.min(bo + (btns ? px : py), maxBottom);
+  bo = friends && block.querySelector('.FriendListComponentStyle-scrollCommunity, [data-tk-invhistory]') ? maxBottom : Math.min(bo + (btns ? px : py), maxBottom);
   // (the top: clear of the top bar)
   const cell = accFullscreenCell();
   const bar = cell && topBarOf(cell);
@@ -175,6 +175,8 @@ function panelOverlay() {
 const FRIEND_LISTS = `.FriendListComponentStyle-containerFriends, ${INVW_BLOCK}`;
 /** The card's scroll box: the tallest one inside that can scroll now (kept on the card while it still can). */
 function friendScrollBox(card) {
+  const history = card.querySelector('[data-tk-invrows]');
+  if (history) return history.scrollHeight > history.clientHeight + 1 ? history : null;
   const ok = (el) => !!el && el.isConnected && card.contains(el) && el.scrollHeight > el.clientHeight + 1
     && /^(auto|scroll)$/.test(getComputedStyle(el).overflowY);
   if (ok(card._tkScroll)) return card._tkScroll;

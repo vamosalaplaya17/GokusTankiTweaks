@@ -12,8 +12,8 @@ const { preloadFns, block, PRELOAD_LINES, whereCode } = require('./preload-fns.j
 
 test('battle log records garage changes and one exit check per window without item IDs', () => {
   const logs = [], later = [], items = [{ category: 'WEAPON', mounted: true, id: 101 }, { category: 'ARMOR', mounted: true, id: 102 }];
-  const page = () => preloadFns(['battleTrace', 'battleGear', 'longHex'], {
-    hud: {}, garageData: () => items, ipcRenderer: { send: (_, msg) => logs.push(msg) },
+  const page = () => preloadFns(['battleTrace', 'directBattleExit', 'battleGear', 'longHex'], {
+    hud: {}, window: {}, garageData: () => items, ipcRenderer: { send: (_, msg) => logs.push(msg) },
     setTimeout: fn => later.push(fn), lobbyStore: () => ({}), gameScreen: () => 'Lobby.Home',
     document: { querySelector: () => null }, accFullscreenCell: () => null,
   }).battleTrace;
@@ -38,6 +38,43 @@ test('battle log records garage changes and one exit check per window without it
   first(true, 'Battle');
   later.shift()();
   assert.equal(logs.length, 5, 'no late snapshot in the next battle');
+});
+
+test('battle exit: recover an empty Battle or BattleResult once, only while the same idle lobby has the list', () => {
+  function run(o = {}) {
+    const calls = [], timers = [], hud = { ...o.before };
+    const store = { cas: action => calls.push(action) };
+    const nav = { inBattle: () => !!o.inBattle, loaded: () => !o.unloaded, list: () => 'list' };
+    const window = { __tkNav: nav, __tkRpSkip: o.replay ? () => false : undefined, __tkResetBack: s => calls.push(s === store ? 'reset' : 'wrong store') };
+    let active = store;
+    const { battleTrace, screenSee } = preloadFns(['battleTrace', 'directBattleExit', 'screenSee', 'screenWatch', 'endScreenUp'], {
+      hud, window, ipcRenderer: { send() {} }, performance: { now: () => 1 },
+      setTimeout: (f, ms) => timers.push({ f, ms }), lobbyStore: () => active, gameScreen: () => o.screen || o.from || 'Battle',
+      RESULTS_SEL: '.results', document: { querySelector: sel => sel === '.results' ? o.results : o.list }, accFullscreenCell: () => o.bar,
+    });
+    battleTrace(true, o.from || 'Battle');
+    battleTrace(false);
+    battleTrace(false);
+    screenSee(o.from || 'Battle');
+    assert.deepEqual(timers.map(t => t.ms), [5000]);
+    assert.deepEqual(calls, []);
+    if (o.changedStore) active = { ...store };
+    if (o.wentAway) { screenSee('Lobby.Home'); screenSee(o.from || 'Battle'); }
+    if (o.rejoined) { battleTrace(true, 'Battle'); battleTrace(false); }
+    Object.assign(hud, o.after);
+    timers[0].f();
+    return calls;
+  }
+  assert.deepEqual(run(), ['reset', 'list']);
+  assert.deepEqual(run({ from: 'BattleResult' }), ['reset', 'list']);
+  for (const o of [
+    { from: 'BattleResult', results: true }, { from: 'BattleResult', wentAway: true }, { from: 'BattleResult', screen: 'Battle' },
+    { from: 'BattleResult', inBattle: true }, { from: 'BattleResult', unloaded: true }, { screen: 'BattleResult' }, { results: true },
+    { bar: true }, { list: true }, { screen: 'Lobby.Battles.List' }, { screen: 'Battle.Results' }, { from: 'Friends' },
+    { unloaded: true }, { inBattle: true }, { replay: true }, { changedStore: true }, { wentAway: true }, { rejoined: true },
+    { before: { _blLeft: {} }, after: { _blLeft: null } }, { before: { _joining: 1 }, after: { _joining: null } },
+    { after: { _joinTarget: 0 } }, { after: { _blOn: true } }, { after: { _modal: { at: Date.now() } } },
+  ]) assert.deepEqual(run(o), [], JSON.stringify(o));
 });
 
 test('Spotify sends volume during a drag, keeps the last value and orders mute after a slow request', async () => {

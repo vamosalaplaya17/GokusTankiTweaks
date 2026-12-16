@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.5
+
+- Added invitation history to Friends and Invite friends, including during battles. Each invitation shows the sender, map preview, mode, format and time. Click to view the battle. Finished battles are greyed out. History stays separate for each account and clears when you quit the client.
+- Fixed a replay issue where a Railgun trail could stop at a ramp or wall before reaching the recorded hit.
+- Fixed a brief camera shake in replays when your tank moves just after self-destruction.
+- Replays highlight friends in yellow on Tab and the results screen. Click a nickname to copy it, view the profile in a separate window or open the clan in the game client when available.
+- If the screen stays blank after you leave a battle or its results screen, the client opens the Battle List after five seconds if it has loaded.
+- Fixed a loading timeout that could prevent a replay from opening if you stayed in the same battle for another round.
+- The client now saves the game scripts your replays need on this PC. It also looks for older versions to help keep existing recordings playable after updates.
+
 ## 0.3.4
 
 - Spotify shortcuts, the F9 panel and song notifications follow focus between the game and the replay window, including the replay picker.

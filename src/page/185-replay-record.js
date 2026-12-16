@@ -1,3 +1,47 @@
+// Replay scoreboards use the opening account's current friends. Only return flags
+// for recorded players. The replay has no login, profile URL or live game store.
+async function replayPlayerAction(action, players) {
+  const nav = window.__tkNav, store = lobbyStore(), p = players[0];
+  if (!store || !nav || !p) return null;
+  if (action === 'profile') {
+    const url = window.__tkProfile && window.__tkProfile(store, encodeURIComponent(p.name));
+    if (!url || !/^https:\/\/(?:[a-z0-9-]+\.)*tankionline\.com\//i.test(url)) return null;
+    ipcRenderer.send('tk:open-profile', url);
+    return true;
+  }
+  // An explicit zero from the game means the player has left the recorded clan.
+  const clans = histClans(true);
+  const clanId = x => clans.get(x.id)?.hex ?? x.cid;
+  if (action === 'marks') {
+    const friends = histFriends();
+    return players.map(x => ({ friend: friends.has(x.id), clan: !!clanId(x) && clanId(x) !== '0' }));
+  }
+  if (action !== 'clan') return null;
+  const me = nav.me(store), live = clans.get(p.id);
+  const cid = clanId(p);
+  if (!me || !cid || cid === '0') return null;
+  if (nav.inBattle(store) && gameScreen(store) === 'Battle') return 'battle';
+  // The game's own clan uses the footer. For other clans use the same flow as
+  // match history, preferring the current membership over a recorded clan ID.
+  if (cid === clans.get(longHex(me.id))?.hex || (me.clan && p.id === longHex(me.id))) {
+    footRun(3);
+  } else {
+    const id = live?.long || hexLong(cid, me.id);
+    if (!id || !nav.showClan) return null;
+    nav.showClan(store, id);
+  }
+  for (let i = 0; i < 55; i++) {
+    if (/^Lobby\.(Self)?Clans(?:\.|$)/.test(gameScreen(store))) return true;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  return null;
+}
+ipcRenderer.on('tk:replay-players', async (_event, token, action, players) => {
+  let answer = null;
+  try { answer = await replayPlayerAction(action, players); } catch (e) { hud.warn('replay player', e); }
+  ipcRenderer.send('tk:replay-players-result', token, answer);
+});
+
 /* ------------------------------------------------------------------ replays: the recorder (0.3.1, stage 1 of notes/replay.md)
  * With the setting "replays" on, every battle is recorded: the packets its connection brings, what your own tank sends (the server doesn't
  * send that back to you), your camera and zoom, your reload bar, and your tank and the others' as you saw them. Only reading: nothing is sent, asked for or changed. One file per round = per match history entry,
@@ -379,16 +423,17 @@ setInterval(() => { try { recPendNotice(); } catch (e) { /* next time */ } }, 10
 
 /* The maps' pictures for the replay manager's cards (stage 6): the replay window has no lobby, so the lobby tells main which picture each map has
  * (main.js tk:replay-maps -> userData/map-pics.json). When the game knows its maps, again when it knows more (patch battlePresets: __tkCreateApi().pics). */
-let recMapsTold = { n: 0, at: -1e9 }; // (how many maps with a picture were told, when last looked)
+// Keep the same name → preview lookup for invitation history in this window.
+const lobbyMaps = { pictures: new Map(), at: -1e9 };
 function replayMaps() {
   // (the create-battle maps are there first, the battle list's (maps nobody can create a battle on now) later: told again when there are more; looked at every 10 s once told)
-  if (!window.__tkCreateApi || (recMapsTold.n && performance.now() - recMapsTold.at < 10000)) return;
-  recMapsTold.at = performance.now();
+  if (!window.__tkCreateApi || (lobbyMaps.pictures.size && performance.now() - lobbyMaps.at < 10000)) return;
+  lobbyMaps.at = performance.now();
   const api = window.__tkCreateApi(), store = lobbyStore();
   const l = api && api.pics && store ? api.pics(store) : null;
   const first = new Map(); // (the first picture of each map: its create-battle one, else its default theme's)
   for (const x of Array.isArray(l) ? l : []) if (x && x.url && x.name && !first.has(x.name)) first.set(x.name, x.url);
-  if (first.size <= recMapsTold.n) return;
-  recMapsTold.n = first.size;
+  if (first.size <= lobbyMaps.pictures.size) return;
+  lobbyMaps.pictures = first;
   ipcRenderer.send('tk:replay-maps', [...first].map(([name, url]) => ({ name, url })));
 }

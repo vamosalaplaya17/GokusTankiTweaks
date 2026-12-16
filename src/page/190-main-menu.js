@@ -251,7 +251,7 @@ function askList(nav, store) {
   // 2) only while a lobby screen is showing and not covered (by the battle's loading screen, say). (Main
   // menu: PLAY, not the menu list, which the client makes ignore the mouse, so the check would see through
   // it; garage: its cards / item row)
-  const lobby = [...document.querySelectorAll(`.${MS}playButtonContainer, .${PB}battlesContainer, .${PB}scrollBattlePick, .MountedItemsStyle-containerBlockGarage, .ListItemsComponentStyle-itemsListContainer, ${FR_BOX}`)]
+  const lobby = [...document.querySelectorAll(`.${MS}playButtonContainer, .${PB}battlesContainer, .${PB}scrollBattlePick, .MountedItemsStyle-containerBlockGarage, .ListItemsComponentStyle-itemsListContainer, ${FR_BOX}, [data-tk-invhistory]`)]
     .find((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && freeAt(el, r); });
   if (!lobby) return;
   const wait = (hud._frTries || 0) < 8 ? 1500 : 15000;
@@ -269,7 +269,7 @@ function askList(nav, store) {
  * without it, no lines there. At most every 1.5 s for the first 8 asks, then every 15 s.
  */
 function askListInvite(nav, store) {
-  if (settings.friendBattles === false || !nav.inBattle(store)) return;
+  if ((settings.friendBattles === false && !invHistory.view) || !nav.inBattle(store)) return;
   if (nav.loaded(store)) { hud._invTries = 0; return; }
   // (not on the results screen: it is an auto-pause too, its AFK countdown runs; not in a battle's first 3 s: the
   // server drops the list as a battle starts. 15 s until 0.2.13: a margin from before patch chatTabBattle (0.1.136) fixed
@@ -277,7 +277,7 @@ function askListInvite(nav, store) {
   // an ask the server drops is asked again after 1.5 s)
   if (document.querySelector(RESULTS_SEL)) return;
   if (!hud._bt || Date.now() - hud._bt.start < 3000) return;
-  const box = document.querySelector(FR_INVITE);
+  const box = invHistory.view || document.querySelector(FR_INVITE);
   const br = box && box.getBoundingClientRect();
   const onScreen = !!(br && br.width && freeAt(box, br));
   // (paused = the pause menu itself is on screen and its AFK countdown runs)

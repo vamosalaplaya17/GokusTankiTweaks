@@ -888,12 +888,12 @@ function histFriends() {
 }
 /** Clan ids by player id (hex -> { hex, long }) from the lobby's ClanUserInfo (patch battleList: nav.clans; the server
  * sends it for the players it shows you: battle list, friends, clan); players without a clan left out. */
-function histClans() {
+function histClans(includeEmpty = false) {
   const nav = window.__tkNav, store = lobbyStore(), out = new Map();
   try {
     for (const [u, c] of (nav && nav.clans && store && nav.clans(store)) || []) {
       const h = longHex(c), uh = longHex(u);
-      if (h && h !== '0' && uh) out.set(uh, { hex: h, long: c });
+      if (h && uh && (includeEmpty || h !== '0')) out.set(uh, { hex: h, long: c });
     }
   } catch (err) { /* none */ }
   return out;

@@ -412,6 +412,14 @@ module.exports = async function battle(client) {
       }, selector);
       await poll(behind, { timeout: 2500 }).toBe(true);
       await blur();
+      const history = page.locator('[data-tk-invhistory]');
+      await page.locator('[data-tk-invtab]').click();
+      await expect(history).toBeVisible();
+      await poll(behind).toBe(true);
+      expect(await inBattle()).toBe(true);
+      if (invite) await page.locator('[data-tk-invtab]').click();
+      else await client.press('e');
+      await expect(history).toHaveCount(0);
       if (!invite && via === 'key') {
         await client.press('e');
         await poll(() => screen(page)).toBe('Lobby.Friends.Request');
@@ -423,7 +431,17 @@ module.exports = async function battle(client) {
         await expect(page.locator('.FriendListComponentStyle-scrollCommunity')).toBeVisible();
         await poll(behind).toBe(true);
       }
-      await client.press('Escape');
+      if (!invite && via === 'button') {
+        // Simulate an invitation to this very test battle. Only view the card.
+        await T(() => {
+          const b = window.__tkTest.snap();
+          window.__tkHud.inviteReceived({ battle: b.battle, map: b.map, mode: b.mode, priv: true }, 'Solo history test');
+        });
+        await page.locator('[data-tk-invtab]').click();
+        await history.locator('button').filter({ hasText: 'Solo history test' }).click({ timeout: 4000 });
+        await expect(history).toHaveCount(0);
+        expect(await inBattle()).toBe(true);
+      } else await client.press('Escape');
       await expect(page.locator('#tk-battlelistcopy')).toHaveCount(0, { timeout: 3000 });
       await poll(async () => (await state()).list, { timeout: 4000 }).toBe(true);
       await poll(() => screen(page)).toBe('Lobby.Battles.List');
@@ -452,6 +470,8 @@ module.exports = async function battle(client) {
       await pauseMenu();
       await client.press('f');
       await expect(page.locator('[data-tk-panel="invite"]')).toBeVisible({ timeout: 10000 });
+      await page.locator('[data-tk-invtab]').click();
+      await expect(page.locator('[data-tk-invhistory]')).toBeVisible();
       await expect(page.locator('#tk-battlelistcopy')).toHaveCount(0);
       expect(await inBattle()).toBe(true);
       await blur();
