@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.6
+
+- Invitation History now shows how long ago each invitation arrived, updating while the panel is open.
+- Aligned the History button with the search field in Invite friends.
+- Repeated copies of an invitation reply no longer restart the popup. Inviting the same player again lets their next reply through.
+- Improved Friends → History when an invitation arrives during a screen change or sign-in. Fixed missing entries for certain battle IDs.
+- Fixed the Friends shortcut label jumping to the yellow notification dot when a friend request arrives.
+- Restored the features the latest Tanki update broke: Legacy Team Colors, battle presets, fast tank spin in the hangar, the HUD editor positions of the team score, battle fund and supply buttons, hiding the control point letters with the hide HUD key, the emote button's key label setting and the display time of the flag capture message. In replays, the radar of the player you follow and the Railgun trail fix work again.
+
 ## 0.3.5
 
 - Added invitation history to Friends and Invite friends, including during battles. Each invitation shows the sender, map preview, mode, format and time. Click to view the battle. Finished battles are greyed out. History stays separate for each account and clears when you quit the client.

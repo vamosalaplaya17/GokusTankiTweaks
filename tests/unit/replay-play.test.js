@@ -2189,7 +2189,7 @@ test('the replay window\'s patches: each found once in today\'s script, the resu
   {
     const patch = patcher.REPLAY_PATCHES.find(x => x.id === 'replayTrail');
     // Read the array filled at the end of replayTank's draw step and find its getter.
-    const array = /window\.__tkHud\.gun\(.{1,450}?,this\.([\w$]+)\[o\]\)\}while\(u<s\)/.exec(r.code)?.[1];
+    const array = /window\.__tkHud\.gun\(.{1,450}?,this\.([\w$]+)\[[\w$]+\]\)\}while\(u<s\)/.exec(r.code)?.[1];
     assert.ok(array, 'the recorded pose feeds a set of visual transforms');
     const getter = [...r.code.matchAll(/\.([\w$]+)=function\(t\)\{return this\.([\w$]+)\[t\]\}/g)].find(m => m[2] === array)?.[1];
     assert.ok(getter);

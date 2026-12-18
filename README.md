@@ -30,7 +30,7 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD (while you'
 - **Settings as a panel** over the main menu, which stays visible behind them, blurred, with the hangar running (in a battle: over the battle, which keeps going). Compact tabs with icons, the arrow keys go through them, and a **search over all settings** ("shadow" finds Graphics → Dynamic shadows). A click beside the panel closes it.
 - Open **Friends** or **Invite friends** from the battle list to keep the list blurred behind the panel. Open **Invite friends** directly from the pause menu to see the live battle behind it. The Request tab shows the number of friend requests.
 - **Battle invitations** show a countdown strip, the inviter's name and the battle details. Click the name to copy it or open the player's profile. Click the battle to view it in the Battle List. A lock marks private battles.
-- **Friends → History** lists invitations newest first, with the inviter, map preview, mode, format and time. Switch tabs with Q/E or open **History** in the Invite friends picker, even during a battle. Click an active invitation to view the battle without joining. Finished battles are greyed out. A private battle may only be marked finished after you open its link because it’s hidden from the public list. History stays separate for each account, survives F5 and account switches, and clears when you quit the client.
+- **Friends → History** lists invitations newest first, with the inviter, map preview, mode, format and how long ago each invitation arrived. Switch tabs with Q/E or open **History** in the Invite friends picker, even during a battle. Click an active invitation to view the battle without joining. Finished battles are greyed out. A private battle may only be marked finished after you open its link because it’s hidden from the public list. History stays separate for each account, survives F5 and account switches, and clears when you quit the client.
 - If the screen stays blank after leaving a battle or its results, the client opens the Battle List after five seconds if the list has loaded.
 - Quick buttons in place of PLAY (Quick battle, Pro battles, Modes, event) and a favourite in one click.
 - Battle list: a map column, the fund at the end, sorting, arrow-key navigation, the mouse wheel anywhere on the screen (a long list scrolls; with Ctrl, or a short list, it goes battle by battle), friends shown per team. Match history, garage, friends and clan buttons next to the create button, folded behind a small tab (click it to slide them out). The battle's "View list" is on L, and Ctrl+C copies its link. Back from a screen opened over the list (a player's clan, the garage, friends ...) takes you back to the list, not to the main menu.
@@ -82,7 +82,7 @@ The first time, log in to the game as usual. The client keeps its own login, sep
 Each release includes SHA-256 checksums for both executables in the release notes and in `SHA256SUMS.txt`. To verify your download, open PowerShell in your Downloads folder and run the following command using the name of the file you downloaded.
 
 ```
-Get-FileHash .\GokusTankiTweaks-Setup-0.3.5.exe
+Get-FileHash .\GokusTankiTweaks-Setup-0.3.6.exe
 ```
 
 Compare the displayed `Hash` with the checksum for that file in the release. Uppercase and lowercase letters are equivalent. If the values differ, don't run the file.

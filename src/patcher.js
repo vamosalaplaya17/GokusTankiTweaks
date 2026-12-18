@@ -103,8 +103,8 @@ function findCore(code) {
   // component start: run inside try by the component's start (".mz6=function(){try{this.nz6()}catch")
   const st = [...new Set([...code.matchAll(new RegExp(`\\.${DN}=function\\(\\)\\{try\\{this\\.(${DN})\\(\\)\\}catch`, 'g'))].map((m) => m[1]))].filter((n) => !/_\d+$/.test(n));
   out.nz6 = st.length === 1 ? st[0] : null;
-  // HUD element layout: empty in the element base class, between f4q(t,n){this.x.y(t,this,n)} and g4q(t,n,i){var r,e,u,s,o,_=this.z()?n:i;
-  const hl = [...code.matchAll(new RegExp(`\\.${DN}=function\\(t,n\\)\\{this\\.${DN}\\.${DN}\\(t,this,n\\)\\},${DN}\\(${DN}\\)\\.(${DN})=function\\(t,n\\)\\{\\},${DN}\\(${DN}\\)\\.${DN}=function\\(t,n,i\\)\\{var r,e,u,s,o,_=this\\.${DN}\\(\\)\\?n:i;`, 'g'))];
+  // HUD element layout: empty in the element base class, between f4q(t,n){this.x.y(t,this,n)} and g4q(t,n,i){var r,e,u,s,<2 locals, any order>=this.z()?n:i;
+  const hl = [...code.matchAll(new RegExp(`\\.${DN}=function\\(t,n\\)\\{this\\.${DN}\\.${DN}\\(t,this,n\\)\\},${DN}\\(${DN}\\)\\.(${DN})=function\\(t,n\\)\\{\\},${DN}\\(${DN}\\)\\.${DN}=function\\(t,n,i\\)\\{var r,e,u,s,${DN},${DN}=this\\.${DN}\\(\\)\\?n:i;`, 'g'))];
   out.b4q = hl.length === 1 ? hl[0][1] : null;
   return out;
 }
@@ -426,11 +426,12 @@ const VISIBILITY_PATCHES = [
   {
     id: 'hidePoints',
     label: 'Letters above the control points (hide HUD key)',
-    // The letter's material, set for each picture drawn: ..,o=s<this.<min>?this.<min>/s:1;..,<set>(r.<alpha>,e,i.<alpha>())}: not seen through instead of not shown (its visibility is an event's).
+    // The letter's material, set for each picture drawn: ..,<o>=s<this.<min>?this.<min>/s:1;..,<set>(r.<alpha>,e,i.<alpha>())}: not seen through instead of not shown (its visibility is an event's).
+    // (<o>: the minifier's local, "o" until the update of 2026-12-18, "_" since)
     apply(code) {
       const W = '[\\w$]+';
       return replaceOnceIn(code, 0, code.length,
-        new RegExp(`(,o=s<this\\.(${W})\\?this\\.\\2/s:1;[^{}]{0,400},${W}\\(r\\.${W},e,)(i\\.${W}\\(\\))(\\)\\})`),
+        new RegExp(`(,${W}=s<this\\.(${W})\\?this\\.\\2/s:1;[^{}]{0,400},${W}\\(r\\.${W},e,)(i\\.${W}\\(\\))(\\)\\})`),
         (m, head, min, alpha, rest) => `${head}${HUD_OFF}?0:${alpha}${rest}`);
     },
   },
@@ -836,9 +837,10 @@ const SCORE_PATCHES = [
           text: `(window.__tkMsg=function(s,x){try{return s.cas(new ${mod}.$_$.${near}(window.__tkWhite(),x)),!0}catch(e){return window.__tkHud&&window.__tkHud.warn&&window.__tkHud.warn("battle message",e),!1}}),` });
       }
       // 1c) the game's own "has captured the flag" (the named-message helper the delivered
-      //     handler uses): its 4 s default asks the client per message type
+      //     handler uses): its 4 s default asks the client per message type (its 4th local as any name: "o", "_" since
+      //     the update of 2026-12-18, when this part was quietly left out; the hook list in patches.test.js caught it)
       const named = exAt[0][1];
-      const nd = [...code.matchAll(new RegExp(`function ${esc(named)}\\(t,n,i,r\\)\\{var e,u,s,o;r=r===${N}\\?new ${N}\\(4e3,0\\):r,`, 'g'))]
+      const nd = [...code.matchAll(new RegExp(`function ${esc(named)}\\(t,n,i,r\\)\\{var e,u,s,${N};r=r===${N}\\?new ${N}\\(4e3,0\\):r,`, 'g'))]
         .filter((m) => m.index < exAt[0].index).pop();
       if (nd) {
         const at = nd.index + nd[0].indexOf('(4e3,0)') + 1;
@@ -1562,9 +1564,10 @@ const FRIEND_MENU_PATCHES = [{
     const all = (re) => [...code.matchAll(new RegExp(re, 'g'))];
     const one = (re) => { const m = all(re); return m.length === 1 ? m[0] : null; };
     // START: new BattleOpt(screen's format, mode, map, ...), dispatched as CreateBattle, then the mode action
-    const launch = one(`var _=new (${N})\\(t\\.state\\.activeFormat,t\\.state\\.activeMode,t\\.state\\.activeMap,n,i,r,e,u,s,o\\);(${N})\\(\\)\\.was\\(\\)\\.cas\\(new (${N})\\(_\\)\\),\\2\\(\\)\\.was\\(\\)\\.cas\\(new (${N})\\(t\\.state\\.activeMode\\)\\)`);
+    // (its two locals as any names: "_" / "o" until the update of 2026-12-18, the other way round since)
+    const launch = one(`var (?<v>${N})=new (?<Opt>${N})\\(t\\.state\\.activeFormat,t\\.state\\.activeMode,t\\.state\\.activeMap,n,i,r,e,u,s,${N}\\);(?<st>${N})\\(\\)\\.was\\(\\)\\.cas\\(new (?<Create>${N})\\(\\k<v>\\)\\),\\k<st>\\(\\)\\.was\\(\\)\\.cas\\(new (?<After>${N})\\(t\\.state\\.activeMode\\)\\)`);
     if (!launch) return { matches: 0 };
-    const [, Opt, , Create, After] = launch;
+    const { Opt, Create, After } = launch.groups;
     // module bounds: everything else must be in the same module
     const modStart = code.lastIndexOf('=>{', launch.index);
     const ends = [...code.slice(launch.index).matchAll(/[,{](\d+):\((t|e)[,)]/g)];
@@ -2032,7 +2035,7 @@ const FRIEND_MENU_PATCHES = [{
    * The hangar's tank spin (main menu / garage 3D view, 0.2.9, his wish: "it used to spin really fast for ages"): when the
    * mouse lets go, the spin speed is the average of the last drag steps, capped: <speed>=<clamp>(n,-20,20); then it
    * slows down by its "Rotation deceleration" (7, per second; the debug panel's slider names the field) each frame:
-   * <approach>(this.<speed>,0,<times>(this.<decel>,s)). Both through window.__tkHud: spinMax() for the cap, spinDecel(d)
+   * <approach>(this.<speed>,0,<times>(this.<decel>,<dt>)). Both through window.__tkHud: spinMax() for the cap, spinDecel(d)
    * for the slowing down (setting tankSpin; off = the game's 20 / 7).
    */
   id: 'tankSpin',
@@ -2045,7 +2048,8 @@ const FRIEND_MENU_PATCHES = [{
     if (dec.length !== 1) return { matches: dec.length };
     const D = dec[0][2];
     const cap = [...code.matchAll(new RegExp(`n\\/=t\\.${N},t\\.${N}=${N}\\(n,(-20,20)\\)`, 'g'))];
-    const use = [...code.matchAll(new RegExp(`\\(this\\.${N},0,${N}\\(this\\.(${esc(D)}),s\\)\\)`, 'g'))];
+    // (the frame time's local as any name: "s" until the update of 2026-12-18, "i" since)
+    const use = [...code.matchAll(new RegExp(`\\(this\\.${N},0,${N}\\(this\\.(${esc(D)}),${N}\\)\\)`, 'g'))];
     if (cap.length !== 1 || use.length !== 1) return { matches: 0 };
     const M = '(window.__tkHud&&window.__tkHud.spinMax?window.__tkHud.spinMax():20)';
     const edits = [
@@ -2821,8 +2825,33 @@ const FRIEND_MENU_PATCHES = [{
     const ready = /return function\(t,n\)\{if\(null==n\.([\w$]+)\)return [\w$]+;var i,r=function\(t,n,i\)/.exec(head);
     if (!ready || !head.slice(0, ready.index).includes('null==i?null:i.')) return { matches: 0 };
     const at = start + ready.index + ready[0].indexOf(';var i,r=') + 1;
-    const call = 'try{if(tkIncoming&&window.__tkHud){window.__tkHud.inviteReceived(tkIncoming,n.' + ready[1] + ');tkIncoming=null}}catch(tkErr){}';
-    return { matches: 1, code: code.slice(0, start) + 'var tkIncoming=' + code.slice(start, at) + call + code.slice(at) };
+    // Keep the receiver from this message's store, even if the screen changes before the username arrives.
+    const snapshot = 'var tkReceiver,tkIncoming;try{tkReceiver=window.__tkNav.me(t).id}catch(tkErr){}tkIncoming=';
+    const call = 'try{if(tkIncoming&&window.__tkHud){window.__tkHud.inviteReceived(tkIncoming,n.' + ready[1] + ',tkReceiver);tkIncoming=null}}catch(tkErr){}';
+    return { matches: 1, code: code.slice(0, start) + snapshot + code.slice(start, at) + call + code.slice(at) };
+  },
+}, {
+  // A second InvitationResponse creates a new queued notification with its own timer.
+  // Filter only the popup here. A fresh InviteToBattle re-arms the recipient immediately.
+  id: 'inviteReply',
+  label: 'Battle invitation replies shown once',
+  apply(code) {
+    if (code.includes('window.__tkHud.inviteReply(')) return { matches: 0 };
+    const sent = [...code.matchAll(/\(([\w$]+)\)\.toString=function\(\)\{return"InviteToBattle\(receiverId="\+this\.([\w$]+)\.toString\(\)\+", battleId="\+this\.([\w$]+)\./g)];
+    const reply = [...code.matchAll(/\(([\w$]+)\)\.toString=function\(\)\{return"InvitationResponse\(userId="\+this\.([\w$]+)\.toString\(\)\+", response="\+this\.([\w$]+)\./g)];
+    if (sent.length !== 1 || reply.length !== 1) return { matches: 0 };
+    const esc = s => s.replace(/\$/g, '\\$');
+    const [, send, who, battle] = sent[0].map(esc);
+    const [, receive, user, status] = reply[0].map(esc);
+    const ctor = [...code.matchAll(new RegExp('function ' + send + '\\(t,n\\)\\{this\\.' + who + '=t,this\\.' + battle + '=n\\}', 'g'))];
+    const action = [...code.matchAll(new RegExp('function ' + receive + '\\(t,n\\)\\{var i,r;[\\w$]+\\.call\\(this,\\(i=t,r=n,function\\(t\\)\\{'
+      + '(?=var n,e=[^{}]{1,180};return n=r\\.equals\\([^{}]{1,100},t\\.cas\\(new [\\w$]+\\(new [\\w$]+\\(i,!0,[^{}]{1,150}\\)\\)\\),([\\w$]+)\\}\\)\\),this\\.' + user + '=t,this\\.' + status + '=n\\})', 'g'))];
+    if (ctor.length !== 1 || action.length !== 1) return { matches: 0 };
+    const mark = 'try{window.__tkHud&&window.__tkHud.inviteReply(t,null)}catch(tkErr){}';
+    const check = 'try{if(window.__tkHud&&window.__tkHud.inviteReply(i,r))return ' + action[0][1] + '}catch(tkErr){}';
+    const edits = [[ctor[0].index + ctor[0][0].length - 1, ';' + mark], [action[0].index + action[0][0].length, check]];
+    for (const [at, text] of edits.sort((a, b) => b[0] - a[0])) code = code.slice(0, at) + text + code.slice(at);
+    return { matches: 1, code };
   },
 }, {
   // A private link can only be checked by the game when the player opens it.
@@ -3057,8 +3086,8 @@ const FRIEND_MENU_PATCHES = [{
     if (m.length !== 1) return { matches: m.length };
     const { show, a, cls } = m[0].groups;
     // the button's class: its label text (a text built with the key text, .049999997) and then the label background (from
-    // its last parameter "_")
-    const ctor = [...code.matchAll(new RegExp(`function ${cls.replace(/\$/g, '\\$')}\\(t,n,i,r,e,u,s,o,_\\)\\{[^]{0,700}?\\.049999997\\);(?<oR>${N})\\((?<l>${N}),t\\),this\\.(?<txt>${N})=\\k<l>;var (?<v>${N})=new ${N}\\(_\\);\\k<oR>\\(\\k<v>,t\\),this\\.(?<bg>${N})=\\k<v>`, 'g'))];
+    // its last parameter, whatever the minifier calls it: "_" until the update of 2026-12-18, "o" since)
+    const ctor = [...code.matchAll(new RegExp(`function ${cls.replace(/\$/g, '\\$')}\\(t,n,i,r,e,u,s,${N},(?<last>${N})\\)\\{[^]{0,700}?\\.049999997\\);(?<oR>${N})\\((?<l>${N}),t\\),this\\.(?<txt>${N})=\\k<l>;var (?<v>${N})=new ${N}\\(\\k<last>\\);\\k<oR>\\(\\k<v>,t\\),this\\.(?<bg>${N})=\\k<v>`, 'g'))];
     if (ctor.length !== 1) return { matches: 0 };
     const { txt, bg } = ctor[0].groups;
     // "show" of a part: the button's cooldown state shows its countdown text with it (<proto>.<fn>=function(){<alpha>(this,.25),this.<text>.<show>(!0)})
@@ -3255,6 +3284,7 @@ const FRIEND_MENU_PATCHES = [{
   //  (left alone, meaning not colour: sounds (ally / enemy beeps, launch), aim helpers (heal / damage targets))
   // All or nothing: a missing place = no patch (half a swap would be worse than none). Tab: CSS (preload legacyTeamsCss).
   apply(code) {
+    // (update of 2026-12-18: the minifier's locals "o" and "_" swapped places and six places here had them written out: now any name, the same one again by a named group)
     if (code.includes('/*tk-legacyteams*/')) return { matches: 0 };
     const N = '[\\w$]+';
     const e = (s) => s.replace(/\$/g, '\\$');
@@ -3288,7 +3318,7 @@ const FRIEND_MENU_PATCHES = [{
     if (chatCol.length !== 3 || chatCol.some((m) => m[1] !== chatCol[0][1])) miss.push(`chat colour ${chatCol.length}`);
     const chatFn = chatCol.length && once('chat colour fn', new RegExp(`(function ${e(chatCol[0][1])}\\(t,n\\)\\{var i;switch\\()n(\\.k3_1\\)\\{case 0:i=)`, 'g'));
     // chat log (module 21300, HTML): an enemy's text red, a team message blue (the same colours as the names)
-    const logCol = once('chat log colour', new RegExp(`(this\\.props\\.userLabelData\\.${REL}\\.equals\\(${N}\\(\\)\\)\\?(${N})\\(o,${N},${N},)(${N})(\\):this\\.props\\.isTeamMessage&&\\2\\(o,${N},${N},)(${N})(\\))`, 'g'));
+    const logCol = once('chat log colour', new RegExp(`(?<head>this\\.props\\.userLabelData\\.${REL}\\.equals\\(${N}\\(\\)\\)\\?(?<fn>${N})\\((?<el>${N}),${N},${N},)(?<a>${N})(?<mid>\\):this\\.props\\.isTeamMessage&&\\k<fn>\\(\\k<el>,${N},${N},)(?<b>${N})(?<tail>\\))`, 'g'));
     // kill feed (module 87072): entries are kept (texts with a colour, icons) and laid out again when needed (HUD
     // rebuild); at layout the swap gives a name the other colour, an icon its other team's twin (point letters, capture
     // arrow, flag icons: pairs read from the game's own tables)
@@ -3312,7 +3342,7 @@ const FRIEND_MENU_PATCHES = [{
     const feedLay = once('kill feed layout', new RegExp(`(function ${N}\\(t,n,i,r\\)\\{for\\(var e=i,u=n\\.${N}\\.${N}\\(\\);u\\.${N}\\(\\);\\)\\{var s=u\\.${N}\\(\\);)(s instanceof (${N})\\?\\(${N}\\(t,e,r,n,s\\),e\\+=22\\):s instanceof (${N})\\?)`, 'g'));
     const wutK = feedLay && once('kill feed text', new RegExp(`function ${e(feedLay[4])}\\(t,n,i\\)\\{${N}\\.call\\(this\\),this\\.(${N})=t,this\\.(${N})=n,this\\.(${N})=i\\}`, 'g'));
     const vutK = feedLay && once('kill feed icon', new RegExp(`function ${e(feedLay[3])}\\(t\\)\\{${N}\\.call\\(this\\),this\\.(${N})=t\\}`, 'g'));
-    const futK = feedLay && once('kill feed element', new RegExp(`function ${N}\\(t,n,i,r,e,u,s,o,_,a\\)\\{[^{}]{0,200}?this\\.${N}=t,this\\.${N}=i,this\\.(${N})=r,[^{}]{0,300}?"ActionsLog"`, 'g'));
+    const futK = feedLay && once('kill feed element', new RegExp(`function ${N}\\(t,n,i,r,e,u,s,${N},${N},a\\)\\{[^{}]{0,200}?this\\.${N}=t,this\\.${N}=i,this\\.(${N})=r,[^{}]{0,300}?"ActionsLog"`, 'g'));
     if (point && feedLay && point.groups.vut !== feedLay[3]) miss.push('kill feed icon class');
     // tank titles: the nickname's colour, the HP bar's colour set (relation -> set)
     const nick = once('nickname', new RegExp(`(${N})\\.equals\\((${N})\\(\\)\\)\\?3390463:16737894`, 'g'));
@@ -3337,7 +3367,7 @@ const FRIEND_MENU_PATCHES = [{
     if (route.length !== 3 || route.some((m) => m[3] !== route[0][3] || m[4] !== route[0][4])) miss.push(`score sides ${route.length}`);
     const flagSt = once('score flags', new RegExp(`(function ${N}\\(t,n,i\\)\\{null!=n&&\\()(${N}\\(n,${N}\\(\\)\\))(\\?${N}\\(t\\)\\.(${N})\\(i\\):${N}\\(t\\)\\.(${N})\\(i\\)\\)\\})`, 'g'));
     const cpHold = once('cp letters', new RegExp(`(\\{var r;if\\(n\\.equals\\(${N}\\(\\)\\)\\)r=2;else\\{var e;switch\\()i\\.k3_1(\\)\\{case 0:e=0;break;case 1:e=1;break;default:${N}\\(\\)\\}r=e\\}var u=r;return t\\.${N}\\.${N}\\(u\\)\\})`, 'g'));
-    const cpCol = once('cp letter colours', new RegExp(`(switch\\()this\\.(${N})\\.k3_1(\\)\\{case 0:_=${N}\\(this,a\\);break;case 1:_=${N}\\(this,a\\);break;case 2:_=${N}\\(this,a\\);break;default:${N}\\(\\)\\}var h=_)`, 'g'));
+    const cpCol = once('cp letter colours', new RegExp(`(switch\\()this\\.(${N})\\.k3_1(\\)\\{case 0:(?<v>${N})=${N}\\(this,a\\);break;case 1:\\k<v>=${N}\\(this,a\\);break;case 2:\\k<v>=${N}\\(this,a\\);break;default:${N}\\(\\)\\}var h=\\k<v>)`, 'g'));
     // module 21300: the chat input's team colour (n6 of your team), twice (the field and its label)
     const input = find(new RegExp(`(${N})\\(t\\.state\\.userTeam\\)(?=[^]{0,60}?t\\.state\\.chatInputMode,)`, 'g'));
     if (input.length !== 2) miss.push(`chat input ${input.length}`);
@@ -3381,7 +3411,7 @@ const FRIEND_MENU_PATCHES = [{
     const cpTake = once('cp progress', new RegExp(`(var i=this\\.${N}>0\\?${N}\\(\\):${N}\\(\\),r=${N}\\(this\\.${N},i\\);null!=r&&this\\.${N}\\.${N}\\()r(\\);)`, 'g'));
     // rugby: a base's pedestal material + its marker (markers kept per relation: they swap places), the ball's marker
     const rbBase = once('rugby bases', new RegExp(`(function ${N}\\(t,n,i\\)\\{)(var r;switch\\(n\\.k3_1\\)\\{case 0:r=function\\(t\\)\\{var n=t\\.${N};if\\(null!=n\\)return n;${N}\\("bluePedestalMaterial"\\)\\}\\(t\\);break;case 1:r=function\\(t\\)\\{var n=t\\.${N};if\\(null!=n\\)return n;${N}\\("redPedestalMaterial"\\))`, 'g'));
-    const rbBall = once('rugby ball marker', new RegExp(`(var u,s=e,o=${N}\\(this\\.${N},s\\);if\\(null==o\\)return ${N};switch\\()o(\\.k3_1\\)\\{case 0:u=${N}\\(\\);break;case 1:u=${N}\\(\\);break;default:${N}\\(\\)\\}t=u\\})`, 'g'));
+    const rbBall = once('rugby ball marker', new RegExp(`(?<head>var u,s=e,(?<v>${N})=${N}\\(this\\.${N},s\\);if\\(null==\\k<v>\\)return ${N};switch\\()\\k<v>(?<tail>\\.k3_1\\)\\{case 0:u=${N}\\(\\);break;case 1:u=${N}\\(\\);break;default:${N}\\(\\)\\}t=u\\})`, 'g'));
     // assault (TEAM_B defends): base marker set + flags by "am I TEAM_B", pedestals by "is this point my team's"; the
     // markers shown at the end (switch(n.k3_1)) are meaning: untouched. The 4 conditions are the only n.equals( in it.
     const asl = once('assault', new RegExp(`function ${N}\\(t,n\\)\\{n\\.equals\\(${N}\\(\\)\\)\\?\\(t\\.${N}=${N}\\(t\\.${N},${N}\\(\\)\\)[^]{0,2500}?"currentDefendersBaseTexture"[^]{0,1200}?"Battle team NONE is impossible"\\)\\}\\}\\}\\(t,n\\)\\}`, 'g'));
@@ -3391,7 +3421,7 @@ const FRIEND_MENU_PATCHES = [{
     const paint = find(new RegExp(`(var n=${N}\\(${N}\\(t\\.${N}\\(\\)\\),t\\.${N}\\(\\)\\);switch\\(null==n\\?-1:)n(\\.k3_1\\)\\{case 0:return t\\.${N};case 1:return t\\.${N};default:return t\\.${N}\\})`, 'g'));
     if (paint.length !== 2) miss.push(`tank paint ${paint.length}`);
     // Titan's dome (shield generator): ally / enemy beam + cell
-    const dome = once('shield dome', new RegExp(`(var _,a=e-r\\.${N};switch\\()n(\\.k3_1\\)\\{case 0:_=function\\(t\\)\\{var n=t\\.${N};if\\(null!=n\\)return n;${N}\\("allyGeneratorSfxParams"\\))`, 'g'));
+    const dome = once('shield dome', new RegExp(`(?<head>var (?<v>${N}),a=e-r\\.${N};switch\\()n(?<tail>\\.k3_1\\)\\{case 0:\\k<v>=function\\(t\\)\\{var n=t\\.${N};if\\(null!=n\\)return n;${N}\\("allyGeneratorSfxParams"\\))`, 'g'));
     // grenades: the flying grenade's trail (blue-trail / red-trail), its explosion (ally / "for enemies" effect, twice)
     const grTrail = once('grenade trail', new RegExp(`(switch\\()(function\\(t\\)\\{var n=t\\.${N};if\\(null!=n\\)return n;${N}\\("getTeamRelation"\\)\\}\\(t\\)\\(\\))(\\.k3_1\\)\\{case 0:n=${N}\\(t\\)\\.${N};break;case 1:n=${N}\\(t\\)\\.${N};break;default:${N}\\(\\)\\}var i,r=n,e=t,u=)`, 'g'));
     const grRel = once('grenade relation', new RegExp(`function (${N})\\(t\\)\\{var n=t\\.${N};if\\(null!=n\\)return n;${N}\\("getTeamRelation"\\)\\}`, 'g'));
@@ -3406,7 +3436,7 @@ const FRIEND_MENU_PATCHES = [{
     // (live switch) radar: a dot's colour is set when it's made (a tank comes into range), each frame only its place:
     // the colour set again with it (one assignment; s126 itself carries the swap above)
     const radarSet = radar && once('radar dot made', new RegExp(`var e=t\\.${N}\\.${N}\\(\\);e\\.(${N})\\(r\\);var u=t\\.`, 'g'));
-    const radarUpd = once('radar dot update', new RegExp(`(\\)${N}\\(t,d\\);else\\{var g=${N}\\(n\\);)(d\\.(${N})\\.${N}\\(s,o,g\\)\\}\\})`, 'g'));
+    const radarUpd = once('radar dot update', new RegExp(`(\\)${N}\\(t,d\\);else\\{var g=${N}\\(n\\);)(d\\.(${N})\\.${N}\\(s,${N},g\\)\\}\\})`, 'g'));
     if (radarSet && radarSet[1] !== (/\.([\w$]+)$/.exec(code.slice(radar.index - 40, radar.index)) || [])[1]) miss.push('radar setter');
     // flag / point effect (the light column + ring): CTF capture, CTF bases at the start, CP points taken; blue when the
     // team is yours (team A vs B, not a relation: XOR the flip)
@@ -3436,7 +3466,7 @@ const FRIEND_MENU_PATCHES = [{
     const edits = [
       { m: rel, to: `/*tk-legacyteams*/${flip}${rel[0]}` },
       { m: chatFn, to: `${chatFn[1]}${TC('n')}${chatFn[2]}` },
-      { m: logCol, to: `${logCol[1]}(${FL}?${logCol[5]}:${logCol[3]})${logCol[4]}(${FL}?${logCol[3]}:${logCol[5]})${logCol[6]}` },
+      { m: logCol, to: (({ head, a, mid, b, tail }) => `${head}(${FL}?${b}:${a})${mid}(${FL}?${a}:${b})${tail}`)(logCol.groups) },
       { m: feedLay, to: `window.__tkFeedSwap=function(t,s){try{if(!${FL})return s;var g=${feedGet[1]}();`
         + `if(s instanceof ${feedLay[4]}){var c=s.${wutK[2]};return c===g.${feedT.groups.blue}?new ${feedLay[4]}(s.${wutK[1]},g.${feedT.groups.red},s.${wutK[3]}):c===g.${feedT.groups.red}?new ${feedLay[4]}(s.${wutK[1]},g.${feedT.groups.blue},s.${wutK[3]}):s}`
         + `if(s instanceof ${feedLay[3]}){var m=t.__tkIcons;if(!m){m=new Map;var A=t.${futK[1]};[${pairs.map(([x, y]) => `[${x}(),${y}()]`).join(',')}].forEach(function(p){try{var x=A.${point.groups.h11o}(p[0]),y=A.${point.groups.h11o}(p[1]);x&&y&&(m.set(x,y),m.set(y,x))}catch(q){}}),t.__tkIcons=m}`
@@ -3467,10 +3497,10 @@ const FRIEND_MENU_PATCHES = [{
       { m: cpOwn, to: `${cpOwn[1]}${TC('n')}${cpOwn[2]}` },
       { m: cpTake, to: `${cpTake[1]}${TC('r')}${cpTake[2]}` },
       { m: rbBase, to: `${rbBase[1]}n=${TC('n')};${rbBase[2]}` },
-      { m: rbBall, to: `${rbBall[1]}${TC('o')}${rbBall[2]}` },
+      { m: rbBall, to: `${rbBall.groups.head}${TC(rbBall.groups.v)}${rbBall.groups.tail}` },
       { m: asl, to: asl[0].replace(new RegExp(`n\\.equals\\((?:${N}\\(\\)|${N}\\.${N})\\)`, 'g'), (x) => `(${FL}?!${x}:${x})`) },
       ...paint.map((m) => ({ m, to: `${m[1]}${TC('n')}${m[2]}` })),
-      { m: dome, to: `${dome[1]}${TC('n')}${dome[2]}` },
+      { m: dome, to: `${dome.groups.head}${TC('n')}${dome.groups.tail}` },
       { m: grTrail, to: `${grTrail[1]}${TC(grTrail[2])}${grTrail[3]}` },
       ...grBoom.map((m) => ({ m, to: TC(m[0]) })),
       { m: ray, to: `${ray[1]}(${FL}?!${ray[2]}:${ray[2]})${ray[3]}` },
@@ -3531,11 +3561,12 @@ function patchAll(original, off, careful) {
     for (const p of list) {
       if (off.has(p.id)) { report.push({ id: p.id, label: p.label, ok: false, matches: 0, skipped: true }); continue; }
       let r;
-      try { r = apply(p) || { matches: 0 }; } catch (err) { r = { matches: 0 }; } // (one patch failing never stops the others)
+      try { r = apply(p) || { matches: 0 }; } catch (err) { r = { matches: 0, missing: `threw ${err && err.message}` }; } // (one patch failing never stops the others)
       const broke = careful && !!r.code && !compiles(r.code);
       const ok = !!r.code && !broke;
       if (ok) code = r.code;
-      report.push({ id: p.id, label: p.label, ok, matches: r.matches || 0, ...(broke ? { broke } : {}) });
+      // (missing: what the patch itself says it didn't find, for game-check / patch-why)
+      report.push({ id: p.id, label: p.label, ok, matches: r.matches || 0, ...(broke ? { broke } : {}), ...(!ok && r.missing ? { missing: String(r.missing) } : {}) });
     }
   };
   run(PATCHES, (p) => {
@@ -4204,7 +4235,7 @@ const REPLAY_PATCHES = [{
   optional: true,
   apply(code) {
     // Identify the two getters by the render loop's output, not their names.
-    const pairs = [...code.matchAll(/,this\.([\w$]+)\[o\]\)\}while\(u<s\)\},([\w$]+\([\w$]+\))\.([\w$]+)=function\(t\)\{return this\.[\w$]+\[t\]\},\2\.[\w$]+=function\(t,n\)\{[^{}]{1,130}\},\2\.([\w$]+)=function\(t\)\{return this\.\1\[t\]\}/g)];
+    const pairs = [...code.matchAll(/,this\.([\w$]+)\[[\w$]+\]\)\}while\(u<s\)\},([\w$]+\([\w$]+\))\.([\w$]+)=function\(t\)\{return this\.[\w$]+\[t\]\},\2\.[\w$]+=function\(t,n\)\{[^{}]{1,130}\},\2\.([\w$]+)=function\(t\)\{return this\.\1\[t\]\}/g)];
     if (pairs.length !== 1) return { matches: pairs.length };
     const [, , , sim, draw] = pairs[0];
     const effects = [...code.matchAll(/!function\(t,n,i\)\{var r=([\w$]+\(t\)\.([\w$]+)\(0\)),e=n\.[\w$]+;null!=e\?[^{}]{1,200}\}\(t,n\.[\w$]+,[^{}]{1,60};var i=\1;t\.[\w$]+\(\)\.[\w$]+\([^{}]{1,85},5e4,16,[^{}]{1,240}\}\(s,t\),[\w$]+\}\)\.callableName="onRemoteShot"/g)];
@@ -4385,19 +4416,20 @@ const REPLAY_PATCHES = [{
     const W = '[\\w$]+', esc = (s) => s.replace(/\$/g, '\\$');
     let missing = '';
     const one = (name, re) => { const l = [...code.matchAll(new RegExp(re, 'g'))]; if (l.length !== 1) missing += `${name} ${l.length} `; return l.length === 1 ? l[0] : null; };
+    // (the minifier's locals "o" / "_" as any names: they swapped places with the update of 2026-12-18)
     const each = one('each', `=function\\(t,n\\)\\{var i=${W}\\(this\\)\\.${W}\\.${W}\\(\\),r=0,e=i\\.${W}\\(\\);if\\(r<e\\)do\\{var u=r;r=r\\+1\\|0;var s=i\\.${W}\\(u\\);(?<skip>${W}\\(s,this\\.(?<own>${W})\\))\\|\\|(?<mark>${W})\\(this,s\\)\\}while\\(r<e\\)\\}`);
     if (!each) return { matches: 0, missing };
     const { own, mark } = each.groups, O = esc(own);
     const mid = one('middle', `(?<=function ${esc(mark)}\\(t,n\\)\\{var i=${W}\\(${W}\\(t\\),n\\);if\\(null==i\\)return ${W};var r=i,e=t\\.${O},u=null==e\\?null:${W}\\(${W}\\(\\)\\.${W},e\\)\\.${W},s=)null==u\\?${W}\\(\\)\\.${W}:u(?=,)`);
-    const born = one('new mark', `(?<=var u=t\\.${O},s=null==u\\?null:${W}\\(${W}\\(\\)\\.${W},u\\)\\.${W},o=)null==s\\?${W}\\(\\)\\.${W}:s(?=;return e\\.${W}\\(o,n,i\\),e\\})`);
-    const pic = one('picture', `(?<=;var r=${W}\\(this\\.${W}\\(\\)\\),e=null==r\\?null:${W}\\(new ${W},r\\)\\.${W},u=)null==e\\?${W}\\(\\)\\.${W}:e(?=,s=this\\.${W},o=0,_=s\\.${W}\\(\\);if\\(o<_\\)do\\{var a=o;o=o\\+1\\|0,${W}\\(this,s\\.${W}\\(a\\),u\\)\\}while\\(o<_\\)\\})`);
+    const born = one('new mark', `(?<=var u=t\\.${O},s=null==u\\?null:${W}\\(${W}\\(\\)\\.${W},u\\)\\.${W},(?<v>${W})=)null==s\\?${W}\\(\\)\\.${W}:s(?=;return e\\.${W}\\(\\k<v>,n,i\\),e\\})`);
+    const pic = one('picture', `(?<=;var r=${W}\\(this\\.${W}\\(\\)\\),e=null==r\\?null:${W}\\(new ${W},r\\)\\.${W},u=)null==e\\?${W}\\(\\)\\.${W}:e(?=,s=this\\.${W},(?<i>${W})=0,(?<n>${W})=s\\.${W}\\(\\);if\\(\\k<i><\\k<n>\\)do\\{var a=\\k<i>;\\k<i>=\\k<i>\\+1\\|0,${W}\\(this,s\\.${W}\\(a\\),u\\)\\}while\\(\\k<i><\\k<n>\\)\\})`);
     // (the mark's colour: its relation, <rel>(<gameMode>, tank), turned round in an enemy's view; ally / enemy out of <rel> and the two-team test it asks)
     const rel = one('relation', `(?<=function ${esc(mark)}\\(t,n\\)\\{var i=(?<f>${W})\\(${W}\\(t\\),n\\);if\\(null==i\\)return ${W};var r=)i(?=,e=t\\.${O},)`);
     const fn = rel && one('relation fn', `function ${esc(rel.groups.f)}\\(t,n\\)\\{return ${W}\\(t\\.${W}\\(\\)\\)\\?(?<two>${W})\\([^;{}]*?\\):${W}\\(n,t\\.${W}\\)\\?(?<ally>${W})\\(\\):`);
     const two = fn && one('two teams', `function ${esc(fn.groups.two)}\\(t,n\\)\\{return ${W}\\(\\),${W}\\(t,n\\)\\?${esc(fn.groups.ally)}\\(\\):(?<enemy>${W})\\(\\)\\}`);
     // (a mark gets its colour when it's made; each frame after that only its place, unless Legacy Team Colors put the colour there too: then that's kept)
     const setter = one('colour', `(?<=var e=t\\.${W}\\.${W}\\(\\);e\\.)${W}(?=\\(r\\);var u=t\\.${O},)`);
-    const again = one('mark again', `(?<=else\\{var g=${W}\\(n\\);)(?<set>${W}\\.${W}\\.${W}\\(r\\),)?(?=(?<v>${W})\\.(?<m>${W})\\.${W}\\(s,o,g\\)\\}\\})`);
+    const again = one('mark again', `(?<=else\\{var g=${W}\\(n\\);)(?<set>${W}\\.${W}\\.${W}\\(r\\),)?(?=(?<v>${W})\\.(?<m>${W})\\.${W}\\(s,${W},g\\)\\}\\})`);
     if (missing) return { matches: 0, missing };
     const { ally } = fn.groups, { enemy } = two.groups;
     const at = (m, x) => [m.index, m[0].length, `(window.__tkHud.radarAt?window.__tkHud.radarAt(${m[0]}${x}):${m[0]})`];
@@ -4495,7 +4527,7 @@ const REPLAY_PATCHES = [{
  */
 function replayScript(original) {
   const build = (skip) => {
-    const r = applyPatches(original, skip), failed = [], slow = [];
+    const r = applyPatches(original, skip), failed = [], slow = [], why = {};
     let code = r.code;
     const cam = r.report.find((x) => x.id === 'endCamera');
     if (!cam || !cam.ok) {
@@ -4504,11 +4536,11 @@ function replayScript(original) {
     }
     for (const p of REPLAY_PATCHES) {
       let x;
-      try { x = p.apply(code); } catch { x = null; }
-      if (x && x.code) code = x.code; else (p.optional ? slow : failed).push(p.id);
+      try { x = p.apply(code); } catch (err) { x = { missing: `threw ${err && err.message}` }; }
+      if (x && x.code) code = x.code; else { (p.optional ? slow : failed).push(p.id); if (x && x.missing) why[p.id] = String(x.missing); }
     }
     if (!failed.length && !compiles(code)) failed.push('script');
-    return { code, failed, slow, hud: !skip.includes('all') };
+    return { code, failed, slow, why, hud: !skip.includes('all') };
   };
   const full = build(['replayRec', 'recTank', 'recWho', 'recReload', 'recAim', 'recDot']);
   return full.failed.length ? build(['all']) : full;

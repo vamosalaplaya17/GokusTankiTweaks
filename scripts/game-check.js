@@ -2,7 +2,9 @@
 // - downloads the game's current script (into the gitignored .cache/game, as the tests do) and runs every patch on it;
 // - says whether core names were renamed back (patcher toDialect) or not found for sure;
 // - for each patch that no longer matches: the minified names it writes out, and what the update renamed them to (from
-//   the last script on which every patch matched, by scripts/name-map.js);
+//   the last script on which every patch matched, by scripts/name-map.js); where exactly a pattern stops fitting: npm run patch-why;
+// - compares what the patches wrote (every window.__tk* / __tkHud.* / tk- mark, counted) with the same patches on the last good
+//   script: a patch that still matches but quietly left a part of itself out shows here (--accept: the difference is right);
 // - all matching: that script becomes the "last good" one (.cache/game/last-good.txt) for the next update.
 // Nothing of the game goes into the repo.
 const fs = require('fs');
@@ -49,15 +51,34 @@ function namesCheck(code, name) {
   return r.gone.length;
 }
 
+/*
+ * What the client wrote into a patched script: every window.__tk* / __tkHud.* name and "tk-..." comment mark with how often.
+ * The same patches on the last good script wrote the same ones as often, unless a patch left a part of itself out
+ * (2026-12-18: flagMessages matched, but its "captured" time was gone: a local it had written out was renamed) or the
+ * game has one place more or fewer now (then: look, and --accept).
+ */
+function marks(code) {
+  const out = new Map();
+  for (const m of code.matchAll(/__tk[A-Za-z]\w*(?:\.[A-Za-z_$][\w$]*)?|\/\*tk-[\w-]+\*\//g)) out.set(m[0], (out.get(m[0]) || 0) + 1);
+  return out;
+}
+function marksDiff(was, now) {
+  const out = [];
+  for (const k of new Set([...was.keys(), ...now.keys()])) if ((was.get(k) || 0) !== (now.get(k) || 0)) out.push(`${k}: ${was.get(k) || 0} -> ${now.get(k) || 0}`);
+  return out;
+}
+
 /** What the replay window's page hides, gone from the script. */
 const checkReplayNames = (code) => checkNames(code, pageNames(fs.readFileSync(path.join(__dirname, '..', 'src', 'replay-page.js'), 'utf8'))).gone.map((g) => g.name);
 
-function checkReplay(code, name) {
+function checkReplay(code, name, keep) {
   const rep = replayScript(code);
+  if (keep) keep.code = rep.code;
   const missing = [...rep.failed, ...checkReplayNames(code)];
   const optional = [...rep.slow, ...(!rep.hud ? ['custom HUD'] : [])];
-  console.log(`replay window (${name}): ${missing.length ? 'FAILED ' + missing.join(', ') : 'required patches and names match'}`);
-  if (optional.length) console.log(`  optional features unavailable: ${optional.join(', ')}`);
+  const why = (id) => (rep.why && rep.why[id] ? ` (missing: ${rep.why[id]})` : '');
+  console.log(`replay window (${name}): ${missing.length ? 'FAILED ' + missing.map((id) => id + why(id)).join(', ') : 'required patches and names match'}`);
+  if (optional.length) console.log(`  optional features unavailable: ${optional.map((id) => id + why(id)).join(', ')}`);
   if (missing.length) process.exitCode = 1;
   return !missing.length && !optional.length;
 }
@@ -80,14 +101,28 @@ function checkReplay(code, name) {
   const namesGone = namesCheck(code, name);
   const failed = r.report.filter((x) => !x.ok && !x.skipped);
   console.log(`patches: ${r.report.length - failed.length}/${r.report.length} match`);
-  const replayOK = checkReplay(code, name);
+  const replay = {};
+  const replayOK = checkReplay(code, name, replay);
+  // (against the last good script: only when this one is another)
+  const lastGood = fs.existsSync(LAST_GOOD) ? fs.readFileSync(LAST_GOOD, 'utf8').trim() : '';
+  let quiet = 0;
+  if (lastGood && lastGood !== name && fs.existsSync(path.join(CACHE, lastGood))) {
+    const old = fs.readFileSync(path.join(CACHE, lastGood), 'utf8');
+    const diff = [...marksDiff(marks(applyPatches(old).code), marks(r.code)), ...marksDiff(marks(replayScript(old).code), marks(replay.code)).map((x) => `replay window: ${x}`)];
+    if (!diff.length) console.log(`written parts: the same as on ${lastGood}`);
+    else {
+      console.log(`written parts DIFFER from ${lastGood} (a patch that matches but left a part out? npm run patch-why -- <id> shows its patterns):`);
+      for (const x of [...new Set(diff)]) console.log(`  ${x}`);
+      if (process.argv.includes('--accept')) console.log('  accepted (--accept)'); else { quiet = diff.length; process.exitCode = 1; }
+    }
+  }
   if (!failed.length) {
     // (only the game's real current script, with every game name there too; a file picked by hand (TK_GAME_SCRIPT) is a test)
-    if (namesGone || !replayOK) console.log('Keeping the previous last good script until all game and replay checks match.');
+    if (namesGone || !replayOK || quiet) console.log('Keeping the previous last good script until all game and replay checks match.');
     else if (!process.env.TK_GAME_SCRIPT && !offline) { fs.writeFileSync(LAST_GOOD, name); console.log(`all good: ${name} is now the last good script`); } else console.log('all good');
     return;
   }
-  for (const f of failed) console.log(`  FAILED ${f.id} (${f.broke ? 'matches, but its result is no working script' : `${f.matches} matches`}): ${f.label}`);
+  for (const f of failed) console.log(`  FAILED ${f.id} (${f.broke ? 'matches, but its result is no working script' : `${f.matches} matches`}${f.missing ? `; missing: ${f.missing}` : ''}): ${f.label}`);
   const good = fs.existsSync(LAST_GOOD) ? fs.readFileSync(LAST_GOOD, 'utf8').trim() : '';
   if (!good || good === name || !fs.existsSync(path.join(CACHE, good))) {
     console.log('no earlier script on which everything matched: no rename hints');

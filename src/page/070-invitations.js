@@ -6,6 +6,19 @@
  * (The bar resetting while the box closed on the old time: patch inviteTimer.)
  */
 const INV_BOX = '.NotificationViewStyle-positionBlock';
+// The game's response has a player and a result, but no battle ID. Reset on a new
+// outgoing invitation, even if the answer is the same as the last one.
+const invReplies = new Map();
+function invReplyDuplicate(player, response) {
+  const id = longHex(player);
+  if (!id) return false;
+  const now = Date.now();
+  for (const [key, value] of invReplies) if (now - value.at >= 30000) invReplies.delete(key);
+  if (response == null) { invReplies.delete(id); return false; }
+  const result = String(response), previous = invReplies.get(id);
+  invReplies.set(id, { result, at: now });
+  return previous?.result === result;
+}
 const INV_CSS = `
 /* (the card is the outer box; the inner one carries the texts and the bar) */
 html[data-tk-inv] .NotificationViewStyle-commonBlockNotification:has(${INV_BOX}[data-tk-invcard]) { overflow: hidden; border-radius: .75em; background: rgba(14, 17, 20, .96) !important;
@@ -182,7 +195,7 @@ async function invGo(link) {
   let b = x.b;
   // (not in the loaded list (private battles never are) or no list yet: the invited battle by its id (patch inviteBattle),
   // the game's GoToBattleInfoByBattleId as the battle link field: the server answers, private battles show too)
-  const hex = !b && ib ? longHex(ib.battle) : null;
+  const hex = !b && ib ? invBattleHex(ib.battle) : null;
   if (hex && window.__tkLink) {
     let ok = false;
     try { ok = !!window.__tkLink(store, hex.padStart(16, '0')); } catch (e) { hud.warn('invitation: battle by id', e); }

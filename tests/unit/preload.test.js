@@ -568,13 +568,13 @@ test('number keys in battle creation (300 numKeyTargets): the cards in reading o
 test('battle list strip (320 ownCopies): match history and garage in front of friends, one alone right before friends', () => {
   const run = (own) => {
     const li = (cls) => {
-      const a = new Map(), icon = { style: {}, mask: 'url(old)' };
+      const a = new Map(), icon = { style: {}, mask: 'url(old)', hasAttribute: () => false };
       const l = { cls, icon, a, dot: true, setAttribute: (n, v) => a.set(n, v), closest: () => l,
         querySelectorAll: (q) => (q === 'img' ? (l.dot ? [{ remove: () => { l.dot = false; } }] : []) : [icon]) };
       return l;
     };
     const row = ['newsButton', 'chatButton'].map(li);
-    const { ownCopies } = preloadFns(['ownCopies'], { getComputedStyle: (x) => ({ maskImage: x.mask }) });
+    const { ownCopies } = preloadFns(['footMask', 'ownCopies'], { getComputedStyle: (x) => ({ maskImage: x.mask }) });
     ownCopies({ querySelector: (q) => row.find((l) => q.endsWith(l.cls)) }, own);
     return row.map((l) => [l.a.get('data-tk-lfown') || null, l.icon.style.maskImage || null, l.dot]);
   };

@@ -8,7 +8,8 @@ const INV_HISTORY_CSS = `
 [data-tk-invtab][data-on]::after { content: ''; position: absolute; inset: auto 0 0; height: 1px; background: #76ff33; box-shadow: 0 0 .6em #76ff33; }
 .MenuComponentStyle-battleTitleCommunity:has([data-tk-invtab][data-on]) .-activeMenu:not(:hover) { color: white !important; }
 .MenuComponentStyle-battleTitleCommunity:has([data-tk-invtab][data-on]) .-menuItemActive { display: none !important; }
-.InvitationWindowsComponentStyle-header [data-tk-invtab] { margin-left: auto; height: 3.2em; padding: 0 1.4em; border: 0; background: #ffffff10;
+/* The search field sits at the top of its taller wrapper. Match the field itself. */
+.InvitationWindowsComponentStyle-header [data-tk-invtab] { align-self: flex-start; margin-left: auto; height: 3.125em; padding: 0 1.4em; border: 0; background: #ffffff10;
   color: #bfd5fa; cursor: pointer; font: bold 1em RubikRegular, sans-serif; border-radius: .35em; }
 .InvitationWindowsComponentStyle-header [data-tk-invtab]:hover { color: white; background: #ffffff20; }
 .InvitationWindowsComponentStyle-centerBlock:has(> [data-tk-invhistory]) { position: relative; }
@@ -42,7 +43,7 @@ html[data-tk-setov] [data-tk-panel="friends"] > [data-tk-invhistory] { left: cal
 [data-tk-invrows] strong { color: #76ff33; font-size: 1.2em; line-height: 1.3; }
 [data-tk-invrows] small { margin-top: .25em; font-size: .99em; color: #d3e2f5; }
 [data-tk-invrows] small svg { width: .95em; margin-right: .35em; vertical-align: -.1em; color: #ffbc09; }
-[data-tk-invrows] time { display: flex; align-items: center; gap: .45em; color: #b1c2d6; font-size: .95em; font-variant-numeric: tabular-nums; }
+[data-tk-invrows] time { display: flex; align-items: center; gap: .45em; white-space: nowrap; color: #b1c2d6; font-size: .95em; font-variant-numeric: tabular-nums; }
 [data-tk-invrows] time svg { width: 1em; }
 [data-tk-invrows] b { display: flex; align-items: center; justify-content: flex-end; gap: .6em; color: #76ff33; }
 [data-tk-invrows] button:enabled b::after { content: ''; width: .42em; height: .42em; border: solid currentColor; border-width: 2px 2px 0 0; transform: rotate(45deg); }
@@ -66,12 +67,32 @@ function invAccount() {
   const store = lobbyStore(), me = store && window.__tkNav.me(store);
   return me && longHex(me.id);
 }
-async function invRemember(ib, name) {
-  const account = invAccount(), battle = longHex(ib.battle);
-  if (!account || !battle || !name) return;
+// Battle links carry the unsigned 64-bit pattern, even if the game's Long is signed.
+function invBattleHex(id) {
+  const hex = longHex(id);
+  return hex?.startsWith('-') ? BigInt.asUintN(64, -BigInt(`0x${hex.slice(1)}`)).toString(16) : hex;
+}
+async function invRemember(ib, name, receiver) {
+  if (hud._accBusy || window.__tkRpSkip) return;
+  const account = longHex(receiver) || invAccount(), battle = invBattleHex(ib.battle);
+  if (!account || !battle || !name) {
+    ipcRenderer.send('tk:log', 'invitation history: missing ' + (!account ? 'account' : !battle ? 'battle ID' : 'sender'));
+    return;
+  }
   const entry = { battle, name: String(name), map: String(ib.map || ''), mode: modeShort(String(ib.mode || '').toUpperCase()), priv: ib.priv };
   if (ib.pro && !/\([^()]*\)\s*$/.test(entry.map)) entry.map += ' (PRO battle)';
-  await ipcRenderer.invoke('tk:invites', account, entry);
+  // The main process may not have bound the window yet. profileBind runs every
+  // three seconds. Only retry an explicit refusal, always for the original account.
+  let saved = await ipcRenderer.invoke('tk:invites', account, entry);
+  if (!saved && hud._profKey !== account) {
+    await new Promise(resolve => setTimeout(resolve, 3500));
+    if (invAccount() !== account) return;
+    saved = await ipcRenderer.invoke('tk:invites', account, entry);
+  }
+  if (!saved) {
+    ipcRenderer.send('tk:log', 'invitation history: save rejected');
+    return;
+  }
   if (invHistory.view && invHistory.account === account) await invHistoryRead();
 }
 function invMissing() {
@@ -92,7 +113,7 @@ function invAvailability(row, battles) {
 function invBattles(store) {
   const nav = window.__tkNav;
   const list = store && nav.loaded(store) && nav.allBattles(store);
-  return list ? new Map(list.map(b => [longHex(b.battle), b])) : null;
+  return list ? new Map(list.map(b => [invBattleHex(b.battle), b])) : null;
 }
 function invHistoryGo(row) {
   const h = invHistory, store = lobbyStore();
@@ -126,6 +147,13 @@ function invHistoryPreview(item) {
   img.src = url;
   item.preview.append(img);
 }
+function invAge(at, now) {
+  const minutes = Math.floor((now - at) / 60000);
+  if (minutes < 1) return 'Just now';
+  if (minutes < 60) return minutes === 1 ? '1 minute ago' : `${minutes} minutes ago`;
+  const hours = Math.floor(minutes / 60);
+  return hours === 1 ? '1 hour ago' : `${hours} hours ago`;
+}
 function invHistoryUpdate() {
   const h = invHistory;
   if (!h.view?.isConnected) return;
@@ -136,9 +164,12 @@ function invHistoryUpdate() {
     if (nav.inBattle(store)) askListInvite(nav, store);
     else askList(nav, store);
   }
-  if (h.pending && h.pending.until <= Date.now()) h.pending = null;
+  const now = Date.now();
+  if (h.pending && h.pending.until <= now) h.pending = null;
   for (const item of h.rows) {
-    const { row, button, status } = item;
+    const { row, button, status, age } = item;
+    const label = invAge(row.at, now);
+    if (age.data !== label) age.data = label;
     invHistoryPreview(item);
     const state = invAvailability(row, battles);
     const text = h.pending?.battle === row.battle ? 'Opening…' : state.text;
@@ -155,21 +186,22 @@ function invHistoryRow(row) {
     + '<time><svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10" cy="10" r="8"/><path d="M10 5v5l3 2"/></svg></time><b></b>';
   const [preview, details, time, status] = button.children;
   const [name, battle] = details.children;
-  const date = new Date(row.at);
-  const day = date.toDateString() === new Date().toDateString() ? '' : date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ' ';
-  time.append(day + date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }));
+  const age = document.createTextNode('');
+  time.dateTime = new Date(row.at).toISOString();
+  time.append(age);
   name.textContent = row.name;
   const [, map, format] = /^(.*?)\s*\(([^()]*)\)\s*$/.exec(row.map) || [null, row.map, ''];
   if (row.priv) battle.innerHTML = INV_LOCK;
   battle.append([map, row.mode, format].filter(Boolean).join('  ·  ') || 'Battle');
   button.addEventListener('click', () => invHistoryGo(row));
-  return { row, button, status, map, preview };
+  return { row, button, status, map, preview, age };
 }
 async function invHistoryRead() {
   const h = invHistory, { view, account } = h;
   if (!view || !account) return;
+  const read = h.latestRead = {};
   const rows = await ipcRenderer.invoke('tk:invites', account);
-  if (!view.isConnected || view !== h.view || account !== invAccount()) return;
+  if (read !== h.latestRead || !view.isConnected || view !== h.view || account !== invAccount()) return;
   if (!rows) { view.textContent = 'Invitation history is unavailable'; return; }
   if (!rows.length) {
     view.innerHTML = '<div class="tkih-empty"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"><rect x="4" y="10" width="40" height="28" rx="4"/><path d="M5 13l19 14 19-14"/></svg>'

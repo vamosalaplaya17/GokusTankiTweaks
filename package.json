@@ -1,7 +1,7 @@
 {
   "name": "gokus-tanki-tweaks",
   "productName": "Goku's Tanki Tweaks",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "Goku's Tanki Tweaks: a Tanki Online desktop client with a customisable battle HUD and quality-of-life tweaks.",
   "main": "src/main.js",
   "private": true,
@@ -29,6 +29,7 @@
     "dist": "npm run icon && electron-builder --win --publish never && node scripts/checksums.js",
     "game-check": "node scripts/game-check.js",
     "game-check:replays": "node scripts/game-check.js --replays",
+    "patch-why": "node scripts/patch-why.js",
     "page": "node scripts/build-preload.js"
   },
   "build": {

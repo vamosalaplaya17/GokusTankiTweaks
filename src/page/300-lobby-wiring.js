@@ -523,13 +523,24 @@ window.addEventListener('resize', () => { hud._numLook = null; });
  * shows its key (friendsKey, F) as a label like the game's key labels, on the main menu too.
  */
 const FOOT_CLS = ['newsButton', 'chatButton', 'friendButton', 'clanButton'];
+// The game draws the button through a CSS mask. Its separate img is the pulsing notification dot.
+function footMask(host) {
+  for (const el of host.querySelectorAll('*')) {
+    if (el.tagName === 'IMG' || el.hasAttribute('data-tk-fkey')) continue;
+    const mask = getComputedStyle(el).maskImage;
+    if (mask && mask !== 'none') return el;
+  }
+  return null;
+}
 /**
- * The icon inside a footer button: its svg / img, else its smallest drawn child (the label sits at its corner).
+ * Measure the masked icon for both the strip and its key labels. Fall back to the older picture layout below.
  * label: for the key label: none while a picture of the button isn't there yet (his report 2026-12-12: "sometimes the visible hotkey is misplaced, especially while
  * downloading assets": the game gives a picture its address only once it has the file, until then the img counts as complete and is 0 wide, so the smallest child
  * was taken at once and the label sat at that; the same after 5 s of a slow download). Up to a minute, then as before.
  */
 function footIcon(host, label = false) {
+  const mask = footMask(host);
+  if (mask && mask.getBoundingClientRect().width) return mask;
   const pic = host.querySelector('svg, img');
   if (pic && pic.getBoundingClientRect().width) return pic;
   const pics = [...host.querySelectorAll('svg, img')];
@@ -556,6 +567,7 @@ function keyBadge(host, text, attr) {
   if (!b) {
     b = document.createElement('span');
     b.setAttribute(attr, '');
+    b.style.position = 'absolute'; // keep the new label out of layout while measuring the icon
     if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
     host.append(b);
   }

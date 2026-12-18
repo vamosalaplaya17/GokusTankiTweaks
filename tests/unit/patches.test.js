@@ -47,18 +47,46 @@ test('patches on the current game script', async (t) => {
     const start = first.code.indexOf('window.__tkInviteBattle=null;function ');
     assert.ok(start >= 0);
     const source = first.code.slice(start + 'window.__tkInviteBattle=null;'.length, first.code.indexOf('}function ', start) + 1);
-    const data = source.match(/var tkB=i\.([\w$]+)\(\);var tkIncoming=window\.__tkInviteBattle=\{from:n,battle:tkB\.([\w$]+),map:tkB\.([\w$]+),/);
+    const data = source.match(/var tkB=i\.([\w$]+)\(\);[^]*?tkIncoming=window\.__tkInviteBattle=\{from:n,battle:tkB\.([\w$]+),map:tkB\.([\w$]+),/);
     const callback = source.match(/return function\(t,n\)\{if\(null==n\.([\w$]+)\)return [\w$]+;try\{if\(tkIncoming[^}]+\}\}catch\(tkErr\)\{\}/);
     assert.ok(data && callback);
     const received = [];
-    const receive = vm.runInNewContext('(function(n,i){' + source.slice(source.indexOf('try{var tkB'), source.indexOf('}catch(e){}') + 11)
-      + callback[0] + '}})', { window: { __tkHud: { inviteReceived: (b, name) => received.push([b.from, b.battle, b.map, name]) } } });
-    const send = id => receive(id, { [data[1]]: () => ({ [data[2]]: id + 10, [data[3]]: 'Island' }) });
+    const receive = vm.runInNewContext('(function(t,n,i){' + source.slice(source.indexOf('try{var tkB'), source.indexOf('}catch(e){}') + 11)
+      + callback[0] + '}})', { window: { __tkNav: { me: store => store.me },
+        __tkHud: { inviteReceived: (b, name, receiver) => received.push([b.from, b.battle, b.map, name, receiver]) } } });
+    const store = { me: { id: 101 } };
+    const send = id => receive(store, id, { [data[1]]: () => ({ [data[2]]: id + 10, [data[3]]: 'Island' }) });
     const a = send(1), b = send(2);
+    store.me = null;
     b(null, { [callback[1]]: 'Second' });
     a(null, { [callback[1]]: 'First' });
     a(null, { [callback[1]]: 'Redraw' });
-    assert.deepEqual(received, [[2, 12, 'Island', 'Second'], [1, 11, 'Island', 'First']]);
+    assert.deepEqual(received, [[2, 12, 'Island', 'Second', 101], [1, 11, 'Island', 'First', 101]]);
+  });
+
+  await t.test('fresh copies of a reply cannot restart the popup, but a new invitation re-arms it', () => {
+    let now = 0;
+    const { invReplyDuplicate } = preloadFns(['invReplies', 'invReplyDuplicate', 'longHex'], { Date: { now: () => now } });
+    const ctx = { window: { __tkHud: { inviteReply: invReplyDuplicate } } };
+    const mark = first.code.match(/try\{window\.__tkHud&&window\.__tkHud\.inviteReply\(t,null\)\}catch\(tkErr\)\{\}/);
+    const check = first.code.match(/try\{if\(window\.__tkHud&&window\.__tkHud\.inviteReply\(i,r\)\)return ([\w$]+)\}catch\(tkErr\)\{\}/);
+    assert.ok(mark && check);
+    const send = vm.runInNewContext('t=>{' + mark[0] + '}', ctx);
+    const display = vm.runInNewContext('(i,r)=>{const ' + check[1] + '=false;' + check[0] + 'return true}', ctx);
+    const id = () => ({ lo: 222, hi: 0 });
+    for (const result of ['ACCEPTED', 'REJECTED']) {
+      send(id());
+      assert.equal(display(id(), result), true);
+      now += 3100;
+      assert.equal(display(id(), result), false);
+      assert.equal(display(123, result), true);
+      assert.equal(display(id(), result), false);
+      send(id());
+      assert.equal(display(id(), result), true);
+      now += 31000;
+      assert.equal(display(id(), result), true);
+    }
+    assert.equal(display(id(), 'ACCEPTED'), true);
   });
 
   await t.test('invitation replies keep one timer through redraws, even without button listeners', () => {
@@ -197,7 +225,7 @@ test('patches on the current game script', async (t) => {
       { performance, ipcRenderer: { send: (c, text) => log.push(text) } });
     // asked "on?" / "anything?" (no = the game as it is) or no answer taken: undefined is right
     const NONE = ['accountsInPause', 'barOut', 'battleScreen', 'cam', 'chatColorInt', 'chatFont', 'chatStore', 'createInline', 'ctfBlink', 'devicesCentered', 'dmgOut', 'drawn',
-      'endBodies', 'endChat', 'engineDir', 'flagFormat', 'flagMs', 'flagText', 'gameStore', 'inviteMissing', 'inviteReceived', 'keepBattle', 'keepHangar', 'laidOut', 'legacyTeams', 'listFooterOn', 'logoutAsk',
+      'endBodies', 'endChat', 'engineDir', 'flagFormat', 'flagMs', 'flagText', 'gameStore', 'inviteMissing', 'inviteReceived', 'inviteReply', 'keepBattle', 'keepHangar', 'laidOut', 'legacyTeams', 'listFooterOn', 'logoutAsk',
       'menuBattle', 'msgMs', 'myAlive', 'myHp', 'mySpawn', 'odCharge', 'onHudCreate', 'onScale', 'openAccountsMid', 'openBattleList', 'pauseKey', 'protTake', 'recAim', 'recCommand', 'recDot', 'recOther', 'recPacket', 'recReload', 'recTank', 'recWho', 'rememberOff',
       'selfExtras', 'selfMenu', 'settingsAction', 'subKeep', 'supCount', 'tabAway', 'titlesOff', 'warn'];
     assert.deepStrictEqual([...called].sort(), [...Object.keys(HOOK_ELSE), ...NONE].sort(), 'a new hook: into HOOK_ELSE (100-hud-runtime.js), or here when undefined is right');

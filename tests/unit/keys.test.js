@@ -92,7 +92,7 @@ test('hide HUD key (Alt+W): only the release of a press it took is kept; W on it
 
 test('a footer button\'s key label waits for the button\'s picture: an img the game hasn\'t given its file yet (complete, 0 wide) or one that loads for longer than 5 s is no reason to sit at another part of the button; for a minute, then as before; the strip\'s own measuring is as it was', () => {
   let now = 1e6;
-  const { footIcon } = preloadFns(['footIcon'], { Date: { now: () => now } });
+  const { footIcon } = preloadFns(['footMask', 'footIcon'], { Date: { now: () => now }, getComputedStyle: () => ({ maskImage: 'none' }) });
   const el = (o) => ({ tagName: 'DIV', textContent: '', hasAttribute: () => false, getBoundingClientRect() { return { width: this.w || 0, height: this.h || 0 }; }, ...o });
   const img = el({ tagName: 'IMG', complete: true, naturalWidth: 0 }), dot = el({ w: 8, h: 8 }), ring = el({ w: 40, h: 40 });
   const host = () => ({ querySelector: () => img, querySelectorAll: (s) => (s === 'svg, img' ? [img] : [img, dot, ring]) });
@@ -113,4 +113,15 @@ test('a footer button\'s key label waits for the button\'s picture: an img the g
   assert.equal(footIcon(b, true), dot);
   // (a button without pictures: at once, as before)
   assert.equal(footIcon({ querySelector: () => null, querySelectorAll: (s) => (s === 'svg, img' ? [] : [dot, ring]) }, true), dot);
+});
+
+test('Friends label and strip stay on the masked ring while the request dot loads, pulses and disappears', () => {
+  const { footIcon } = preloadFns(['footMask', 'footIcon'], { getComputedStyle: el => el.style });
+  const ring = { tagName: 'DIV', hasAttribute: () => false, style: { maskImage: 'url(friends.svg)' }, getBoundingClientRect: () => ({ width: 32 }) };
+  const dot = { tagName: 'IMG', getBoundingClientRect: () => ({ width: dot.width }) };
+  const host = { querySelector: () => dot, querySelectorAll: s => s === '*' ? [ring, dot] : [dot] };
+  for (dot.width of [0, 30, 18, 30, 0]) {
+    assert.equal(footIcon(host, true), ring);
+    assert.equal(footIcon(host), ring);
+  }
 });

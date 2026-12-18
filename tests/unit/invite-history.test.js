@@ -3,6 +3,27 @@ const assert = require('node:assert/strict');
 const { load } = require('./sandbox.js');
 const { preloadFns } = require('./preload-fns.js');
 
+test('open History updates elapsed minutes and hours in place across midnight, even for finished battles', () => {
+  const at = Date.UTC(2026, 11, 16, 23, 59, 30);
+  let now = at;
+  const item = { row: { at, finished: true }, age: {}, status: {}, button: {} };
+  const { invHistoryUpdate } = preloadFns(['invHistoryUpdate', 'invAvailability', 'invAge'], {
+    invHistory: { view: { isConnected: true }, account: 'aa', rows: [item] },
+    invAccount: () => 'aa', lobbyStore: () => null, window: {}, invBattles: () => null,
+    invHistoryPreview() {}, Date: { now: () => now },
+  });
+  for (const [seconds, label] of [
+    [-1, 'Just now'], [0, 'Just now'], [59, 'Just now'], [60, '1 minute ago'],
+    [120, '2 minutes ago'], [3599, '59 minutes ago'], [3600, '1 hour ago'],
+    [7199, '1 hour ago'], [7200, '2 hours ago'], [90000, '25 hours ago'],
+  ]) {
+    now = at + seconds * 1000;
+    invHistoryUpdate();
+    assert.equal(item.age.data, label);
+    assert.equal(item.button.disabled, true);
+  }
+});
+
 test('History uses the first map preview sent to Replays and keeps its fallback on a failed image', () => {
   const sent = [], images = [];
   const catalog = [{ name: 'Island', url: 'day.webp' }, { name: 'Island', url: 'night.webp' }];
@@ -64,6 +85,79 @@ test('invitation history follows the account across windows and reloads, never a
   } finally { s.cleanup(); }
 });
 
+test('incoming invitations keep the full game ID through storage, public lookup and private links', async () => {
+  const s = load('src/main.js');
+  try {
+    const pg = s.page(1), store = {}, logs = [], links = [];
+    await s.invoke('tk:profile-bind', pg, 'aa', 'Player', {});
+    const battle = { lo: -6, hi: -153 }, h = {};
+    const list = [{ battle }];
+    const { invRemember, invBattles, invHistoryGo } = preloadFns([
+      'invAccount', 'invRemember', 'longHex', 'invBattleHex', 'MODE_SHORT', 'modeShort',
+      'invBattles', 'invHistoryGo', 'invAvailability',
+    ], {
+      hud: {}, invHistory: h, lobbyStore: () => store, hookJoin() {}, invHistoryUpdate() {},
+      window: { __tkNav: { me: () => ({ id: { lo: 170, hi: 0 } }), loaded: () => true, allBattles: () => list },
+        __tkLink: (_, id) => links.push(id) },
+      ipcRenderer: { invoke: (ch, ...args) => s.invoke(ch, pg, ...args), send: (_, msg) => logs.push(msg) },
+    });
+    await invRemember({ battle, map: 'Island (Sport)', mode: 'ctf', priv: true }, 'Friend');
+    const rows = await s.invoke('tk:invites', pg, 'aa');
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].battle, 'ffffff67fffffffa');
+    assert.equal(rows[0].mode, 'CTF');
+    assert.equal(invBattles(store).get(rows[0].battle), list[0]);
+    list.length = 0;
+    Object.assign(h, { account: 'aa', view: { isConnected: true } });
+    invHistoryGo(rows[0]);
+    assert.deepEqual(links, [rows[0].battle]);
+    assert.deepEqual(logs, []);
+  } finally { s.cleanup(); }
+});
+
+test('History saves while the lobby changes, and retries a late profile bind only on the receiving account', async () => {
+  const writes = [], hud = {}, store = {}, timers = [];
+  let me = null, bound = false;
+  const { invRemember } = preloadFns(['invAccount', 'invRemember', 'longHex', 'invBattleHex', 'MODE_SHORT', 'modeShort'], {
+    hud, invHistory: {}, lobbyStore: () => store, window: { __tkNav: { me: () => me } },
+    ipcRenderer: { invoke: async (_, key) => { writes.push(key); return bound || null; } },
+    setTimeout: fn => timers.push(fn),
+  });
+  const receive = () => invRemember({ battle: 100 }, 'Friend', { lo: 170, hi: 0 });
+  const arriving = receive();
+  await new Promise(setImmediate);
+  me = { id: 170 };
+  bound = true;
+  timers.shift()();
+  await arriving;
+  assert.deepEqual(writes, ['aa', 'aa']);
+  bound = false;
+  const switching = receive();
+  await new Promise(setImmediate);
+  me = { id: 187 };
+  timers.shift()();
+  await switching;
+  assert.deepEqual(writes, ['aa', 'aa', 'aa']);
+  hud._accBusy = true;
+  await receive();
+  assert.equal(writes.length, 3);
+});
+
+test('opening History cannot replace a newer read with a stale empty result', async () => {
+  const reads = [], view = { isConnected: true }, h = { account: 'aa', view };
+  const { invHistoryRead } = preloadFns(['invHistoryRead'], {
+    invHistory: h, invAccount: () => 'aa', ipcRenderer: { invoke: () => new Promise(resolve => reads.push(resolve)) },
+  });
+  const first = invHistoryRead(), second = invHistoryRead();
+  reads[1]([]);
+  await second;
+  assert.match(view.innerHTML, /NO INVITATIONS/);
+  view.innerHTML = 'latest';
+  reads[0]([]);
+  await first;
+  assert.equal(view.innerHTML, 'latest');
+});
+
 test('invitation status distinguishes an unloaded list, an expired battle and an unlisted private battle', () => {
   const { invAvailability } = preloadFns(['invAvailability']);
   const list = new Map(), row = { battle: 'abc' };
@@ -80,7 +174,7 @@ test('the original battle ID wins when the inviter moves and the list is checked
   const invited = { battle: 0xabcdef }, other = { battle: 0xfed };
   let list = [other, invited], account = 'aa';
   const actions = [], store = {};
-  const { invHistoryGo } = preloadFns(['invHistoryGo', 'invBattles', 'invAvailability', 'longHex'], {
+  const { invHistoryGo } = preloadFns(['invHistoryGo', 'invBattles', 'invAvailability', 'invBattleHex', 'longHex'], {
     invHistory: { view: { isConnected: true }, account }, invAccount: () => account,
     window: { __tkNav: { loaded: () => true, allBattles: () => list } },
     lobbyStore: () => store, goToBattle: (s, b) => actions.push(b), blRevealSelected: () => {},

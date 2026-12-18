@@ -223,7 +223,7 @@ function ownCopies(copy, own) {
     if (!li || !pic) return;
     li.querySelectorAll('img').forEach((x) => x.remove());
     // (the icon = the element the game draws through a mask)
-    const icon = [...li.querySelectorAll('*')].find((x) => { const m = getComputedStyle(x).maskImage; return m && m !== 'none'; });
+    const icon = footMask(li);
     if (!icon) return;
     icon.style.maskImage = `url("${pic}")`;
     icon.style.maskSize = own[i].size;
