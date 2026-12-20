@@ -9,6 +9,33 @@
  * go along when the score panel is moved.
  */
 const FLAG_RETURN_S = 30;
+// Flag messages carry the relation before any Legacy Team Colors swap. Keep
+// the deadline on that team, independent of how often the HUD is rebuilt.
+function flagState(team, state, now, event, newBox = false) {
+  const f = hud._flags[team] || (hud._flags[team] = { dropAt: null });
+  if (f.seen > now) { f.state = f.eventAt = undefined; f.dropAt = null; }
+  if (event) f.eventAt = now;
+  else {
+    // The score renderer can trail the event. A new box can also briefly
+    // report base. Never ignore a fresh pickup just because the box is new.
+    if (now - f.eventAt < 120 && state !== f.state) return f.dropAt;
+    if (newBox && state === 0 && f.state === 1) return f.dropAt;
+    if (now - f.seen > 3000 && f.state === 2) f.state = undefined;
+  }
+  // Seeing a dropped flag when joining gives no information about its age.
+  if (state !== 1) f.dropAt = null;
+  else if (f.dropAt == null && (event || f.state === 2)) f.dropAt = now;
+  f.state = state;
+  f.seen = now;
+  return f.dropAt;
+}
+function flagCountdown(dropAt, now) {
+  if (dropAt == null || dropAt > now) return null;
+  const ms = FLAG_RETURN_S * 1000 - (now - dropAt);
+  if (ms <= 0) return null;
+  return { urgent: ms <= 5000, text: String(Math.ceil(ms / 1000)),
+    offset: (100 - ms / (FLAG_RETURN_S * 10)).toFixed(2) };
+}
 const flagTimerEls = {};
 function flagTimerEl(side) {
   let el = flagTimerEls[side];
@@ -18,14 +45,16 @@ function flagTimerEl(side) {
     st.id = 'tk-flagtimer-css';
     st.textContent = `
 .tk-flagtimer{position:fixed;left:0;top:0;z-index:2147482990;pointer-events:none;display:none;align-items:center;gap:.32em;
-  padding:.16em .5em .16em .22em;border-radius:.5em;background:rgba(0,0,0,.38);white-space:nowrap;
+  --inset:round(nearest,.16em,var(--ft-pixel,1px));--ring:round(nearest,1.2em,var(--ft-pixel,1px));
+  padding:var(--inset) .5em var(--inset) .22em;
+  border-radius:.5em;background:rgba(0,0,0,.38);white-space:nowrap;
   font-family:'RubikRegular','Rubik','Segoe UI',Arial,sans-serif;font-weight:700;line-height:1;font-variant-numeric:tabular-nums;color:var(--c)}
 .tk-flagtimer.on{display:flex}
-.tk-flagtimer svg{width:1.2em;height:1.2em;transform:rotate(-90deg);flex:none}
+.tk-flagtimer svg{width:var(--ring);height:var(--ring);transform:rotate(-90deg);flex:none}
 .tk-flagtimer circle{fill:none;stroke-width:3.2}
 .tk-flagtimer .trk{stroke:rgba(255,255,255,.14)}
 .tk-flagtimer .arc{stroke:var(--c);stroke-linecap:round}
-.tk-flagtimer .num{min-width:1.15em;text-align:right}
+.tk-flagtimer .num{min-width:1.15em;width:2ch;text-align:right;text-box:trim-both cap alphabetic}
 .tk-flagtimer.urgent .num{animation:tkft .45s ease-in-out infinite alternate}
 .tk-flagtimer.preview{opacity:.8}
 @keyframes tkft{to{color:#fff}}`;
@@ -36,6 +65,7 @@ function flagTimerEl(side) {
   el.className = 'tk-flagtimer';
   el.style.setProperty('--c', side === 'blue' ? 'rgb(64,170,255)' : 'rgb(255,82,82)');
   el.innerHTML = '<svg viewBox="0 0 20 20"><circle class="trk" cx="10" cy="10" r="8"/><circle class="arc" cx="10" cy="10" r="8" pathLength="100" stroke-dasharray="100" stroke-dashoffset="0"/></svg><span class="num">30</span>';
+  el._arc = el.querySelector('.arc');
   (document.body || document.documentElement).append(el);
   flagTimerEls[side] = el;
   return el;
@@ -407,14 +437,21 @@ function modalBack(store, box) {
 // the rows a moment later, rows come in): scrolled to once, it ended up out of view. Stops at the first wheel, key or
 // click of yours)
 function blRevealSelected() {
+  hud._stopReveal?.();
   const started = performance.now();
-  let found = 0, stop = false;
-  const mine = () => { stop = true; };
-  for (const t of ['wheel', 'keydown', 'pointerdown']) window.addEventListener(t, mine, { capture: true, once: true });
-  const done = () => { for (const t of ['wheel', 'keydown', 'pointerdown']) window.removeEventListener(t, mine, { capture: true }); };
+  let found = 0, timer = 0, frame = 0;
+  const events = ['wheel', 'keydown', 'pointerdown', 'blur'];
+  const done = () => {
+    clearTimeout(timer);
+    cancelAnimationFrame(frame);
+    for (const t of events) window.removeEventListener(t, done, true);
+    hud._stopReveal = null;
+  };
+  hud._stopReveal = done;
+  for (const t of events) window.addEventListener(t, done, { capture: true, passive: true });
   const step = () => {
-    if (stop) { done(); return; }
     const f = blItems();
+    if (found && !f) { done(); return; }
     const sel = f && f.items.find(blIsSelected);
     const now = performance.now();
     if (sel) {
@@ -424,9 +461,11 @@ function blRevealSelected() {
         else if (!blRowShown(sel)) blScrollTo(sel, f.items);
       } catch (e) { /* stays where it is */ }
     }
-    if ((found && now - found < 2000) || (!found && now - started < 3000)) requestAnimationFrame(step); else done();
+    if (found ? now - found < 2000 : now - started < 3000) {
+      timer = setTimeout(() => { frame = requestAnimationFrame(step); }, found ? 100 : 50);
+    } else done();
   };
-  requestAnimationFrame(step);
+  frame = requestAnimationFrame(step);
 }
 /** A list row fully inside its scrolling box (not under the table's header). */
 function blRowShown(row) {
@@ -519,9 +558,7 @@ function friendsTick() {
   if (hud._skipReset && document.querySelector(`.${MS}playButtonContainer`)) hud._skipReset();
   try { matchTick(); } catch (e) { hud.warn('match history', e); }
   try { recTick(); } catch (e) { hud.warn('replay', e); }
-  try { friendLines(); } catch (e) { hud.warn('friend battles', e); }
-  // (in a battle with the pause menu up: the battle list already, for its Invite friends screen)
-  try { const nav = window.__tkNav, s = lobbyStore(); if (nav && s && nav.inBattle) askListInvite(nav, s); } catch (e) { hud.warn('battle list request (pause)', e); }
+  perfStep('friend battles', friendPanelTick);
   try { listTick(); } catch (e) { hud.warn('lobby tick', e); }
   setTimeout(friendsTick, 1000);
 }

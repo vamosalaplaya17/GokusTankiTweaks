@@ -252,6 +252,9 @@ test('main.js: the manager\'s messages: the main menu opens it, the lobby tells 
   assert.equal(await s.invoke('tk:replay-shelf', s.page(9)), 'Not here');
   assert.equal(win.o, undefined);
   assert.equal(await s.invoke('tk:replay-shelf', s.page(1)), '');
+  assert.equal(typeof win.o.shelf.watch, 'function');
+  assert.equal(win.o.shelf.removeBookmark('../x', {}), false);
+  assert.equal(win.o.shelf.watch('../x', { items: [] }), false);
   assert.ok(win.o && win.o.shelf && typeof win.o.shelf.list === 'function' && typeof win.o.shelf.file === 'function' && win.o.shelf.limit > 0, 'with the list');
   s.send('tk:replay-maps', s.page(9), [{ name: 'Sandbox', url: 'https://s.eu.tankionline.com/0/1/image.webp' }]);
   assert.equal(win.changes, undefined, 'not from the replay window');
@@ -339,6 +342,120 @@ async function panel({ cards = IDS.map((id) => card(id)), id = IDS[1], T = {}, a
   return { s, P, q, click, later, ...D };
 }
 
+test('shelf: old progress is ignored while bookmarks and clips survive without changing the recording or star', async () => {
+  const dir = tmp(), ud = tmp(), id = IDS[0];
+  try {
+    const store = storeIn(dir, { [id]: ENTRY() });
+    write(store, id, null);
+    const open = () => shelfOf({ store, userData: () => ud, log() {} });
+    const journal = path.join(ud, 'replay-moments.json'), before = fs.readFileSync(store.byName(id));
+    const legacy = JSON.stringify({
+      [id]: { from: 100, resume: 5555, items: [{ at: 400, note: ' Note ' }, { at: 800, end: 1000, note: 'x'.repeat(140) }] },
+      [IDS[1]]: { from: 100, resume: 9000, items: [] },
+    });
+    fs.writeFileSync(journal, legacy);
+    const next = open();
+    assert.equal(next.isFav(id), false);
+    const w = next.watch(id);
+    assert.deepEqual((await next.list())[0].bookmarks, w);
+    assert.equal(w.from, 100);
+    assert.equal(w.resume, undefined);
+    assert.deepEqual(next.watch(IDS[1]), { items: [] });
+    assert.equal(fs.readFileSync(journal, 'utf8'), legacy);
+    assert.deepEqual(w.items[0], { at: 400, end: 0, note: 'Note' });
+    assert.equal(w.items[1].end, 1000);
+    assert.equal(w.items[1].note.length, 100);
+    assert.ok(next.watch(id, w));
+    assert.deepEqual(JSON.parse(fs.readFileSync(journal, 'utf8')), { [id]: { from: 100, items: w.items } });
+    assert.deepEqual(open().watch(id), w);
+    assert.equal(next.removeBookmark(id, { ...w.items[0], note: 'Wrong' }), false);
+    assert.ok(next.removeBookmark(id, w.items[1]));
+    assert.equal(next.removeBookmark(id, w.items[1]), false);
+    assert.deepEqual(open().watch(id), { from: 100, items: [w.items[0]] });
+    assert.deepEqual(fs.readFileSync(store.byName(id)), before);
+    assert.ok(next.remove(id));
+    assert.equal(open().watch(id).items.length, 0);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(ud, { recursive: true, force: true }); }
+});
+
+test('Bookmarks opens clips in other replays and removes only the chosen save without scanning events', async () => {
+  const point = { at: 15100, end: 0, note: 'Defence' }, clip = { at: 24100, end: 29100, note: 'Handoff' };
+  const cards = [card(IDS[0], { bookmarks: { from: 100, items: [point, clip] } }),
+    card(IDS[2], { otherAccount: true, bookmarks: { from: 0, items: [point] } })];
+  const { s, q, P, click } = await panel({ cards, alone: true, T: { shelf: { showOther: false } } });
+  const tab = [...s.root.querySelectorAll('.pages button')].find(x => x.textContent === 'Bookmarks');
+  s.click(tab.path(), {});
+  assert.equal(s.root.querySelectorAll('.moment').length, 2);
+  assert.match(q('.moment').textContent, /Bookmark.*Defence.*0:15.*Sandbox/);
+  await click('.forget');
+  assert.deepEqual(P.asked.find(x => x[0] === 'tk:rp-remove-bookmark'), ['tk:rp-remove-bookmark', IDS[0], point]);
+  assert.equal(s.root.querySelectorAll('.moment').length, 1);
+  assert.match(q('.moment').textContent, /Clip.*Handoff.*0:24 – 0:29/);
+  await click('.moment');
+  assert.deepEqual(P.asked.find(x => x[0] === 'tk:rp-open'), ['tk:rp-open', IDS[0], clip]);
+  assert.equal(P.asked.some(x => ['tk:rp-del', 'tk:rp-events'].includes(x[0])), false);
+});
+
+test('the replay manager combines Only mine with event type and counts', async () => {
+  const answer = { 'tk:rp-events': () => ({ from: 0, events: [
+    { kind: 'multi', n: 3, at: 10000, id: '1,4', name: 'Ace' },
+    { kind: 'hit', n: 2, at: 14000, id: '2,5', name: 'Player', mine: true },
+    { kind: 'hit', n: 4, at: 18000, id: '2,5', name: 'Player', mine: true },
+    { kind: 'multi', n: 6, at: 21000, id: '1,4', name: 'Ace' },
+  ] }) };
+  const { s, q } = await panel({ cards: [card(IDS[0])], alone: true, answer });
+  assert.deepEqual([...s.root.querySelectorAll('.pages button')].map(b => b.textContent), ['Library', 'Events', 'Bookmarks']);
+  assert.ok(!q('.currentMoments'));
+  const press = name => s.click([...s.root.querySelectorAll('button')].find(x => x.textContent === name).path(), {});
+  press('Events');
+  await new Promise(resolve => setImmediate(resolve));
+  press('Only mine');
+  assert.match(q('.moment').textContent, /Multi-hit.*Player/);
+  press('Multi-hit');
+  assert.ok(!q('.amounts.open'));
+  const arrow = i => s.click(s.root.querySelectorAll('.scope .arrow')[i].path(), {});
+  const choices = () => [...s.root.querySelectorAll('.amounts button')].map(b => [b.textContent, b.getAttribute('aria-checked')]);
+  arrow(0);
+  assert.deepEqual(choices(), [['All counts', 'true'], ['2 tanks', 'true'], ['4 tanks', 'true']]);
+  press('2 tanks');
+  assert.ok(q('.amounts.open'));
+  assert.equal(choices()[0][1], 'mixed');
+  assert.match(q('.moment').textContent, /4 tanks/);
+  assert.equal(s.root.querySelectorAll('.moment').length, 1);
+  press('4 tanks');
+  assert.ok(!q('.moment'));
+  assert.equal(choices()[0][1], 'false');
+  press('All counts');
+  assert.equal(s.root.querySelectorAll('.moment').length, 2);
+  press('2 tanks');
+  press('Kill streak');
+  assert.ok(!q('.moment'));
+  press('Only mine');
+  assert.match(q('.moment').textContent, /3-kill streak.*Ace/);
+  arrow(1);
+  assert.deepEqual(choices(), [['All counts', 'true'], ['3 kills', 'true'], ['6 kills', 'true']]);
+  press('3 kills');
+  assert.match(q('.moment').textContent, /6-kill streak/);
+  press('All');
+  assert.equal(s.root.querySelectorAll('.moment').length, 2);
+  arrow(0);
+  assert.deepEqual(choices(), [['All counts', 'mixed'], ['2 tanks', 'false'], ['4 tanks', 'true']]);
+  assert.equal(s.root.querySelectorAll('.moment').length, 2);
+  arrow(0);
+  assert.ok(!q('.amounts.open'));
+});
+
+test('shelf event search is lazy and opens a three-kill streak at its lead-in with the right player', async () => {
+  const answer = { 'tk:rp-events': () => ({ from: 0, events: [{ kind: 'multi', n: 3, at: 10000, id: '1,4', name: 'Ace' }] }) };
+  const { s, q, P, click } = await panel({ cards: [card(IDS[0])], alone: true, answer });
+  assert.equal(P.asked.some(x => x[0] === 'tk:rp-events'), false);
+  const tab = [...s.root.querySelectorAll('button')].find(x => x.textContent === 'Events');
+  s.click(tab.path(), {});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(q('.moment').textContent, /Ace/);
+  await click('.moment');
+  assert.deepEqual(P.asked.find(x => x[0] === 'tk:rp-open'), ['tk:rp-open', IDS[0], { at: 6000, id: '1,4' }]);
+});
 test('panel: kept open or closed, groups and search; the playing card pale with its sign, a click on it does nothing; another card: that replay, what goes on with it carried over', async () => {
   const cards = IDS.map((id, i) => card(id, { fav: i === 3, note: i === 3 ? 'the comeback' : '', players: i === 4 ? [{ name: 'Sniper', clan: 'XY', rank: 20, team: 'TEAM_B', score: 5, kills: 1, deaths: 1 }] : [] }));
   const { s, P, q, click } = await panel({ cards, T: { shelf: { open: true, group: 'all' }, carry: { search: '', played: [IDS[0]] } } });
@@ -530,13 +647,33 @@ test('match history: deleting an entry or a category says its replays go too, an
   assert.equal(histReplaysToo(['a', 'b', 'c']), 'This will delete 3 replays too (2 favourites).');
 });
 
+test('shelf switches account without stale card flags, unidentified files stay visible and autoplay respects the filter', async () => {
+  const dir = tmp();
+  try {
+    const a = HEX + '-1700000000001', b = HEX + '-1700000000002', old = HEX2 + '-1700000000003';
+    const store = storeIn(dir, { [a]: ENTRY({ acc: '00A1' }), [b]: ENTRY({ players: [{ me: true, id: 'b2' }] }), [old]: ENTRY() });
+    for (const key of [a, b, old]) write(store, key);
+    const sh = shelfOf({ store, userData: () => dir, log: () => {}, script: () => 'ok' });
+    const cards = await sh.list(8, 'a1');
+    assert.deepEqual(cards.filter(x => x.otherAccount).map(x => x.id), [b]);
+    assert.deepEqual((await sh.list(8, 'b2')).filter(x => x.otherAccount).map(x => x.id), [a]);
+    assert.ok(cards.every(x => !x.round), 'two accounts in one battle are not two rounds');
+    const { s, click } = await panel({ cards, id: a, T: { shelf: { open: true } } });
+    await click('[data-act=filter]');
+    await click('[data-act=f][data-f="showOther"]');
+    assert.equal(s.state().showOther, false);
+    assert.deepEqual(s.view().map(x => x.id).sort(), [a, old].sort());
+    s.set('auto', true);
+    assert.equal(s.nextCard().id, old);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
 test('panel: the filter: battles you left and battles with score 0 shown or not, kept; the playing one always shows; its counts', async () => {
   const cards = [card(IDS[0], { result: 'left' }), card(IDS[1], { result: 'left', mine: { score: 0, kills: 0, deaths: 0 } }), card(IDS[2], { result: '' }), card(IDS[3], { mine: { score: 0, kills: 0, deaths: 1 } }), card(IDS[4])];
   const { s, P, q, click } = await panel({ cards, id: IDS[1], T: { shelf: { open: true } } });
   assert.equal(s.view().length, 5, 'all at first');
   await click('[data-act=filter]');
   assert.ok(q('.fmenu').classList.contains('on') && s.wantsEsc());
-  assert.deepEqual(s.root.querySelectorAll('[data-act=f] u').map((x) => x.textContent), ['3', '2'], 'left (no result = left), score 0');
+  assert.deepEqual(s.root.querySelectorAll('[data-act=f] u').map((x) => x.textContent), ['3', '2', '0'], 'left (no result = left), score 0, other accounts');
   await click('[data-act=f][data-f="showLeft"]');
   assert.ok(q('.fmenu').classList.contains('on'), 'the menu stays');
   assert.ok(q('[data-act=filter]').classList.contains('on'), 'something hidden');

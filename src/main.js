@@ -74,6 +74,7 @@ const DEFAULT_SETTINGS = {
   inviteBox: true,       // battle invitations: new look, name clickable, "Show in battle list", bar and closing agree (0.2.19)
   matchHistory: true,    // main menu: Match history button; battles are recorded (match-history.json)
   histShowLeft: true,    // match history: battles you left are listed too
+  histShowZero: true,    // match history: include battles where you scored zero
   replays: false,        // (until 0.3.1: the switch Record battles; replayMode '' still goes by it)
   replayMode: '',        // replays (0.3.1): 'never', 'manual' (kept when you say so: the end screen's button, the notice after the battle), 'always'; '' = the old switch on: 'always', else 'manual' (the default since 2026-12-11, his wish)
   replaySaveZero: true,  // Always: battles where your score was 0 are saved too
@@ -147,16 +148,42 @@ function loadSettings() {
 }
 
 let settings = null;
-let saveTimer = null;
-
-function writeSettings() {
-  saveTimer = null;
-  try { disk.write(settingsFile(), JSON.stringify(settings, null, 2), { bak: true }); } catch (err) { log('could not save settings:', String(err && err.message || err)); }
+// Batch edits without postponing a write indefinitely. A failed write stays dirty
+// and retries the latest state, including edits made while the drive was busy.
+function deferredSave(label, delay, write, report = () => {}) {
+  let timer = null, failures = 0;
+  const flush = (closing = false) => {
+    clearTimeout(timer);
+    timer = null;
+    try { write(); }
+    catch (err) {
+      if (!failures++) {
+        log('could not save ' + label + ':', String(err && err.message || err));
+        // Profile edits have a specific inline error. Device, manager and
+        // history writes may have no page waiting for a confirmation.
+        if (!closing && (label !== 'profiles' || !profileAcks.size)) {
+          for (const w of gameWindows()) {
+            try { w.webContents.send('tk:save-failed', label); } catch { /* closing */ }
+          }
+        }
+      }
+      if (!closing) timer = setTimeout(flush, Math.min(30000, 1000 * 2 ** Math.min(failures - 1, 5)));
+      report(false);
+      return;
+    }
+    if (failures) log(label + ': saved after retry');
+    failures = 0;
+    report(true);
+  };
+  return {
+    soon() { if (!timer) timer = setTimeout(flush, delay); },
+    pending: () => !!timer,
+    close() { if (timer) flush(true); },
+    flush,
+  };
 }
-function saveSettingsSoon() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(writeSettings, 300);
-}
+const settingsWrites = deferredSave('settings', 300, () => disk.write(settingsFile(), JSON.stringify(settings, null, 2), { bak: true }));
+const saveSettingsSoon = settingsWrites.soon;
 
 // ------------------------------------------------------------- account profiles
 /*
@@ -176,7 +203,7 @@ const DEVICE_KEYS = ['vsync', 'version'];
 // (learnt from this PC's game, not settings: not in share codes, an import keeps yours)
 const LEARNT_KEYS = ['playTiles', 'listTabs', 'modeNames', 'garageTabNames', 'menuUi', 'spotifyPos', 'blBarPos', 'accListH', 'settingsIndex'];
 let profiles = null;
-let profilesTimer = null;
+const profileAcks = new Map();
 const freshClient = (c) => {
   const out = { ...structuredClone(DEFAULT_SETTINGS), ...structuredClone(c || {}) };
   for (const k of DEVICE_KEYS) delete out[k];
@@ -205,14 +232,10 @@ function loadProfiles() {
   } catch (err) { log('profiles: not read to the end:', String(err && err.message || err)); }
   return profiles;
 }
-function writeProfiles() {
-  profilesTimer = null;
-  try { disk.write(profilesFile(), JSON.stringify(profiles, null, 1), { bak: true }); } catch (err) { log('could not save profiles:', String(err && err.message || err)); }
-}
-function saveProfilesSoon() {
-  clearTimeout(profilesTimer);
-  profilesTimer = setTimeout(writeProfiles, 400);
-}
+const profileWrites = deferredSave('profiles', 400,
+  () => disk.write(profilesFile(), JSON.stringify(profiles, null, 1), { bak: true }), reportProfiles);
+const saveProfilesSoon = profileWrites.soon;
+const writeProfiles = profileWrites.flush;
 /*
  * The game's settings out of a page's storage: only its settings keys, plain strings. Most are plain "settings.*";
  * the controls (camera sensitivity, keys, inversion ...) are per player: "<n>_settings.control...", n = the game's
@@ -330,6 +353,8 @@ const SHARE_PARTS = [
   { id: 'gAudio', label: 'Game: sound', game: /^settings:audio\./ },
 ];
 const PART_IDS = SHARE_PARTS.map((x) => x.id);
+// The replay quota belongs to the shared folder, including its legacy profile copy.
+const LOCAL_KEYS = new Set([...DEVICE_KEYS, ...LEARNT_KEYS, 'replayMax']);
 const clientPart = (k) => (SHARE_PARTS.find((x) => x.keys && x.keys.includes(k)) || { id: 'features' }).id;
 const gamePart = (k) => (SHARE_PARTS.find((x) => x.game && x.game.test(k.replace(/^@/, ''))) || {}).id || null;
 /** What a profile has of each part (the export dialog: HUD layouts / battle presets counted). */
@@ -348,7 +373,7 @@ function exportCode(p, parts = PART_IDS) {
   const want = new Set(parts.filter((x) => PART_IDS.includes(x)));
   const client = {};
   for (const [k, v] of Object.entries(p.client || {})) {
-    if (LEARNT_KEYS.includes(k) || DEVICE_KEYS.includes(k)) continue;
+    if (LOCAL_KEYS.has(k)) continue;
     if (want.has(clientPart(k))) client[k] = structuredClone(v);
   }
   const game = Object.fromEntries(Object.entries(shareGame(p.game)).filter(([k]) => want.has(gamePart(k))));
@@ -359,34 +384,31 @@ function exportCode(p, parts = PART_IDS) {
  * What a full code of the profile carries, in a fixed key order (0.2.14: "Import from main account" greyed out when one of
  * your profiles has exactly the main account's settings already; names, graphics and what the client learnt don't count).
  */
-function shareSame(p, q) {
+function shareSignature(p) {
   const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object'
     ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
-  const data = (x) => {
-    const d = importCode(exportCode({ ...x, name: '' }, PART_IDS));
-    if (typeof d === 'string') return null;
-    // (a setting a profile lacks = its default: an imported profile has them all)
-    const client = {};
-    for (const k of Object.keys(DEFAULT_SETTINGS)) {
-      if (LEARNT_KEYS.includes(k) || DEVICE_KEYS.includes(k)) continue;
-      client[k] = k in d.client ? d.client[k] : DEFAULT_SETTINGS[k];
-    }
-    return JSON.stringify(canon({ client, game: d.game }));
-  };
-  const a = data(p);
-  return a != null && a === data(q);
+  // Compare the shareable data directly. Opening a list of 30 profiles used
+  // to compress and decompress up to 60 codes on the main thread.
+  const clean = cleanCodeClient(p.client), client = {};
+  for (const k of Object.keys(DEFAULT_SETTINGS)) {
+    if (LOCAL_KEYS.has(k)) continue;
+    client[k] = k in clean ? clean[k] : DEFAULT_SETTINGS[k];
+  }
+  return JSON.stringify(canon({ client, game: shareGame(cleanGame(p.game)) }));
 }
+const shareSame = (p, q, signature = shareSignature(q)) => shareSignature(p) === signature;
 /** A share code -> { name, parts, client, game } or an error text. */
 function importCode(code) {
   const m = /TKPROF1\.([A-Za-z0-9_-]{8,})/.exec(String(code || ''));
   if (!m) return 'That is no profile code';
   let d;
   try { d = JSON.parse(zlib.inflateRawSync(Buffer.from(m[1], 'base64url'), { maxOutputLength: 2e6 }).toString('utf8')); } catch { return 'That profile code is broken'; }
-  if (!d || typeof d !== 'object' || d.v !== 1 || typeof d.client !== 'object' || !d.client) return 'That profile code is broken';
+  if (!d || typeof d !== 'object' || d.v !== 1 || typeof d.client !== 'object' || !d.client || Array.isArray(d.client)
+    || ('parts' in d && !Array.isArray(d.parts)) || ('game' in d && (!d.game || typeof d.game !== 'object' || Array.isArray(d.game)))) return 'That profile code is broken';
   const game = shareGame(cleanGame(d.game));
   // (a code from before 0.1.231 has no list: all client parts, and the game parts it has keys of: codes before 0.1.228
   // held no sound, and an empty part would be taken as "the game's defaults" and clear yours)
-  const parts = Array.isArray(d.parts) ? d.parts.filter((x) => PART_IDS.includes(x))
+  const parts = Array.isArray(d.parts) ? [...new Set(d.parts.filter((x) => PART_IDS.includes(x)))]
     : PART_IDS.filter((x) => !(x in GAME_GROUPS) || Object.keys(game).some((k) => gamePart(k) === x));
   if (!parts.length) return 'That profile code is empty';
   const name = String(d.name || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40) || 'Imported';
@@ -419,7 +441,7 @@ function cleanCodeClient(c) {
   const out = {};
   const budget = { n: 50000 };
   for (const [k, v] of Object.entries(c && typeof c === 'object' && !Array.isArray(c) ? c : {})) {
-    if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, k) || LEARNT_KEYS.includes(k) || DEVICE_KEYS.includes(k)) continue;
+    if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, k) || LOCAL_KEYS.has(k)) continue;
     const def = DEFAULT_SETTINGS[k];
     if (typeof def === 'boolean') { if (typeof v === 'boolean') out[k] = v; continue; }
     if (typeof def === 'string') { if (typeof v === 'string' && v.length <= 64) out[k] = v; continue; }
@@ -440,13 +462,13 @@ function withCode(base, d) {
   const want = new Set(d.parts);
   const client = structuredClone(base.client || {});
   for (const k of Object.keys(client)) {
-    if (LEARNT_KEYS.includes(k) || DEVICE_KEYS.includes(k) || !want.has(clientPart(k))) continue;
+    if (LOCAL_KEYS.has(k) || !want.has(clientPart(k))) continue;
     // (a feature switch the code doesn't know yet (made by an older version) keeps its default, not yours)
     if (Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, k)) client[k] = structuredClone(DEFAULT_SETTINGS[k]);
     else delete client[k];
   }
   for (const [k, v] of Object.entries(d.client)) {
-    if (LEARNT_KEYS.includes(k) || DEVICE_KEYS.includes(k) || !want.has(clientPart(k))) continue;
+    if (LOCAL_KEYS.has(k) || !want.has(clientPart(k))) continue;
     client[k] = structuredClone(v);
   }
   const game = Object.fromEntries(Object.entries(base.game || {}).filter(([k]) => !want.has(gamePart(k))));
@@ -725,8 +747,17 @@ async function interceptGameScript(contents) {
  * service worker fetches without a window, so counted per session), sent to its windows as tk:assets = how many are open
  * while some have taken over a second, else 0. A request open for over a minute isn't counted any more.
  */
-const ASSET_TYPES = new Set(['image', 'media', 'font', 'script', 'stylesheet', 'xhr', 'other']);
+// (not 'media', 2026-12-19, his question "why is it always downloading an asset whenever i leave a battle": the log
+// named it: the lobby's sound.mp3, played as it comes, so its request stays open for 20 - 40 s though it is read from
+// the cache. A song being played is no download to wait for)
+const ASSET_TYPES = new Set(['image', 'font', 'script', 'stylesheet', 'xhr', 'other']);
 const assetReqs = new Map(); // session -> Map(request id -> started)
+// (his question 2026-12-19: "why is it always downloading an asset whenever i leave a battle": the log had only "1
+// open". Which file a slow download is, and how it ended: its kind, address without the part after "?", the time;
+// 40 lines a start at most)
+const assetInfo = new Map(); // request id -> { url, type, slow }
+let assetLines = 0;
+const assetName = (url) => { try { const u = new URL(url); return `${u.hostname}${u.pathname}`.slice(0, 140); } catch { return '?'; } };
 function watchAssets(ses) {
   if (assetReqs.has(ses)) return;
   const open = new Map();
@@ -734,9 +765,13 @@ function watchAssets(ses) {
   const filter = { urls: ['https://*.tankionline.com/*'] };
   // (not the game script: the client answers it itself (CDP Fetch), its end may never come here)
   ses.webRequest.onSendHeaders(filter, (d) => {
-    if (d.method === 'GET' && ASSET_TYPES.has(d.resourceType) && !GAME_SCRIPT_RE.test(d.url)) open.set(d.id, Date.now());
+    if (d.method === 'GET' && ASSET_TYPES.has(d.resourceType) && !GAME_SCRIPT_RE.test(d.url)) { open.set(d.id, Date.now()); assetInfo.set(d.id, { url: d.url, type: d.resourceType, slow: false }); }
   });
-  const done = (d) => { open.delete(d.id); };
+  const done = (d) => {
+    const at = open.get(d.id), info = assetInfo.get(d.id);
+    if (at && info && info.slow) log(`assets: slow one ended after ${Date.now() - at} ms (${d.error || d.statusCode || '?'}${d.fromCache ? ', from the cache' : ''}): ${assetName(info.url)}`);
+    open.delete(d.id); assetInfo.delete(d.id);
+  };
   ses.webRequest.onCompleted(filter, done);
   ses.webRequest.onErrorOccurred(filter, done);
 }
@@ -759,9 +794,13 @@ setInterval(() => {
   for (const [ses, open] of assetReqs) {
     let all = 0, slow = 0;
     for (const [id, at] of open) {
-      if (now - at > 60000) { open.delete(id); continue; }
+      const info = assetInfo.get(id);
+      if (now - at > 60000) { if (info && info.slow) log(`assets: slow one still open after a minute, not counted any more: ${assetName(info.url)}`); open.delete(id); assetInfo.delete(id); continue; }
       all++;
-      if (now - at > 1000) slow++;
+      if (now - at > 1000) {
+        slow++;
+        if (info && !info.slow && assetLines < 40) { info.slow = true; assetLines++; log(`assets: open for over a second (${info.type}): ${assetName(info.url)}`); }
+      }
     }
     count.set(ses, slow ? all : fakeAssets(now));
     // (logged once per session: the notice had something to show)
@@ -1104,7 +1143,7 @@ ipcMain.on('tk:settings-get', (event, info) => {
     else if (key !== prev) game = gameFor(p, key);
   }
   // (vsync belongs to the PC: the game asks for it)
-  event.returnValue = { settings: { ...settingsFor(wc), vsync: settings.vsync }, game, key, pid: key && profileOf(key) ? profileOf(key).id : null };
+  event.returnValue = { defaults: DEFAULT_SETTINGS, settings: { ...settingsFor(wc), vsync: settings.vsync }, game, key, pid: key && profileOf(key) ? profileOf(key).id : null };
 });
 
 /*
@@ -1207,38 +1246,54 @@ function moveAccWin(wc, key, name) {
 }
 
 // The game's settings of a page (sent when they change, and when the page closes): into its account's profile.
-ipcMain.on('tk:profile-game', (event, key, pid, game) => {
+ipcMain.on('tk:profile-game', (event, key, pid, game, seq) => {
   if (!fromGame(event) || typeof key !== 'string' || winKey.get(event.sender.id) !== key) return;
   const p = profileOf(key);
   if (!p || p.id !== pid) return; // (a page still on the profile it switched away from)
   const g = cleanGame(game, key);
-  if (JSON.stringify(g) === JSON.stringify(p.game)) { profSaved(event.sender, p, []); return; }
+  if (JSON.stringify(g) === JSON.stringify(p.game)) { profSaved(event.sender, p, [], seq); return; }
   p.game = g; p.saved = Date.now();
   saveProfilesSoon();
-  profSaved(event.sender, p);
+  profSaved(event.sender, p, null, seq);
 });
 /*
  * Each save of the selected profile is answered (tk:prof-saved): the page's "Saving… / Saved to <profile>" note.
  * changed = a setting really changed (not only what the client learns or where its windows were dragged).
  */
 const QUIET_KEYS = new Set([...LEARNT_KEYS, 'menu', 'toolbar']);
-function profSaved(wc, p, changed = null) {
+function profSaved(wc, p, changed = null, seq) {
   const real = !changed || changed.some((k) => !QUIET_KEYS.has(k));
-  if (!wc.isDestroyed()) wc.send('tk:prof-saved', { pid: p.id, name: p.name, changed: real });
+  const old = profileAcks.get(wc.id);
+  profileAcks.set(wc.id, { wc, p, seq, changed: real || (old?.p === p && old.changed) });
+  if (!profileWrites.pending()) reportProfiles(true);
+}
+function reportProfiles(ok) {
+  for (const [id, ack] of profileAcks) {
+    const { wc, p, changed, seq } = ack;
+    if (wc.isDestroyed() || profileOf(keyOfWin(wc)) !== p) { profileAcks.delete(id); continue; }
+    if (ok) profileAcks.delete(id);
+    else if (ack.warned) continue;
+    else ack.warned = true;
+    const info = { pid: p.id, name: p.name, changed };
+    if (Number.isSafeInteger(seq)) info.seq = seq;
+    if (!ok) info.failed = true;
+    try { wc.send('tk:prof-saved', info); } catch { /* window closing */ }
+  }
 }
 
-ipcMain.on('tk:settings-set', (event, next) => {
+ipcMain.on('tk:settings-set', (event, next, target) => {
   if (!fromGame(event) || !next || typeof next !== 'object') return;
   if (freshPending.has(event.sender.id)) return; // (a new account's settings, not the window's account's: see tk:profile-pre)
   const key = keyOfWin(event.sender);
   const p = profileOf(key);
+  if (target && (target.key !== key || target.pid !== (p?.id ?? null))) return;
   const before = p ? p.client : settings;
   const after = { ...before, ...next, version: 2 };
   if (p) { for (const k of DEVICE_KEYS) delete after[k]; } else after.vsync = settings.vsync;
   if (after.presets) { delete after.hidden; delete after.layout; delete after.radar; } // old 0.1.x format
   const changed = Object.keys(after).filter((k) => JSON.stringify(after[k]) !== JSON.stringify(before[k]));
-  if (!changed.length) { if (p) profSaved(event.sender, p, []); return; }
-  if (p) { p.client = after; p.saved = Date.now(); saveProfilesSoon(); profSaved(event.sender, p, changed); } else { settings = after; saveSettingsSoon(); }
+  if (!changed.length) { if (p) profSaved(event.sender, p, [], target?.seq); return; }
+  if (p) { p.client = after; p.saved = Date.now(); saveProfilesSoon(); profSaved(event.sender, p, changed, target?.seq); } else { settings = after; saveSettingsSoon(); }
   // (other windows on the same settings take them over: each keeps a copy and saves it whole, an old copy would
   // undo this change)
   for (const w of BrowserWindow.getAllWindows()) {
@@ -1266,8 +1321,10 @@ ipcMain.handle('tk:prof-list', (e) => {
   const mk = accounts.mainKey();
   const fromMain = mk && mk !== keyOfWin(e.sender) && profileOf(mk) ? (acctOf(mk).name || accounts.nameOf(mk) || 'main account') : null;
   const src = fromMain && profileOf(mk);
-  const fromMainHave = src ? (a.list.find((x) => shareSame(x, src)) || {}).name || null : null;
-  return { ...profView(a), fromMain, fromMainHave };
+  const signature = src && shareSignature(src);
+  const fromMainHave = src ? a.list.find(x => shareSame(x, src, signature))?.name || null : null;
+  return { ...profView(a), fromMain, fromMainHave,
+    source: src && { key: mk, id: src.id, name: src.name, parts: partsOf(src) } };
 });
 ipcMain.handle('tk:prof-select', (e, id, game) => {
   const a = profAcct(e);
@@ -1354,12 +1411,24 @@ ipcMain.handle('tk:prof-export', (e, id, parts, look) => {
  * new account's "Profile 1" can get your setup without an extra profile). The one in use: the page starts again with
  * it (`game` = the page's game settings now, saved into it first like any change of profile).
  */
-ipcMain.handle('tk:prof-paste', async (e, id, game, code) => {
+function selectedCode(d, selected) {
+  if (typeof d === 'string' || selected === undefined) return d;
+  const parts = Array.isArray(selected) ? d.parts.filter(k => selected.includes(k)) : [];
+  return parts.length ? { ...d, parts } : 'Pick at least one section';
+}
+ipcMain.handle('tk:prof-preview', (e, code) => {
+  if (!profAcct(e) || typeof code !== 'string') return { error: 'Not ready yet' };
+  const d = importCode(code.slice(0, 200000));
+  if (typeof d === 'string') return { error: d };
+  return { name: d.name, parts: partsOf(d).filter(p => d.parts.includes(p.id)) };
+});
+ipcMain.handle('tk:prof-paste', async (e, id, game, code, selected) => {
   const a = profAcct(e);
   const p = a && a.list.find((x) => x.id === id);
   if (!p) return { error: 'Not ready yet' };
-  const d = importCode(typeof code === 'string' ? code.slice(0, 200000) : String((await clipboard.readText()) ?? ''));
+  const d = selectedCode(importCode(typeof code === 'string' ? code.slice(0, 200000) : String((await clipboard.readText()) ?? '')), selected);
   if (typeof d === 'string') return { error: d };
+  if (a !== profAcct(e) || !a.list.includes(p)) return { error: 'The profile changed. Open it again.' };
   const key = keyOfWin(e.sender);
   const active = a.active === id;
   if (active) profLeave(a, game, key);
@@ -1394,12 +1463,13 @@ ipcMain.handle('tk:prof-reset', (e, id, parts, game) => {
 });
 // (a code (the page's paste box; the clipboard if none): a new profile of this account, selected; what a code doesn't carry
 // stays as in yours)
-ipcMain.handle('tk:prof-import', async (e, game, code) => {
+ipcMain.handle('tk:prof-import', async (e, game, code, selected) => {
   const a = profAcct(e);
   if (!a) return { error: 'Not ready yet' };
   if (a.list.length >= 30) return { error: 'Too many profiles (30)' };
-  const d = importCode(typeof code === 'string' ? code.slice(0, 200000) : String((await clipboard.readText()) ?? ''));
+  const d = selectedCode(importCode(typeof code === 'string' ? code.slice(0, 200000) : String((await clipboard.readText()) ?? '')), selected);
   if (typeof d === 'string') return { error: d };
+  if (a !== profAcct(e) || a.list.length >= 30) return { error: 'The profile list changed. Open it again.' };
   profLeave(a, game, keyOfWin(e.sender));
   const cur = profileOf(keyOfWin(e.sender));
   const p = { id: nextId(a), name: uniqueName(a, d.name), ...withCode(cur, d), saved: Date.now() };
@@ -1416,10 +1486,10 @@ ipcMain.handle('tk:prof-import', async (e, game, code) => {
  * keys, battle presets, the game's battle / controls / sound. Not the graphics (withCode: this PC's, yours stay) nor
  * what the client learnt.
  */
-ipcMain.handle('tk:prof-from-main', (e, game, into) => {
+ipcMain.handle('tk:prof-from-main', (e, game, into, selected, source) => {
   const a = profAcct(e);
   if (!a) return { error: 'Not ready yet' };
-  // (into = 'current': the profile in use gets them, its name kept, like a pasted code; 0.2.14, his wish)
+  // Both destinations get an "Imported from ..." name.
   const replace = into === 'current';
   if (!replace && a.list.length >= 30) return { error: 'Too many profiles (30)' };
   const mk = accounts.mainKey();
@@ -1428,7 +1498,8 @@ ipcMain.handle('tk:prof-from-main', (e, game, into) => {
   if (mk === me) return { error: 'This is the main account' };
   const src = profileOf(mk);
   if (!src) return { error: 'The main account has no settings here yet' };
-  const d = importCode(exportCode(src, PART_IDS));
+  if (source && (source.key !== mk || source.id !== src.id)) return { error: 'The main profile changed. Reopen settings.' };
+  const d = selectedCode({ client: cleanCodeClient(src.client), game: shareGame(cleanGame(src.game)), parts: PART_IDS }, selected);
   if (typeof d === 'string') return { error: d };
   profLeave(a, game, me);
   const cur = profileOf(me);
@@ -1471,7 +1542,7 @@ ipcMain.on('tk:keys-listening', flag(keyListening));
 // saved nothing, so a key changed on its own came back after a restart)
 const saveFor = (wc) => { if (profileOf(keyOfWin(wc))) saveProfilesSoon(); else saveSettingsSoon(); };
 ipcMain.on('tk:menu-keys', (e, keys) => { if (fromGame(e) && Array.isArray(keys)) { settingsFor(e.sender).menuKeys = keys.slice(0, 3); saveFor(e.sender); } });
-ipcMain.on('tk:spotify-key', (e, key) => { if (fromGame(e)) { settingsFor(e.sender).spotifyKey = key && typeof key.code === 'string' ? key : null; saveFor(e.sender); } });
+ipcMain.on('tk:spotify-binding', (e, key) => { if (fromGame(e)) { settingsFor(e.sender).spotifyKey = key && typeof key.code === 'string' ? key : null; saveFor(e.sender); } });
 const TYPES = /^(Key|Digit|Numpad|Backquote|Minus|Equal|Bracket|Backslash|Semicolon|Quote|Comma|Period|Slash|Space|IntlBackslash)/;
 function isMenuKey(input, s = settings, id = 0) {
   if (keyListening.has(id)) return false;
@@ -1487,26 +1558,18 @@ function isMenuKey(input, s = settings, id = 0) {
 const HISTORY_MAX = 300;
 const historyFile = () => path.join(app.getPath('userData'), 'match-history.json');
 let history = null;
-let historyTimer = null;
 function loadHistory() {
   if (history) return history;
   history = disk.read(historyFile(), Array.isArray) || [];
   return history;
 }
-function writeHistory() {
-  historyTimer = null;
-  // (sync off: written during battles too, it mustn't wait for the disk; a power cut: the backup)
-  try { disk.write(historyFile(), JSON.stringify(history), { bak: true, sync: false }); } catch (err) { log('could not save match history:', err && err.message); }
-}
-function saveHistorySoon() {
-  clearTimeout(historyTimer);
-  historyTimer = setTimeout(writeHistory, 500);
-}
+const historyWrites = deferredSave('match history', 500, () => disk.write(historyFile(), JSON.stringify(history), { bak: true, sync: false }));
+const saveHistorySoon = historyWrites.soon;
 /** What still waits to be written, now (the client closes or starts again). */
 function saveNow() {
-  if (saveTimer) { clearTimeout(saveTimer); writeSettings(); }
-  if (profilesTimer) { clearTimeout(profilesTimer); writeProfiles(); }
-  if (historyTimer) { clearTimeout(historyTimer); writeHistory(); }
+  settingsWrites.close();
+  profileWrites.close();
+  historyWrites.close();
   replays.finishAll();
   replays.dropPending(); // (Manual: a recording nobody kept is discarded as the client closes)
 }
@@ -1524,7 +1587,14 @@ ipcMain.handle('tk:invites', (e, account, entry) => {
     return true;
   }
   if (![name, map, mode].every(v => typeof v === 'string' && v.length <= 160) || !name.trim()) return null;
-  rows.unshift({ battle, name, map, mode, priv: !!priv, at: Date.now() });
+  // Name lookups and profile binding may finish out of order. Keep genuine
+  // re-invites separate, even when the sender and battle are unchanged.
+  const now = Date.now();
+  const at = Number.isSafeInteger(entry.at) && entry.at > 0 && entry.at <= now ? entry.at : now;
+  const index = rows.findIndex(row => row.at <= at);
+  const row = { id: rows.length + 1, battle, name, map, mode, priv: !!priv, at };
+  if (rows.some(other => other.battle === battle && other.finished)) row.finished = true;
+  rows.splice(index < 0 ? rows.length : index, 0, row);
   sessionInvites.set(account, rows);
   return true;
 });
@@ -1593,14 +1663,21 @@ function replayDirGone() {
 /** The game windows (not the replay window, not the profile window). */
 const gameWindows = () => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && !replayWindow.is(w) && w !== profileWin);
 const replays = replayFiles.store({
+  failed(id, key, reason, partial) {
+    const wc = webContents.fromId(id);
+    if (wc && !wc.isDestroyed()) wc.send('tk:replay-failed', key, reason, partial);
+  },
   dir: replayDir,
+  account: id => winKey.get(id) || accWin.get(id) || null,
   log: (...parts) => log(...parts),
   entry: (key) => loadHistory().find((x) => x && x.key === key) || null,
   limit: (id) => (replayLimit.has(id) ? replayLimit.get(id) : 300e6),
   kept: (name) => shelfList.isFav(name), // (the limit never deletes a favourite)
   // (what a finished recording becomes: by the settings of the window that recorded it)
-  decide(e, id) {
-    const wc = webContents.fromId(id), s = wc && !wc.isDestroyed() ? settingsFor(wc) : settings, mode = replayModeOf(s);
+  decide(e, id, acc) {
+    const wc = webContents.fromId(id);
+    const s = profileOf(acc)?.client || (wc && !wc.isDestroyed() ? settingsFor(wc) : settings);
+    const mode = replayModeOf(s);
     const me = Array.isArray(e.players) ? e.players.find((x) => x && x.me) : null;
     const left = !e.result || e.result === 'left';
     if (mode === 'manual') {
@@ -1657,7 +1734,7 @@ async function scriptCheck(name) {
 }
 /** What the replay window's manager may do (replay-window.js; the window's own messages, never fromGame's). */
 const replayShelfApi = {
-  list: () => shelfList.list(),
+  watch: shelfList.watch, removeBookmark: shelfList.removeBookmark, events: shelfList.events,
   star: (name, on) => shelfList.star(name, on),
   note: (name, text) => shelfList.note(name, text),
   remove: (name) => { const ok = shelfList.remove(name); if (ok) { log(`replay: ${name} deleted (its match history entry stays)`); for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !replayWindow.is(w) && w !== profileWin) w.webContents.send('tk:replay-gone'); } return ok; },
@@ -1677,19 +1754,23 @@ function hudNow(s) {
 }
 ipcMain.on('tk:replay-data', (e, d) => {
   if (!fromGame(e)) return;
+  if (!d?.first) { replays.data(e.sender.id, d); return; }
   const s = settingsFor(e.sender), id = e.sender.id;
   replayLimit.set(id, replayLimitOf(s));
   const script = ((patchReports.get(id) || [])[0] || {}).script || null;
-  const ok = replays.data(id, d, { client: app.getVersion(), script, hud: hudNow(s) });
+  const ok = replays.data(id, d, { client: app.getVersion(), script, hud: hudNow(s), acc: keyOfWin(e.sender) });
   // (a recording that couldn't start because the chosen folder is gone: the page says so once and stops sending)
-  if (!ok && d && d.first === true && typeof d.key === 'string' && replayDirGone()) e.sender.send('tk:replay-off', d.key);
+  if (!ok && typeof d.key === 'string') {
+    if (replayDirGone()) e.sender.send('tk:replay-off', d.key);
+    else e.sender.send('tk:replay-failed', d.key, 'write', false);
+  }
 });
 ipcMain.handle('tk:replay-info', (e) => (fromGame(e) ? replays.info() : null));
 // Manual (0.3.1): the recordings waiting for Keep / Discard, with their battle's map and mode (the notice after the battle)
 ipcMain.handle('tk:replay-pending', (e) => {
   if (!fromGame(e)) return [];
   const hist = loadHistory();
-  return replays.pending().map((p) => {
+  return replays.pending(e.sender.id).map((p) => {
     const x = hist.find((h) => h && h.key === p.key) || {};
     const duration = Number.isFinite(x.start) && Number.isFinite(x.end) && x.end >= x.start ? x.end - x.start : null;
     return { key: p.key, map: String(x.map || '').slice(0, 60), mode: String(x.mode || '').slice(0, 12), duration };
@@ -1698,7 +1779,7 @@ ipcMain.handle('tk:replay-pending', (e) => {
 // (the end screen's button and the notice: how = 'keep' / 'undo' / 'drop' -> 'kept' / 'waits' / 'gone' / 'later')
 ipcMain.handle('tk:replay-keep', (e, key, how) => {
   if (!fromGame(e) || typeof key !== 'string' || typeof how !== 'string') return 'gone';
-  const r = replays.keep(key, how, replayLimitOf(settingsFor(e.sender)));
+  const r = replays.keep(key, how, replayLimitOf(settingsFor(e.sender)), e.sender.id);
   if (how !== 'drop') { shelfList.tidy(); for (const w of gameWindows()) w.webContents.send('tk:replay-gone'); }
   return r;
 });
@@ -1762,13 +1843,13 @@ function replayReady() {
     replayCode.code(name).catch(() => {}); // (said when it's played)
   } catch (err) { log('replay: nothing made ready:', String((err && err.message) || err)); }
 }
-ipcMain.handle('tk:replay-play', async (e, key) => {
+ipcMain.handle('tk:replay-play', async (e, key, best) => {
   if (!fromGame(e) || typeof key !== 'string') return 'This replay can\'t be played';
   const file = replays.fileOf(key);
   let bytes = null;
   try { bytes = file && fs.readFileSync(file); } catch (err) { log('replay:', String(err && err.message || err)); }
   if (!bytes) return 'This replay is gone';
-  return replayWindow.open({ bytes, id: path.basename(file, replayFiles.EXT), ...replayCtx(e.sender) });
+  return replayWindow.open({ bytes, id: path.basename(file, replayFiles.EXT), ...replayCtx(e.sender), startAt: best === true ? 'best' : null });
 });
 // Only the game window that opened the replay knows this account's friends and
 // can navigate to a clan. A late reply from another account cannot answer it.
@@ -1796,11 +1877,12 @@ function replayPlayers(wc, action, players) {
 }
 /** What the replay window is opened with (the window it was asked in: its settings, HUD, game settings); the manager opens the next replay with it too. */
 const replayCtx = (wc) => {
+  const account = keyOfWin(wc);
   replayMaxOf(settingsFor(wc)); // (set, if it never was)
   return { log, from: BrowserWindow.fromWebContents(wc), spotifyInput: replaySpotifyInput, spotifyAction: spotify.replayAction,
     players: (action, players) => replayPlayers(wc, action, players),
     icon: keptIcon(), game: replayGame(wc), script: replayCode.code, client: replayClient(wc),
-    shelf: { ...replayShelfApi, get limit() { return REPLAY_MAX[replayKeepNow().max]; } } }; // (as it is when the list is asked for: F8 may change it while the window is open)
+    shelf: { ...replayShelfApi, list: () => shelfList.list(8, account), get limit() { return REPLAY_MAX[replayKeepNow().max]; } } }; // (as it is when the list is asked for: F8 may change it while the window is open)
 };
 // The main menu's REPLAYS (stage 6): the replay window with the manager's panel, no replay yet
 ipcMain.handle('tk:replay-shelf', (e) => {

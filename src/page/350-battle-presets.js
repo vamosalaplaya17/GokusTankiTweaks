@@ -177,8 +177,8 @@ function presetFit(api, store, p) {
   const n = parseInt(p.maxPlayers, 10);
   const q = { ...p, maxPlayers: String(Math.min(Math.max(Number.isFinite(n) ? n : min, min), max)) };
   for (const [k, top] of [['timeLimit', lim && lim.maxTime], ['scoreLimit', lim && lim.maxScore]]) {
-    const v = parseInt(q[k], 10), most = top > 0 ? top : 999;
-    if (Number.isFinite(v) && v > most) q[k] = String(most);
+    const v = Number(q[k]), most = top > 0 ? top : 999;
+    if (q[k] !== '') q[k] = Number.isInteger(v) && v > 0 ? String(Math.min(v, most)) : '∞';
   }
   return q;
 }
@@ -201,11 +201,20 @@ function openPresets() {
   el.addEventListener('mousedown', (e) => { if (e.target === el) closePresets(); });
   el.querySelector('.tkp-close').addEventListener('click', closePresets);
   const input = el.querySelector('.tkp-search input');
-  input.addEventListener('input', () => { hud._presetQuery = input.value; hud._presetSel = 0; renderPresets(); });
+  input.addEventListener('input', () => { hud._presetQuery = input.value; hud._presetSel = 0; hud._presetEdit = hud._presetSure = null; renderPresets(); });
   // Enter: the selected one (arrow keys; the first found); Esc: clear the search, then close
-  input._onEnter = () => { if (!hud._presetOpen) return; const list = presetFiltered(), it = list[Math.min(hud._presetSel || 0, list.length - 1)]; if (it) presetCreate(it.p); };
+  input._onEnter = () => {
+    if (el.inert || !hud._presetOpen || hud._presetEdit != null || hud._presetSure != null || el.querySelector('.tkp-rlist')) return;
+    const list = presetFiltered(), it = list[Math.min(hud._presetSel || 0, list.length - 1)];
+    if (it) presetCreate(it.p);
+  };
   input._onEscape = () => { if (input.value) { input.value = ''; hud._presetQuery = ''; renderPresets(); } else closePresets(); };
   hud._presetKeys = (e) => {
+    if (e.isComposing || e.keyCode === 229 || (e.repeat && (e.key === 'Enter' || e.key === 'Escape'))) {
+      e.stopPropagation();
+      if (e.repeat) e.preventDefault();
+      return;
+    }
     // (an open rank list closes first)
     if (e.key === 'Escape' && document.querySelector('.tkp-rlist')) { e.stopPropagation(); e.preventDefault(); presetRankClose(); }
     else if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); if (input.value) input._onEscape(); else closePresets(); }
@@ -228,15 +237,21 @@ function openPresets() {
   window.addEventListener('keydown', hud._presetKeys, true);
   window.addEventListener('keyup', hud._presetKeysUp, true);
   document.body.append(el);
-  requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('tkp-in')));
+  requestAnimationFrame(() => requestAnimationFrame(() => { if (!el.inert) el.classList.add('tkp-in'); }));
   renderPresets();
-  setTimeout(() => input.focus(), 0);
+  setTimeout(() => { if (!el.inert && hud._presetEdit == null) input.focus(); }, 0);
 }
 function closePresets() {
   hud._presetOpen = false;
   window.removeEventListener('keydown', hud._presetKeys, true);
   window.removeEventListener('keyup', hud._presetKeysUp, true);
-  document.querySelectorAll('[data-tk-presets]').forEach((x) => { x.classList.remove('tkp-in'); x.style.pointerEvents = 'none'; setTimeout(() => x.remove(), 200); });
+  presetRankClose();
+  document.querySelectorAll('[data-tk-presets]:not([inert])').forEach((x) => {
+    x.inert = true;
+    x.classList.remove('tkp-in');
+    x.style.pointerEvents = 'none';
+    setTimeout(() => x.remove(), 200);
+  });
 }
 /** The presets matching the search (every word in name, map, mode or type), with their place in the list. */
 function presetFiltered() {
@@ -247,8 +262,9 @@ function presetFiltered() {
   });
 }
 function renderPresets(msg) {
-  const el = document.querySelector('[data-tk-presets]:not([style*="pointer-events: none"])');
+  const el = document.querySelector('[data-tk-presets]:not([inert])');
   if (!el) return;
+  presetRankClose();
   const grid = el.querySelector('.tkp-grid');
   const all = settings.battlePresets || [];
   const shown = presetFiltered();
@@ -315,6 +331,7 @@ function renderPresets(msg) {
       });
     }
     card.addEventListener('click', (e) => {
+      if (el.inert || !card.isConnected) return;
       if (e.target.closest('[data-del]')) {
         // (Shift + click: gone at once, no "Delete?" first; 0.2.15, his wish)
         if (hud._presetSure === i || e.shiftKey) { settings.battlePresets = all.filter((_, j) => j !== i); save(); hud._presetSure = null; hud._presetEdit = null; }
@@ -353,7 +370,7 @@ function presetSelMove(d) {
 }
 /** The arrow keys' card marked (the hover look) and scrolled into view. */
 function presetSelShow(quiet) {
-  const cards = [...document.querySelectorAll('[data-tk-presets] .tkp-grid > .tkp-card')];
+  const cards = [...document.querySelectorAll('[data-tk-presets]:not([inert]) .tkp-grid > .tkp-card')];
   if (!cards.length) return;
   hud._presetSel = Math.max(0, Math.min(hud._presetSel || 0, cards.length - 1));
   cards.forEach((c, n) => c.classList.toggle('tkp-sel', n === hud._presetSel));
@@ -361,7 +378,7 @@ function presetSelShow(quiet) {
 }
 /** A message in the presets panel's bottom line (without redrawing: an open editor keeps its entries). */
 function presetMsg(text) {
-  const m = document.querySelector('[data-tk-presets] .tkp-msg');
+  const m = document.querySelector('[data-tk-presets]:not([inert]) .tkp-msg');
   if (m) m.textContent = text || '';
 }
 // battle options in a sensible order (the game's option names)
@@ -443,7 +460,7 @@ function presetRanks(api, store, p) {
 }
 const presetRankName = (api, r) => { let n = null; try { n = api && api.rankName ? api.rankName(r) : null; } catch (e) { n = null; } return n || (r > 30 ? `Legend ${r - 30}` : `Rank ${r}`); };
 function presetRankClose() {
-  document.querySelectorAll('.tkp-rlist').forEach((x) => x.remove());
+  document.querySelectorAll('.tkp-rlist').forEach((x) => x._dismiss());
   document.querySelectorAll('.tkp-rank.tkp-open').forEach((x) => x.classList.remove('tkp-open'));
 }
 /** A rank picker's list under its button: ranks a..b, the current one marked and in view; pick(rank). */
@@ -528,25 +545,37 @@ function presetPickList(btn, items, cls = '', search = false) {
   btn.classList.add('tkp-open');
   const br = btn.getBoundingClientRect();
   list.style.minWidth = `${Math.round(br.width)}px`;
-  const below = innerHeight - br.bottom - 8;
-  list.style.left = `${Math.round(Math.min(br.left, innerWidth - list.offsetWidth - 8))}px`;
-  if (below >= Math.min(list.offsetHeight, 160)) list.style.top = `${Math.round(br.bottom + 4)}px`;
-  else list.style.top = `${Math.round(Math.max(8, br.top - list.offsetHeight - 4))}px`;
+  const below = innerHeight - br.bottom - 12, above = br.top - 12;
+  const down = below >= list.offsetHeight || below >= above;
+  list.style.maxWidth = 'calc(100vw - 16px)';
+  list.style.maxHeight = Math.max(0, Math.min(list.offsetHeight, down ? below : above)) + 'px';
+  list.style.left = Math.max(8, Math.min(br.left, innerWidth - list.offsetWidth - 8)) + 'px';
+  list.style.top = (down ? br.bottom + 4 : br.top - list.offsetHeight - 4) + 'px';
   const c = list.querySelector('.tkp-cur');
   if (c) list.scrollTop = c.offsetTop - list.clientHeight / 2 + c.offsetHeight / 2;
   const curRow = rows.find((x) => x.it.cur);
   if (curRow) { hl = rows.indexOf(curRow); curRow.row.classList.add('tkp-hl'); }
   const keys = (e) => {
-    if (!list.isConnected) { window.removeEventListener('keydown', keys, true); return; }
+    if (!list.isConnected || !btn.isConnected) { list._dismiss(); return; }
+    if (e.isComposing || (e.repeat && e.key === 'Enter')) return;
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Enter') return;
     e.stopPropagation(); e.preventDefault();
     if (e.key === 'Enter') pickHl(); else move(e.key === 'ArrowDown' ? 1 : -1);
   };
   if (!search) window.addEventListener('keydown', keys, true);
   // (gone with the editor, or on a click anywhere else)
-  const off = (e) => { if (!list.contains(e.target) && e.target !== btn && !btn.contains(e.target)) { presetRankClose(); window.removeEventListener('pointerdown', off, true); } };
+  const off = (e) => { if (!list.contains(e.target) && !btn.contains(e.target)) list._dismiss(); };
   window.addEventListener('pointerdown', off, true);
-  const keep = setInterval(() => { if (!btn.isConnected || !list.isConnected) { clearInterval(keep); list.remove(); window.removeEventListener('pointerdown', off, true); window.removeEventListener('keydown', keys, true); } }, 300);
+  const keep = setInterval(() => { if (!btn.isConnected || !list.isConnected) list._dismiss(); }, 300);
+  list._dismiss = () => {
+    clearInterval(keep);
+    window.removeEventListener('pointerdown', off, true);
+    window.removeEventListener('keydown', keys, true);
+    window.removeEventListener('resize', list._dismiss);
+    btn.classList.remove('tkp-open');
+    list.remove();
+  };
+  window.addEventListener('resize', list._dismiss);
 }
 // (the score field's name by the mode: what the score counts there)
 const PRESET_SCORE_NAME = { DM: 'KILLS', TDM: 'KILLS', CTF: 'FLAGS', RUGBY: 'GOALS', CP: 'POINTS', AS: 'POINTS', SGE: 'POINTS' };
@@ -842,6 +871,14 @@ function presetCreate(p) {
   // (the ranks by the game's rule with your rank now: a rank up since saving could leave it outside the range)
   const rk = presetRanks(api, store, p);
   const q = { ...presetFit(api, store, p), ...(rk ? { minRank: rk.min, maxRank: rk.max } : {}) };
+  // Old or shared presets can bypass the editor. Check the same limits and
+  // the maps currently offered for this player's rank and battle mode.
+  if (!(+q.timeLimit > 0 || +q.scoreLimit > 0)) { presetMsg('Edit this preset and set a time or score limit.'); return; }
+  const maps = api.maps?.(store, q.mode);
+  if (maps && !maps.some(m => m.map === q.map && (!q.theme || m.theme === q.theme))) {
+    presetMsg('This map or theme is unavailable for your rank or mode. Edit the preset to choose another.');
+    return;
+  }
   // (test mode only (window.__tkTest.holdCreate): recorded, no battle)
   if (hud._testCreates) { hud._testCreates.push(q); closePresets(); return; }
   try { err = api.create(store, q); } catch (e) { err = String(e && e.message || e); }

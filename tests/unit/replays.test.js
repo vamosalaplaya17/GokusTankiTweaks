@@ -8,6 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { recorder, BATTLE } = require('./replay-harness.js');
+const { preloadFns } = require('./preload-fns.js');
 const { load } = require('./sandbox.js');
 const { gameScript } = require('./game-script.js');
 const R = require('../../src/replays.js');
@@ -31,6 +32,31 @@ function shelf(dir, over = {}) {
   return { hist, logs, ...R.store({ dir: () => dir, log: (...a) => logs.push(a.join(' ')), entry: (k) => hist.get(k) || null, limit: () => 0, ...over }) };
 }
 const files = (dir) => { try { return fs.readdirSync(dir).sort(); } catch { return []; } };
+
+test('a stopped recording warns once and sends only the close marker before recording the next round', () => {
+  const { rec, sent, sec } = play();
+  const battle = {};
+  rec.open(battle, ID);
+  rec.packetIn(battle, bytes(BATTLE));
+  rec.hud._match = { key: KEY, id: HEX, start: 5 };
+  sec(5);
+  assert.ok(sent[0].first);
+  for (let i = 0; i < 2; i++) rec.heard['tk:replay-failed'](null, KEY, 'full', true);
+  assert.equal(rec.toasts.length, 1);
+  assert.match(rec.toasts[0], /Disk full/);
+  assert.ok(rec.recKeys.has(KEY));
+  const n = sent.length;
+  rec.packetIn(battle, bytes('ffeeddcc'));
+  sec(6);
+  assert.equal(sent.length, n);
+  rec.hud._match = { key: KEY2, id: HEX, start: 12 };
+  sec(5);
+  assert.deepEqual([sent[n].key, sent[n].over, sent[n].bytes.length], [KEY, true, 0]);
+  assert.equal(sent[n + 1].key, KEY2);
+  assert.ok(sent[n + 1].first && sent[n + 1].bytes.length);
+  rec.heard['tk:replay-failed'](null, KEY2, 'write', false);
+  assert.ok(!rec.recKeys.has(KEY2));
+});
 
 test('recorder: a battle from joining on; the session hash, chat and anything else sent to the battle itself stay out; other connections too', () => {
   const { rec, sent, sec, file } = play();
@@ -92,6 +118,121 @@ test('recorder: the round ends 10 s after its results; the next round\'s file st
   assert.equal(rec.REC.cur, null, 'out of the battle: nothing is held any more');
 });
 
+test('recorder: Continue splits at the actual start packet regardless of the history poll or results timeout', () => {
+  const finish = '5d96382b26309b29', start = '78da1f38696374f4';
+  for (const delay of [2, 30]) {
+    const { rec, sent, sec, file } = play();
+    const battle = {};
+    const command = method => rec.packetIn(battle, bytes(ID, method), [{ obj: ID, method, at: 16 }]);
+    rec.open(battle, ID);
+    rec.packetIn(battle, bytes(BATTLE));
+    const m = rec.hud._match = { key: KEY, id: HEX, start: 5, result: null };
+    sec(6);
+    command(finish);
+    m.result = 'win';
+    sec(delay);
+    rec.clock.now += 125;
+    const when = rec.clock.now;
+    command(start);
+    command(MOVE_IN);
+    rec.hud._match = { key: KEY2, id: HEX, start: 1.7e12 + when + 875, result: null };
+    sec(6);
+    rec.hud._match = null;
+    sec();
+    const active = sent.find(d => d.key === KEY2);
+    assert.equal(active.from, 1.7e12 + when);
+    assert.ok(sent.filter(d => d.key === KEY).every(d => d.end < active.from));
+    assert.deepEqual(file(KEY).filter(x => x.kind === 2).map(x => x.method), [finish]);
+    assert.deepEqual(file(KEY2).filter(x => x.kind === 2).map(x => x.method), [finish, start]);
+    assert.equal(file(KEY2).filter(x => x.kind === 0 && x.ms === active.from - active.at).length, 2);
+  }
+});
+
+test('Continue round trip: record three rounds, save, reopen and index only each round’s own events', t => {
+  const { tape, FINISH } = require('../../src/replay-tape');
+  const dir = tmp(), store = shelf(dir), battle = {};
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { rec, sec, sent } = play();
+  const keys = [KEY, KEY2, HEX + '-1700000200000'];
+  const command = (obj, method) => rec.packetIn(battle, bytes(obj, method, GUN), [{ obj, method, at: 16 }]);
+  const camera = () => rec.recCam({ x: rec.clock.now, y: 1, z: 2 }, { x: 0, y: 0, z: 0 }, 1);
+  rec.open(battle, ID);
+  rec.packetIn(battle, bytes(BATTLE));
+  for (const [i, key] of keys.entries()) {
+    if (i) command(ID, '78da1f38696374f4');
+    camera();
+    rec.hud._match = { key, id: HEX, start: 1.7e12 + rec.clock.now, result: null };
+    sec();
+    for (let k = 0; k <= i; k++) { command(TANK, KILL); sec(); }
+    camera();
+    sec(125);
+    command(ID, FINISH);
+    rec.hud._match.result = 'win';
+    store.hist.set(key, { key, result: 'win', place: i + 1, of: 4, my: { dealt: 100 + i } });
+    sec();
+    camera();
+    sec(i === 1 ? 30 : 2); // both sides of the recorder's ten-second tail
+  }
+  rec.hud._match = null;
+  sec();
+  for (const data of sent) assert.equal(store.data(1, data, {}), true);
+  assert.deepEqual(files(dir), keys.map(k => k + '.tkreplay'));
+  for (const [i, key] of keys.entries()) {
+    const file = R.read(fs.readFileSync(path.join(dir, key + '.tkreplay')));
+    assert.equal(file.cut, false);
+    const replay = tape(R.records(file.raw), file.meta);
+    assert.equal(replay.adaptive, true);
+    assert.deepEqual(replay.placing, { place: i + 1, of: 4 });
+    assert.equal(replay.my.dealt, 100 + i);
+    assert.deepEqual(Array.from(replay.kills.ms, ms => ms - replay.from), [1000, 2000, 3000].slice(0, i + 1));
+    assert.deepEqual(Array.from(replay.marks.ms, ms => ms - replay.from), [127000 + i * 1000]);
+  }
+});
+test('Continue keeps history and recording aligned through missing results polls and an empty roster', () => {
+  const { rec, sent, sec } = play(), battle = {}, saved = [];
+  const snap = { battle: { lo: 0xfef60001 | 0, hi: 0x2aaaaaba }, players: [{ id: 1, me: true }], done: false };
+  const { matchTick } = preloadFns(['matchTick', 'longHex'], {
+    settings: {}, hud: rec.hud, lobbyStore: () => ({}), Date: { now: () => 1.7e12 + rec.clock.now },
+    window: { __tkNav: { inBattle: () => true, matchSnap: () => snap } },
+    keptBattle: () => null, histPut: e => saved.push(e.key), matchFill() {}, matchResult: () => 'win',
+  });
+  const tick = () => { matchTick(); sec(); };
+  const command = method => rec.packetIn(battle, bytes(ID, method), [{ obj: ID, method, at: 16 }]);
+  rec.open(battle, ID);
+  rec.packetIn(battle, bytes(BATTLE));
+  tick();
+  const first = rec.hud._match.key;
+  rec.clock.now += 13000;
+  tick();
+  command('5d96382b26309b29');
+  rec.clock.now += 30000;
+  command('78da1f38696374f4');
+  tick();
+  const second = rec.hud._match.key;
+  assert.notEqual(second, first);
+  assert.deepEqual(saved, [first]);
+  command('5d96382b26309b29');
+  snap.done = true;
+  tick();
+  snap.players = [];
+  tick();
+  assert.equal(rec.hud._match.key, second);
+  rec.hud._match = null;
+  sec(20);
+  assert.ok(rec.REC.cur);
+  snap.players = [{ id: 1, me: true }];
+  tick();
+  assert.equal(rec.REC.cur.key, null, 'the results alone do not open a new file');
+  rec.clock.now += 12000;
+  command('78da1f38696374f4');
+  snap.done = false;
+  tick();
+  const third = rec.hud._match.key;
+  assert.deepEqual(saved, [first, second]);
+  assert.equal(new Set([first, second, third]).size, 3);
+  assert.deepEqual(sent.filter(d => d.first).map(d => d.key), [first, second, third]);
+});
+
 test('recorder: what the game sends while it reads a packet comes after it, the packet keeps all its commands', () => {
   const { rec, sec, file } = play();
   const battle = {}, F = rec.window.__tkRec;
@@ -107,7 +248,7 @@ test('recorder: what the game sends while it reads a packet comes after it, the 
   assert.deepEqual(file(KEY).map((x) => x.kind), [1, 0, 2, 0, 2, 1]);
 });
 
-test('recorder: the camera 20 times a second, only when it moved, close to what it was', () => {
+test('recorder: quick camera flicks at up to 120 Hz, slow straight pans take fewer samples, stops cost nothing', () => {
   const { rec, sec, file } = play();
   const battle = {}, at = [];
   rec.open(battle, ID); rec.packetIn(battle, bytes(BATTLE));
@@ -116,15 +257,93 @@ test('recorder: the camera 20 times a second, only when it moved, close to what 
   for (let i = 0; i < 144; i++) { // (a second at 144 fps)
     rec.clock.now += 1000 / 144;
     const p = { x: -12345.6 + i * 3, y: 900 - i, z: 250.25 }, r = { x: -1.9, y: 0, z: 3 - i * 0.05 };
-    const had = rec.REC.cur.camAt; rec.recCam(p, r); if (rec.REC.cur.camAt !== had) at.push([p, r]);
+    rec.recCam(p, r); at.push([p, r]);
   }
   rec.clock.now += 100; rec.recCam(...at.at(-1)); // (not moved)
   rec.recCam({ x: NaN, y: 0, z: 0 }, { x: 0, y: 0, z: 0 });
+  for (let i = 0; i < 144; i++) {
+    rec.clock.now += 1000 / 144;
+    rec.recCam({ x: i * 2, y: 1, z: 2 }, { x: 0, y: 0, z: i * 0.001 }, 1);
+  }
   rec.hud._match = null; sec();
-  const cams = file(KEY).filter((x) => x.kind === 3);
-  assert.equal(cams.length, at.length);
-  assert.ok(cams.length >= 17 && cams.length <= 21, `${cams.length}`);
-  cams.forEach((c, i) => { for (const [k, j] of [['x', 0], ['y', 1], ['z', 2]]) { assert.ok(Math.abs(c.pos[j] - at[i][0][k]) <= 0.26); assert.ok(Math.abs(c.rot[j] - at[i][1][k]) < 0.0002); } });
+  const all = file(KEY).filter(x => x.kind === 3), cams = all.filter(x => x.ms <= 2000);
+  assert.ok(cams.length >= 116 && cams.length <= 121, `${cams.length}`);
+  assert.ok(all.length - cams.length <= 17, 'the slow pan fits in fewer samples than the old recorder');
+  for (const c of cams) {
+    const i = Math.round((c.ms - 1000) * 144 / 1000) - 1;
+    for (const [k, j] of [['x', 0], ['y', 1], ['z', 2]]) {
+      assert.ok(Math.abs(c.pos[j] - at[i][0][k]) <= 0.26);
+      assert.ok(Math.abs(c.rot[j] - at[i][1][k]) < 0.0002);
+    }
+  }
+});
+
+test('adaptive recording brackets landings, recoil and shots on the firing tank without resampling everyone', () => {
+  const { rec, sec, file } = play(), battle = {}, a = {}, b = {};
+  rec.open(battle, ID); rec.packetIn(battle, bytes(BATTLE));
+  rec.hud._match = { key: KEY, id: HEX, start: 1 };
+  sec();
+  rec.hud.recWho({ lo: 1, hi: 0 }, a);
+  rec.hud.recWho({ lo: 2, hi: 0 }, b);
+  const hull = (x, z) => ({ pos: { x, y: 1, z }, rot: { w: 1, x: 0, y: 0, z: 0 } });
+  const h1 = hull(0, 0), h2 = hull(0, 0), shooter = '0000000000000001';
+  for (let i = 0; i <= 15; i++) {
+    if (i === 4) {
+      rec.clock.now = 2035;
+      const method = '0537d624f028b5c6';
+      rec.packetIn(battle, bytes(GUN, method, shooter), [{ obj: GUN, method, at: 16 }]);
+    }
+    if (i === 7) {
+      rec.clock.now = 2065;
+      rec.packetOut(battle, bytes(GUN, SHOT, [0, 0, 0, 0]));
+    }
+    rec.clock.now = 2000 + i * 10;
+    const gun = { turn: i * 0.01, up: 0 };
+    rec.hud.recTank(hull(i, Math.max(0, 100 - i * 10)), gun);
+    h1.pos.x = h2.pos.x = i;
+    h1.rot.x = i === 12 ? 0.1 : 0;
+    rec.hud.recOther(a, h1, gun); rec.hud.recOther(b, h2, gun);
+    rec.recCam({ x: i, y: 0, z: 100 }, { x: 0, y: 0, z: 0 }, 1);
+  }
+  rec.hud._match = null; sec();
+  const l = file(KEY), mine = l.filter(x => x.kind === 4);
+  const other = l.filter(x => x.kind === 9 && x.id === shooter);
+  assert.deepEqual(l.filter(x => x.kind === 9 && x.id !== shooter).map(x => x.ms), [1000, 1100, 1150]);
+  assert.ok(other.some(x => x.ms === 1030) && other.some(x => x.ms === 1040));
+  assert.ok(l.some(x => x.kind === 2 && x.ms === 1035), 'the shot keeps its packet time');
+  assert.ok(mine.some(x => x.ms === 1060) && mine.some(x => x.ms === 1070), 'own shot');
+  assert.ok(mine.some(x => x.ms === 1100 && x.pos[2] === 0), 'landing');
+  assert.deepEqual(other.filter(x => x.ms >= 1110 && x.ms <= 1130).map(x => x.quat[1]), [0, 0.1, 0]);
+});
+
+test('adaptive recording marks the end of a standstill and never invents a frame for an absent tank', () => {
+  const { rec, sec, file } = play(), battle = {};
+  rec.open(battle, ID); rec.packetIn(battle, bytes(BATTLE));
+  rec.hud._match = { key: KEY, id: HEX, start: 1 };
+  sec();
+  for (let i = 0; i <= 60; i++) {
+    rec.clock.now = 2000 + i * 10;
+    if (i <= 30 || i === 60) rec.hud.recTank({ pos: { x: 0, y: 0, z: 1 }, rot: { w: 1, x: 0, y: 0, z: 0 } }, { turn: i < 30 ? 0 : i / 1000, up: 0 });
+    rec.recCam({ x: 0, y: 1, z: 0 }, { x: 0, y: 0, z: 0 }, 1);
+  }
+  rec.hud._match = null; sec();
+  assert.deepEqual(file(KEY).filter(x => x.kind === 4).map(x => [x.ms, x.turret[0]]),
+    [[1000, 0], [1290, 0], [1300, 0.03], [1600, 0.06]]);
+});
+
+test('adaptive recording keeps the last rendered pose before a stall and avoids false gaps at low FPS', () => {
+  const { rec, sec, file } = play(), battle = {};
+  rec.open(battle, ID); rec.packetIn(battle, bytes(BATTLE));
+  rec.hud._match = { key: KEY, id: HEX, start: 1 };
+  sec();
+  for (const ms of [0, 40, 80, 120, 160, 200, 520, 560]) {
+    rec.clock.now = 2000 + ms;
+    rec.recCam({ x: ms, y: 1, z: 2 }, { x: 0, y: 0, z: 0 }, 1);
+  }
+  rec.hud._match = null; sec();
+  const times = file(KEY).filter(x => x.kind === 3).map(x => x.ms - 1000);
+  assert.ok(times.includes(200) && times.includes(520) && times.includes(560));
+  assert.deepEqual(times.filter((t, i) => i && t - times[i - 1] >= 120), [520]);
 });
 
 test('recorder: your tank as it was drawn and the zoom, with the camera; not while you have none, nothing when it stands', () => {
@@ -433,9 +652,42 @@ test('main.js: only from the game\'s page, the replay goes with its match histor
   } finally { s.cleanup(); }
 });
 
+test('a missing recorder warns once per active round, never in the lobby or with recording off', () => {
+  const rec = recorder();
+  delete rec.window.__tkRec;
+  rec.recTick();
+  rec.hud._match = { key: KEY, id: HEX };
+  rec.settings.replayMode = 'never';
+  rec.recTick();
+  rec.settings.replayMode = 'manual';
+  rec.settings.matchHistory = false;
+  rec.recTick();
+  assert.deepEqual(rec.toasts, []);
+  rec.settings.matchHistory = true;
+  rec.recTick(); rec.recTick();
+  assert.equal(rec.toasts.length, 1);
+  assert.match(rec.toasts[0], /isn’t being recorded/);
+  rec.hud._match = { key: KEY2, id: HEX };
+  rec.recTick();
+  assert.equal(rec.toasts.length, 2);
+});
+
+test('the client patch worker installs the recorder and reports it available to F8', async t => {
+  const s = load('src/main.js', { expose: ['patchInWorker'] });
+  t.after(() => s.cleanup());
+  const { code } = await gameScript();
+  const patched = await s.fns.patchInWorker(code, []);
+  assert.ok(patched.report.some(p => p.id === 'replayRec' && p.ok));
+  for (const hook of ['window.__tkHud.recPacket(', 'window.__tkHud.recCommand(', 'window.__tkRec=']) {
+    assert.ok(patched.code.includes(hook), hook);
+  }
+});
+
 test('the protocol\'s ids the recorder knows are in the game\'s script', async () => {
-  const { code } = await gameScript(), { REC_MOVE, REC_LOADED } = recorder();
-  const gone = [...REC_MOVE, REC_LOADED].filter((h) => {
+  const { code } = await gameScript(), { REC_MOVE, REC_LOADED, REC_SHOOTERS } = recorder();
+  const { FIRE, SHAFT, SHOTS } = require('../../src/replay-tape');
+  assert.deepEqual(REC_SHOOTERS, new Set([FIRE[1], SHAFT.fire, ...Object.values(SHOTS).filter(s => s[3]).map(s => s[0])]));
+  const gone = [...REC_MOVE, REC_LOADED, ...REC_SHOOTERS].filter((h) => {
     const lo = parseInt(h.slice(8), 16) | 0, hi = parseInt(h.slice(0, 8), 16) | 0;
     // (a round number is written short: 1e3)
     const num = (n) => { const m = /^(-?\d+?)(0{3,})$/.exec(String(n)); return m ? `(?:${n}|${m[1]}e${m[2].length})` : String(n); };

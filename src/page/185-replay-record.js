@@ -58,6 +58,13 @@ const REC = { by: new WeakMap(), cur: null, tank: null, fill: null, aim: null, d
 const REC_MOVE = new Set(['513e03aef8d44344', '1b097f994d858f42', '7c8ee3ef8df4715b', '6e9c40477fdfadcc', '0bde1279d5073770', '313e2d3c89ad6cb1', // in (the last one: ping's answer)
   '44eb92059fda7def', '711e4f0028314036', '7e58df31d0eab62d', '6852c2c4158e67ff', '1e6f085027515223']); // out
 const REC_LOADED = '19368b1c6aca5814';
+// Incoming weapons that put the shooter's id first. The patch worker and
+// sandboxed preload can't import replay-tape. Tests check these against its
+// Railgun, Shaft and SHOTS decoders, like REC_MOVE above.
+const REC_SHOOTERS = new Set(['0537d624f028b5c6', '728f5db695375bde', '1db76ecf1c560691', '114630e913eae172',
+  '311412f414f11500', '4cd69e23cc96e078', '42d9e697a0608ef4', '1a234bf188319504', '0ab9e5f6e93da710',
+  '2c0366276d755778', '655dd7af94bf24ce', '7a4e71195c92c07a', '7602d61bbcfe2826', '57a8438d307deb12', '2d4df0aef9b9bd25']);
+const REC_FINISH = '5d96382b26309b29', REC_START = '78da1f38696374f4';
 const REC_RESULT_MS = 10000, REC_SEND_MS = 5000, REC_MAX = 40e6, REC_BASE_MAX = 16e6;
 
 /* a growing list of records; last = its last record's time (ms since the connection opened), had = its last camera (3), tank (4), zoom (5), reload bar (6), Shaft's reticle (7) */
@@ -109,8 +116,18 @@ ipcRenderer.on('tk:replay-off', (_e, key) => {
   if (REC.cur && REC.cur.key === key) recDrop(REC.cur);
   toast('Not recording: the replays folder can\'t be reached', 4000);
 });
-const recEach = (c, f) => { f(c.out); if (c.next) f(c.next); };
-const recDrop = (c) => { c.off = true; c.out = c.next = c.base = c.pend = null; if (REC.cur === c) { REC.cur = null; REC.others.clear(); } };
+ipcRenderer.on('tk:replay-failed', (_e, key, reason, partial) => {
+  const c = REC.cur;
+  if (!recKeys.has(key) || c?.failedKey === key) return;
+  if (c?.key === key) c.failedKey = key;
+  if (!partial) recKeys.delete(key);
+  const why = reason === 'full' ? 'Disk full' : reason === 'limit' ? 'Replay too large' : 'Couldn’t write replay';
+  toast(why + (partial ? '. Recording stopped early.' : '. This round isn’t being recorded.'), 6000);
+});
+// The results can appear in both streams. Once Continue starts the next
+// round, only that stream gets the new packets and camera samples.
+const recEach = (c, f) => { if (!c.next || c.roundAt == null) f(c.out); if (c.next) f(c.next); };
+const recDrop = (c) => { c.off = true; c.out = c.next = c.base = c.pend = c.writer = c.write = null; if (REC.cur === c) { REC.cur = null; REC.others.clear(); } };
 /** The packets since the last one that came in, now that its commands are known (what the game sends while it reads one waits behind it). */
 function recCommit(c) {
   const l = c.pend;
@@ -120,8 +137,12 @@ function recCommit(c) {
     recEach(c, (w) => recWrite(w, p));
     // (movement only: not needed to build the battle. No command seen: kept to be safe)
     if (p.heavy || !p.seen) { if (c.base.n < REC_BASE_MAX) recWrite(c.base, p); else c.full = true; }
+    if (p.finish) {
+      c.between = true;
+      if (c.key && !c.next) c.next = recCopy(c.base);
+    }
   }
-  if (c.out.n > REC_MAX) recDrop(c);
+  if (c.out.n > REC_MAX || c.next?.n > REC_MAX) recDrop(c);
 }
 /** Patch replayRec: a packet, decoded, before the game reads it (dir 0) / before it goes out (1). h = its connection, e = its buffer. */
 hud.recPacket = function recPacket(dir, h, e) {
@@ -150,13 +171,16 @@ hud.recPacket = function recPacket(dir, h, e) {
   const bits = m[F.bits], mask = m[F.mask], ml = (bits + 7) >> 3;
   const p = { dir, ms: Math.round(now - c.t0), bits, map: new Uint8Array(mask.buffer, mask.byteOffset, ml).slice(), data: b.slice(), cmds: [], seen: false, heavy: false, from };
   if (first) p.data.fill(0, 1, 33); // (the session's hash)
-  if (dir === 1) { p.seen = true; p.heavy = first || !REC_MOVE.has(recHex(b, 8)); }
+  if (dir === 1) {
+    p.seen = true; p.heavy = first || !REC_MOVE.has(recHex(b, 8));
+    if (!first && p.heavy) c.action = true;
+  }
   else if (!c.battle) {
     if (!recHas(b, F.battle)) { recDrop(c); return; }
     c.battle = true;
     if (REC.cur && REC.cur !== c) recFinish(REC.cur, true);
     REC.cur = c;
-    REC.fill = REC.aim = null;
+    REC.fill = REC.aim = REC.tank = REC.dot = null;
   }
   c.pend.push(p);
 };
@@ -179,9 +203,24 @@ hud.recCommand = function recCommand(object, method, e) {
   long(object[F.id](), 0);
   long(method, 8);
   p.seen = true;
-  if (REC_MOVE.has(recHex(ids, 8))) return;
+  const command = recHex(ids, 8);
+  if (REC_MOVE.has(command)) return;
+  const at = e[F.data][F.pos] - p.from;
+  if (REC_SHOOTERS.has(command) && at >= 0 && at + 8 <= p.data.length) {
+    (c.shots ||= new Set()).add(recHex(p.data, at));
+  }
+  if ((command === REC_FINISH || command === REC_START) && recHex(ids, 0) === c.id) {
+    if (command === REC_FINISH) p.finish = true;
+    else if (c.between) {
+      // Capture this before history's next poll, even if the packet is
+      // still pending when that poll assigns the new file its key.
+      c.between = false;
+      c.roundAt = p.ms;
+      if (c.key && hud._match?.key === c.key) hud._match._continued = true;
+    }
+  }
   p.heavy = true;
-  p.cmds.push({ ids, at: e[F.data][F.pos] - p.from });
+  p.cmds.push({ ids, at });
 };
 /** Patch recTank: your tank as it's drawn in this frame (every frame, before the camera; not called while there is none). */
 hud.recTank = function recTank(hull, turret) { if (REC.cur) REC.tank = [hull, turret]; };
@@ -196,16 +235,16 @@ hud.recOther = function recOther(who, hull, turret) {
     if (p.length !== 2) return;
     const id = new Uint8Array(8);
     new DataView(id.buffer).setInt32(0, p[1]); new DataView(id.buffer).setInt32(4, p[0]);
-    REC.others.set(hull, e = { id, key: recHex(id, 0), turret, seen: false, idle: 0, quat: null });
+    REC.others.set(hull, e = { id, key: recHex(id, 0), turret, seen: false });
   }
   e.turret = turret; e.seen = true;
 };
 /** Another tank's numbers (kind 9) as the difference to its last ones in this list; nothing when they're the same. The first time: its id. */
-function recOtherWrite(w, ms, e, v) {
+function recOtherWrite(w, ms, e, v, anchor = false) {
   let o = w.who.get(e.key);
   const fresh = !o;
   if (fresh) w.who.set(e.key, o = { n: w.who.size, had: [0, 0, 0, 0, 0, 0, 0, 0, 0] });
-  else if (o.had.every((x, i) => x === v[i])) return;
+  else if (!anchor && o.had.every((x, i) => x === v[i])) return;
   recHead(w, 9, ms);
   recNum(w, o.n);
   if (fresh) recBytes(w, e.id);
@@ -219,48 +258,160 @@ hud.recAim = function recAim(side, up, moving) { if (REC.cur) REC.aim = [side, u
 /** Patch recDot: how high the dot in the middle stands, every frame. */
 hud.recDot = function recDot(v) { if (REC.cur) REC.dot = v; };
 /** Numbers (whole ones) of a kind, as the difference to its last ones; nothing when they're the same. */
-function recNumbers(w, kind, ms, v) {
+function recNumbers(w, kind, ms, v, anchor = false) {
   const had = w.had[kind];
-  if (had.every((x, i) => x === v[i])) return;
+  if (!anchor && had.every((x, i) => x === v[i])) return;
   recHead(w, kind, ms);
   v.forEach((x, i) => { const d = x - had[i]; recNum(w, d < 0 ? -d * 2 - 1 : d * 2); });
   w.had[kind] = v;
 }
-/** Your camera, its zoom, your reload bar, your tank and the others', 20 times a second, all from the same frame (hud.cam: every frame, after the game and the client's end screen camera wrote it).
- * view = the 3D world's own camera object. The main menu's tank has a world too: after leaving, its camera came in until recTick saw that the battle is gone. Only the one your tank is drawn in counts. */
+// The last two rendered poses give linear and angular velocity without
+// depending on the game's physics fields (which can differ from the draw).
+// Keep the range of slopes from the saved pose that still passes within
+// tolerance of each observed frame since. Keep both sides of abrupt changes.
+// These frame pairs carry the velocities in the normal delta stream.
+// Tolerances are in the file's integer units. The server supplies the other
+// tanks' paths, so spend their extra samples mainly on lean and gun movement.
+const REC_ERROR = {
+  3: [3, 3, 3, 4, 4, 4],
+  4: [3, 3, 3, 12, 12, 12, 12, 6, 6],
+  9: [64, 64, 28, 95, 60, 60, 95, 24, 24],
+};
+const REC_INTERVAL = 1000 / 120, REC_GAP = 120; // ms, REC_GAP matches HOLD in replay-page.js
+function recPose(c, s, ms, v, anchor = false) {
+  let written = false;
+  recEach(c, w => {
+    // A second packet, the one-second HUD update or Continue may already
+    // have advanced this writer past the optional lead-in frame.
+    if (ms < w.last) return;
+    written = true;
+    if (s.kind === 9) recOtherWrite(w, ms, s, v, anchor);
+    else recNumbers(w, s.kind, ms, v, anchor);
+  });
+  return written;
+}
+function recOrigin(s, ms, v) {
+  s.base = v;
+  s.at = ms;
+  s.lo.fill(-Infinity); s.hi.fill(Infinity);
+}
+function recFit(s, v, age) {
+  const error = REC_ERROR[s.kind];
+  let miss = 0;
+  for (let j = 0; j < v.length; j++) {
+    const speed = (v[j] - s.base[j]) / age, margin = error[j] / age;
+    if (speed < s.lo[j]) miss = Math.max(miss, (s.lo[j] - speed) / margin);
+    if (speed > s.hi[j]) miss = Math.max(miss, (speed - s.hi[j]) / margin);
+    s.lo[j] = Math.max(s.lo[j], speed - margin);
+    s.hi[j] = Math.min(s.hi[j], speed + margin);
+  }
+  return miss;
+}
+function recObserve(c, s, kind, v, force) {
+  if (!v.every(Number.isFinite)) return;
+  const ms = c.frame, dt = ms - s.ms, age = ms - s.at;
+  const first = !s.base, gap = dt >= REC_GAP;
+  if (first) {
+    s.kind = kind;
+    s.lo = new Float64Array(v.length);
+    s.hi = new Float64Array(v.length);
+  }
+  let save = first || gap || c.fresh;
+  if (!first && !gap) {
+    const miss = recFit(s, v, age);
+    const changed = v.some((x, i) => x !== s.base[i]);
+    const fast = miss > 4 || v.some((x, i) => i >= 3 && Math.abs(x - s.prev[i]) >= (kind === 3 ? 180 : 300));
+    // End a standstill with a repeated pose, even for tiny movements. That
+    // makes a long gap with DIFFERENT endpoints an actual loss of frames.
+    const resume = changed && s.still && age >= 45;
+    const bridge = changed && age >= REC_GAP;
+    save ||= fast || resume || (changed && (force || age >= 100 || dt >= 49));
+    if (s.ms > s.at && (miss || (force && changed) || fast || resume || bridge)) {
+      // Gradual curve: start the next segment on the previous frame.
+      // Sharp impact, shot or reversal: retain the new frame as well.
+      if (recPose(c, s, s.ms, s.prev, resume)) {
+        recOrigin(s, s.ms, s.prev);
+        save ||= !changed || age > 65;
+        if (!save) recFit(s, v, dt);
+      } else save = true;
+    }
+  }
+  if (save) {
+    c.write.push(s);
+    recOrigin(s, ms, v);
+  }
+  s.still = !save && v.every((x, i) => x === s.base[i]);
+  s.prev = v;
+  s.ms = ms;
+}
+function recHull(c, s, kind, hull, turret, F, V, force) {
+  const p = hull[F.pos], r = hull[F.rot], q = F.quat;
+  const v = [Math.round(p[V[0]] * 4), Math.round(p[V[1]] * 4), Math.round(p[V[2]] * 4),
+    Math.round(r[q[0]] * 10000), Math.round(r[q[1]] * 10000), Math.round(r[q[2]] * 10000), Math.round(r[q[3]] * 10000),
+    Math.round(turret[F.turn] * 4000), Math.round(turret[F.up] * 4000)];
+  // Opposite signs describe the same rotation. Keep the nearer hemisphere.
+  const a = s.prev;
+  if (a && v[3] * a[3] + v[4] * a[4] + v[5] * a[5] + v[6] * a[6] < 0) for (let i = 3; i <= 6; i++) v[i] = -v[i];
+  recObserve(c, s, kind, v, force);
+}
+// Close a pending straight segment before sending the buffer or changing rounds.
+function recLastPose(c, s) {
+  if (s && !s.still && s.ms > s.at && recPose(c, s, s.ms, s.prev)) recOrigin(s, s.ms, s.prev);
+}
+function recFlushMotion(c) {
+  if (REC.cur !== c) return;
+  recLastPose(c, c.camera); recLastPose(c, c.mine);
+  for (const e of REC.others.values()) recLastPose(c, e);
+}
+/** Inspect rendered frames up to 120 Hz, keeping only the points each track needs.
+ * Ignore the main menu's camera after leaving the battle. */
 function recCam(pos, rot, fov, view) {
   const c = REC.cur, now = performance.now(), V = window.__tkVec, F = window.__tkTank, own = REC.tank;
   REC.tank = null;
   if (c && own && view) c.view = view;
-  if (!c || !V || now - c.camAt < 49 || (c.view && view !== c.view)) return;
+  if (!c || !V || (c.view && view !== c.view)) return;
+  // A deadline instead of a fixed delay keeps 144 Hz from rounding down to 72.
+  if (now < c.due && !c.action && !c.shots?.size) return;
+  const ms = Math.round(now - c.t0);
+  if (ms === c.frame) return;
+  c.due = (c.due > now - REC_INTERVAL && now >= c.due ? c.due : now) + REC_INTERVAL;
+  if (ms - c.frame >= REC_GAP) recFlushMotion(c);
+  c.frame = ms;
+  c.write ||= [];
+  c.fresh = c.writer !== (c.next || c.out) || c.pend[0]?.finish;
+  const whole = (l, by) => l.map(x => Math.round(x * by));
+  const camera = [...whole(V.map(k => pos[k]), 2), ...whole(V.map(k => rot[k]), 4000)];
+  const zoom = Math.round(fov * 10000);
+  const action = c.action || (Number.isFinite(zoom) && c.zoom != null && Math.abs(zoom - c.zoom) > 10);
+  recObserve(c, c.camera ||= {}, 3, camera, action);
+  if (own && F) recHull(c, c.mine ||= {}, 4, own[0], own[1], F, V, action);
+  else recLastPose(c, c.mine);
+  for (const [hull, e] of F ? REC.others : []) {
+    if (!e.seen) {
+      recLastPose(c, e);
+      if (e.ms == null || ms - e.ms > 5000) REC.others.delete(hull);
+      continue;
+    }
+    e.seen = false;
+    try { recHull(c, e, 9, hull, e.turret, F, V, c.shots?.has(e.key)); }
+    catch (err) { REC.others.delete(hull); }
+  }
+  c.action = false;
+  c.shots?.clear();
+  recCommit(c);
+  if (c.off) return;
+  c.writer = c.next || c.out;
+  for (const s of c.write) recPose(c, s, ms, s.prev);
+  c.write.length = 0;
+  if (now - c.camAt < 49 && !action) return;
   c.camAt = now;
-  const xyz = (o) => [o[V[0]], o[V[1]], o[V[2]]], whole = (l, by) => l.map((x) => Math.round(x * by));
-  const all = [[3, [...whole(xyz(pos), 2), ...whole(xyz(rot), 4000)]], [5, whole([fov], 10000)]];
+  const all = [];
+  if (Number.isFinite(zoom)) { all.push([5, [zoom]]); c.zoom = zoom; }
   if (REC.fill != null) all.push([6, whole([REC.fill], 1000)]);
   if (REC.dot != null) all.push([8, whole([REC.dot], 10000)]);
   if (REC.aim) all.push([7, [...whole(REC.aim.slice(0, 2), 20000), REC.aim[2]]]);
   REC.aim = null;
-  if (own && F) {
-    // (a rotation is the same with every sign turned round: the way that's closer to the last one)
-    const q = whole(F.quat.map((k) => own[0][F.rot][k]), 10000), last = c.quat || q;
-    c.quat = q.reduce((s, x, i) => s + x * last[i], 0) < 0 ? q.map((x) => -x) : q;
-    all.push([4, [...whole(xyz(own[0][F.pos]), 4), ...c.quat, ...whole([own[1][F.turn], own[1][F.up]], 4000)]]);
-  }
-  // (the others drawn since the last time; one that hasn't been for 5 s is gone: left, or its battle is over)
-  const others = [];
-  for (const [hull, e] of F ? REC.others : []) {
-    if (!e.seen) { if (++e.idle > 100) REC.others.delete(hull); continue; }
-    e.seen = false; e.idle = 0;
-    try {
-      const q = whole(F.quat.map((k) => hull[F.rot][k]), 10000), last = e.quat || q;
-      e.quat = q.reduce((s, x, i) => s + x * last[i], 0) < 0 ? q.map((x) => -x) : q;
-      others.push([e, [...whole(xyz(hull[F.pos]), 4), ...e.quat, ...whole([e.turret[F.turn], e.turret[F.up]], 4000)]]);
-    } catch (err) { REC.others.delete(hull); }
-  }
-  recCommit(c);
-  if (c.off) return;
-  for (const [kind, v] of all) if (v.every(Number.isFinite)) recEach(c, (w) => recNumbers(w, kind, Math.round(now - c.t0), v));
-  for (const [e, v] of others) if (v.every(Number.isFinite)) recEach(c, (w) => recOtherWrite(w, Math.round(now - c.t0), e, v));
+  for (const [kind, v] of all) if (v.every(Number.isFinite)) recEach(c, w => recNumbers(w, kind, ms, v));
 }
 
 /**
@@ -294,11 +445,14 @@ function recFps() {
 }
 /** What's new goes to main.js (over: the recording ends with it). */
 function recSend(c, over) {
+  recFlushMotion(c);
   recCommit(c);
   if (c.off || !c.key) return;
   const w = c.out;
   if (!w.n && !c.first && !over) return;
-  ipcRenderer.send('tk:replay-data', { key: c.key, first: c.first, over: !!over, at: c.at, from: c.start, end: c.at + w.last, bytes: w.buf.slice(0, w.n) });
+  // Still close the file at the round boundary and keep building the next round's base.
+  const stopped = c.failedKey === c.key;
+  if (!stopped || over) ipcRenderer.send('tk:replay-data', { key: c.key, first: c.first, motion: 1, over: !!over, at: c.at, from: c.start, end: c.at + w.last, bytes: stopped ? new Uint8Array(0) : w.buf.slice(0, w.n) });
   c.first = false;
   w.n = 0;
   c.sent = performance.now();
@@ -312,20 +466,42 @@ function recFinish(c, gone) {
   c.next = null;
   c.resAt = 0;
 }
+let recUnavailableKey = null;
 /** Every second, after matchTick: the match history's entry (hud._match) says which round this is. */
 function recTick() {
   const c = REC.cur;
-  if (!c) return;
+  if (!c) {
+    // A missing replayRec hook never opens a writer, so there won't be a
+    // storage failure or a Keep prompt to tell the player what happened.
+    const round = hud._match;
+    if (round?.key && !round.result && !round._staleDone && !window.__tkRec && recOn() && recUnavailableKey !== round.key) {
+      recUnavailableKey = round.key;
+      toast('Replay recorder unavailable. This battle isn’t being recorded.', 6000);
+    }
+    return;
+  }
   if (!recOn()) { recFinish(c, true); return; }
   const m = hud._match && hud._match.id === c.hex ? hud._match : null, now = performance.now();
   if (c.key && (!m || m.key !== c.key)) recFinish(c, false);
   if (c.off) return;
   // (no entry yet: the battle is still loading. After one: out of the battle)
   c.idle = m ? 0 : c.idle + 1;
-  if (c.idle > (c.had ? 15 : 300)) { recDrop(c); return; }
-  if (!c.key && m && !m.result) { c.key = m.key; c.start = m.start; c.first = c.had = true; c.sent = 0; recKeys.add(m.key); }
+  // The post-round countdown can outlast the normal 15 s exit grace.
+  const idleLimit = !c.had ? 300 : c.between ? 60 : 15;
+  if (c.idle > idleLimit) { recDrop(c); return; }
+  if (!c.key && m && !m.result && !m._continued && !m._staleDone) {
+    c.key = m.key;
+    c.start = c.roundAt == null ? m.start : c.at + c.roundAt;
+    c.roundAt = null;
+    c.first = c.had = true;
+    c.sent = 0;
+    // Keep recent keys for late failure notices after Continue. Lobby decisions
+    // for older rounds live separately until they have left the pending list.
+    if (recKeys.size >= 16) recKeys.delete(recKeys.values().next().value);
+    recKeys.add(m.key);
+  }
   if (!c.key) return;
-  if (m.result && !c.resAt) { recCommit(c); c.resAt = now; c.next = recCopy(c.base); }
+  if (m.result && !c.resAt) { recCommit(c); if (c.off) return; c.resAt = now; c.next ||= recCopy(c.base); }
   // (your rank and XP as the box at the top left shows them: when they changed)
   const u = recUser();
   if (u) { recCommit(c); if (!c.off) recEach(c, (w) => recNumbers(w, 10, Math.round(now - c.t0), u)); }
@@ -349,7 +525,17 @@ const endKeepSeen = new Set(); // (the rounds whose end screen showed Save repla
 const KEEP_NOTE_MS = 15000;
 let recPend = []; // (main.js tk:replay-pending: [{ key, map, mode, duration }])
 const recPendLabel = (p) => [p.map, modeShort(p.mode), p.duration == null ? '' : fmtDur(p.duration)].filter(Boolean).join(' ');
-const recPendAsk = () => ipcRenderer.invoke('tk:replay-pending').then((l) => { recPend = Array.isArray(l) ? l : []; recPendNotice(); }).catch(() => {});
+let recPendRequest = 0;
+const recPendAsk = () => {
+  const request = ++recPendRequest;
+  return ipcRenderer.invoke('tk:replay-pending').then(l => {
+    if (request !== recPendRequest) return;
+    recPend = Array.isArray(l) ? l : [];
+    const relevant = new Set(recPend.map(p => p.key));
+    for (const key of endKeepSeen) if (!recKeys.has(key) && !relevant.has(key)) endKeepSeen.delete(key);
+    recPendNotice();
+  }).catch(() => {});
+};
 ipcRenderer.on('tk:replay-pending', recPendAsk);
 recPendAsk();
 const KEEP_NOTE_ICON = '<svg viewBox="0 0 24 24" style="fill:currentColor;stroke:none"><path d="M8.500 5.500v13l10-6.500z"/></svg>';
@@ -433,7 +619,8 @@ function replayMaps() {
   const l = api && api.pics && store ? api.pics(store) : null;
   const first = new Map(); // (the first picture of each map: its create-battle one, else its default theme's)
   for (const x of Array.isArray(l) ? l : []) if (x && x.url && x.name && !first.has(x.name)) first.set(x.name, x.url);
-  if (first.size <= lobbyMaps.pictures.size) return;
+  if (![...first].some(([name, url]) => lobbyMaps.pictures.get(name) !== url)) return;
+  for (const [name, url] of lobbyMaps.pictures) if (!first.has(name)) first.set(name, url);
   lobbyMaps.pictures = first;
   ipcRenderer.send('tk:replay-maps', [...first].map(([name, url]) => ({ name, url })));
 }

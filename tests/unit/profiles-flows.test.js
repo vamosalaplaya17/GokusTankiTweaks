@@ -19,7 +19,7 @@ const KEY = '1a2b3c4d5e', KEY2 = '7f00aa11', KEY3 = 'abc123';
 const ALL_GROUPS = ['settings.battle', 'settings.control', 'keys', 'settings:audio'];
 
 /** main.js in the sandbox; `files` = what its data folder holds before the start; `wins` = the windows it sees. */
-function main({ files = null, wins = null } = {}) {
+function main({ files = null, wins = null, disk = null } = {}) {
   let dir;
   if (files) {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-unit-'));
@@ -28,7 +28,7 @@ function main({ files = null, wins = null } = {}) {
     for (const [n, v] of Object.entries(files)) fs.writeFileSync(path.join(ud, n), typeof v === 'string' ? v : JSON.stringify(v));
   }
   const electron = wins ? { BrowserWindow: { getAllWindows: () => wins, fromWebContents: () => null, getFocusedWindow: () => null } } : undefined;
-  const s = load('src/main.js', { expose: EXPOSE, stubs: STUBS, ...(dir ? { dir } : {}), ...(electron ? { electron } : {}) });
+  const s = load('src/main.js', { expose: EXPOSE, stubs: disk ? { ...STUBS, './disk': disk } : STUBS, ...(dir ? { dir } : {}), ...(electron ? { electron } : {}) });
   s.D = s.fns.DEFAULT_SETTINGS;
   s.pre = (key) => `${s.fns.userPrefix(key)}_`;
   /** profiles.json as written (the save timers run first). */
@@ -48,6 +48,126 @@ async function loggedIn(s, key, name, game = {}, id) {
 }
 const code = (o) => 'TKPROF1.' + zlib.deflateRawSync(Buffer.from(JSON.stringify(o))).toString('base64url');
 
+test('a failed profile write never confirms success and retries the newest edit without losing the previous file', async () => {
+  const real = require('../../src/disk.js');
+  let blocked = false;
+  const s = main({ disk: { ...real, write(file, ...args) {
+    if (blocked && file.endsWith('profiles.json')) throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+    real.write(file, ...args);
+  } } });
+  try {
+    const pg = await loggedIn(s, KEY, 'One');
+    s.flush();
+    const before = s.read('profiles.json');
+    const sent = () => s.got(pg, 'tk:prof-saved');
+    blocked = true;
+    s.send('tk:settings-set', pg, { custom: true }, { key: KEY, pid: '1', seq: 1 });
+    assert.deepEqual(sent(), []);
+    s.flush();
+    assert.equal(sent().at(-1).failed, true);
+    assert.deepEqual(s.read('profiles.json'), before);
+    s.send('tk:profile-game', pg, KEY, '1', { 'settings.battle.x': 'yes' }, 2);
+    assert.equal(sent().length, 1);
+    blocked = false;
+    s.flush();
+    assert.deepEqual(sent().at(-1), { pid: '1', name: 'Default', changed: true, seq: 2 });
+    const p = s.read('profiles.json').accounts[KEY].list[0];
+    assert.equal(p.client.custom, true);
+    assert.equal(p.game['settings.battle.x'], 'yes');
+  } finally { s.cleanup(); }
+});
+
+test('a device settings error warns once per outage and saves the latest changes on recovery', () => {
+  const wins = [], real = require('../../src/disk.js');
+  let blocked = true;
+  const s = main({ wins, disk: { ...real, write(file, ...args) {
+    if (blocked && file.endsWith('settings.json')) throw new Error('device busy');
+    real.write(file, ...args);
+  } } });
+  try {
+    const pg = s.page(1);
+    wins.push({ isDestroyed: () => false, webContents: pg.sender });
+    s.send('tk:settings-get', pg, { hash: null, game: {} });
+    s.send('tk:settings-set', pg, { darkBg: !s.D.darkBg });
+    s.flush();
+    s.flush();
+    assert.deepEqual(s.got(pg, 'tk:save-failed'), ['settings']);
+    s.send('tk:settings-set', pg, { custom: !s.D.custom });
+    blocked = false;
+    s.flush();
+    assert.equal(s.read('hud-settings.json').custom, !s.D.custom);
+    assert.equal(s.read('hud-settings.json').darkBg, !s.D.darkBg);
+  } finally { s.cleanup(); }
+});
+
+test('late client saves cannot follow the window into another account or profile', async () => {
+  const s = main();
+  try {
+    const pg = await loggedIn(s, KEY, 'One');
+    const { pid } = await s.invoke('tk:prof-new', pg, {});
+    s.send('tk:settings-set', pg, { custom: true }, { key: KEY, pid: '1' });
+    s.send('tk:settings-set', pg, { custom: true }, { key: KEY2, pid });
+    assert.equal(s.prof(KEY).client.custom, false);
+    s.send('tk:settings-set', pg, { custom: true }, { key: KEY, pid });
+    assert.equal(s.prof(KEY).client.custom, true);
+    assert.equal(s.prof(KEY, '1').client.custom, false);
+  } finally { s.cleanup(); }
+});
+
+test('preview, import and paste respect the recipient’s selection, graphics and shared replay quota', async () => {
+  const s = main();
+  try {
+    const pg = await loggedIn(s, KEY, 'One');
+    const game = { 'settings.battle.x': 'mine', 'settings.graphics.q': 'mine' };
+    s.send('tk:settings-set', pg, { darkBg: true, replayMax: '500' });
+    const text = code({ v: 1, name: 'Setup', parts: ['hud', 'features', 'gBattle', 'hud', 'unknown'],
+      client: { custom: true, darkBg: false, replayMax: '0' }, game: { 'settings.battle.x': 'other', 'settings.graphics.q': 'other' } });
+    const before = s.acct(KEY);
+    const preview = await s.invoke('tk:prof-preview', pg, text);
+    assert.equal(preview.name, 'Setup');
+    assert.deepEqual(preview.parts.map(x => x.id), ['hud', 'features', 'gBattle']);
+    for (const bad of ['TKPROF1.aaaaaaaa', code({ v: 1, client: {}, parts: 'hud' }), code({ v: 1, client: [] })]) {
+      assert.ok((await s.invoke('tk:prof-preview', pg, bad)).error);
+    }
+    assert.ok((await s.invoke('tk:prof-import', pg, game, text, [])).error);
+    assert.ok((await s.invoke('tk:prof-paste', pg, '1', game, text, ['gAudio'])).error);
+    assert.deepEqual(s.acct(KEY), before);
+    const { pid } = await s.invoke('tk:prof-import', pg, game, text, ['hud']);
+    const p = s.prof(KEY);
+    assert.equal(p.client.custom, true);
+    assert.equal(p.client.darkBg, true);
+    assert.deepEqual(p.game, game);
+    await s.invoke('tk:prof-paste', pg, pid, game, text, ['features', 'gBattle']);
+    const pasted = s.prof(KEY);
+    assert.equal(pasted.client.darkBg, false);
+    assert.equal(pasted.client.replayMax, '500');
+    assert.deepEqual(pasted.game, { ...game, 'settings.battle.x': 'other' });
+    assert.equal(s.prof(KEY, '1').client.custom, false);
+  } finally { s.cleanup(); }
+});
+
+test('main import previews the selected profile, rejects a stale choice and can copy just the HUD', async () => {
+  const s = main();
+  try {
+    const a = await loggedIn(s, KEY, 'Main', {}, 1);
+    await s.invoke('tk:acc-save', a, { key: KEY, name: 'Main', hash: 'test' });
+    const b = await loggedIn(s, KEY2, 'Two', {}, 2);
+    const old = (await s.invoke('tk:prof-list', b)).source;
+    const { pid } = await s.invoke('tk:prof-new', a, {});
+    s.send('tk:settings-set', a, { custom: true, darkBg: false });
+    const { source } = await s.invoke('tk:prof-list', b);
+    assert.equal(source.id, pid);
+    assert.equal(source.name, s.prof(KEY).name);
+    assert.ok(source.parts.some(p => p.id === 'hud'));
+    const before = s.acct(KEY2);
+    assert.ok((await s.invoke('tk:prof-from-main', b, {}, 'current', ['hud'], old)).error);
+    assert.deepEqual(s.acct(KEY2), before);
+    const result = await s.invoke('tk:prof-from-main', b, {}, 'current', ['hud'], source);
+    assert.equal(result.reload, true);
+    assert.equal(s.prof(KEY2).client.custom, true);
+    assert.equal(s.prof(KEY2).client.darkBg, true);
+  } finally { s.cleanup(); }
+});
 test('the first profile ever: the settings you had and the game\'s storage, as they are (the PC\'s vsync stays the PC\'s)', async () => {
   const s = main({ files: { 'hud-settings.json': { tabAway: false, darkBg: false, vsync: false } } });
   try {
@@ -203,6 +323,7 @@ test('client settings: into the profile in use only, the PC\'s keys out, other w
     assert.equal(s.got(b, 'tk:settings').length, 0, 'another account\'s window: nothing');
     assert.equal(s.prof(KEY2).client.darkBg, s.D.darkBg);
     s.send('tk:settings-set', a, { playTiles: { x: 1 }, menu: { x: 5 } });
+    s.flush();
     assert.equal(s.got(a, 'tk:prof-saved').at(-1).changed, false, 'only what the client learnt / a dragged window: "Saved" stays calm');
     const n = s.got(a, 'tk:prof-saved').length;
     s.send('tk:settings-set', a, { darkBg: false });

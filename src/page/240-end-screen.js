@@ -45,8 +45,13 @@ ${root} .BattleKillBoardComponentStyle-tableContainer table tbody tr { width: 71
 .BattleKillBoardComponentStyle-tableContainer table tbody::-webkit-scrollbar { width: .35em; }
 .BattleKillBoardComponentStyle-tableContainer table tbody::-webkit-scrollbar-track { background: rgba(255,255,255,.12); border: 0; border-radius: .2em; }
 .BattleKillBoardComponentStyle-tableContainer table tbody::-webkit-scrollbar-thumb { background: rgb(188,188,188); border-radius: .2em; }
-/* the game's VICTORY header at the top: its result and score are in the client's strip above the columns */
-${root} .BattleResultHeaderComponentStyle-accountTeams { visibility: hidden !important; }
+/* Keep the game's result until the replacement has the player's score. */
+html:not([data-tk-endsolid]) body:has(> [data-tk-endbar]) .BattleResultHeaderComponentStyle-accountTeams { visibility: hidden !important; }
+/* Wrap whole groups first, then individual stats for unusually long breakdowns.
+   The single-line divider from history would sit on its own between lines. */
+[data-tk-mystats] { flex-wrap: wrap; gap: .8em 3em; }
+[data-tk-mystats] > span:empty { display: none !important; }
+[data-tk-mystats] > span:first-child { flex-wrap: wrap; justify-content: center; row-gap: .8em !important; }
 /* the ESC / SPACE buttons: the panel's dark glass behind them (a layer under the game's own look) */
 ${root} [class*="BattleResultNavigationComponentStyle-button"] { position: relative; isolation: isolate; }
 ${root} [class*="BattleResultNavigationComponentStyle-button"]::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
@@ -101,17 +106,22 @@ body:not(:has(.BattleKillBoardComponentStyle-tableContainer)) :is([data-tk-mysta
   try { endBar(on && !solid); } catch (e) { hud.warn('end screen bar', e); }
   try { if (on) gsAlign(); } catch (e) { hud.warn('end screen GS', e); }
   try { legacyEndTick(); } catch (e) { hud.warn('legacy end screen', e); }
-  try { endFit(table || null); } catch (e) { hud.warn('end screen rows', e); }
   const s = hud._myEnd !== undefined ? hud._myEnd : hud._my; // (_myEnd: the replay window, as counted in the battle)
   const r = table && table.getBoundingClientRect();
   const docEl2 = document.documentElement;
-  if (!table || !s || !r.width) { if (box) box.remove(); docEl2.removeAttribute('data-tk-mystatson'); endBoxCorners(null); return; }
+  if (!table || !s || !r.width) {
+    if (box) box.remove();
+    docEl2.removeAttribute('data-tk-mystatson');
+    endBoxCorners(null);
+    if (r?.width) endFit(table);
+    return;
+  }
   if (!box) {
     box = document.createElement('div');
     box.setAttribute('data-tk-mystats', '');
     // (the results panel's footer: right under it, as wide, the same glass, a thin line between; the panel's bottom
     // corners square while it's there: html[data-tk-mystatson])
-    box.style.cssText = 'position:fixed;z-index:2147480000;display:flex;align-items:center;justify-content:center;gap:2.2em;box-sizing:border-box;padding:.75em 1.6em;'
+    box.style.cssText = 'position:fixed;z-index:2147480000;display:flex;align-items:center;justify-content:center;box-sizing:border-box;padding:.75em 1.6em;'
       + 'border-radius:0 0 .6em .6em;background:rgba(3,14,22,.8);border-top:1px solid rgba(191,213,255,.14);box-shadow:0 .9em 2em rgba(0,0,0,.45);color:#fff;pointer-events:none;'
       + 'font-family:BaseFontMedium,FallbackFontMedium,RubikRegular,sans-serif;white-space:nowrap';
     document.body.append(box);
@@ -131,6 +141,8 @@ body:not(:has(.BattleKillBoardComponentStyle-tableContainer)) :is([data-tk-mysta
   // (the game draws the battle chat log over its results: the footer goes under it the same way, the part under the
   // chat log cut away (his find: the footer lay over the chat log). The footer sits on top of the page, so: clipped)
   for (const k in want) if (box.style[k] !== want[k]) box.style[k] = want[k];
+  // Measure after wrapping, before the footer and buttons follow the table's new bottom.
+  endFit(table);
   // (the chat log cut-out and the panel's look every frame while it's up: on the 250 ms tick it lay over the chat log
   // sliding in for a moment, and kept its colour while the game faded / dimmed the results, his find)
   box._table = table;
@@ -464,14 +476,12 @@ function gsAlign() {
     const spans = [...td.children].filter((x) => x.tagName === 'SPAN' && /GearScoreStyle-/.test(x.className));
     const main = spans.find((x) => !/bestGsLight/.test(x.className)) || spans[0];
     if (!main || !main.offsetWidth) continue;
-    const w = main.getBoundingClientRect().width;
-    rows.push({ td, main, spans });
-    if (w > widest) widest = w;
+    const mr = main.getBoundingClientRect();
+    rows.push({ tr: td.getBoundingClientRect(), mr, had: parseFloat(main.style.translate) || 0, spans });
+    if (mr.width > widest) widest = mr.width;
   }
-  for (const { td, main, spans } of rows) {
+  for (const { tr, mr, had, spans } of rows) {
     // (where the right edge goes: the widest number centred in the cell; on screen, minus the shift it has already)
-    const tr = td.getBoundingClientRect(), mr = main.getBoundingClientRect();
-    const had = parseFloat(main.style.translate) || 0;
     const want = tr.left + (tr.width + widest) / 2;
     const dx = Math.round((want - (mr.right - had)) * 10) / 10;
     const v = Math.abs(dx) < 0.3 ? '' : `${dx}px`;
@@ -485,7 +495,13 @@ function endBar(show) {
   const nav = window.__tkNav, store = lobbyStore();
   let s = null;
   try { if (thead && nav && nav.matchSnap && store) s = nav.matchSnap(store); } catch (e) { s = null; }
-  if (!thead || !s) { if (bar) bar.remove(); return; }
+  const me = s?.players?.find((p) => p.me);
+  // DM also has two team score fields set to zero. Use the actual roster.
+  const teamMode = !!me && s.players.some((p) => p.team === 'TEAM_A' || p.team === 'TEAM_B');
+  if (!me || (teamMode && (me.team !== 'TEAM_A' && me.team !== 'TEAM_B' || !s.teams))) {
+    if (bar) bar.remove();
+    return;
+  }
   if (!bar) {
     bar = document.createElement('div');
     bar.setAttribute('data-tk-endbar', '');
@@ -504,14 +520,17 @@ function endBar(show) {
   const own = custom && map && !custom.toLowerCase().startsWith(map.toLowerCase()) ? custom : '';
   const name = own || mapMode;
   const sub = own ? [mapMode, type].filter(Boolean).join(' · ') : type;
-  // the result: teams by score (yours white), without teams your place
-  const me = (s.players || []).find((p) => p.me);
+  // Prefer the saved finish. Otherwise keep the first result for this table
+  // so players leaving during the countdown don't change the standings.
+  const m = hud._match;
+  const final = m?.result && !m._continued && m.id === longHex(s.battle) && m.place && m.of ? m : null;
+  if (bar._table !== table || !s.done) { bar._table = table; bar._placing = null; }
+  const { place, of } = hud._placingEnd || final || bar._placing || matchPlacing(s.players, me, teamMode);
+  if (s.done && !bar._placing) bar._placing = { place, of };
   const ts = s.teams || {};
-  // (by the players' teams, as the match history: DM has team score fields too, 0 : 0 (it showed "DRAW 0 : 0"), 0.2.14)
-  const teamMode = (s.players || []).some((p) => p.team != null && /^TEAM_[AB]$/.test(String(p.team)));
   let res = '', col = '#fff', score = '';
-  if (me && teamMode) {
-    const a = +ts.TEAM_A || 0, b = +ts.TEAM_B || 0;
+  if (teamMode) {
+    const a = kNum(ts.TEAM_A) || 0, b = kNum(ts.TEAM_B) || 0;
     const mine = me.team === 'TEAM_A' ? a : b, other = me.team === 'TEAM_A' ? b : a;
     res = mine > other ? 'VICTORY' : mine < other ? 'DEFEAT' : 'DRAW';
     col = mine > other ? 'rgb(118,255,51)' : mine < other ? 'rgb(255,102,102)' : '#fff';
@@ -523,20 +542,21 @@ function endBar(show) {
     const blue = (tm) => (legacy ? tm === 'TEAM_B' : me.team === tm);
     const n = (v, tm) => `<span style="color:${blue(tm) ? 'rgb(96,164,255)' : 'rgb(255,112,92)'};opacity:${me.team === tm ? 1 : 0.55}">${v}</span>`;
     score = `${n(a, 'TEAM_A')}<span style="color:rgba(255,255,255,.35);padding:0 .3em">:</span>${n(b, 'TEAM_B')}`;
-  } else if (me) {
-    const place = 1 + (s.players || []).filter((p) => !p.me && p.score > me.score).length;
-    res = `#${place}`;
+  } else {
+    res = `#${place} / ${of}`;
     col = place === 1 ? 'rgb(255,204,0)' : '#fff';
   }
   const t = hud._bt;
-  const dur = t ? fmtDur((t.done ? t.end : Date.now()) - t.start) : '–';
+  const dur = t ? battleTimeText(t) : '–';
   const small = 'font-size:.72em;letter-spacing:.08em;color:rgba(191,213,255,.75);text-transform:uppercase';
+  const detail = (label, value) => `<span style="display:flex;flex-direction:column;align-items:flex-end;gap:.15em"><span style="${small}">${label}</span>`
+    + `<span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.15em;font-variant-numeric:tabular-nums">${value}</span></span>`;
   const html = `<span style="display:flex;flex-direction:column;gap:.15em;min-width:0"><span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.15em;overflow:hidden;text-overflow:ellipsis">${histEsc(name)}</span>`
-    + `<span style="${small}">${histEsc(sub)}</span></span>`
+    + `<span style="${small};overflow:hidden;text-overflow:ellipsis">${histEsc(sub)}</span></span>`
     + `<span style="display:flex;flex-direction:column;align-items:center;gap:.1em"><span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.6em;line-height:1.1;letter-spacing:.06em;color:${col}">${res}</span>`
     + `${score ? `<span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.9em;line-height:1.1;font-variant-numeric:tabular-nums">${score}</span>` : ''}</span>`
-    + `<span style="display:flex;flex-direction:column;align-items:flex-end;gap:.15em"><span style="${small}">Duration</span>`
-    + `<span style="font-family:BaseFontBold,FallbackFontBold,RubikRegular,sans-serif;font-size:1.15em;font-variant-numeric:tabular-nums">${dur}</span></span>`;
+    + '<span style="display:flex;justify-content:flex-end;gap:2em">'
+    + (teamMode ? detail('Team place', `#${place} / ${of}`) : '') + detail('Duration', dur) + '</span>';
   if (bar._html !== html) { bar._html = html; bar.innerHTML = html; }
   // in the panel's empty top (from its top edge to the column titles), with the table's side padding
   const r = table.getBoundingClientRect(), hr = thead.getBoundingClientRect();
@@ -557,7 +577,7 @@ function endBar(show) {
 }
 /*
  * Screenshot button (0.2.25, his wish; setting endShot): a square of the panel's glass with a camera, under the
- * results panel (its stats footer) at the right, the right edges in line (0.3.0, his wish; right of the panel before). A click saves the window as it is (without the button) to Pictures\Goku's Tanki Tweaks
+ * results panel (its stats footer), just left of Save replay when present. A click saves the window as it is (without the buttons) to Pictures\Goku's Tanki Tweaks
  * (main.js tk:shot), named after the battle and the time. The button turns into a card with the picture (a click shows the file),
  * then back (0.3.0, his wish: the button flashed (gone while the file was written), the note beside it looked plain).
  * A div, not a button: a focused button would take Space, the end screen's Continue.
@@ -569,9 +589,13 @@ function endShotButton() {
   try { endKeepButton(); } catch (e) { hud.warn('end screen save replay', e); }
   let b = document.querySelector('[data-tk-endshot]');
   // (gone in the last second like the client's other parts, 0.3.1 his find: the game's own black results then)
-  const table = settings.endShot !== false && !document.documentElement.hasAttribute('data-tk-endsolid') && document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
+  const table = !document.documentElement.hasAttribute('data-tk-endsolid') && document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
   const r = table && table.getBoundingClientRect();
-  if (!r || !r.width) { if (b) { b.remove(); shotCardGone(); } return; }
+  if (!r || !r.width || settings.endShot === false) {
+    if (b) { b.remove(); shotCardGone(); }
+    if (r && r.width) endShotPlace(table, null);
+    return;
+  }
   const fresh = !b;
   const fs = parseFloat(getComputedStyle(table).fontSize) || 16;
   if (!b) {
@@ -594,26 +618,33 @@ function endShotButton() {
   const foot = fresh && document.querySelector('[data-tk-mystats]');
   if (foot && foot._table) endFooterFollow(foot);
 }
-/** The button's place, also every frame with the footer (endFooterFollow): under it, under the chat log, as see-through as the panel (look). */
+/** Lay out the actions from the right edge of the footer. The screenshot card grows to the left without moving Save replay. */
 function endShotPlace(table, b = document.querySelector('[data-tk-endshot]'), look = null) {
+  const keep = document.querySelector('[data-tk-endkeep]');
+  if (!b && !keep) return;
   const r = table.getBoundingClientRect();
-  if (!b || !r.width) { endKeepPlace(table, undefined, look); return; }
-  const fs = parseFloat(b.style.fontSize) || 16, size = SHOT_SIZE * fs;
+  if (!r.width) return;
+  const fs = parseFloat((keep || b).style.fontSize) || 16, size = SHOT_SIZE * fs;
   const foot = document.querySelector('[data-tk-mystats]');
-  const left = Math.round(r.right - size);
-  // (never out of the window)
   const top = Math.round(Math.min(r.bottom + (foot ? foot.offsetHeight : 0) + SHOT_GAP * fs, innerHeight - size - 4));
-  const want = { left: `${left}px`, top: `${top}px`, clipPath: endUnderChat({ left, right: left + size, width: size, top, bottom: top + size }), ...(look || (foot ? {} : { opacity: '', filter: '' })) };
-  for (const k in want) if (b.style[k] !== want[k]) b.style[k] = want[k];
-  // the card in its place: the same right edge and top
+  const fade = look || (foot ? {} : { opacity: '', filter: '' });
+  const place = (el, right, width) => {
+    const left = Math.round(right - width);
+    const want = { left: `${left}px`, top: `${top}px`, clipPath: endUnderChat({ left, right: left + width, width, top, bottom: top + size }), ...fade };
+    for (const k in want) if (el.style[k] !== want[k]) el.style[k] = want[k];
+    return left;
+  };
+  const right = keep ? place(keep, r.right, keep.offsetWidth) - SHOT_GAP * fs : r.right;
+  if (!b) return;
+  place(b, right, size);
   const c = shotCard && shotCard.el;
-  if (!c || !c.isConnected) { endKeepPlace(table, undefined, look); return; }
-  const w = c.offsetWidth, h = c.offsetHeight, cl = Math.round(r.right - w), ct = Math.min(top, Math.round(innerHeight - h - 4));
-  const at = { fontSize: `${fs}px`, left: `${cl}px`, top: `${ct}px`, clipPath: endUnderChat({ left: cl, right: cl + w, width: w, top: ct, bottom: ct + h }) };
-  if ('filter' in want) at.filter = want.filter;
-  if ('opacity' in want && !shotCard.going) at.opacity = want.opacity;
+  if (!c || !c.isConnected) return;
+  // Keep the right edge fixed even as the thumbnail loads and changes the card's width.
+  const w = c.offsetWidth, h = c.offsetHeight, ct = Math.min(top, Math.round(innerHeight - h - 4));
+  const at = { fontSize: `${fs}px`, right: `${innerWidth - right}px`, top: `${ct}px`, clipPath: endUnderChat({ left: right - w, right, width: w, top: ct, bottom: ct + h }) };
+  if ('filter' in fade) at.filter = fade.filter;
+  if ('opacity' in fade && !shotCard.going) at.opacity = fade.opacity;
   for (const k in at) if (c.style[k] !== at[k]) c.style[k] = at[k];
-  endKeepPlace(table, undefined, look);
 }
 /** The picture's name: "Tanki Island CTF 2026-12-06 21-14-05". */
 function endShotName() {
@@ -628,7 +659,7 @@ let shotCard = null; // { el, over, going } (over: the mouse is on it, it stays)
 const SHOT_CSS = `
 [data-tk-shotnote] { position: fixed; z-index: 2147480000; display: flex; align-items: center; gap: .75em; box-sizing: border-box; height: 3.6em; padding: .35em 1em .35em .35em; border-radius: .6em;
   background: rgba(3,14,22,.88); border: 1px solid rgba(191,213,255,.16); box-shadow: 0 .6em 2em rgba(0,0,0,.45); color: #fff; white-space: nowrap; user-select: none;
-  font-family: BaseFontMedium, FallbackFontMedium, RubikRegular, sans-serif; transition: border-color .15s, background .15s, opacity .2s; animation: tk-shotin .2s ease-out; }
+  font-family: BaseFontMedium, FallbackFontMedium, RubikRegular, sans-serif; transition: border-color .15s, background .15s, opacity .2s; transform-origin: right center; animation: tk-shotin .2s ease-out; }
 [data-tk-shotnote][data-file] { cursor: pointer; }
 [data-tk-shotnote][data-file]:hover { border-color: rgba(191,213,255,.4); background: rgba(14,30,42,.94); }
 [data-tk-shotnote] img { display: block; height: 100%; border-radius: .35em; box-shadow: 0 0 0 1px rgba(191,213,255,.18); }
@@ -637,7 +668,7 @@ const SHOT_CSS = `
 [data-tk-shotnote] b { font-size: .95em; font-weight: normal; }
 [data-tk-shotnote] small { font-size: .78em; color: rgba(191,213,255,.65); transition: color .15s; }
 [data-tk-shotnote][data-file]:hover small { color: #76ff33; }
-@keyframes tk-shotin { from { opacity: 0; transform: translateX(.8em); } }`;
+@keyframes tk-shotin { from { opacity: 0; transform: scale(.94); } }`;
 function shotCardGone() { if (shotCard) { shotCard.el.remove(); shotCard = null; } }
 /** The card where the button was; thumb: the picture (a data address) or null. */
 function shotCardShow(b, thumb) {
@@ -708,7 +739,7 @@ async function endShotTake(b) {
   b.animate([{ opacity: 0 }, {}], 200);
 }
 /*
- * Save replay (0.3.1, his wish 2026-12-10; Record battles: Manual): the screenshot button's glass, left of it, with its words (no tip). A click keeps this round's
+ * Save replay (0.3.1, his wish 2026-12-10; Record battles: Manual): right of the screenshot button, with its words (no tip). A click keeps this round's
  * replay (main.js tk:replay-keep: still being recorded = kept as it ends), again = not kept. Not clicked: not kept, the lobby's notice doesn't ask about
  * a round whose end screen showed it (0.3.4, his wish: endKeepSeen, 185 recPendNotice; it asks only about battles left before their result).
  * 0.3.4 (his "i often end up forgetting"): until it's clicked it's green with a soft pulse round it; saved: calm again.
@@ -718,6 +749,24 @@ const KEEP_ICON = {
   done: '<svg viewBox="0 0 24 24" width="1.15em" height="1.15em" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19.5 7"/></svg>',
 };
 let endKeepWas = { key: null, on: false }; // (this round's: kept or not, also when the button is made again)
+async function endKeepChange(round) {
+  if (round.busy) return;
+  round.busy = true;
+  const saving = !round.on;
+  try {
+    const res = await ipcRenderer.invoke('tk:replay-keep', round.key, saving ? 'keep' : 'undo');
+    if (res === 'later' || res === (saving ? 'kept' : 'waits')) {
+      round.on = saving;
+      endKeepSeen.add(round.key);
+      return;
+    }
+  } catch (e) { /* allow another attempt below */ }
+  finally { round.busy = false; }
+  // If saving failed and a copy still waits, offer it in the lobby instead
+  // of treating an explicit save attempt like an untouched button.
+  if (saving) endKeepSeen.delete(round.key);
+  toast(saving ? 'Could not save the replay. Try again.' : 'Could not undo the replay save.', 4000);
+}
 const KEEP_RING = (a, r) => `0 .6em 2em rgba(0,0,0,.45), 0 0 0 ${r}em rgba(118,255,51,${a})`;
 function endKeepButton() {
   let b = document.querySelector('[data-tk-endkeep]');
@@ -725,9 +774,13 @@ function endKeepButton() {
   const table = recMode() === 'manual' && m && m.result && recKeys.has(m.key) && !document.documentElement.hasAttribute('data-tk-endsolid')
     && document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
   const r = table && table.getBoundingClientRect();
-  if (!r || !r.width) { if (b) b.remove(); return; }
-  if (endKeepWas.key !== m.key) endKeepWas = { key: m.key, on: false };
-  endKeepSeen.add(m.key);
+  if (!r || !r.width) { if (b) { b._pulse?.cancel(); b.remove(); } return; }
+  if (endKeepWas.key !== m.key) {
+    endKeepWas = { key: m.key, on: false };
+    endKeepSeen.add(m.key);
+    if (b) { b._pulse?.cancel(); b.remove(); b = null; }
+  }
+  const round = endKeepWas;
   if (!b) {
     b = document.createElement('div');
     b.setAttribute('data-tk-endkeep', '');
@@ -736,14 +789,14 @@ function endKeepButton() {
       + 'font-family:BaseFontMedium,FallbackFontMedium,RubikRegular,sans-serif;cursor:pointer;user-select:none;transition:border-color .15s,color .15s,background .15s';
     b.innerHTML = '<span class="i" style="display:flex"></span><span class="t" style="font-size:.9em"></span>';
     const look = (over) => {
-      const on = endKeepWas.on;
+      const on = round.on;
       b.style.borderColor = on ? 'rgba(118,255,51,.55)' : over ? 'rgba(118,255,51,.95)' : 'rgba(118,255,51,.7)';
       b.style.color = on ? '#76ff33' : '#fff';
       b.style.background = on ? (over ? 'rgba(20,40,54,.9)' : 'rgba(3,14,22,.8)') : over ? 'rgba(40,84,22,.95)' : 'rgba(24,54,18,.9)';
       const i = b.querySelector('.i');
       i.innerHTML = on ? KEEP_ICON.done : KEEP_ICON.save;
       i.style.color = '#76ff33';
-      b.querySelector('.t').textContent = on ? 'Replay saved' : 'Save replay';
+      b.querySelector('.t').textContent = round.busy ? (on ? 'Undoing…' : 'Saving…') : on ? 'Replay saved' : 'Save replay';
       // (a ring that grows and fades round it, every 1.6 s, while it isn't saved)
       if (!on && !b._pulse) b._pulse = b.animate([{ boxShadow: KEEP_RING(.55, 0) }, { boxShadow: KEEP_RING(0, .6) }], { duration: 1600, iterations: Infinity, easing: 'ease-out' });
       if (on && b._pulse) { b._pulse.cancel(); b._pulse = null; }
@@ -754,34 +807,18 @@ function endKeepButton() {
     for (const type of ['pointerdown', 'mousedown', 'mouseup']) b.addEventListener(type, (e) => e.stopPropagation());
     b.addEventListener('click', async (e) => {
       e.stopPropagation();
-      if (b._busy) return;
-      b._busy = true;
-      const key = endKeepWas.key, on = !endKeepWas.on;
-      const res = await ipcRenderer.invoke('tk:replay-keep', key, on ? 'keep' : 'undo').catch(() => 'gone');
-      b._busy = false;
-      if (endKeepWas.key !== key) return;
-      endKeepWas.on = on && res !== 'gone';
+      if (round.busy || round !== endKeepWas) return;
+      const change = endKeepChange(round);
       look(b.matches(':hover'));
+      await change;
+      const current = document.querySelector('[data-tk-endkeep]');
+      if (current && round === endKeepWas) current._look(current.matches(':hover'));
     });
     look(false);
     document.body.append(b);
   }
   const fs = parseFloat(getComputedStyle(table).fontSize) || 16;
   if (b.style.fontSize !== `${fs}px`) b.style.fontSize = `${fs}px`;
-  endKeepPlace(table, b);
-}
-/** Left of the screenshot button, on its line (without it: where it would be); as see-through as the panel (look). */
-function endKeepPlace(table, b = document.querySelector('[data-tk-endkeep]'), look = null) {
-  const r = table.getBoundingClientRect();
-  if (!b || !r.width) return;
-  const fs = parseFloat(b.style.fontSize) || 16, size = SHOT_SIZE * fs, w = b.offsetWidth;
-  const shot = document.querySelector('[data-tk-endshot]'), foot = document.querySelector('[data-tk-mystats]'), card = shotCard && shotCard.el && shotCard.el.isConnected ? shotCard.el : null;
-  // (beside the screenshot's card while that shows)
-  const right = Math.min(shot && shot.style.left ? parseFloat(shot.style.left) - SHOT_GAP * fs : r.right, card && card.style.left ? parseFloat(card.style.left) - SHOT_GAP * fs : Infinity);
-  const left = Math.round(right - w);
-  const top = Math.round(Math.min(r.bottom + (foot ? foot.offsetHeight : 0) + SHOT_GAP * fs, innerHeight - size - 4));
-  const want = { left: `${left}px`, top: `${top}px`, clipPath: endUnderChat({ left, right: left + w, width: w, top, bottom: top + size }), ...(look || (foot ? {} : { opacity: '', filter: '' })) };
-  for (const k in want) if (b.style[k] !== want[k]) b.style[k] = want[k];
 }
 /*
  * Many players: each team scrolls on its own like in Tab (0.2.25, his wish; with and without Legacy Team Colors; a deathmatch's one list too), titles,
@@ -807,7 +844,9 @@ function endFit(box) {
   const em = parseFloat(getComputedStyle(box).fontSize) || 16;
   // (the panel from its top without the rows: strip, titles, the space between the teams; 5.5em: your stats under it, then the
   // screenshot button)
-  const under = 5.5 + (settings.endShot !== false ? SHOT_SIZE + SHOT_GAP : 0);
+  const foot = box.ownerDocument?.querySelector('[data-tk-mystats]');
+  const buttons = settings.endShot !== false || box.ownerDocument?.querySelector('[data-tk-endkeep]');
+  const under = Math.max(5.5, (foot?.offsetHeight || 0) / em + 1) + (buttons ? SHOT_SIZE + SHOT_GAP : 0);
   const rest = box.getBoundingClientRect().top + box.offsetHeight - bodies.reduce((h, b) => h + b.el.offsetHeight, 0);
   const room = Math.max(4, Math.floor(Math.min(innerHeight * LEGACY_TAB_ROWS, innerHeight - rest - under * em) / (END_ROW * em)));
   const show = bodies.length === 2 ? legacyTabShare(bodies[0].n, bodies[1].n, room) : [room];

@@ -113,17 +113,22 @@ const webFontOk = new Set();
 function webFontLoad(name) {
   if (!isWebFont(name)) return Promise.resolve(true);
   if (!webFontJobs.has(name)) {
-    webFontJobs.set(name, (async () => {
+    const job = (async () => {
       const faces = await ipcRenderer.invoke('tk:font', name);
-      if (!Array.isArray(faces) || !faces.length) { webFontJobs.delete(name); return false; } // (tried again later)
-      for (const f of faces) {
-        const face = new FontFace(`tk ${name}`, f.data, f.range ? { unicodeRange: f.range } : {});
-        await face.load();
-        document.fonts.add(face);
-      }
+      if (!Array.isArray(faces) || !faces.length) return false;
+      const loaded = await Promise.all(faces.map(f =>
+        new FontFace(`tk ${name}`, f.data, f.range ? { unicodeRange: f.range } : {}).load()));
+      for (const face of loaded) document.fonts.add(face);
       webFontOk.add(name);
       return true;
-    })().catch(() => { webFontJobs.delete(name); return false; }));
+    })().catch(() => false);
+    webFontJobs.set(name, job);
+    // The preview may start the download before the player picks the font.
+    // Notify once per job and avoid retrying a failed download for every glyph.
+    job.then(ok => {
+      if (!ok) { setTimeout(() => webFontJobs.delete(name), 15000); return; }
+      if (hud.chatFontName() === name) { hud.requestRebuild(); chatLookCss(); }
+    });
   }
   return webFontJobs.get(name);
 }
@@ -132,6 +137,7 @@ const CHAT_TOP_GAP = 5; // (px kept free above the chat history: its top edge st
 const END_HIDE = new Set(['radar', 'score', 'fund', 'overdrive', 'sideButtons', 'effects', 'supplies', 'emoteButton', 'ownBars']);
 // (the key that hides / shows the whole HUD in a battle, hudToggleAll; a var up here: TWEAK_KEYS and save() use it)
 var HUD_HIDE_KEY = { code: 'KeyV' };
+var HUD_WHEEL_KEY = { code: 'KeyH', alt: true };
 var FRIENDS_KEY = { code: 'KeyF' }; // (opens the friends list in the lobby, friendsKeyScreen)
 var HISTORY_KEY = { code: 'KeyM' }; // (main menu, battle list: opens / closes the match history)
 var GARAGE_KEY = { code: 'KeyG' }; // (main menu, battle list: opens the garage, garageKeyScreen)

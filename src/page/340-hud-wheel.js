@@ -5,7 +5,6 @@
  * letting go of the key (or a click) switches to it; the middle or Esc keeps the current one. Switching turns the
  * custom battle interface on, like choosing a preset in F8.
  */
-var HUD_WHEEL_KEY = { code: 'KeyH', alt: true };
 var WHEEL_ICON = '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.6"/><path d="M12 3.5v6.1M12 14.4v6.1M3.5 12h6.1M14.4 12h6.1"/>';
 function hudWheelIds() {
   const p = settings.presets || {};
@@ -119,11 +118,12 @@ function wheelKeyIs(e, k) {
   return !!k && e.code === k.code && e.ctrlKey === !!k.ctrl && e.altKey === !!k.alt && e.shiftKey === !!k.shift && !e.metaKey;
 }
 window.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   if (wheelSt.el && e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); wheelSt.hover = -1; wheelClose(false); return; }
   const k = ownKey('hudWheelKey', HUD_WHEEL_KEY);
   if (keyWait || !wheelKeyIs(e, k)) return;
-  const a = document.activeElement;
-  if (a && (a.isContentEditable || /^(INPUT|TEXTAREA)$/.test(a.tagName)) && !k.ctrl && !k.alt) return;
+  const a = shortcutFocus();
+  if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
   e.preventDefault(); e.stopImmediatePropagation();
   if (e.repeat || wheelSt.down) return; // (held: the key repeats; the wheel opens once, from the timer)
   if (wheelSt.el) { wheelSt.hover = -1; wheelClose(false); return; } // (pressed again while it's open: closes it)
@@ -163,13 +163,14 @@ function hudToggleAll(on) {
   if (!layerHooked()) { try { hud.requestRebuild(); } catch (e) { hud.warn('hide HUD rebuild', e); } }
 }
 window.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   const k = ownKey('hudHideKey', HUD_HIDE_KEY);
   // (while Alt turns the end screen's camera, the key works with Alt held too: Alt belongs to the camera then, 0.2.18, his wish)
   const hit = wheelKeyIs(e, k) || (!!k && !k.alt && e.altKey && orbitTurning()
     && wheelKeyIs({ code: e.code, ctrlKey: e.ctrlKey, altKey: false, shiftKey: e.shiftKey, metaKey: e.metaKey }, k));
   if (keyWait || panel || editLayer || !hit) return;
-  const a = document.activeElement;
-  if (a && (a.isContentEditable || /^(INPUT|TEXTAREA)$/.test(a.tagName))) return;
+  const a = shortcutFocus();
+  if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
   if (!hud._allHidden && !accInBattle()) return;
   // (not in the end screen's last second: the game's own results look, everything shows)
   if (document.documentElement.hasAttribute('data-tk-endsolid')) return;
@@ -185,5 +186,18 @@ window.addEventListener('keyup', (e) => {
 }, true);
 // (the window losing focus with the key held: nothing switches)
 // (an open wheel stays: it closes only as above)
-window.addEventListener('blur', () => { if (wheelSt.down && !wheelSt.el) { clearTimeout(wheelSt.timer); wheelSt.timer = 0; wheelSt.down = false; } });
+function clearShortcutState() {
+  clearTimeout(wheelSt.timer);
+  wheelSt.timer = 0;
+  wheelSt.down = false;
+  hudHideDown = '';
+  blKeysDown.clear();
+  blCancelMove();
+  blWheelSum = 0;
+  fieldDowns.clear();
+  shieldDowns.clear();
+  if (hud._escHold) escHoldEnd();
+}
+window.addEventListener('blur', clearShortcutState);
+document.addEventListener('visibilitychange', () => { if (document.hidden) clearShortcutState(); });
 

@@ -23,6 +23,66 @@ function storeIn(dir, how = () => 'keep', over = {}) {
 const rec = (s, key, wc = 7) => s.data(wc, { key, first: true, at: 1, from: 1, end: 2, bytes: new Uint8Array(Buffer.alloc(500, 3)) }, {});
 const end = (s, key, wc = 7) => s.data(wc, { key, over: true, end: 3, bytes: new Uint8Array(0) });
 
+test('short writes, a full disk and recovery on Continue preserve completed frames and Manual choice', () => {
+  const dir = tmp(), warnings = [];
+  try {
+    let remaining = Infinity;
+    const s = storeIn(dir, () => 'ask', {
+      failed: (...args) => warnings.push(args),
+      write(fd, buf, off, len, pos) {
+        if (!remaining) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+        const n = fs.writeSync(fd, buf, off, Math.min(7, len, remaining), pos);
+        remaining -= n;
+        return n;
+      },
+    });
+    const k = HEX + '-1700000000001', next = HEX + '-1700000000002';
+    remaining = 2;
+    assert.equal(rec(s, k), false);
+    assert.deepEqual(files(dir), []);
+    assert.equal(s.busy(), false);
+    remaining = Infinity;
+    rec(s, k);
+    remaining = 9;
+    for (let i = 0; i < 2; i++) s.data(7, { key: k, bytes: new Uint8Array(300) });
+    end(s, k);
+    assert.deepEqual(warnings, [[7, k, 'full', true]]);
+    assert.equal(s.busy(), false);
+    assert.equal(s.keep(k, 'keep'), 'kept');
+    const read = key => R.read(fs.readFileSync(s.byName(key)));
+    assert.deepEqual(read(k).raw, Buffer.alloc(500, 3));
+    assert.equal(read(k).cut, false, 'no torn frame left behind');
+    assert.ok(!read(k).meta.end);
+    remaining = Infinity;
+    rec(s, next); end(s, next);
+    assert.equal(s.keep(next, 'keep'), 'kept');
+    assert.equal(read(next).meta.end, 3);
+    assert.deepEqual(read(next).raw, Buffer.alloc(500, 3));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+test('Manual prompts, keeps and next-battle cleanup follow the recording account across windows and restarts', () => {
+  const dir = tmp();
+  try {
+    const accounts = { 7: 'a1', 8: 'b2', 9: 'a1' };
+    const open = () => storeIn(dir, () => 'ask', { account: wc => accounts[wc] });
+    const k = HEX + '-1700000000001', next = HEX2 + '-1700000000002';
+    const s = open();
+    s.data(7, { key: k, first: true, at: 1, bytes: new Uint8Array(100) }, { acc: 'a1' });
+    assert.equal(s.keep(k, 'keep', 0, 8), 'gone');
+    end(s, k, 7);
+    accounts[7] = 'b2';
+    assert.deepEqual(s.pending(7), []);
+    assert.deepEqual(s.pending(9).map(x => x.key), [k]);
+    assert.equal(s.keep(k, 'drop', 0, 7), 'gone');
+    rec(s, next, 7); end(s, next, 7);
+    assert.deepEqual(s.pending(7).map(x => x.key), [next]);
+    const reopened = open();
+    assert.deepEqual(reopened.pending(8).map(x => x.key), [next]);
+    assert.equal(reopened.keep(k, 'keep', 0, 9), 'kept');
+    assert.equal(reopened.keep(k, 'undo', 0, 8), 'gone');
+    assert.deepEqual(reopened.keys(), [k]);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
 test('replays, Manual: a finished recording waits (never listed, never played) until Keep / Discard; the end screen\'s keep while recording keeps it as it ends, and can be taken back', () => {
   const dir = tmp();
   try {
@@ -254,12 +314,12 @@ test('replays: only files named as the client names them count; a name that can\
 });
 
 test('main.js: Always keeps by the switches (score 0, left early), Manual asks, Never / switched off in the battle keeps; Unlimited = no limit; waiting ones go at the start and end', () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'main.js'), 'utf8');
+  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
   const cut = (from, to) => { const i = main.indexOf(from); assert.ok(i >= 0, from); return main.slice(i, main.indexOf(to, i) + to.length); };
   const replayModeOf = eval(`(${cut('(s) => ([\'never\'', ": 'manual');").replace(/;$/, '')})`);
-  const body = cut('  decide(e, id) {', "    return 'keep';\n  },");
-  const decide = (s, e) => new Function('webContents', 'settingsFor', 'settings', 'replayModeOf', 'e', 'id', `${body.replace(/^\s*decide\(e, id\) \{/, '').replace(/\},$/, '')}`)(
-    { fromId: () => ({ isDestroyed: () => false }) }, () => s, s, replayModeOf, e, 7);
+  const body = cut('  decide(e, id, acc) {', "    return 'keep';\n  },");
+  const decide = (s, e, owner) => new Function('webContents', 'settingsFor', 'settings', 'replayModeOf', 'e', 'id', 'acc', 'profileOf', `${body.replace(/^\s*decide\(e, id, acc\) \{/, '').replace(/\},$/, '')}`)(
+    { fromId: () => ({ isDestroyed: () => false }) }, () => s, s, replayModeOf, e, 7, 'a1', () => owner && { client: owner });
   assert.equal(replayModeOf({ replays: true }), 'always', 'the old switch on');
   assert.equal(replayModeOf({ replays: false }), 'manual', 'nothing chosen: Manual (his wish 2026-12-11)');
   assert.equal(replayModeOf({ replays: true, replayMode: 'manual' }), 'manual');
@@ -276,6 +336,7 @@ test('main.js: Always keeps by the switches (score 0, left early), Manual asks, 
   assert.equal(decide(always({ replaySaveZero: false }), { result: 'win', players: [] }), 'keep', 'own row unknown: kept');
   assert.equal(decide(always({ replaySaveZero: false }), fine), 'keep');
   assert.equal(decide({ replayMode: 'manual' }, fine), 'ask');
+  assert.equal(decide(always(), fine, { replayMode: 'manual' }), 'ask', 'the recording account decides after switching windows');
   const leftZero = { ...zero, result: 'left' };
   const quiet = { replayMode: 'manual', replayAskLeftZero: false };
   assert.equal(decide({}, leftZero), 'ask', 'default Manual still asks');

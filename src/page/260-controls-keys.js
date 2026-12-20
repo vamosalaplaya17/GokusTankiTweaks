@@ -98,7 +98,17 @@ function controlsRow() {
       reset.setAttribute('data-tk-keyreset', '');
       reset.style.cursor = 'pointer';
       
-      reset.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); if (!def.off()) setTweakKey(def.id, { ...def.def }); });
+      reset.addEventListener('click', (e) => {
+        e.stopPropagation(); e.preventDefault();
+        if (def.off()) return;
+        const conflict = keyConflict(def.id, def.def);
+        if (conflict) {
+          waitForKey(def.id, cell);
+          keyWait.pending = def.def;
+          keyWait.warning = conflict.label + ' · press ' + keyText(def.def) + ' to move';
+          setCellText(cell, keyWait.warning);
+        } else setTweakKey(def.id, { ...def.def });
+      });
       cell.parentElement.insertBefore(reset, cell);
     }
     after.after(mine);
@@ -207,7 +217,7 @@ function paintKeyRow(row) {
   const off = def.off();
   const waiting = keyWait && keyWait.id === def.id;
   const k = def.get();
-  const text = waiting ? '…' : keyText(k);
+  const text = waiting ? keyWait.warning || '…' : keyText(k);
   const clash = !waiting && !off && k && used.get(text.toUpperCase().replace(/[\s+]+/g, ''));
   setCellText(cell, text);
   cell.style.outline = waiting ? '2px solid #ffcc33' : clash ? '2px solid #ff6b6b' : '';
@@ -232,19 +242,25 @@ function setCellText(cell, text) {
   }
   el.textContent = text;
 }
+function sameShortcut(a, b) {
+  return !!a && !!b && a.code === b.code && !!a.ctrl === !!b.ctrl && !!a.alt === !!b.alt && !!a.shift === !!b.shift;
+}
+function keyConflict(id, key) {
+  return key && TWEAK_KEYS.find(d => d.id !== id && sameShortcut(d.get(), key));
+}
 /** A client key: set (the other client key with the same key loses it), told to main.js at once. */
 function setTweakKey(id, key) {
   // (the same key on another client row: taken off there)
   if (key) {
     for (const d of TWEAK_KEYS) {
-      if (d.id === id || !sameKeys([d.get()], [key])) continue;
+      if (d.id === id || !sameShortcut(d.get(), key)) continue;
       if (d.id === 'hudMenu') settings.menuKeys = [null, null, null]; else settings[d.setting] = null;
     }
   }
   if (id === 'hudMenu') settings.menuKeys = [key, null, null];
   else { const d = TWEAK_KEYS.find((x) => x.id === id); if (d) settings[d.setting] = key; }
   ipcRenderer.send('tk:menu-keys', settings.menuKeys);
-  ipcRenderer.send('tk:spotify-key', settings.spotifyKey || null);
+  ipcRenderer.send('tk:spotify-binding', settings.spotifyKey || null);
   save();
   document.querySelectorAll('[data-tk-keyrow]').forEach(paintKeyRow);
   if (panel) { const kbd = panel.querySelector('h1 kbd'); if (kbd) kbd.textContent = menuKeyText(); }
@@ -256,7 +272,17 @@ function waitForKey(id, cell) {
     e.preventDefault(); e.stopImmediatePropagation();
     if (e.code === 'Escape') done();
     else if (e.code === 'Backspace' || e.code === 'Delete') { done(); setTweakKey(id, null); }
-    else { done(); setTweakKey(id, { code: e.code, ...(e.ctrlKey && { ctrl: true }), ...(e.altKey && { alt: true }), ...(e.shiftKey && { shift: true }) }); }
+    else if (!e.repeat) {
+      const key = { code: e.code, ...(e.ctrlKey && { ctrl: true }), ...(e.altKey && { alt: true }), ...(e.shiftKey && { shift: true }) };
+      const clash = keyConflict(id, key);
+      if (clash && !sameShortcut(keyWait.pending, key)) {
+        keyWait.pending = key;
+        keyWait.warning = clash.label + ' · press again to move';
+        setCellText(cell, keyWait.warning);
+        return;
+      }
+      done(); setTweakKey(id, key);
+    }
   };
   const swallow = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
   const away = (e) => { if (!cell.contains(e.target)) done(); };

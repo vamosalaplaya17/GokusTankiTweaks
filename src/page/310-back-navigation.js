@@ -102,7 +102,7 @@ function clanWatch() {
  * another screen (not Home) and left for Lobby.Home within 1.5 s with no click / key of yours in between = that second step:
  * the list opens again, next frame. Going to the main menu yourself (a click or key, or the list shown longer) is left alone.
  */
-const screenWatch = { prev: '', listAt: 0, input: 0, reopen: false, seen: null };
+const screenWatch = { prev: '', listAt: 0, input: 0, reopen: false, seen: null, checked: -Infinity };
 for (const t of ['pointerdown', 'keydown']) window.addEventListener(t, () => { screenWatch.input = performance.now(); }, true);
 function screenSee(name) {
   const w = screenWatch;
@@ -148,15 +148,22 @@ function hookScreens(store) {
     const nav = window.__tkNav, store = nav ? lobbyStore() : null;
     if (store) {
       hookScreens(store);
+      // The action hook already saw this state. Check object replacement every frame and
+      // still poll for an in-place change, a missed action or a replacement store.
+      const state = hud._scrKey && store.bas_1[hud._scrKey], now = performance.now();
+      if (state && state === screenWatch.seen && screenWatch.store === store && !screenWatch.reopen &&
+          now >= screenWatch.checked && now - screenWatch.checked < 100) return;
       const name = gameScreen(store);
+      screenWatch.store = store;
+      screenWatch.seen = store.bas_1[hud._scrKey];
+      screenWatch.checked = now;
       screenSee(name);
       if (screenWatch.reopen) {
         screenWatch.reopen = false;
         if (name === 'Lobby.Home') { try { store.cas(nav.list()); } catch (e) { hud.warn('back to the battle list', e); } }
       }
     }
-  } catch (e) { /* next frame */ }
-  requestAnimationFrame(screenStep);
+  } catch (e) { /* next frame */ } finally { requestAnimationFrame(screenStep); }
 }());
 function footReturnTick() {
   const ret = hud._footRet;

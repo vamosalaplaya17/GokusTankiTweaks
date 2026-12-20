@@ -95,6 +95,8 @@ function loginPreBind() {
   let r = null;
   try { r = ipcRenderer.sendSync('tk:profile-pre', name); } catch (e) { r = null; }
   if (!r || (!r.key && !r.fresh)) return;
+  PROFILE.key = r.key || null;
+  PROFILE.pid = r.pid || null;
   // (a new account (r.fresh): the game's battle / controls / sound / GAME tab at its defaults, this PC's graphics kept;
   // the bind after the login makes its profile out of that)
   let game = r.game;
@@ -120,8 +122,11 @@ function profileBind() {
     hud._profBinding = false;
     // (the storage as it is goes into the profile once (0.2.15): marked as sent right away, what the profile lacked (the
     // key bindings, new in profiles) never got there until something changed)
+    if (r && (r.ok || r.reload)) recPendAsk();
     if (r && r.ok) { hud._profKey = key; hud._profPid = r.pid; hud._profSent = null; return; }
     if (r && r.reload) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
       let last = 0;
       try { last = +sessionStorage.getItem('tk-prof-reload') || 0; } catch (e) { /* none */ }
       // (the client's own write: not a change of yours for the storage watch, gamePrefTouched)
@@ -136,6 +141,7 @@ function profileBind() {
       if (canRestart && Date.now() - last > 60000) {
         try { sessionStorage.setItem('tk-prof-reload', String(Date.now())); } catch (e) { /* none */ }
         ipcRenderer.send('tk:log', 'profiles: another account than expected, its profile loaded: starting again');
+        hud._profReloading = hud._profSwitching = true;
         location.reload();
       } else if (r.settings && typeof r.settings === 'object') {
         // (no second start within a minute: this page takes the account's client settings over now, so its next save
@@ -146,12 +152,13 @@ function profileBind() {
     }
   }).catch(() => { hud._profBinding = false; });
 }
-function profileGameSave() {
+function profileGameSave(confirm = false) {
   if (!hud._profKey || hud._accBusy || hud._profSwitching) return;
   const g = gamePrefs(), s = JSON.stringify(g);
-  if (s === hud._profSent) return;
+  if (!confirm && s === hud._profSent) return;
   hud._profSent = s;
-  ipcRenderer.send('tk:profile-game', hud._profKey, hud._profPid, g);
+  hud._saveSeq = (hud._saveSeq || 0) + 1;
+  ipcRenderer.send('tk:profile-game', hud._profKey, hud._profPid, g, hud._saveSeq);
 }
 setInterval(() => { try { profileBind(); } catch (e) { /* next time */ } }, 3000);
 // (the game's settings: saved 0.3 s after the game writes one (storage watch below); this check catches anything missed)
@@ -170,9 +177,8 @@ function gamePrefTouched(k) {
   clearTimeout(gameSaveTimer);
   gameSaveTimer = setTimeout(() => {
     gameSaveTimer = null;
-    // (nothing new for the profile, e.g. set back to what it was: main.js isn't asked, the note settles by itself)
-    if (JSON.stringify(gamePrefs()) === hud._profSent) savedAck({ pid: hud._profPid, name: hud._profName, changed: false });
-    else profileGameSave();
+    // Even an unchanged value can still be waiting for a disk retry.
+    profileGameSave(true);
   }, 300);
 }
 try {
@@ -215,8 +221,9 @@ function savedShow(state, name) {
   }
   let el = document.querySelector('[data-tk-saved]');
   if (!el) { el = document.createElement('div'); el.setAttribute('data-tk-saved', ''); document.body.append(el); }
-  if (savedState !== state) {
+  if (savedState !== state || state === 'saved') {
     el.innerHTML = state === 'busy' ? '<span class="ic"><span class="spin"></span></span><span>Saving…</span>'
+      : state === 'failed' ? '<span>Couldn’t save your profile. Retrying…</span>'
       : `<span class="ic">${SAVED_TICK}</span><span>Saved to <b>${histEsc(name || 'your profile')}</b></span>`;
     el.classList.toggle('done', state === 'saved');
   }
@@ -224,7 +231,7 @@ function savedShow(state, name) {
   // (still wanted by then: a hide in between, e.g. the window minimized past the 4 s timeout, must not bring it back)
   requestAnimationFrame(() => { if (savedState) el.classList.add('on'); });
   const tag = document.querySelector('[data-tk-profiles] .tkp-row.on .tkp-tag');
-  if (tag) { tag.textContent = state === 'busy' ? 'Saving…' : '✓ Saved'; tag.classList.toggle('busy', state === 'busy'); tag.classList.toggle('saved', state === 'saved'); }
+  if (tag) { tag.textContent = state === 'busy' ? 'Saving…' : state === 'failed' ? 'Retrying…' : '✓ Saved'; tag.classList.toggle('busy', state === 'busy'); tag.classList.toggle('saved', state === 'saved'); }
 }
 function savedHide() {
   savedState = null;
@@ -243,10 +250,17 @@ function savedBusy() {
 }
 /** main.js: a save of the profile is done (changed: it really changed something). */
 function savedAck(info) {
-  if (!info || info.pid !== hud._profPid) return;
+  if (!info || info.pid !== hud._profPid || (info.seq != null && info.seq !== hud._saveSeq)) return;
   if (info.name) hud._profName = info.name;
+  if (info.failed) {
+    if (!savedContext()) { toast('Couldn’t save your profile. Retrying…', 4000); return; }
+    clearTimeout(savedTimer);
+    savedShow('failed');
+    savedTimer = setTimeout(savedHide, 8000);
+    return;
+  }
   // (an answer with nothing new while nothing was shown: a window dragged, a name learnt ...)
-  if (!info.changed && savedState !== 'busy') return;
+  if (!info.changed && savedState !== 'busy' && savedState !== 'failed') return;
   if (!savedContext()) { if (savedState) savedHide(); return; }
   if (savesWaiting()) return; // (more changes are on the way: their answer settles it)
   clearTimeout(savedTimer);
@@ -310,7 +324,7 @@ const PM_CSS = `
   box-shadow: 0 .3em .8em rgba(0,0,0,.45); pointer-events: none; z-index: 6; animation: tkp-tip .12s .35s both; }
 @keyframes tkp-tip { from { opacity: 0; translate: -50% .2em; } to { opacity: 1; translate: -50% 0; } }
 [data-tk-profiles] .tkp-bar { position: relative; display: flex; flex-wrap: wrap; gap: .6em; margin-top: .7em; }
-[data-tk-profiles] .tkp-pop { position: absolute; z-index: 5; width: 19em; padding: .85em 1em .9em; border-radius: .45em; box-sizing: border-box;
+[data-tk-profiles] .tkp-pop { position: absolute; z-index: 5; width: min(26em, 100%); overflow-wrap: anywhere; padding: .85em 1em .9em; border-radius: .45em; box-sizing: border-box;
   background: linear-gradient(180deg, #13303f 0%, #0a1a24 100%); border: 1px solid rgba(191,213,255,.3); box-shadow: 0 .8em 2em rgba(0,0,0,.55);
   opacity: 0; translate: 0 -.4em; transition: opacity .12s ease, translate .12s ease; }
 [data-tk-profiles] .tkp-pop.in { opacity: 1; translate: 0 0; }
@@ -339,6 +353,8 @@ const PM_CSS = `
 [data-tk-profiles] .tkp-share { margin: 0 0 .2em; padding: .75em .9em .8em; border-radius: .35em; background: rgba(0,0,0,.22); border: 1px solid rgba(191,213,255,.25); }
 [data-tk-profiles] .tkp-sh-head { font-size: .78em; color: rgba(191,213,255,.85); margin-bottom: .6em; }
 [data-tk-profiles] .tkp-sh-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .45em 1em; }
+[data-tk-profiles] .tkp-preview, [data-tk-profiles] .tkp-pop .tkp-sh-grid { font-size: .9em; overflow-wrap: anywhere; }
+[data-tk-profiles] .tkp-preview:not(:empty), [data-tk-profiles] .tkp-preview .tkp-sh-grid, [data-tk-profiles] .tkp-pop .tkp-sh-grid { margin-top: .75em; }
 [data-tk-profiles] .tkp-sh-part { display: flex; align-items: center; gap: .5em; font-size: .82em; cursor: pointer; user-select: none; }
 [data-tk-profiles] .tkp-sh-part input { appearance: none; flex: none; width: 1.1em; height: 1.1em; margin: 0; border-radius: .2em; cursor: pointer;
   border: 1px solid rgba(255,255,255,.45); background: rgba(255,255,255,.06); display: grid; place-items: center; }
@@ -402,7 +418,9 @@ function profileManagerAhead() {
   pmRender(box, '', true);
 }
 async function pmRender(box, note = '', ahead = false) {
+  const request = box._tkRender = {};
   const v = await ipcRenderer.invoke('tk:prof-list').catch(() => null);
+  if (box._tkRender !== request) return;
   // (ahead: built off the page, ready for the GAME tab; profileManagerAhead)
   if (!box.isConnected && !(ahead && box === hud._pmBox)) return;
   box.textContent = '';
@@ -461,10 +479,10 @@ async function pmRender(box, note = '', ahead = false) {
     paste.className = 'tkp-btn tkp-ic c-paste';  paste.innerHTML = PM_PASTE; paste.dataset.tip = 'Paste code';
     paste.addEventListener('click', (e) => {
       e.stopPropagation();
-      pmCodePanel(box, row, 'paste', `Paste a code into "${p.name}": it replaces this profile's settings`, 'Replace', async (code) => {
+      pmCodePanel(box, row, 'paste', `Choose settings to replace in "${p.name}"`, 'Replace', async (code, selected) => {
         if (on && accInBattle()) return 'Leave the battle to change the profile in use';
         if (on) { hud._profSwitching = true; saveNow(); }
-        const r = await ipcRenderer.invoke('tk:prof-paste', p.id, on ? gamePrefs() : null, code).catch(() => null);
+        const r = await ipcRenderer.invoke('tk:prof-paste', p.id, on ? gamePrefs() : null, code, selected).catch(() => null);
         if (!r || r.error) { hud._profSwitching = false; return (r && r.error) || 'Could not paste it'; }
         if (r.reload) { pmSwitchTo(r); return null; }
         pmRender(box, `"${p.name}" now has the code's ${r.parts || 'settings'}`);
@@ -509,11 +527,11 @@ async function pmRender(box, note = '', ahead = false) {
   const imp = document.createElement('button');
   imp.className = 'tkp-big'; imp.textContent = 'Import code'; 
   imp.addEventListener('click', () => {
-    pmCodePanel(box, bar, 'import', 'Paste a code: it becomes a new profile, in use', 'Import', async (code) => {
+    pmCodePanel(box, bar, 'import', 'Import as a new profile and switch to it', 'Import', async (code, selected) => {
       if (accInBattle()) return 'Leave the battle to import a profile';
       hud._profSwitching = true;
       saveNow();
-      const r = await ipcRenderer.invoke('tk:prof-import', gamePrefs(), code).catch(() => null);
+      const r = await ipcRenderer.invoke('tk:prof-import', gamePrefs(), code, selected).catch(() => null);
       if (!r || r.error) { hud._profSwitching = false; return (r && r.error) || 'Could not import it'; }
       pmSwitchTo(r);
       return null;
@@ -537,10 +555,11 @@ async function pmRender(box, note = '', ahead = false) {
       pop.className = 'tkp-pop';
       const t = document.createElement('div');
       t.className = 'tkp-pop-t';
-      t.textContent = have ? 'Nothing new to import' : `Import all settings from ${v.fromMain}?`;
+      t.textContent = have ? 'Nothing new to import' : `Import “${v.source.name}” from ${v.fromMain}?`;
       const s = document.createElement('div');
       s.className = 'tkp-pop-s';
-      s.textContent = have ? `The profile "${have}" has ${v.fromMain}'s settings already.` : `As a new profile, or into the one in use ("${(v.list.find((x) => x.id === v.active) || {}).name || 'current'}"). Your graphics stay.`;
+      s.textContent = have ? `The profile "${have}" has ${v.fromMain}'s settings already.` : `As a new profile, or into the one in use ("${(v.list.find((x) => x.id === v.active) || {}).name || 'current'}"). Unticked sections and graphics stay as they are.`;
+      const grid = pmPartGrid(v.source.parts);
       const err = document.createElement('div');
       err.className = 'tkp-sh-err';
       const row = document.createElement('div');
@@ -553,7 +572,8 @@ async function pmRender(box, note = '', ahead = false) {
       const no = document.createElement('button');
       no.className = 'tkp-pop-no'; no.textContent = 'Cancel';
       row.append(go, rep, no);
-      pop.append(t, s, ...(have ? [] : [err, row]));
+      pop.append(t, s, ...(have ? [] : [grid, err, row]));
+      grid.addEventListener('change', () => { go.disabled = rep.disabled = !pmChosen(grid).length; });
       if (have) pop.classList.add('info');
       const away = (e) => { if (!e.composedPath().includes(pop) && !e.composedPath().includes(fm)) close(); };
       const esc = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); close(); } };
@@ -569,20 +589,25 @@ async function pmRender(box, note = '', ahead = false) {
       const run = async (into) => {
         if (accInBattle()) { err.textContent = 'Leave the battle to import a profile'; return; }
         go.disabled = rep.disabled = true;
+        grid.inert = true;
         hud._profSwitching = true;
         saveNow();
-        const r = await ipcRenderer.invoke('tk:prof-from-main', gamePrefs(), into).catch(() => null);
-        if (!r || r.error) { hud._profSwitching = false; go.disabled = rep.disabled = false; err.textContent = (r && r.error) || 'Could not import it'; return; }
+        const r = await ipcRenderer.invoke('tk:prof-from-main', gamePrefs(), into, pmChosen(grid), { key: v.source.key, id: v.source.id }).catch(() => null);
+        if (!r || r.error) { hud._profSwitching = false; grid.inert = go.disabled = rep.disabled = false; err.textContent = (r && r.error) || 'Could not import it'; return; }
         pmSwitchTo(r);
       };
       go.addEventListener('click', () => run('new'));
       rep.addEventListener('click', () => run('current'));
       // (under the button, its left edge lined up; the pointer over the button's middle)
-      pop.style.left = `${fm.offsetLeft}px`;
       pop.style.top = `${fm.offsetTop + fm.offsetHeight + 10}px`;
-      pop.style.setProperty('--tkp-arrow', `${Math.round(fm.offsetWidth / 2) - 6}px`);
       bar.append(pop);
-      requestAnimationFrame(() => pop.classList.add('in'));
+      const left = Math.max(0, Math.min(fm.offsetLeft, bar.clientWidth - pop.offsetWidth));
+      pop.style.left = `${left}px`;
+      pop.style.setProperty('--tkp-arrow', `${fm.offsetLeft - left + Math.round(fm.offsetWidth / 2) - 6}px`);
+      requestAnimationFrame(() => {
+        pop.classList.add('in');
+        pop.scrollIntoView({ block: 'nearest' });
+      });
       window.addEventListener('pointerdown', away, true);
       window.addEventListener('keydown', esc, true);
     });
@@ -605,6 +630,25 @@ const PM_SHARE_LS = 'tk-share-off';
 // (reset, 0.1.233: the game's battle / controls / sound picked to begin with; HUD, switches, keys and battle presets
 // only when ticked: presets are your own work)
 const PM_RESET_ON = ['gBattle', 'gControl', 'gAudio'];
+function pmPartGrid(parts, off = []) {
+  const grid = document.createElement('div');
+  grid.className = 'tkp-sh-grid';
+  for (const x of parts) {
+    const lab = document.createElement('label');
+    lab.className = 'tkp-sh-part';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox'; cb.value = x.id; cb.checked = !off.includes(x.id);
+    const extra = x.n == null ? '' : x.id === 'hud' || x.id === 'battlePresets' ? ` (${x.n})` : x.n ? '' : ' (defaults)';
+    const t = document.createElement('span');
+    t.textContent = x.label + extra;
+    lab.append(cb, t);
+    grid.append(lab);
+  }
+  return grid;
+}
+function pmChosen(grid) {
+  return [...grid.querySelectorAll('input:checked')].map(c => c.value);
+}
 async function pmSharePanel(box, row, p, on, mode = 'share') {
   if (box._tkPanelBusy) return; // (a quick second click while its parts are asked: one panel, not two)
   const open = box.querySelector('.tkp-share');
@@ -624,24 +668,12 @@ async function pmSharePanel(box, row, p, on, mode = 'share') {
   const head = document.createElement('div');
   head.className = 'tkp-sh-head';
   head.textContent = reset ? `Reset "${p.name}": back to the defaults (graphics stay)` : `Share "${p.name}": what goes into the code`;
-  const grid = document.createElement('div');
-  grid.className = 'tkp-sh-grid';
-  for (const x of parts) {
-    const lab = document.createElement('label');
-    lab.className = 'tkp-sh-part';
-    const cb = document.createElement('input');
-    cb.type = 'checkbox'; cb.value = x.id; cb.checked = !off.includes(x.id);
-    const extra = x.n == null ? '' : x.id === 'hud' || x.id === 'battlePresets' ? ` (${x.n})` : x.n ? '' : ' (defaults)';
-    const t = document.createElement('span');
-    t.textContent = x.label + extra;
-    lab.append(cb, t);
-    grid.append(lab);
-  }
+  const grid = pmPartGrid(parts, off);
   const bar = document.createElement('div');
   bar.className = 'tkp-sh-bar';
   const copy = document.createElement('button');
   copy.className = `tkp-big${reset ? ' danger' : ''}`; copy.textContent = reset ? 'Reset' : 'Copy code';
-  const chosen = () => [...grid.querySelectorAll('input')].filter((c) => c.checked).map((c) => c.value);
+  const chosen = () => pmChosen(grid);
   // (share: the code in a box above Copy code, 0.2.14, his wish: follows the ticks and, for the profile in use, your
   // changes (asked again every 1.5 s while the panel is open); a click in it selects it all, for Ctrl+C)
   const ta = reset ? null : pmCodeBox(true);
@@ -788,7 +820,7 @@ function pmCodeBox(readOnly) {
 }
 /*
  * Paste a code (0.2.14, his wish: a box to paste into, then the button; before, paste / import took the clipboard at
- * once): a panel under `after` (a profile's row: into it; the bottom bar: Import). run(code) -> null = done, or an error
+ * once): a panel under `after` (a profile's row: into it; the bottom bar: Import). run(code, selected) -> null = done, or an error
  * text shown in the panel. The same button again closes it.
  */
 function pmCodePanel(box, after, mode, title, label, run) {
@@ -806,22 +838,47 @@ function pmCodePanel(box, after, mode, title, label, run) {
   bar.className = 'tkp-sh-bar';
   const go = document.createElement('button');
   go.className = `tkp-big${mode === 'paste' ? ' danger' : ''}`; go.textContent = label;
-  const ok = () => /TKPROF1\.[A-Za-z0-9_-]{8,}/.test(ta.value);
-  go.disabled = true;
+  const preview = document.createElement('div');
+  preview.className = 'tkp-preview';
   const err = document.createElement('span');
   err.className = 'tkp-sh-err';
-  ta.addEventListener('input', () => { go.disabled = !ok(); err.textContent = ''; });
+  let request = 0;
+  let grid = null;
+  go.disabled = true;
+  const refresh = () => { go.disabled = ta.disabled || !grid || !pmChosen(grid).length; };
+  ta.addEventListener('input', async () => {
+    const ticket = ++request;
+    const code = ta.value.trim();
+    preview.replaceChildren();
+    err.textContent = '';
+    grid = null;
+    refresh();
+    if (!code) return;
+    const d = await ipcRenderer.invoke('tk:prof-preview', code).catch(() => null);
+    if (request !== ticket || !el.isConnected) return;
+    if (!d || d.error) { err.textContent = d?.error || 'Could not read the code'; return; }
+    const summary = document.createElement('div');
+    summary.textContent = 'From “' + d.name + '”. Unticked sections and graphics stay as they are.';
+    grid = pmPartGrid(d.parts);
+    grid.addEventListener('change', refresh);
+    preview.append(summary, grid);
+    refresh();
+  });
   go.addEventListener('click', async () => {
-    if (!ok() || go.disabled) return;
-    go.disabled = true;
-    const msg = await run(ta.value.trim());
-    if (msg && el.isConnected) { err.textContent = msg; go.disabled = !ok(); }
+    if (go.disabled || !grid) return;
+    go.disabled = ta.disabled = cancel.disabled = true;
+    const msg = await run(ta.value.trim(), pmChosen(grid));
+    if (msg && el.isConnected) {
+      err.textContent = msg;
+      ta.disabled = cancel.disabled = false;
+      refresh();
+    }
   });
   const cancel = document.createElement('button');
   cancel.className = 'tkp-btn'; cancel.textContent = 'Cancel';
   cancel.addEventListener('click', () => el.remove());
   bar.append(go, cancel, err);
-  el.append(head, ta, bar);
+  el.append(head, ta, preview, bar);
   after.after(el);
   requestAnimationFrame(() => ta.focus());
 }
@@ -835,7 +892,9 @@ async function pmSelect(box, id) {
 }
 /** Another profile in use: its game settings into the storage, the page starts again with it. */
 function pmSwitchTo(r) {
-  hud._profSwitching = true;
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  hud._profReloading = hud._profSwitching = true;
   if (r.game && typeof r.game === 'object') writeGamePrefs(r.game, hud._profKey);
   hud._profPid = r.pid;
   ipcRenderer.send('tk:log', 'profiles: profile changed, starting again');
@@ -865,4 +924,7 @@ function pmRename(box, row, name, p) {
   input.focus();
   input.select();
 }
-window.addEventListener('pagehide', () => { try { profileGameSave(); } catch (e) { /* closing */ } });
+window.addEventListener('pagehide', () => {
+  if (saveTimer != null && !hud._profSwitching && !hud._accBusy) saveNow();
+  try { profileGameSave(); } catch (e) { /* closing */ }
+});

@@ -36,8 +36,8 @@ async function openMenu(page) {
   const cameFrom = panel ? panel._page : null;
   let menuFocus = null;
   const scroll = panel ? panel.querySelector('.body')?.scrollTop || 0 : 0;
+  fontPop?.close();
   if (panel) panel.remove();
-  fontPop = null; // (a list of the old menu)
   if (menuPage !== 'feedback') fbPreviewClose(); // (another page: the feedback picture's big view goes)
   const on = settings.custom;
 
@@ -91,7 +91,7 @@ async function openMenu(page) {
     const syncKids = () => wrap.classList.toggle('kids-off', on && !box.checked);
     syncKids();
     box.addEventListener('change', syncKids);
-    const kids = h('div', {}, ...el.sub.map((it) => (it.choice ? choiceRow(it) : it.slider ? sliderRow(it) : featureRow(it))));
+    const kids = h('div', {}, ...el.sub.map(itemRow));
     wrap.append(r, h('div', { class: 'kids' }, kids));
     return wrap;
   };
@@ -127,7 +127,7 @@ async function openMenu(page) {
     const wrap = h('div', { class: 'group always' + (settings.menuUi.open[it.game] ? ' open' : '') });
     r.classList.add('head');
     r.append(chevron(wrap, it.game));
-    wrap.append(r, h('div', { class: 'kids' }, h('div', {}, ...it.sub.map((x) => (x.chatLook ? chatLookRow(x) : featureRow(x))))));
+    wrap.append(r, h('div', { class: 'kids' }, h('div', {}, ...it.sub.map(itemRow))));
     return wrap;
   };
 
@@ -135,6 +135,9 @@ async function openMenu(page) {
    * The chat history: colour for new messages, size at once, a font rebuilds the HUD (its lines start over). The chat log
    * the same with "Apply to chat log too" (chatLookCss). */
   const CHAT_COLORS = [[null, '#ffffff'], ['#d6dde3', '#d6dde3'], ['#ffe27a', '#ffe27a'], ['#9fdcff', '#9fdcff'], ['#b4f28c', '#b4f28c'], ['#ffb8d9', '#ffb8d9']];
+  // Both sliders change the same canvas layout. Compare against the last committed
+  // count even when the previous change came from the other slider.
+  let chatRowsShown = hud.chatRows();
   const chatLookRow = (it) => {
     const pid = { line: 'chatLine', width: 'chatWidth', time: 'chatTime' }[it.chatLook] || 'chatLook';
     const ok = patchReport.some((p) => p.id === pid && p.ok);
@@ -185,8 +188,10 @@ async function openMenu(page) {
       show();
       range.addEventListener('input', () => { settings[key] = Number(range.value) / 100; show(); done(); });
       // (the history keeps its height: a new number of lines needs the game's HUD rebuilt, once the slider is let go)
-      let rows0 = hud.chatRows();
-      const rowsCheck = () => { const r = hud.chatRows(); if (r !== rows0) { rows0 = r; hud.requestRebuild(); } };
+      const rowsCheck = () => {
+        const rows = hud.chatRows();
+        if (rows !== chatRowsShown) { chatRowsShown = rows; hud.requestRebuild(); }
+      };
       range.addEventListener('change', rowsCheck);
       rst.addEventListener('click', (e) => { e.preventDefault(); settings[key] = 1; range.value = '100'; show(); done(); rowsCheck(); });
       return h('div', { class: 'row slider' + (ok ? '' : ' na') }, lbl, h('span', { class: 'msecs-box' }, range, val));
@@ -213,17 +218,17 @@ async function openMenu(page) {
       if (n) webFontLoad(n);
     };
     showName();
-    const btn = h('button', { class: 'fontbtn' }, fname);
+    const btn = h('button', { class: 'fontbtn', 'aria-expanded': 'false' }, fname);
     const input = h('input', { type: 'text', placeholder: 'Search fonts', spellcheck: 'false' });
     const list = h('div', { class: 'flist' });
-    const pop = h('div', { class: 'fontpop' }, h('label', { class: 'msearch' }, svg(ICONS.search), input), list);
-    const row = h('div', { class: 'row choice stack fontrow' + (ok ? '' : ' na') }, lbl, btn, pop);
+    const pop = h('div', { class: 'hudpop fontpop', popover: 'manual' }, h('label', { class: 'msearch' }, svg(ICONS.search), input), list);
+    const row = h('div', { class: 'row choice fontrow' + (ok ? '' : ' na') }, lbl, btn, pop);
     const all = [['', 'Game'], ...chatFontsHere().map((n) => [n, n])];
     let shown = [], hl = 0, io = null;
     const paint = (scroll) => {
       list.querySelectorAll('.fitem').forEach((x, i) => {
         x.classList.toggle('hl', i === hl);
-        if (scroll && i === hl) x.scrollIntoView({ block: 'nearest' });
+        if (scroll && i === hl) x.scrollIntoView({ block: 'nearest', container: 'nearest' });
       });
     };
     const fill = () => {
@@ -237,7 +242,7 @@ async function openMenu(page) {
       list.replaceChildren(...shown.map(([v, t], i) => {
         const it = h('div', { class: 'fitem' + (v === now ? ' active' : '') }, t);
         if (v) {
-          it.style.fontFamily = chatFontCss(v);
+          it.replaceChildren(h('small', {}, t), h('span', { style: 'font-family:' + chatFontCss(v) }, 'Team   Aa 08:15'));
           if (isWebFont(v)) { it.dataset.f = v; io.observe(it); }
         }
         it.addEventListener('pointermove', () => { if (hl !== i) { hl = i; paint(); } });
@@ -246,17 +251,21 @@ async function openMenu(page) {
       }));
       if (!shown.length) list.append(h('div', { class: 'fnone' }, 'No font found'));
       hl = q ? 0 : Math.max(0, shown.findIndex(([v]) => v === now));
-      paint(true);
+      paint(pop.matches(':popover-open'));
     };
     const open = (on) => {
-      pop.classList.toggle('open', on);
+      btn.setAttribute('aria-expanded', String(on));
       row.classList.toggle('fopen', on);
       if (on) {
+        fontPop?.close();
         input.value = '';
         fill();
-        input.focus();
+        showHudPopup(pop, btn);
+        paint(true);
+        input.focus({ preventScroll: true });
         fontPop = { close: () => open(false), row, key };
       } else {
+        pop.hidePopover();
         if (io) io.disconnect();
         if (fontPop && fontPop.row === row) fontPop = null;
       }
@@ -265,7 +274,7 @@ async function openMenu(page) {
       settings.chatFont = v;
       showName();
       open(false);
-      btn.focus();
+      btn.focus({ preventScroll: true });
       done();
       hud.requestRebuild();
     };
@@ -279,7 +288,7 @@ async function openMenu(page) {
       }
     }
     input.addEventListener('input', fill);
-    btn.addEventListener('click', (e) => { e.preventDefault(); open(!pop.classList.contains('open')); });
+    btn.addEventListener('click', (e) => { e.preventDefault(); open(!pop.matches(':popover-open')); });
     rst.addEventListener('click', (e) => { e.preventDefault(); pick(''); });
     return row;
   };
@@ -505,7 +514,7 @@ async function openMenu(page) {
     const wrap = h('div', { class: 'group' + (settings.menuUi.open[g.group] ? ' open' : '') });
     const chev = chevron(wrap, g.group);
     const head = h('label', { class: 'row head' + (on && usable.length ? '' : ' off') }, all, h('span', { class: 'lbl' }, g.group), count, chev);
-    const kids = h('div', {}, ...els.map((el) => row(el, sync)));
+    const kids = h('div', {}, ...els.map((el) => menuTrack(el.id, row(el, sync))));
     wrap.append(head, h('div', { class: 'kids' }, kids));
     sync();
     return wrap;
@@ -542,8 +551,8 @@ async function openMenu(page) {
   logo.append(svg('<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 10h4M7 14h7"/>'));
   const base = baseOf();
 
-  const itemRow = (it) => showIf(it, itemRow0(it));
-  const itemRow0 = (it) => (typeof it === 'string' ? row(byId[it]) : it.note ? h('div', { class: 'areanote' }, it.note) : it.feature ? featureRow(it) : it.tab ? tabRow(it) : it.bgPick ? bgPickRow(it) : it.replayInfo ? replayInfoRow(it) : it.replayDir ? replayDirRow(it) : it.choice ? choiceRow(it) : it.game ? gameRow(it) : group(it));
+  const itemRow = (it) => showIf(it, menuTrack(it, itemRow0(it)));
+  const itemRow0 = (it) => (typeof it === 'string' ? row(byId[it]) : it.chatLook ? chatLookRow(it) : it.slider ? sliderRow(it) : it.note ? h('div', { class: 'areanote' }, it.note) : it.feature ? featureRow(it) : it.tab ? tabRow(it) : it.bgPick ? bgPickRow(it) : it.replayInfo ? replayInfoRow(it) : it.replayDir ? replayDirRow(it) : it.choice ? choiceRow(it) : it.game ? gameRow(it) : group(it));
   const section = (sec, key) => {
     const collapsed = !!settings.menuUi.collapsed[key];
     const head = h('h2', {});
@@ -563,7 +572,7 @@ async function openMenu(page) {
 
   // pages: the overview (a grid of areas), the battle interface, one page per area (MENU_AREAS)
   const go = (p) => { menuSearch = ''; panel.querySelector('.body').scrollTop = 0; openMenu(p); };
-  const PAGES = { hud: 'Battle HUD', feedback: 'Feedback' };
+  const PAGES = { hud: 'Battle HUD', feedback: 'Feedback', changed: 'Changed settings', stars: 'Favorites', recent: 'Recently used', preview: 'HUD preview' };
   for (const a of MENU_AREAS) PAGES[a.id] = a.title;
   if (!PAGES[menuPage]) menuPage = 'home';
   const area = MENU_AREAS.find((a) => a.id === menuPage);
@@ -595,6 +604,12 @@ async function openMenu(page) {
       on ? h('div', { class: 'pwrap' }, presetPicker) : '',
       ...MENU_SECTIONS.map((sec) => section(sec, sec.title))];
     foot = [h('div', { class: 'buttons' }, editBtn, resetBtn), statusLine()];
+  } else if (menuPage === 'preview') {
+    body = [menuPreview(itemRow)];
+    foot = [];
+  } else if (['stars', 'recent', 'changed'].includes(menuPage)) {
+    body = menuReview(menuPage, itemRow0);
+    foot = [];
   } else if (menuPage === 'feedback') {
     body = [feedbackForm()];
     foot = [];
@@ -650,7 +665,8 @@ async function openMenu(page) {
     input.addEventListener('input', () => { menuSearch = input.value; draw(); });
     clear.addEventListener('click', (e) => { e.preventDefault(); menuSearch = ''; input.value = ''; draw(); input.focus(); });
     draw();
-    body = [search, tiles, fb, found];
+    body = [search, h('div', { class: 'quicknav' }, ...['changed', 'stars', 'recent', 'preview'].map((p, i) =>
+      h('button', { onclick: () => go(p) }, ['Changed', '★ Favorites', 'Recent', 'HUD preview'][i]))), tiles, fb, found];
     menuFocus = input;
     foot = [statusLine(), updateLine()];
   }
@@ -671,6 +687,9 @@ async function openMenu(page) {
   if (again) panel.classList.add('again'); // redrawn after a click: no pop-in
   root.append(panel);
   panel.querySelector('.body').scrollTop = scroll;
+  panel.querySelector('.body').addEventListener('scroll', e => {
+    if (fontPop && e.target.contains(fontPop.row)) fontPop.close();
+  });
   makeMenuDraggable(panel);
   // (the search keeps the keyboard through a redraw after a click on a found row; a fresh menu starts in it, and so does
   // the first page when you come back to it)

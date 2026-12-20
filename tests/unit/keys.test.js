@@ -74,7 +74,7 @@ test('hide HUD key (Alt+W): only the release of a press it took is kept; W on it
     keyWait: null, panel: null, editLayer: null, hud: {}, accInBattle: () => true, hudHideDown: '', toggled: 0, hudToggleAll: () => { g.toggled++; },
     document: { activeElement: null, documentElement: { hasAttribute: () => false } } };
   const { wheelKeyIs } = preloadFns(['wheelKeyIs']);
-  const ctx = vm.createContext(Object.assign(g, { wheelKeyIs }));
+  const ctx = vm.createContext(Object.assign(g, { wheelKeyIs, shortcutFocus: () => g.document.activeElement }));
   vm.runInContext(`${block('window.addEventListener(', 'hudHideDown = e.code;', '}, true);')}\n${block('window.addEventListener(', 'if (!hudHideDown ||', '}, true);')}`, ctx);
   const key = (type, altKey) => {
     let kept = false;

@@ -56,7 +56,7 @@ html:not([data-tk-setov]) [data-tk-setsearch], html:not([data-tk-setov]) [data-t
 [data-tk-setres] .l b { color: rgb(255, 188, 9); font-weight: inherit; }
 [data-tk-setres] .t { color: rgba(255, 255, 255, .45); font-size: .7em; text-transform: uppercase; letter-spacing: .04em; }
 [data-tk-setres] .n { padding: .6em .7em; color: rgba(255, 255, 255, .5); font-size: .8em; }
-[data-tk-crawl] .SettingsComponentStyle-scrollingMenu { visibility: hidden; }
+html[data-tk-setov] [data-tk-crawl] .SettingsComponentStyle-scrollingMenu { visibility: hidden; }
 [data-tk-keyhead] { flex: none; margin: 1.4em 0 1em !important; }
 [data-tk-sethit] { animation: tkSetHit 1.8s ease-out; border-radius: .4em; }
 @keyframes tkSetHit { 0%, 35% { box-shadow: 0 0 0 .2em rgba(255, 188, 9, .8); background-color: rgba(255, 188, 9, .12); } 100% { box-shadow: 0 0 0 .2em rgba(255, 188, 9, 0); background-color: transparent; } }`;
@@ -98,25 +98,41 @@ function setLearn(block, sure = false) {
 }
 const setFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 /** Opens a tab and waits until the game shows it (at most 0.6 s). */
-async function setOpenTab(t) {
+async function setOpenTab(t, scan = null) {
+  if (!t.li.isConnected) return false;
   (t.li.querySelector('span') || t.li).click();
-  for (let i = 0; i < 20; i++) { await setFrame(); if ([...t.li.classList].some((c) => /activeItemOptions$/.test(c))) { await setFrame(); return true; } }
+  for (let i = 0; i < 20; i++) {
+    await setFrame();
+    if (!t.li.isConnected || settings.settingsOverlay === false || (scan && scan !== hud._setCrawling)) return false;
+    if ([...t.li.classList].some((c) => /activeItemOptions$/.test(c))) { await setFrame(); return true; }
+  }
   return false;
+}
+function stopSettingsScan() {
+  if (!hud._setCrawling) return;
+  hud._setCrawling.block.removeAttribute('data-tk-crawl');
+  hud._setCrawling = null;
 }
 /** Tabs not learnt yet: gone through once, the content hidden meanwhile, then back to the tab you were on. */
 async function setCrawl(block) {
-  if (hud._setCrawling) return;
+  if (hud._setCrawling?.block === block || !block.isConnected || settings.settingsOverlay === false) return;
+  stopSettingsScan();
   const idx = setIndex();
   const tabs = setTabs(block);
   const todo = tabs.filter((t) => !t.on && !idx[t.name]);
   if (!todo.length) return;
-  hud._setCrawling = true;
+  const scan = hud._setCrawling = { block };
+  const current = () => hud._setCrawling === scan && block.isConnected && settings.settingsOverlay !== false;
   const back = tabs.find((t) => t.on);
   block.setAttribute('data-tk-crawl', '');
   try {
-    for (const t of todo) { if (await setOpenTab(t)) setLearn(block, true); }
-    if (back) await setOpenTab(back);
-  } finally { block.removeAttribute('data-tk-crawl'); hud._setCrawling = false; }
+    for (const t of todo) {
+      const opened = await setOpenTab(t, scan);
+      if (!current()) return;
+      if (opened) setLearn(block, true);
+    }
+    if (back && current()) await setOpenTab(back, scan);
+  } finally { if (hud._setCrawling === scan) stopSettingsScan(); }
 }
 function setSearchHits(q) {
   const idx = setIndex();
@@ -132,9 +148,10 @@ function setSearchHits(q) {
 }
 /** A hit: its tab, the setting in the middle of the box, lit up for a moment. */
 async function setGo(block, hit) {
+  stopSettingsScan();
   const t = setTabs(block).find((x) => x.name === hit.tab);
   if (!t) return;
-  if (!t.on) await setOpenTab(t);
+  if (!t.on && !await setOpenTab(t)) return;
   if (!hit.label) return;
   const box = block.querySelector('.SettingsComponentStyle-scrollingMenu');
   if (!box) return;
@@ -187,6 +204,10 @@ function setSearchUi(block) {
       + '<input data-tk-input spellcheck="false" placeholder="Search settings">';
     block.append(bar);
     const input = bar.querySelector('input');
+    block.addEventListener('pointerdown', e => {
+      block._tkFocusPending = false;
+      if (hud._setCrawling?.block === block && e.target.closest(SET_LI)) stopSettingsScan();
+    }, true);
     const res = document.createElement('div');
     res.setAttribute('data-tk-setres', '');
     res.hidden = true;
@@ -199,7 +220,8 @@ function setSearchUi(block) {
       const b = bar.getBoundingClientRect(), k = block.getBoundingClientRect();
       res.style.left = `${Math.round(b.left - k.left)}px`;
       res.style.top = `${Math.round(b.bottom - k.top + 6)}px`;
-      res.style.width = `${Math.round(Math.max(b.width, 300))}px`;
+      res.style.width = `${Math.round(Math.min(Math.max(b.width, 300), innerWidth - b.left - 8))}px`;
+      res.style.maxHeight = `min(24em, ${Math.max(40, innerHeight - b.bottom - 14)}px)`;
       const q = input.value.trim();
       const mark = (s) => { const i = s.toLowerCase().indexOf(q.toLowerCase()); return i < 0 ? histEsc(s) : `${histEsc(s.slice(0, i))}<b>${histEsc(s.slice(i, i + q.length))}</b>${histEsc(s.slice(i + q.length))}`; };
       res.innerHTML = hits.length ? hits.map((h, i) => `<div class="r${i === sel ? ' sel' : ''}" data-i="${i}"><span class="l">${mark(h.label || h.tab)}</span>${h.label ? `<span class="t">${histEsc(h.tab)}</span>` : ''}</div>`).join('')
@@ -216,7 +238,13 @@ function setSearchUi(block) {
         e.preventDefault();
         const dir = e.key === 'ArrowDown' ? 1 : -1;
         // (results shown: through them; an empty field (the settings just opened): through the tabs, his wish)
-        if (input.value.trim() && hits.length) { sel = (sel + dir + hits.length) % hits.length; draw(); } else if (!input.value.trim()) {
+        if (input.value.trim() && hits.length) {
+          sel = (sel + dir + hits.length) % hits.length;
+          draw();
+          const row = res.children[sel];
+          if (row.offsetTop < res.scrollTop) res.scrollTop = row.offsetTop;
+          else if (row.offsetTop + row.offsetHeight > res.scrollTop + res.clientHeight) res.scrollTop = row.offsetTop + row.offsetHeight - res.clientHeight;
+        } else if (!input.value.trim()) {
           if (e.repeat && Date.now() - (hud._setArrowAt || 0) < 120) return;
           hud._setArrowAt = Date.now();
           setStepTab(block, dir);
@@ -229,7 +257,9 @@ function setSearchUi(block) {
     input._onEscape = () => {
       if (input.value) { input.value = ''; draw(); return; }
       input.blur();
-      setTimeout(() => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true })), 0);
+      setTimeout(() => {
+        if (block.isConnected) document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true }));
+      }, 0);
     };
     res.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); const r = e.target.closest('.r'); if (r) pick(+r.dataset.i); });
   }
@@ -311,9 +341,17 @@ function settingsTabs(block) {
   setSearchUi(block);
   // (the search field ready to type in when the settings open, his wish 0.2.19; once per opening)
   if (hud._setOpened !== block) {
-    hud._setOpened = block;
     const input = block.querySelector(':scope > [data-tk-setsearch] input');
-    if (input) requestAnimationFrame(() => { if (input.isConnected && !document.activeElement.closest('[data-tk-setsearch]')) input.focus({ preventScroll: true }); });
+    if (input) {
+      hud._setOpened = block;
+      block._tkFocusPending = true;
+      const before = document.activeElement;
+      requestAnimationFrame(() => {
+        if (!block._tkFocusPending) return;
+        block._tkFocusPending = false;
+        if (input.isConnected && settings.settingsOverlay !== false && (document.activeElement === document.body || document.activeElement === before && !block.contains(before))) input.focus({ preventScroll: true });
+      });
+    }
   }
   if (!hud._setCrawling) setLearn(block);
 }

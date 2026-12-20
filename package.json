@@ -18,6 +18,8 @@
     "players": "electron . --players",
     "pretest": "node scripts/build-preload.js",
     "test": "node --test --test-reporter=spec tests/unit/",
+    "test:ui": "node --test --test-reporter=spec tests/unit/hud-ui.test.js",
+    "test:endurance": "node --test --test-reporter=spec --test-name-pattern=endurance tests/unit/hud-ui.test.js",
     "pretest:release": "node scripts/build-preload.js",
     "test:release": "node --test --test-reporter=spec tests/unit/",
     "pretest:live": "node scripts/build-preload.js",
@@ -29,6 +31,7 @@
     "dist": "npm run icon && electron-builder --win --publish never && node scripts/checksums.js",
     "game-check": "node scripts/game-check.js",
     "game-check:replays": "node scripts/game-check.js --replays",
+    "game-check:matrix": "node scripts/game-check.js --replays --matrix",
     "patch-why": "node scripts/patch-why.js",
     "page": "node scripts/build-preload.js"
   },

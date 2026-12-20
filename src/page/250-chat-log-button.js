@@ -77,7 +77,7 @@ function chatBtnGhost() {
 for (const type of ['keydown', 'keyup']) {
   window.addEventListener(type, (e) => {
     if (e.code !== 'Tab' || e.repeat || settings.battleTimer === false || !hud._bt) return;
-    const run = () => { try { battleTimer(); } catch (err) { /* next tick */ } };
+    const run = () => { try { tabTimerDraw(); } catch (err) { /* next tick */ } };
     requestAnimationFrame(() => { run(); requestAnimationFrame(run); });
     setTimeout(run, 60);
   }, true);

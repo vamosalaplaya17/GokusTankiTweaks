@@ -2,7 +2,10 @@
 function lobbyStore() {
   const nav = window.__tkNav;
   if (!nav) return null;
-  for (const s of [hud._store, ...hud._stores]) {
+  const first = hud._store;
+  try { if (first?.bas_1) { nav.loaded(first); return first; } } catch (e) { /* check the other stores */ }
+  for (const s of hud._stores) {
+    if (s === first) continue;
     try { if (s && s.bas_1) { nav.loaded(s); return s; } } catch (e) { /* not that one */ }
   }
   return null;
@@ -99,50 +102,19 @@ function lobbyStore() {
 })();
 /** Friends' ids (hex) seen in a friends list (or Invite friends) this page load: patch friendsLive keeps them subscribed. */
 const friendSeen = new Set();
-function friendLines() {
-  const boxes = document.querySelectorAll(FR_BOX);
-  for (const x of boxes) { const row = x.closest('[id]'); if (row) friendSeen.add(row.id.toLowerCase()); }
-  const mine = document.querySelectorAll('[data-tk-fb]');
-  const nav = window.__tkNav, store = lobbyStore();
-  if (!boxes.length || settings.friendBattles === false || !nav || !nav.friendBattles || !store) {
-    if (boxes.length && !store && Date.now() - (hud._frDiagAt || 0) > 10000) {
-      hud._frDiagAt = Date.now();
-      ipcRenderer.send('tk:log', `friends diag: no game store (stores seen: ${hud._stores.length}, nav: ${!!nav})`);
-    }
-    mine.forEach((e) => e.remove());
-    boxes.forEach((x) => { if (x.style.transform) x.style.transform = ''; friendFormat(x, null); });
-    return;
-  }
-  let found;
-  if (nav.loaded(store)) {
-    found = nav.friendBattles(store) || [];
-    hud._frCache = { at: Date.now(), found };
-  } else {
-    // not in a battle: ask for the list (as the game's Pro Battles screen does); in one: only on the
-    // pause menu / its Invite friends screen
-    askList(nav, store);
-    askListInvite(nav, store);
-    // look again soon (not only with the 1s tick): the fresh lines show as soon as the list is there
-    clearTimeout(hud._frSoon);
-    hud._frSoon = setTimeout(() => { try { friendLines(); } catch (e) { /* next tick */ } }, 150);
-    // meanwhile the last known ones (the server takes a second or two to answer), up to 3 minutes old
-    const c = hud._frCache;
-    if (c && Date.now() - c.at < 180000) found = c.found;
-    else {
-      mine.forEach((e) => e.remove());
-      boxes.forEach((x) => { if (x.style.transform) x.style.transform = ''; friendFormat(x, null); });
-      return;
-    }
-  }
-  const byHex = new Map();
-  for (const b of found) { const k = longHex(b.user); if (k) byHex.set(k, b); }
+function friendLines(boxes, byHex, stale) {
+  const orphaned = new Set(document.querySelectorAll('[data-tk-fb]'));
+  const positions = [];
   for (const box of boxes) {
     const row = box.closest('[id]');
-    const b = row && byHex.get(row.id.toLowerCase());
+    const id = row?.id.toLowerCase();
+    if (id && !hud._accBusy) friendSeen.add(id);
+    const b = id && byHex?.get(id);
     if (box.style.transform) box.style.transform = ''; // (0.1.56 moved the box; not any more)
-    friendFormat(box, b);
+    friendFormat(box, stale ? null : b);
     let line = row && row.querySelector(':scope > [data-tk-fb]');
-    if (!b) { if (line) line.remove(); continue; }
+    if (!b) continue;
+    orphaned.delete(line);
     if (!line) {
       // one line at the bottom right (ONLINE at the top right, where the game has it)
       line = document.createElement('div');
@@ -154,19 +126,29 @@ function friendLines() {
       line.addEventListener('mouseleave', () => { line.style.color = 'rgba(255,255,255,.62)'; });
       // not the row's own click (that opens the menu)
       for (const t of ['pointerdown', 'mousedown', 'mouseup', 'click']) line.addEventListener(t, (e) => e.stopPropagation());
-      line.addEventListener('click', (e) => { e.preventDefault(); if (line._b) goToBattle(lobbyStore(), line._b); });
+      line.addEventListener('click', (e) => {
+        e.preventDefault();
+        const nav = window.__tkNav, store = lobbyStore(), shown = line._b;
+        if (!shown || !store || !nav.loaded(store) || settings.friendBattles === false || hud._accBusy) return;
+        // A row can have been recycled or the player may have changed battles since it was painted.
+        const live = nav.battleOf(store, shown.user);
+        if (live && longHex(shown.user) === row.id.toLowerCase() && longHex(live.battle) === longHex(shown.battle)) goToBattle(store, live);
+        else friendPanelTick();
+      });
       if (getComputedStyle(row).position === 'static') row.style.position = 'relative';
       row.append(line);
     }
-    line._b = b;
+    line._b = stale ? null : b;
     // "Zone CTF – 4:5": the map (never the battle's own name), the score in the game's order (left team : right team),
     // their team's in white; without teams: their points : the best other's. A private battle (0.2.22, his wish): a lock
     // before the map (its type under ONLINE: friendFormat)
     // the mode right after the map ("Sandbox CTF"): short names as players say them (MODE_SHORT)
     const mode = modeShort(b.mode);
-    const key = `${b.priv}|${b.map}|${mode}|${b.a}|${b.b}|${b.side}|${b.mine}|${b.other}`;
+    const key = `${stale}|${b.priv}|${b.map}|${mode}|${b.teams}|${b.a}|${b.b}|${b.side}|${b.mine}|${b.other}`;
     if (line._key !== key) {
       line._key = key;
+      line.style.pointerEvents = stale ? 'none' : 'auto';
+      line.style.opacity = stale ? '.75' : '';
       line.textContent = '';
       const grey = 'rgba(255,255,255,.62)';
       // (the map and mode in normal weight, the score bold)
@@ -181,13 +163,23 @@ function friendLines() {
         k.firstChild.style.cssText = 'display:block;width:100%;height:100%';
         line.append(k);
       }
-      line.append(`${b.map || 'Battle'}${mode ? ` ${mode}` : ''} – `, l, sc(':', grey), r);
+      const place = `${b.map || 'Battle'}${mode ? ` ${mode}` : ''}`;
+      if (stale) line.append('Last seen · ' + place);
+      else line.append(place + ' – ', l, sc(':', grey), r);
     }
-    // right edge as ONLINE; as far from the bottom as ONLINE is from the top
+    positions.push({ row, box, line });
+  }
+  for (const line of orphaned) line.remove();
+  // Measure after all row content is in place. Don't force layout on each
+  // individual score change by mixing geometry reads with position writes.
+  for (const item of positions) {
+    const { row, box } = item;
     const rr = row.getBoundingClientRect(), br = box.getBoundingClientRect();
     const on = box.firstElementChild ? box.firstElementChild.getBoundingClientRect() : br;
-    const right = `${Math.max(0, Math.round(rr.right - br.right))}px`;
-    const bottom = `${Math.max(4, Math.round(on.top - rr.top))}px`;
+    item.right = `${Math.max(0, Math.round(rr.right - br.right))}px`;
+    item.bottom = `${Math.max(4, Math.round(on.top - rr.top))}px`;
+  }
+  for (const { line, right, bottom } of positions) {
     if (line.style.right !== right) line.style.right = right;
     if (line.style.bottom !== bottom) line.style.bottom = bottom;
     if (line.style.top) { line.style.top = ''; line.style.transform = ''; }

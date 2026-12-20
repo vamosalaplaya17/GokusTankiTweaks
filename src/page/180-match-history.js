@@ -53,6 +53,18 @@ function histPut(entry) {
   entry._saved = Date.now();
   if (hud._histOpen) renderHistory();
 }
+// The end screen uses the live roster (online), history keeps departed players (gone).
+// Tied scores share a place, independent of how the table is currently sorted.
+function matchPlacing(players, me, teamMode) {
+  const score = kNum(me.score) || 0;
+  let place = 1, of = 1;
+  for (const p of players) {
+    if (p.me || p.gone || p.online === false || (teamMode && p.team !== me.team)) continue;
+    of++;
+    if (kNum(p.score) > score) place++;
+  }
+  return { place, of };
+}
 function matchFill(cur, s) {
   cur.map = String(s.mapShort || s.map || cur.map || '').trim() || null;
   cur.mode = s.mode != null ? String(s.mode) : cur.mode || null;
@@ -81,11 +93,7 @@ function matchFill(cur, s) {
   cur.teamMode = cur.players.some((p) => p.team === 'TEAM_A' || p.team === 'TEAM_B');
   // your place: in your team (team modes) or among everyone (DM), by score
   const me = cur.players.find((p) => p.me);
-  if (me) {
-    const field = cur.players.filter((p) => !p.gone || p.me).filter((p) => !cur.teamMode || p.team === me.team);
-    cur.place = 1 + field.filter((p) => p.score > me.score).length;
-    cur.of = field.length;
-  }
+  if (me) Object.assign(cur, matchPlacing(cur.players, me, cur.teamMode));
 }
 function matchResult(cur) {
   const me = cur.players.find((p) => p.me);
@@ -103,18 +111,21 @@ function matchTick() {
   let cur = hud._match;
   const id = s && longHex(s.battle);
   const end = (c) => { // left (or closed) before the end: kept with what was seen, unless it was only a moment
-    if (!c.result) { c.result = 'left'; c.end = c.end || Date.now(); // (last seen a tick ago; recording off or the PC asleep in between: not counted)
+    if (!c.result && !c._staleDone) { c.result = 'left'; c.end = c.end || Date.now(); // (last seen a tick ago; recording off or the PC asleep in between: not counted)
       if (c.end - c.start >= 10000) histPut(c); }
   };
   if (!s || !id || !s.players || !s.players.length) {
+    // Continue can briefly clear the roster before the next team assignment.
+    // Keep the finished key until the same battle actually starts again.
+    if (cur?.result && cur.id === id) return;
     if (cur) { end(cur); hud._match = null; }
     return;
   }
   // another battle, or the next round of this one after its end
   // (the next round never continues the kept entry (0.2.16): the kept key is the round before's, every new round of a
   // battle overwrote the one before, one entry with the first round's start for a whole evening in one battle)
-  const nextRound = !!(cur && cur.id === id && cur.result && !s.done);
-  if (cur && (cur.id !== id || (cur.result && !s.done))) { end(cur); cur = hud._match = null; }
+  const nextRound = !!(cur && cur.id === id && (cur.result || cur._continued || cur._staleDone) && !s.done);
+  if (cur && (cur.id !== id || nextRound)) { end(cur); cur = hud._match = null; }
   if (!cur) {
     // (a result already there when the client first sees the battle: the round you came into just
     // ended, or one the game still holds from before; it only counts once it was gone in between)
@@ -124,11 +135,10 @@ function matchTick() {
     // (the same battle after F5 / the client reopened: its entry goes on, keptBattle)
     const kept = nextRound ? null : keptBattle(id);
     // (nor an entry whose round was over (F5 on the results): it's finished, the next round gets its own)
-    const km = kept && kept.match && kept.match.key && !kept.match.over ? kept.match : null;
+    const km = kept && !kept.bt?.done && kept.match && kept.match.key && !kept.match.over ? kept.match : null;
     cur = hud._match = { key: km ? km.key : `${id}-${Date.now()}`, id, acc: meP ? longHex(meP.id) || String(meP.id) : null, start: km ? km.start : Date.now(), result: null, _saved: Date.now(), _staleDone: !!s.done };
   }
-  if (cur.result) return; // ended: until you leave or the next round starts
-  if (!s.done) cur._staleDone = false;
+  if (cur.result || cur._staleDone) return; // never save a new entry for results already on screen
   // (your own row may come a moment after the battle's: the account filled in then; without it the battle showed in
   // every account window's history)
   if (!cur.acc) { const meP = s.players.find((p) => p.me); if (meP) cur.acc = longHex(meP.id) || String(meP.id); }
@@ -141,7 +151,7 @@ function matchTick() {
     if (my.multi && Object.values(my.multi).some((n) => n > 0)) cur.my.multi = { ...my.multi };
   }
   cur.end = Date.now();
-  if (s.done && !cur._staleDone) {
+  if (s.done) {
     cur.result = matchResult(cur); histPut(cur);
   }
   else if (Date.now() - cur._saved > 15000) histPut(cur);
@@ -196,13 +206,17 @@ function menuItem(m, after) {
   if (!ul || !m.on()) { if (item) item.remove(); return null; }
   const items = [...ul.children].filter((x) => x.tagName === 'LI' && !MENU_ITEMS.some((o) => x.hasAttribute(o.attr)));
   const model = items[items.length - 1];
-  if (!model) return null;
+  if (!model) { if (item) item.remove(); return null; }
   const prev = after && after.parentElement === ul ? after : model;
   if (item && item.parentElement === ul && item.previousElementSibling === prev) return item;
   if (item) item.remove();
   item = model.cloneNode(true);
   item.setAttribute(m.attr, '');
-  item.querySelectorAll('[class]').forEach((x) => { for (const c of [...x.classList]) if (/activeItem|-new$|\bnew\b/.test(c) && !/noNew/.test(c)) x.classList.remove(c); });
+  // The game can reuse this row while navigating. Its IDs and selected state belong to the original.
+  for (const x of [item, ...item.querySelectorAll('[class],[id]')]) {
+    x.removeAttribute('id');
+    for (const c of [...x.classList]) if (/activeItem|-new$|\bnew\b/.test(c) && !/noNew/.test(c)) x.classList.remove(c);
+  }
   // the text: the longest text node (the entry's name)
   const texts = [];
   const walk = document.createTreeWalker(item, NodeFilter.SHOW_TEXT);
@@ -314,8 +328,19 @@ button.tkh-chip:hover, button.tkh-chip.on { border-color: rgba(255,255,255,.25);
 .tkh-search:focus-within { border-color: rgba(191,213,255,.6); }
 .tkh-search svg { flex: none; width: 13px; height: 13px; color: rgba(255,255,255,.5); }
 .tkh-search input { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: transparent; color: #fff; font: inherit; font-size: 12px; }
-.tkh-toggle { display: flex; align-items: center; gap: 6px; color: rgba(255,255,255,.65); cursor: pointer; user-select: none; font-size: 13px; }
-.tkh-toggle input { accent-color: rgb(118,255,51); cursor: pointer; margin: 0; }
+.tkh-filter { display:grid; place-items:center; width:30px; height:30px; border:0; border-radius:50%; background:transparent; color:#9fc3da; cursor:pointer }
+.tkh-filter:hover,.tkh-filter.on { color:white; background:rgba(160,205,235,.15) }
+.tkh-filter.active { color:#76ff33 }
+.tkh-filter:disabled { opacity:.4; cursor:default; background:none }
+.tkh-pop.filter { width:220px; box-sizing:border-box; border-radius:12px; background:#0c1f2c; border-color:rgba(160,205,235,.16) }
+.tkh-pop.filter .tkh-line.h { color:#8fb2c6; padding:6px 10px 4px }
+.tkh-switch { display:flex; align-items:center; gap:8px; width:100%; height:32px; padding:0 10px; border:0; border-radius:8px; background:none; color:#dcebf4; font:inherit; font-size:13px; cursor:pointer }
+.tkh-switch:hover { background:rgba(160,205,235,.12) }
+.tkh-switch span { margin-left:auto; font-size:11px; color:#8fb2c6 }
+.tkh-switch i { width:22px; height:12px; border-radius:6px; background:rgba(160,205,235,.22); position:relative }
+.tkh-switch i::after { content:''; position:absolute; left:2px; top:2px; width:8px; height:8px; border-radius:50%; background:white }
+.tkh-switch[aria-checked=true] i { background:#4fce2c }
+.tkh-switch[aria-checked=true] i::after { transform:translateX(10px) }
 .tkh-close { border: 0; background: transparent; color: rgba(255,255,255,.6); font-size: 20px; line-height: 1; cursor: pointer; padding: 2px 4px; border-radius: 4px; }
 .tkh-close:hover { color: #fff; background: rgba(255,255,255,.08); }
 .tkh-trash { display: flex; align-items: center; border: 0; background: transparent; color: rgb(255,102,102); cursor: pointer; padding: 4px 6px; border-radius: 4px; }
@@ -329,6 +354,49 @@ button.tkh-chip:hover, button.tkh-chip.on { border-color: rgba(255,255,255,.25);
 .tkh-btn.cancel { background: rgba(255,255,255,.08); color: rgba(255,255,255,.85); }
 .tkh-btn.cancel:hover { background: rgba(255,255,255,.14); }
 .tkh-list { flex: 1; overflow-y: auto; padding: 12px 16px 18px; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.2) transparent; }
+.tkh-views { display:flex; align-items:center; gap:5px; background:#020b1466; border-radius:9px; padding:3px; margin-right:auto }
+.tkh-views button,.tkh-report .switches button { background:transparent; color:#aac4d7; padding:7px 12px; font-weight:600; font-family:inherit; font-size:13px; border:none; border-radius:7px; cursor:pointer }
+.tkh-views button:hover,.tkh-report .switches button:hover { color:white }
+.tkh-views [aria-pressed=true],.tkh-report .switches [aria-pressed=true] { background:#275373; color:white }
+.tkh-filters { display:flex; gap:12px; align-items:center; flex-wrap:wrap; padding:10px 20px 0 }
+.tkh-panel.stats .tkh-search,.tkh-panel.stats .tkh-filter,.tkh-panel.stats .tkh-trash,.tkh-panel.stats .tkh-chips > :not(.cat) { display:none }
+.tkh-report { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr)); gap:14px; color:#d5e8f4; font-size:13px }
+.tkh-report section { border-radius:12px; background:#0b1c2b85; padding:14px; min-width:0 }
+.tkh-report section:first-child { grid-column:1/-1; background:linear-gradient(105deg,#163d49,#102437) }
+.tkh-report h3 { margin:0 0 10px; font-size:15px; color:#fff }
+.tkh-report article { display:flex; gap:9px; align-items:center; min-height:32px; border-top:1px solid #ffffff0f; padding:9px 0 }
+.tkh-report article span { flex:1; overflow-wrap:anywhere }
+.tkh-report article b { color:#baf19d; text-align:right }
+.tkh-report small { display:block; font-size:12px; color:#9fbdd1; margin:4px 0 }
+.tkh-report .wide { grid-column:1/-1 }
+.tkh-report .switches { display:flex; flex-wrap:wrap; gap:4px; margin:4px 0 12px }
+.tkh-report .metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(104px,1fr)); gap:12px }
+.tkh-report .metrics strong { display:block; font-size:24px; font-weight:600; color:white }
+.tkh-report .graphArea { display:grid; grid-template-columns:auto minmax(0,1fr); gap:10px; margin:20px 2px 0; font-variant-numeric:tabular-nums }
+.tkh-report .yTicks,.tkh-report .xTicks { display:flex; justify-content:space-between; color:#98b7cb; font-size:11px }
+.tkh-report .yTicks { flex-direction:column-reverse; text-align:right; line-height:0 }
+.tkh-report .xTicks { grid-column:2; gap:0 }
+.tkh-report .xTicks span:only-child { margin:auto }
+.tkh-report .graphArea span { color:inherit }
+.tkh-report .trend { display:flex; height:132px; position:relative; touch-action:pan-y; user-select:none; background:repeating-linear-gradient(to top,#9fd4f025 0 1px,transparent 1px 25%); box-shadow:inset 0 1px #9fd4f025,inset 0 -1px #688194 }
+.tkh-report .trend svg { position:absolute; inset:0; width:100%; height:100%; overflow:visible; stroke:#57bce8; stroke-width:2; fill:none }
+.tkh-report .trend button { flex:1; position:relative; min-width:0; padding:0; border:0; background:none; cursor:crosshair }
+.tkh-report .trend button::after { content:''; position:absolute; top:var(--y); left:50%; translate:-50% -50%; width:6px; height:6px; background:#85d8fb; border-radius:50% }
+.tkh-report .trend button.missing::after { background:#738492; border-radius:1px }
+.tkh-report .trend button.selected { background:#57bce82b }
+.tkh-report .trend button.hot { background:#9fd4f01c }
+.tkh-report .trend button.hot::after { box-shadow:0 0 0 4px #57bce840; background:white }
+.tkh-report .graphReadout { display:grid; align-items:center; min-height:42px; padding:0 10px; text-align:center; border-radius:8px; background:#061623; color:#fff; font-variant-numeric:tabular-nums }
+.tkh-report .graphReadout [hidden] { display:none }
+.tkh-report .graphReadout small { margin:0 }
+.tkh-report .graphTip b { color:#b8ebff }
+.tkh-report .graphSummary { display:flex; align-items:center; gap:6px; min-height:36px; margin-top:5px }
+.tkh-report .graphSummary small { flex:1; margin:0 }
+.tkh-report .clearRange { background:#275373; color:#fff; cursor:pointer; padding:4px 8px; border:0; border-radius:6px; font:inherit }
+.tkh-report .metrics strong { overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
+.tkh-report .interval { float:right; color:#cee7f6; background:#142b3c; border:1px solid #ffffff24; border-radius:6px; padding:4px; font:inherit; font-size:12px }
+.tkh-report .outcomes { display:flex; height:8px; overflow:hidden; border-radius:6px; margin-top:14px }
+.tkh-report .legend { display:flex; gap:16px; flex-wrap:wrap; margin-top:7px; font-size:12px }
 .tkh-empty { padding: 60px 20px; text-align: center; color: rgba(255,255,255,.5); }
 /* (the rows out of sight aren't laid out or painted: up to 300 of them; as high as one that was: histFit) */
 .tkh-item { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; content-visibility: auto; contain-intrinsic-height: auto var(--tkh-h, 61px); }
@@ -426,7 +494,8 @@ button.tkh-res:disabled { opacity: .5; cursor: default; } button.tkh-res:disable
   /* the chips and the search on a line of their own under the title */
   .tkh-head { flex-wrap: wrap; row-gap: 10px; }
   .tkh-title { flex: 1; }
-  .tkh-chips { order: 3; flex: 1 1 calc(100% - 210px); }
+  .tkh-chips { flex: 1 1 auto; }
+  .tkh-views { order: 3; }
   .tkh-search { order: 4; }
   /* each battle on two lines: result, map and score; under them the five numbers */
   .tkh-row { grid-template-columns: 54px minmax(0,1fr) auto 14px; row-gap: 8px; }
@@ -457,6 +526,7 @@ const TEAM_NAME = { TEAM_A: 'ALFA', TEAM_B: 'BRAVO' };
 function openHistory() {
   if (hud._histOpen) return;
   hud._histOpen = true;
+  hud._histStats = false;
   // (one still fading out goes at once: the lookups below would find it first)
   document.querySelectorAll('[data-tk-hist]').forEach((x) => x.remove());
   hud._histExpanded = new Set();
@@ -471,14 +541,27 @@ function openHistory() {
   const back = document.createElement('div');
   back.setAttribute('data-tk-hist', '');
   back.innerHTML = `<div class="tkh-panel"><div class="tkh-head"><div class="tkh-title">${HIST_ICON}<span>MATCH HISTORY</span></div>`
-    + '<div class="tkh-chips" data-tk-histsum></div>'
+    + '<div class="tkh-views"><button type="button" aria-pressed="true">Matches</button><button type="button" data-tk-stats aria-pressed="false">Statistics</button></div>'
     + `<label class="tkh-search">${LINK_ICON}<input type="text" data-tk-input spellcheck="false" placeholder="Battle link"></label>`
-    + '<label class="tkh-toggle"><input type="checkbox" data-tk-input> Show left battles</label>'
+    + '<button type="button" class="tkh-close">✕</button></div><div class="tkh-filters"><div class="tkh-chips" data-tk-histsum></div>'
+    + '<button type="button" class="tkh-filter" data-tk-pop="filter" aria-label="Filter battles" aria-expanded="false">'
+    + '<svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M2.5 3.5h11l-4.3 5v4.3L6.8 14V8.5z"/></svg></button>'
     + `<button type="button" class="tkh-trash" data-tk-pop="clear">${TRASH_ICON}</button>`
-    + '<button type="button" class="tkh-close">✕</button></div><div class="tkh-list" data-tk-histlist></div></div>';
-  const cb = back.querySelector('.tkh-toggle input');
-  cb.checked = settings.histShowLeft !== false;
-  cb.addEventListener('change', () => { settings.histShowLeft = cb.checked; save(); renderHistory(); });
+    + '</div><div class="tkh-list" data-tk-histlist></div></div>';
+  const views = back.querySelectorAll('.tkh-views button');
+  views.forEach((button, i) => button.addEventListener('click', () => {
+    if (hud._histStats === !!i) return;
+    const list = back.querySelector('[data-tk-histlist]');
+    if (i) hud._histScroll = list.scrollTop;
+    hud._histStats = !!i; hud._histPop = null;
+    back.querySelector('.tkh-panel').classList.toggle('stats', !!i);
+    views.forEach((b, j) => b.setAttribute('aria-pressed', String(i === j)));
+    renderHistory();
+    list.scrollTop = i ? 0 : hud._histScroll || 0;
+  }));
+  back.querySelector('.tkh-filter').addEventListener('click', () => {
+    hud._histPop = hud._histPop === 'filter' ? null : 'filter'; histPopRender();
+  });
   // (search by battle link, 0.3.1, his wish: while typing the window stays where it is, the list from its top)
   const find = back.querySelector('.tkh-search input');
   const search = () => {
@@ -491,7 +574,8 @@ function openHistory() {
   find.addEventListener('input', search);
   find._onEscape = () => {
     if (document.querySelector('[data-tk-linkmenu]')) { document.body.dispatchEvent(new MouseEvent('mousedown')); return; } // (its Paste menu first)
-    if (find.value) { find.value = ''; search(); } else closeHistory();
+    if (hud._histPop === 'filter') { hud._histPop = null; histPopRender(); back.querySelector('.tkh-filter').focus(); return; }
+    if (!hud._histStats && find.value) { find.value = ''; search(); } else closeHistory();
   };
   find._onEnter = search;
   find.parentElement.addEventListener('contextmenu', (e) => { e.preventDefault(); linkMenu(e.clientX, e.clientY, find, search); });
@@ -574,20 +658,29 @@ function histPopRender() {
   if (!back) return;
   back.querySelectorAll('.tkh-pop').forEach((x) => x.remove());
   const pop = hud._histPop;
+  back.querySelector('.tkh-filter').setAttribute('aria-expanded', String(pop === 'filter'));
   back.querySelectorAll('[data-tk-pop]').forEach((b) => b.classList.toggle('on', b.getAttribute('data-tk-pop') === pop));
   const chip = pop && back.querySelector(`[data-tk-pop="${pop}"]`);
   const html = pop && hud._histPopHtml && hud._histPopHtml[pop];
   if (!chip || !html) return;
   const box = document.createElement('div');
-  box.className = 'tkh-pop';
+  box.className = pop === 'filter' ? 'tkh-pop filter' : 'tkh-pop';
   box.innerHTML = html;
   back.append(box);
   // (as small as the window: scaled from its top left corner, under the chip)
   const s = hud._histS || 1;
   if (s < 1) { box.style.transformOrigin = 'top left'; box.style.transform = `scale(${s.toFixed(3)})`; }
   const cr = chip.getBoundingClientRect(), w = box.offsetWidth * s;
-  box.style.left = `${Math.round(Math.max(8, Math.min(innerWidth - w - 8, cr.left)))}px`;
+  const left = pop === 'filter' ? cr.right - w : cr.left;
+  box.style.left = `${Math.round(Math.max(8, Math.min(innerWidth - w - 8, left)))}px`;
   box.style.top = `${Math.round(cr.bottom + 6 * s)}px`;
+  box.querySelectorAll('[data-show]').forEach((button) => button.addEventListener('click', () => {
+    const key = button.dataset.show;
+    settings[key] = settings[key] === false;
+    save();
+    histKeepPlace(renderHistory);
+    back.querySelector(`[data-show="${key}"]`)?.focus({ preventScroll: true });
+  }));
   box.querySelectorAll('[data-cat]').forEach((o) => o.addEventListener('click', () => {
     // (a category chosen: the search is over)
     const find = back.querySelector('.tkh-search input');
@@ -630,7 +723,11 @@ function histKeepPlace(render) {
   back.style.alignItems = 'flex-start';
   // (the window may be scaled around its centre: measured, the margin moves it 1:1)
   const m = parseFloat(panel.style.marginTop) || 0;
-  panel.style.marginTop = `${m + (top - panel.getBoundingClientRect().top)}px`;
+  // Enabling a filter can take an empty list to a full window. Keep its bottom on screen.
+  const rect = panel.getBoundingClientRect();
+  const nextTop = Math.min(top, innerHeight - rect.height - 8);
+  panel.style.marginTop = `${m + (nextTop - rect.top)}px`;
+  if (nextTop !== top && hud._histPop) histPopRender();
 }
 /** Back to the centred window (game window resized). */
 function histUnpin() {
@@ -673,6 +770,13 @@ function histQuery(text) {
   return !s || (m && !m[1]) ? null : m ? m[1].toLowerCase().replace(/^0+(?=.)/, '') : '';
 }
 const histFound = (e, q) => q !== '' && String(e.id || String(e.key).split('-')[0]).includes(q);
+const histFilters = [
+  ['histShowLeft', 'Battles you left', (e) => e.result === 'left'],
+  ['histShowZero', 'Score 0', (e) => {
+    const score = e.players?.find?.((p) => p?.me)?.score;
+    return score === 0 || score === '0';
+  }],
+];
 function renderHistory() {
   const list = document.querySelector('[data-tk-histlist]');
   if (!list) return;
@@ -685,26 +789,33 @@ function renderHistory() {
   const catList = [...cats.keys()].sort((a, b) => (b === 'Matchmaking') - (a === 'Matchmaking') || (a === 'Other') - (b === 'Other') || cats.get(b) - cats.get(a));
   if (hud._histCat && !cats.has(hud._histCat)) hud._histCat = null;
   // (a battle looked for by its link: in all of them, whatever category is chosen, left ones too; the numbers and the bin are about the ones found)
-  const q = hud._histFind != null ? hud._histFind : null;
+  // Keep the Matches search when changing views, but never filter Statistics by a hidden link.
+  const q = hud._histStats ? null : hud._histFind ?? null;
   const all = q != null ? every.filter((e) => histFound(e, q)) : hud._histCat ? every.filter((e) => histCat(e) === hud._histCat) : every;
-  const shown = settings.histShowLeft === false && q == null ? all.filter((e) => e.result !== 'left') : all;
+  const hidden = q != null || hud._histStats ? [] : histFilters.filter(([key]) => settings[key] === false);
+  const shown = hidden.length ? all.filter((e) => !hidden.some(([, , match]) => match(e))) : all;
   const sum = document.querySelector('[data-tk-histsum]');
   if (sum) {
-    const n = (r) => all.filter((e) => e.result === r).length;
+    const filter = document.querySelector('.tkh-filter');
+    filter.disabled = q != null;
+    filter.classList.toggle('active', !!hidden.length);
+    const n = (r) => shown.filter((e) => e.result === r).length;
     const played = n('win') + n('loss') + n('draw');
     // (the chips; their boxes are drawn by histPopRender, above the window)
     const catName = q != null ? 'Found' : hud._histCat || 'All battles';
     let h = `<button type="button" class="tkh-chip cat" data-tk-pop="cat">${histEsc(catName)}<span class="arr">▼</span></button>`;
-    h += `<span class="tkh-chip">${all.length} battle${all.length === 1 ? '' : 's'}</span>`;
+    h += `<span class="tkh-chip">${shown.length} battle${shown.length === 1 ? '' : 's'}</span>`;
     // the win rate (won of won + lost + draws; DM has no win); a click shows the numbers
     h += `<button type="button" class="tkh-chip" data-tk-pop="rate" style="color:rgb(191,213,255)">${played ? `${Math.round((100 * n('win')) / played)}%` : '–'} win rate</button>`;
     const line = (l, v, c) => `<div class="tkh-line"${c ? ` style="color:${c}"` : ''}>${l}<b>${v}</b></div>`;
-    // (the bin: all battles of the category shown, the left ones too)
+    // Keep hidden battles out of both bulk delete and Shift+click.
     // (only once this window's account is known: before that the list holds every account's battles, and the bin
     // would have deleted the other window's too)
-    hud._histDelKeys = mine ? all.map((e) => e.key) : [];
+    hud._histDelKeys = mine ? shown.map((e) => e.key) : [];
     const nDel = hud._histDelKeys.length;
     hud._histPopHtml = {
+      filter: '<div class="tkh-line h">SHOW</div>' + histFilters.map(([key, label, match]) =>
+        `<button type="button" class="tkh-switch" role="switch" aria-checked="${settings[key] !== false}" data-show="${key}"><i></i>${label}<span aria-hidden="true">${all.filter(match).length}</span></button>`).join(''),
       clear: !mine ? '<div class="tkh-confirm">Your account isn’t known yet: try again in a moment.</div>' : nDel
         ? `<div class="tkh-line h">${histEsc(catName).toUpperCase()}</div><div class="tkh-confirm">Delete ${nDel === 1 ? 'this battle' : `these ${nDel} battles`}${hud._histCat && q == null ? ` in ${histEsc(catName)}` : ''} from your match history?${histReplaysToo(hud._histDelKeys) ? ` ${histReplaysToo(hud._histDelKeys)}` : ''} This can't be undone.</div>`
           + '<div class="tkh-btns"><button type="button" class="tkh-btn cancel" data-act="cancel">Cancel</button><button type="button" class="tkh-btn del" data-act="del">Delete</button></div>'
@@ -728,8 +839,9 @@ function renderHistory() {
   }
   const top = list.scrollTop;
   list.textContent = '';
+  if (hud._histStats && all.length) { list.append(historyReport(all)); return; }
   if (!shown.length) {
-    list.innerHTML = `<div class="tkh-empty">${q != null ? (q ? 'This battle isn’t in your match history.' : 'Not a battle link.') : all.length ? 'Only left battles so far (switch on "Show left battles").' : 'No battles yet: every battle you play from now on shows up here.'}</div>`;
+    list.innerHTML = `<div class="tkh-empty">${q != null ? (q ? 'This battle isn’t in your match history.' : 'Not a battle link.') : all.length ? 'All battles here are hidden by your filters.' : 'No battles yet: every battle you play from now on shows up here.'}</div>`;
     return;
   }
   for (const e of shown) { try { list.append(historyRow(e)); } catch (err) { hud.warn('match history row', err); } } // (a damaged entry: the others still show)
@@ -1044,41 +1156,18 @@ function linkBox() {
  * "Paste", in a small menu like the game's own context menus.
  */
 function linkMenu(x, y, input, run) {
-  document.querySelectorAll('[data-tk-linkmenu]').forEach((e) => e.remove());
-  const menu = document.createElement('div');
-  menu.setAttribute('data-tk-linkmenu', '');
-  menu.style.cssText = 'position:fixed;z-index:2147483000;min-width:11em;padding:.35em 0;border-radius:.375em;box-sizing:border-box;'
-    + 'background:rgba(0,25,38,.97);border:1px solid rgba(255,255,255,.12);box-shadow:0 .5em 1.5em rgba(0,0,0,.5);'
-    + 'font-family:RubikRegular,sans-serif;font-size:15px;color:#fff;user-select:none';
-  const close = () => { menu.remove(); window.removeEventListener('mousedown', away, true); window.removeEventListener('keydown', esc, true); window.removeEventListener('blur', close); window.removeEventListener('resize', close); };
-  const away = (e) => { if (!menu.contains(e.target)) close(); };
-  const esc = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); close(); } };
-  const paste = async () => {
-    try { return String(await ipcRenderer.invoke('tk:paste') || '').trim(); } catch (e) { return ''; }
+  const paste = async go => {
+    const before = input.value;
+    const value = await ipcRenderer.invoke('tk:paste').catch(() => '');
+    if (!input.isConnected || input.value !== before || !value || input.closest('[inert]')) return;
+    input.value = String(value || '').trim();
+    if (go) { run(); return; }
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.dispatchEvent(new Event('input'));
   };
-  const item = (text, act) => {
-    const it = document.createElement('div');
-    it.textContent = text;
-    it.style.cssText = 'padding:.45em 1.1em;cursor:pointer;white-space:nowrap';
-    it.addEventListener('mouseenter', () => { it.style.background = 'rgba(255,255,255,.08)'; });
-    it.addEventListener('mouseleave', () => { it.style.background = ''; });
-    it.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
-    it.addEventListener('click', async (e) => { e.preventDefault(); e.stopPropagation(); close(); await act(); });
-    return it;
-  };
-  menu.append(
-    item('Paste and go', async () => { input.value = await paste(); run(); }),
-    item('Paste', async () => { input.value = await paste(); input.focus(); input.setSelectionRange(input.value.length, input.value.length); input.dispatchEvent(new Event('input')); }),
-  );
-  document.body.append(menu);
-  // at the mouse, kept on screen
-  const r = menu.getBoundingClientRect();
-  menu.style.left = `${Math.min(x, innerWidth - r.width - 4)}px`;
-  menu.style.top = `${Math.min(y, innerHeight - r.height - 4)}px`;
-  setTimeout(() => {
-    window.addEventListener('mousedown', away, true);
-    window.addEventListener('keydown', esc, true);
-    window.addEventListener('blur', close);
-    window.addEventListener('resize', close);
-  }, 0);
+  chooseMenu(x, y, '', [
+    { text: 'Paste and go', act: () => paste(true) },
+    { text: 'Paste', act: () => paste(false) },
+  ], input);
 }

@@ -73,6 +73,15 @@ const checkReplayNames = (code) => checkNames(code, pageNames(fs.readFileSync(pa
 
 function checkReplay(code, name, keep) {
   const rep = replayScript(code);
+  if (process.argv.includes('--matrix')) {
+    const r = applyPatches(code);
+    const bad = r.report.filter(x => !x.ok && !x.skipped);
+    const names = keep ? checkNames(code, pageNames(page.joined())).gone.map(g => g.name) : [];
+    const gaps = [...bad.map(x => x.id), ...(r.dialect?.unsure || []), ...names];
+    console.log(`Client on ${name}  ${r.report.length - bad.length}/${r.report.length} patches${gaps.length ? '  Review ' + gaps.join(', ') : ''}`);
+    // Historical releases only need playback to work. A gap on the latest cached client is blocking.
+    if (keep && (gaps.length || !rep.hud || rep.slow.length)) process.exitCode = 1;
+  }
   if (keep) keep.code = rep.code;
   const missing = [...rep.failed, ...checkReplayNames(code)];
   const optional = [...rep.slow, ...(!rep.hud ? ['custom HUD'] : [])];
@@ -87,7 +96,8 @@ function checkReplay(code, name, keep) {
   if (process.argv.includes('--replays')) {
     const files = fs.existsSync(CACHE) ? fs.readdirSync(CACHE).filter(f => SCRIPT.test(f)).sort() : [];
     if (!files.length) throw new Error('No cached game builds. Run npm run game-check first.');
-    for (const f of files) checkReplay(fs.readFileSync(path.join(CACHE, f), 'utf8'), f);
+    const newest = files.slice().sort((a, b) => fs.statSync(path.join(CACHE, b)).mtimeMs - fs.statSync(path.join(CACHE, a)).mtimeMs)[0];
+    for (const f of files) checkReplay(fs.readFileSync(path.join(CACHE, f), 'utf8'), f, f === newest ? {} : null);
     return;
   }
   const { name, code, offline } = await gameScript();

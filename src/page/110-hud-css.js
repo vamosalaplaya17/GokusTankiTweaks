@@ -109,16 +109,20 @@ function tabFit(once) {
     // the last of its row has no K/D cell yet; numbers changing in an open Tab are taken by the tick. Right in the
     // observer, before the page is drawn: after a frame's wait Tab was drawn once without it, and the columns, which
     // share the row's width, jumped narrower a frame later, 0.2.12)
-    tabKdWatch = new MutationObserver(() => {
+    tabKdWatch = new MutationObserver((records) => {
       // (Tab just opened: the column widths right here too, before the first frame (0.2.17, his find: the timer measured up
       // to 0.6 s later, the columns visibly moved into place the first time))
-      const open = !!document.querySelector('td.BattleTabStatisticComponentStyle-nicknameCell');
+      const nick = 'td.BattleTabStatisticComponentStyle-nicknameCell';
+      const open = !!document.querySelector(nick), opening = open && !tabWasOpen;
       if (open && !tabWasOpen) { tabWasOpen = true; tabFitTick(true); }
       else if (!open) tabWasOpen = false;
       // (a player more or less: Legacy Team Colors' row height with it)
       else { try { legacyTabTick(); } catch (err) { hud.warn('legacy tab', err); } }
       // (disconnected players' rows greyed out in the same frame as Tab draws them)
-      if (open && tabAway.map.size) { try { tabAwayRows(); } catch (err) { hud.warn('tab away rows', err); } }
+      if (open && tabAway.map.size && (opening || records.some(r => r.target.closest?.(nick)
+        || [...r.addedNodes].some(n => n.nodeType === 1 && (n.matches(nick) || n.querySelector(nick)))))) {
+        try { tabAwayRows(); } catch (err) { hud.warn('tab away rows', err); }
+      }
       // (the end screen's GS numbers lined up here too, before the frame: on the 250 ms tick they snapped into place, 0.2.17)
       if (settings.endScreen !== false && document.querySelector('.BattleKillBoardComponentStyle-tableContainer td.BattleKillBoardComponentStyle-col2')) {
         try { gsAlign(); } catch (err) { hud.warn('end screen GS', err); }
@@ -433,7 +437,13 @@ function adoptHtmlPins() {
 }
 
 function cssText() {
-  let css = '';
+  // The game's 5rem cap can squash the backing while the text keeps drawing.
+  // Collapse from the actual height after the fade. A row reused mid-collapse
+  // gets opacity 1 but can still have the old inline max-height:0 and transition.
+  const row = '.BattleMessagesComponentStyle-container .BattleMessagesComponentStyle-messageRow';
+  let css = `${row}{max-width:100%;flex-shrink:0;max-height:max-content;interpolate-size:allow-keywords}\n`
+    + `${row}[style*="max-height"][style*="opacity: 1"]{max-height:max-content!important;transition:none!important}\n`
+    + '.BattleMessagesComponentStyle-container .BattleMessagesComponentStyle-message{align-self:flex-start;overflow-wrap:anywhere;background-color:rgba(26,26,26,.42)!important}\n';
   for (const el of ELEMENTS) {
     if (el.canvas) continue;
     if (prof().hidden[el.id]) css += `${el.sel}{visibility:hidden!important}\n`;

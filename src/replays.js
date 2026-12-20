@@ -22,7 +22,7 @@
  *            packets), then kind 4's nine numbers, the differences to that tank's last ones
  *   kind 10 = the recorder's XP, rank, his rank's lowest and highest XP, premium (0 / 1), normalized rank: the differences (the box at the top left; once a second, when it changed)
  *   kind 11 = the recorder's FPS, ping (-1: none), the FPS colour, the ping colour (0xRRGGBB, -1: none): the differences (the game's FPS & ping box; once a second, when it changed)
- *   3 - 9 come 20 times a second, each only when it changed
+ *   3 - 9 used to come at ~20 Hz when changed. motion:1 uses the same deltas at variable intervals, including a stationary point before movement resumes.
  * Nothing in here runs or trusts what a file says: read() checks every length (files can come from someone else).
  */
 
@@ -163,13 +163,34 @@ function records(raw, cut = false) {
  * asks(wc) = Manual as the recording begins: it's written as a .tkpending file from its first byte, so a crash leaves a waiting one (asked about after the next
  * start: main.js no longer throws them away there) and not a kept replay nobody was asked about.
  */
-function store({ dir, log, entry, limit, kept = () => false, decide = () => 'keep', told = () => {}, alive = () => true, asks = () => false }) {
+function store({ dir, log, entry, limit, kept = () => false, decide = () => 'keep', told = () => {}, alive = () => true, asks = () => false, account = () => null, failed = () => {}, write = fs.writeSync }) {
   const open = new Map(); // wc id -> { key, file, fd, dict, queue, raw, size }
   const wish = new Set(); // (battles kept on the end screen while still being recorded: kept when they're finished)
   const keptNow = new Map(); // (files of Manual kept in this session -> the window that recorded them: the end screen's button can take that back)
   const asked = new Map(); // (a waiting file's name -> the window that recorded it: only that window's next battle throws it away, not another account window's)
-  const fail = (r, err) => { if (!r.bad) { r.bad = true; r.queue = []; log('replay: not recorded further:', String((err && err.message) || err)); } };
-  const add = (r, b) => { fs.writeSync(r.fd, b); r.size += b.length; };
+  function fail(r, err) {
+    if (r.bad) return;
+    r.bad = true;
+    r.queue.length = 0;
+    log('replay: not recorded further:', String(err?.message || err));
+    const reason = err?.code === 'ENOSPC' ? 'full' : err?.message === 'too big' ? 'limit' : 'write';
+    try { failed(r.wc, r.key, reason, r.raw > 0); } catch { /* closing */ }
+  }
+  // Only commit whole frames. A short write can precede a disk-full error.
+  function add(r, b) {
+    let n = 0;
+    try {
+      while (n < b.length) {
+        const wrote = write(r.fd, b, n, b.length - n, r.size + n);
+        if (!wrote) throw new Error('incomplete replay write');
+        n += wrote;
+      }
+      r.size += n;
+    } catch (err) {
+      if (n) try { fs.ftruncateSync(r.fd, r.size); } catch { /* the reader tolerates a trailing fragment */ }
+      throw err;
+    }
+  }
   /** The next piece waiting into the file. */
   function step(r) {
     const raw = r.queue.shift();
@@ -217,21 +238,36 @@ function store({ dir, log, entry, limit, kept = () => false, decide = () => 'kee
     if (n) log(`replay: ${n} old one(s) deleted (limit)`);
   }
 
+  // A window can switch accounts, and a pending file can outlive its window.
+  // Use the recorded identity first, falling back to the window for old files.
+  function belongs(f, wc) {
+    if (wc == null) return true;
+    let owner = ownerOf({ entry: entry(f.key) });
+    if (!owner) {
+      try { owner = ownerOf(metaOf(f.file).meta); } catch { /* older or incomplete file */ }
+    }
+    if (owner) return owner === account(wc);
+    const by = asked.get(f.name) ?? keptNow.get(f.name);
+    return by == null || by === wc || !alive(by);
+  }
   function start(wc, key, meta) {
     finish(wc);
     fs.mkdirSync(dir(), { recursive: true });
     // (the next battle: what still waits for Keep / Discard from another battle goes; another round of the same one waits on)
-    // (only this window's: another account window may still be on its end screen, with Save replay; one whose window is gone, or from nobody known: too)
-    const bid = key.split('-')[0], mine = (name) => { const by = asked.get(name); return by === undefined || by === wc || !alive(by); };
-    const old = pendFiles().filter((f) => f.key.split('-')[0] !== bid && mine(f.name));
+    const bid = key.split('-')[0];
+    const old = pendFiles().filter((f) => f.key.split('-')[0] !== bid && belongs(f, wc));
     if (old.length) { for (const f of old) { drop(f.file); asked.delete(f.name); } log(`replay: ${old.length} not kept (the next battle began)`); told(); }
     // (the same battle again after F5: a file of its own. Manual: a waiting file from the start)
     const ext = asks(wc) ? PEND : EXT;
     let file = path.join(dir(), key + ext);
     for (let i = 2; fs.existsSync(file) && i < 100; i++) file = path.join(dir(), `${key}~${i}${ext}`);
-    const r = { key, file, fd: fs.openSync(file, 'wx'), dict: Buffer.alloc(0), queue: [], raw: 0, size: 0, began: Math.max(meta.start || 0, meta.from || 0) };
+    const r = { wc, key, file, acc: meta.acc, fd: fs.openSync(file, 'wx'), dict: Buffer.alloc(0), queue: [], raw: 0, size: 0, began: Math.max(meta.start || 0, meta.from || 0) };
+    try { add(r, head()); add(r, metaFrame(meta)); } catch (err) {
+      try { fs.closeSync(r.fd); } catch { /* unavailable */ }
+      drop(file);
+      throw err;
+    }
     open.set(wc, r);
-    add(r, head()); add(r, metaFrame(meta));
     return r;
   }
   /** The recording of this window is over: what waits is written, then what the match history says about the battle. */
@@ -240,13 +276,13 @@ function store({ dir, log, entry, limit, kept = () => false, decide = () => 'kee
     if (!r) return;
     while (r.queue.length) step(r);
     open.delete(wc);
-    const e = entry(r.key);
-    try { if (e && !r.bad) add(r, metaFrame({ entry: e, end: r.end || null })); } catch (err) { fail(r, err); }
-    try { fs.closeSync(r.fd); } catch { /* closed */ }
+    const e = entry(r.key) || (r.bad && r.raw ? {} : null);
+    try { if (e && r.raw) add(r, metaFrame({ entry: e, end: r.bad ? null : r.end || null })); } catch (err) { fail(r, err); }
+    try { fs.closeSync(r.fd); } catch (err) { fail(r, err); }
     // (a few seconds in a battle: no match history entry, no replay)
-    if (!e) { drop(r.file); return; }
+    if (!e || (r.bad && !r.raw)) { wish.delete(r.key); drop(r.file); return; }
     const waiting = r.file.endsWith(PEND), ext = waiting ? PEND : EXT; // (waiting: Manual as it began)
-    const wished = wish.delete(r.key), how = wished ? 'keep' : decide(e, wc);
+    const wished = wish.delete(r.key), how = wished ? 'keep' : decide(e, wc, r.acc);
     let name = path.basename(r.file, ext);
     const said = `${(r.size / 1024).toFixed(0)} KB for ${Math.round(((r.end || r.began) - r.began) / 1000)} s${r.bad ? ' (not whole)' : ''}`;
     if (how === 'drop') { drop(r.file); log(`replay: not saved (${said}): its battle isn't one to save`); return; }
@@ -262,19 +298,24 @@ function store({ dir, log, entry, limit, kept = () => false, decide = () => 'kee
    * Manual: a battle's recording kept ('keep'), back to waiting ('undo', the end screen's button again), thrown away ('drop'); max = the limit.
    * -> 'kept' / 'waits' / 'gone' / 'later' (still being recorded: kept as it ends, or not).
    */
-  function keep(key, how, max = 0) {
+  function keep(key, how, max = 0, wc = null) {
     if (!KEY.test(String(key)) || !['keep', 'undo', 'drop'].includes(how)) return 'gone';
     const rec = [...open.values()].some((r) => r.key === key);
+    const own = open.get(wc);
+    if (wc != null && rec && (own?.key !== key || (own.acc && own.acc !== account(wc)))) return 'gone';
+    const waiting = pendFiles().filter(f => f.key === key);
+    if (wc != null && (waiting.some(f => !belongs(f, wc)) ||
+      (how === 'undo' && files().some(f => f.key === key && keptNow.has(f.name) && !belongs(f, wc))))) return 'gone';
     let state = 'gone', n = 0;
     if (how === 'keep') {
       if (rec) wish.add(key);
-      for (const f of pendFiles()) if (f.key === key) { const to = turn(f.file, f.name, EXT); if (to) { keptNow.set(to, asked.get(f.name)); asked.delete(f.name); n++; } }
+      for (const f of waiting) { const to = turn(f.file, f.name, EXT); if (to) { keptNow.set(to, asked.get(f.name)); asked.delete(f.name); n++; } }
       state = rec ? 'later' : n ? 'kept' : files().some((f) => f.key === key) ? 'kept' : 'gone';
       if (n) { log(`replay: kept (${n})`); if (max) trim(max); }
     } else {
       wish.delete(key);
       if (how === 'undo') for (const f of files()) if (f.key === key && keptNow.has(f.name) && !isOpen(f.file)) { const to = turn(f.file, f.name, PEND); if (to) { asked.set(to, keptNow.get(f.name)); keptNow.delete(f.name); n++; } }
-      if (how === 'drop') for (const f of pendFiles()) if (f.key === key && drop(f.file)) { asked.delete(f.name); n++; }
+      if (how === 'drop') for (const f of waiting) if (drop(f.file)) { asked.delete(f.name); n++; }
       state = rec ? 'later' : how === 'undo' && pendFiles().some((f) => f.key === key) ? 'waits' : 'gone';
       if (n && how === 'drop') log(`replay: not kept (${n})`);
     }
@@ -329,9 +370,9 @@ function store({ dir, log, entry, limit, kept = () => false, decide = () => 'kee
   function data(wc, d, more) {
     if (!d || typeof d !== 'object' || typeof d.key !== 'string' || !KEY.test(d.key) || !(d.bytes instanceof Uint8Array) || d.bytes.length > 60e6) return false;
     const time = (x) => (Number.isFinite(x) ? Math.round(x) : null);
-    let r = open.get(wc);
+    let r = d.first ? null : open.get(wc);
     try {
-      if (d.first) r = start(wc, d.key, { key: d.key, start: time(d.at), from: time(d.from), ...more });
+      if (d.first) r = start(wc, d.key, { key: d.key, start: time(d.at), from: time(d.from), ...(d.motion === 1 ? { motion: 1 } : {}), ...more });
       if (!r || r.key !== d.key) return false; // (its start was never seen)
       if (!r.bad && d.bytes.length) {
         // (copied: the message's memory isn't ours to keep)
@@ -347,7 +388,7 @@ function store({ dir, log, entry, limit, kept = () => false, decide = () => 'kee
   return {
     data, finish, trim, keep, dropPending, move,
     /** The recordings waiting for Keep / Discard: [{ name, key }]. */
-    pending: () => pendFiles().map((f) => ({ name: f.name, key: f.key })),
+    pending: (wc) => pendFiles().filter(f => belongs(f, wc)).map((f) => ({ name: f.name, key: f.key })),
     /** Is a window recording now (the folder can't move then). */
     busy: () => open.size > 0,
     finishAll: () => { for (const wc of [...open.keys()]) finish(wc); },
@@ -365,11 +406,23 @@ function store({ dir, log, entry, limit, kept = () => false, decide = () => 'kee
     /** Every file with its name / battle key / size / time, and whether it's still being recorded (the manager's list). */
     files: () => files().map((f) => ({ ...f, open: isOpen(f.file) })),
     /** One file by its name (NAME), or null: none, or still being recorded. */
-    byName: (name) => { const f = NAME.test(String(name)) && files().find((x) => x.name === name); return f && !isOpen(f.file) ? f.file : null; },
+    byName(name) {
+      // Event search asks once for each listed replay. Avoid re-statting the entire library per result.
+      if (typeof name !== 'string' || !NAME.test(name)) return null;
+      const file = path.join(dir(), name + EXT);
+      try { return !isOpen(file) && fs.lstatSync(file).isFile() ? file : null; } catch { return null; }
+    },
     /** Only this replay, by its name; its match history entry stays (the manager's bin). -> deleted? */
     removeOne(name) { const f = NAME.test(String(name)) && files().find((x) => x.name === name); return !!f && !isOpen(f.file) && drop(f.file); },
   };
 }
 const NAME = /^[0-9a-f]{1,16}-\d{10,16}(~\d{1,2})?$/; // (a file's name without .tkreplay: the key, "~2" after F5 in a battle)
 
-module.exports = { read, records, metaOf, store, EXT, PEND, VERSION, SLICE, NAME, KEY };
+function ownerOf(meta) {
+  const e = meta?.entry;
+  const me = Array.isArray(e?.players) && e.players.find(p => p?.me === true);
+  const key = [e?.acc, me?.id, meta?.acc].find(x => typeof x === 'string' && /^[a-f0-9]{1,16}$/i.test(x));
+  return key ? key.toLowerCase().replace(/^0+(?=.)/, '') : null;
+}
+
+module.exports = { read, records, metaOf, ownerOf, store, EXT, PEND, VERSION, SLICE, NAME, KEY };

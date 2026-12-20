@@ -18,6 +18,7 @@ const path = require('path');
 const replays = require('./replays');
 const disk = require('./disk');
 const { tape, maxPeople } = require('./replay-tape');
+const { moments } = require('./replay-events');
 
 const STORE = 'persist:tkreplay'; // (kept on the disk for the game's files alone: each replay would load them again)
 const STATIC = 's.eu.tankionline.com', CONFIG = 'replay.tankionline.com';
@@ -54,7 +55,7 @@ const SWITCH = {
   see: (o) => Object.fromEntries(Object.entries(isObj(o) ? o : {}).filter(([k, v]) => /^[a-zA-Z]{1,12}$/.test(k) && Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === 'boolean')).slice(0, 8)),
   marks: (o) => Object.fromEntries(Object.entries(isObj(o) ? o : {}).filter(([k, v]) => /^[a-z]{1,8}$/.test(k) && typeof v === 'boolean').slice(0, 12)),
   // (the manager, stage 6: its panel open, the group shown, the playback menu's three switches)
-  shelf: (o) => ({ open: !!(o && o.open === true), group: ['all', 'fav', 'friends'].includes(o && o.group) ? o.group : 'all', auto: !!(o && o.auto === true), repeat: !!(o && o.repeat === true), shuffle: !!(o && o.shuffle === true), showLeft: !(o && o.showLeft === false), showZero: !(o && o.showZero === false) }),
+  shelf: (o) => ({ open: !!(o && o.open === true), group: ['all', 'fav', 'friends'].includes(o && o.group) ? o.group : 'all', auto: !!(o && o.auto === true), repeat: !!(o && o.repeat === true), shuffle: !!(o && o.shuffle === true), showLeft: !(o && o.showLeft === false), showZero: !(o && o.showZero === false), showOther: o?.showOther !== false }),
 };
 let shelfSet = SWITCH.shelf({}), volume = 100, editing = false, spotifyOpen = false;
 /*
@@ -188,7 +189,7 @@ function replayRoster(players) {
  */
 async function open(o) {
   let r, t, list;
-  try { r = replays.read(o.bytes); list = replays.records(r.raw, r.cut); t = tape(list, r.meta); } catch (err) {
+  try { r = replays.read(o.bytes); list = replays.records(r.raw, r.cut || !r.meta.end); t = tape(list, r.meta); } catch (err) {
     o.log('replay window: not a file it can play:', String((err && err.message) || err));
     return err && err.message === 'another version' ? 'This replay is from another version of the client' : 'This replay file is damaged';
   }
@@ -218,7 +219,7 @@ async function open(o) {
     type: e.mm ? 'Matchmaking' : type === 'PRO battles' ? 'PRO battle' : type, at: start || 0,
     link: id ? `#/battle=${id}` : '' };
   cur = { about, meta: r.meta, tape: t, client: o.client, job: mine, id: replays.NAME.test(String(o.id)) ? o.id : '',
-    roster: o.players ? replayRoster(e.players) : [] };
+    roster: o.players ? replayRoster(e.players) : [], moments: moments(t), startAt: o.startAt };
   windowFor(o, `Replay${about.map ? ` – ${about.map}` : ''}`);
   o.log(`replay window: ${name}, ${Math.round(t.end / 1000)} s from ${Math.round(t.from / 1000)} s, ${t.ms.length} steps, ${t.camMs.length} cameras`);
   go(URL_);
@@ -228,7 +229,14 @@ async function open(o) {
 /** The manager without a replay (the main menu's REPLAYS): the window with its panel open, "Select a replay to watch" where the replay would be. No game is loaded for it. */
 function openShelf(o) {
   // (open already: to the front with its panel, what plays goes on)
-  if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.focus(); win.webContents.send('tk:rp-panel'); return ''; }
+  if (win && !win.isDestroyed()) {
+    ctx = o; // The same window can now be opened from another account.
+    if (win.isMinimized()) win.restore();
+    win.focus();
+    win.webContents.send('tk:rp-changed');
+    win.webContents.send('tk:rp-panel');
+    return '';
+  }
   readView();
   seal();
   ctx = o; job = { shelf: true, log: o.log }; cur = { alone: true, say: '' };
@@ -274,6 +282,7 @@ function windowFor(o, title) {
     if (ctx && ctx.spotifyInput) base.spotifyUI = spotifyPanelSource(ctx.client);
     if (!cur || cur.alone) { ev.returnValue = { ...base, alone: true, say: (cur && cur.say) || '' }; return; }
     const cl = cur.client;
+    Object.assign(base, { moments: cur.moments, startAt: cur.startAt, watch: ctx?.shelf?.watch?.(cur.id) });
     ev.returnValue = { ...base, id: cur.id, roster: cur.roster.map(p => p.name), about: cur.about, tape: cur.tape, game: cur.job.game, client: cl ? { code: cl.code, settings: { ...hudOf(cur.meta, cl.settings), ...NOT_HERE }, version: cl.version } : null };
   });
   wc.ipc.handle('tk:rp-player', (ev, id, action, index) => {
@@ -306,11 +315,16 @@ function windowFor(o, title) {
   // the manager's panel (stage 6): its messages, on this window alone. A replay is named by its file's name, checked in main.js; never a path
   const S = () => ctx && ctx.shelf, named = (x) => typeof x === 'string' && replays.NAME.test(x);
   wc.ipc.handle('tk:rp-list', async () => { if (!S()) return { cards: [], limit: 0 }; const l = await S().list(); return Array.isArray(l) ? { cards: l, limit: S().limit || 0, gone: !!(S().gone && S().gone()) } : l; }); // (limit: the opener's replayMax, for the panel's foot)
-  wc.ipc.handle('tk:rp-open', async (_ev, x) => {
+  wc.ipc.handle('tk:rp-events', (ev, x) => ev.senderFrame === wc.mainFrame && named(x) ? S()?.events?.(x) : null);
+  wc.ipc.handle('tk:rp-watch', (ev, x, data) => ev.senderFrame === wc.mainFrame && named(x) && cur?.id === x && !!S()?.watch?.(x, data));
+  wc.ipc.handle('tk:rp-remove-bookmark', (ev, x, item) => ev.senderFrame === wc.mainFrame && named(x) && cur?.id !== x && !!S()?.removeBookmark?.(x, item));
+  wc.ipc.handle('tk:rp-open', async (_ev, x, point) => {
     if (!S() || !named(x)) return 'This replay can\'t be played';
     const bytes = S().file(x);
     if (!bytes) return 'This replay is gone';
-    return open({ ...ctx, bytes, id: x, check: S().check });
+    const startAt = Number.isFinite(point?.at) ? { at: point.at, end: Number.isFinite(point.end) ? point.end : 0,
+      id: typeof point.id === 'string' && /^-?\d{1,10},-?\d{1,10}$/.test(point.id) ? point.id : '' } : null;
+    return open({ ...ctx, bytes, id: x, check: S().check, startAt });
   });
   wc.ipc.handle('tk:rp-star', (_ev, x, on) => !!S() && named(x) && S().star(x, on === true));
   wc.ipc.handle('tk:rp-note', (_ev, x, t) => !!S() && named(x) && typeof t === 'string' && S().note(x, t.slice(0, 200)));

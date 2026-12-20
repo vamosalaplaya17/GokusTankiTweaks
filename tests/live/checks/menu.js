@@ -8,10 +8,30 @@ const free = (page) => page.evaluate(() => window.__tkTest.menuFree());
 module.exports = async function menu(client) {
   const { page } = client;
 
+  await check('main menu: Play, Quick access, optional link field and menu entries fit together', async () => {
+    await home(client);
+    if ((await page.evaluate(() => window.__tkTest.settings().playButtons)) === false) return;
+    await poll(() => page.evaluate(() => {
+      const rect = q => document.querySelector(q)?.getBoundingClientRect();
+      const grid = rect('[data-tk-playrow]'), quick = rect('[data-tk-quickrow]'), link = rect('[data-tk-menulink]');
+      const rows = [...document.querySelectorAll('.MainScreenComponentStyle-blockMainMenu li')]
+        .map(e => e.getBoundingClientRect()).filter(r => r.height);
+      return !!grid && !!quick && rows.length > 0 && Math.abs(quick.top - grid.bottom) <= 1 &&
+        (!link || link.top >= quick.bottom - 1) && rows.every(r => r.top >= (link || quick).bottom - 1 && r.bottom <= innerHeight + 1);
+    })).toBe(true);
+    await page.locator('[data-tk-fav] > button:last-child').click();
+    const popup = page.locator('[data-tk-linkmenu]:not([data-tk-closing])');
+    await expect(popup).toBeVisible();
+    await client.press('Escape');
+    await expect(popup).toHaveCount(0);
+    expect(await screen(page)).toBe('Lobby.Home');
+  });
+
   // (never 1 (quick battle) / 4 (event) / 5 (favourite): those start a matchmaking search)
   await check('number keys: labels on the main menu; 2 = Pro battles, 3 = Modes, with their own labels', async () => {
     await home(client);
-    await poll(() => page.locator('[data-tk-playrow] [data-tk-numkey]').count()).toBeGreaterThanOrEqual(4);
+    // The fourth tile only exists during an event.
+    await poll(() => page.locator('[data-tk-playrow] [data-tk-numkey]').count()).toBeGreaterThanOrEqual(3);
     const ready = () => poll(() => page.evaluate(() => window.__tkTest.numKeys()), { timeout: 5000 }).toEqual(expect.arrayContaining([2, 3]));
     await ready();
     await client.press('2');

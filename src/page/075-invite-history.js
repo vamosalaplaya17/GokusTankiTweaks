@@ -79,7 +79,7 @@ async function invRemember(ib, name, receiver) {
     ipcRenderer.send('tk:log', 'invitation history: missing ' + (!account ? 'account' : !battle ? 'battle ID' : 'sender'));
     return;
   }
-  const entry = { battle, name: String(name), map: String(ib.map || ''), mode: modeShort(String(ib.mode || '').toUpperCase()), priv: ib.priv };
+  const entry = { at: ib.at, battle, name: String(name), map: String(ib.map || ''), mode: modeShort(String(ib.mode || '').toUpperCase()), priv: ib.priv };
   if (ib.pro && !/\([^()]*\)\s*$/.test(entry.map)) entry.map += ' (PRO battle)';
   // The main process may not have bound the window yet. profileBind runs every
   // three seconds. Only retry an explicit refusal, always for the original account.
@@ -134,16 +134,29 @@ function invHistoryGo(row) {
 }
 // The lobby may finish loading its map catalog after the panel opens. Keep the
 // map icon for unknown names and failed downloads, without retrying every tick.
-function invHistoryPreview(item) {
+function invHistoryPreview(item, store, battle) {
   if (item.picture) return;
-  const url = lobbyMaps.pictures.get(item.map);
+  // The invite carries the sender's translated name. Resolve by the original
+  // battle ID in our own catalogue while it is still listed.
+  let local = item.localMap;
+  if (!local && battle && store) {
+    try { local = item.localMap = window.__tkNav?.battleMap?.(store, battle.battle); } catch { /* catalogue still loading */ }
+  }
+  const url = lobbyMaps.pictures.get(local) || lobbyMaps.pictures.get(item.map.trim());
   if (!url) return;
+  if (item.failed === url && (item.attempts >= 3 || Date.now() < item.retryAt)) return;
+  if (item.failed !== url) item.attempts = 0;
   item.picture = true;
   const img = document.createElement('img');
   img.alt = '';
   img.loading = 'lazy';
   img.draggable = false;
-  img.onerror = () => img.remove();
+  img.onerror = () => {
+    img.remove();
+    item.picture = false;
+    item.failed = url;
+    item.retryAt = Date.now() + 3000 * ++item.attempts;
+  };
   img.src = url;
   item.preview.append(img);
 }
@@ -162,7 +175,7 @@ function invHistoryUpdate() {
   const store = lobbyStore(), nav = window.__tkNav, battles = invBattles(store);
   if (!battles && store) {
     if (nav.inBattle(store)) askListInvite(nav, store);
-    else askList(nav, store);
+    else askList(nav, store, true);
   }
   const now = Date.now();
   if (h.pending && h.pending.until <= now) h.pending = null;
@@ -170,7 +183,7 @@ function invHistoryUpdate() {
     const { row, button, status, age } = item;
     const label = invAge(row.at, now);
     if (age.data !== label) age.data = label;
-    invHistoryPreview(item);
+    invHistoryPreview(item, store, battles?.get(row.battle));
     const state = invAvailability(row, battles);
     const text = h.pending?.battle === row.battle ? 'Opening…' : state.text;
     if (status.textContent !== text) status.textContent = text;
@@ -202,6 +215,7 @@ async function invHistoryRead() {
   const read = h.latestRead = {};
   const rows = await ipcRenderer.invoke('tk:invites', account);
   if (read !== h.latestRead || !view.isConnected || view !== h.view || account !== invAccount()) return;
+  if (!rows?.length) h.rows = null;
   if (!rows) { view.textContent = 'Invitation history is unavailable'; return; }
   if (!rows.length) {
     view.innerHTML = '<div class="tkih-empty"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"><rect x="4" y="10" width="40" height="28" rx="4"/><path d="M5 13l19 14 19-14"/></svg>'
@@ -209,13 +223,23 @@ async function invHistoryRead() {
       + '<small>History is cleared when you close the client.</small></div>';
     return;
   }
-  const scroll = view.querySelector('[data-tk-invrows]')?.scrollTop || 0;
-  view.innerHTML = '<header>BATTLE INVITATIONS <b></b></header><div data-tk-invrows></div>';
+  // Rows only arrive or change status during a session. Insert new ones without
+  // replacing the list, losing keyboard focus or loading the same previews again.
+  let list = view.querySelector('[data-tk-invrows]');
+  if (!list) {
+    view.innerHTML = '<header>BATTLE INVITATIONS <b></b></header><div data-tk-invrows></div>';
+    list = view.lastElementChild;
+    h.rows = [];
+  }
+  const existing = new Map(h.rows.map(item => [item.row.id, item]));
   view.querySelector('header b').textContent = rows.length;
-  const list = view.lastElementChild;
-  h.rows = rows.map(invHistoryRow);
-  list.append(...h.rows.map(r => r.button));
-  list.scrollTop = scroll;
+  h.rows = rows.map((row, i) => {
+    const item = existing.get(row.id);
+    if (item) { item.row.finished = row.finished; return item; }
+    const added = invHistoryRow(row);
+    list.insertBefore(added.button, list.children[i] || null);
+    return added;
+  });
   invHistoryUpdate();
 }
 function invHistoryClose() {
@@ -242,7 +266,14 @@ function invHistoryOpen() {
 }
 function invHistoryTabs() {
   const h = invHistory;
-  if (h.tab?.isConnected && h.card?.isConnected) return;
+  if (h.tab?.isConnected && h.card?.isConnected) {
+    if (h.view && !h.view.isConnected) {
+      if (h.account !== invAccount()) { invHistoryClose(); return; }
+      h.card.append(h.view);
+      invHistoryRead().catch(e => hud.warn('invitation history', e));
+    }
+    return;
+  }
   if (h.tab) {
     invHistoryClose();
     h.tab.parentElement?.removeEventListener('click', invHistoryNative, true);

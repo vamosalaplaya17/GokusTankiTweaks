@@ -1,10 +1,16 @@
+ipcRenderer.on('tk:save-failed', (_e, label) => {
+  if (['settings', 'profiles', 'match history'].includes(label)) toast('Couldn’t save ' + label + '. Retrying…', 5000);
+});
 /** The settings out to main.js now (also before a profile switch: a pending save must not land in the next one). */
 function saveNow() {
   clearTimeout(saveTimer);
   saveTimer = null;
+  if (hud._profReloading) return;
   const p = savePayload();
   sentClient = Object.fromEntries(Object.entries(p).map(([k, v]) => [k, JSON.stringify(v)]));
-  ipcRenderer.send('tk:settings-set', p);
+  // An old page can finish a delayed save after this window changed profiles.
+  hud._saveSeq = (hud._saveSeq || 0) + 1;
+  ipcRenderer.send('tk:settings-set', p, { key: hud._profKey || PROFILE.key || null, pid: hud._profPid || PROFILE.pid || null, seq: hud._saveSeq });
 }
 // (what was sent last, per setting as JSON; clientDirty: something else than SAVE_QUIET differs from it)
 var sentClient = null; // (var: save() may run before this line)
@@ -44,6 +50,7 @@ function savePayload() {
       battleLink: settings.battleLink !== false,
       matchHistory: settings.matchHistory !== false,
       histShowLeft: settings.histShowLeft !== false,
+      histShowZero: settings.histShowZero !== false,
       replays: settings.replays === true,
       replayMode: recMode(),
       replayAskLeftZero: settings.replayAskLeftZero !== false,

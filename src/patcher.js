@@ -824,7 +824,8 @@ const SCORE_PATCHES = [
       };
       const hs = [['taken', handler('flagTakeSoundPool')], ['dropped', handler('flagDropSoundPool')], ['returned', handler('flagReturnSoundPool')]];
       if (hs.some((x) => !x[1])) return { matches: 0 };
-      const post = (kind) => `(function(self,f,tank){try{var H=window.__tkHud,tm=H&&H.flagText&&H.flagText("${kind}",!!tank);if(!tm)return;var rel=${mct}(${rpt}(self),f.${team});if(null==rel)return;var st=${VP}.${xq9}(rel,${kind === 'returned' ? '!0' : '!1'}),uid=tank?${gs}(self.${comp},tank).${uidF}:null;var fn=function(s){var nm=null==uid?null:s.${f1}.${f2}.${names}.${get}(uid),cl=null==uid?null:s.${f1}.${f2}.${clans}.${get}(uid);return H.flagFormat(tm,null==nm?"Unknown":nm,cl)};fn.__tkMs=H.flagMs?H.flagMs("${kind}"):0;${gw}(self).${kar}(new ${mod}.$_$.${near}(st,fn))}catch(e){window.__tkHud&&window.__tkHud.warn&&window.__tkHud.warn("flag message",e)}})(this,t,n);`;
+      // Observe the flag event before checking the player's message settings.
+      const post = (kind) => `(function(self,f,tank){try{var H=window.__tkHud,rel=${mct}(${rpt}(self),f.${team});if(null==rel||!H)return;H.flagEvent&&H.flagEvent("${kind}",rel.k3_1);var tm=H.flagText&&H.flagText("${kind}",!!tank);if(!tm)return;var st=${VP}.${xq9}(rel,${kind === 'returned' ? '!0' : '!1'}),uid=tank?${gs}(self.${comp},tank).${uidF}:null;var fn=function(s){var nm=null==uid?null:s.${f1}.${f2}.${names}.${get}(uid),cl=null==uid?null:s.${f1}.${f2}.${clans}.${get}(uid);return H.flagFormat(tm,null==nm?"Unknown":nm,cl)};fn.__tkMs=H.flagMs?H.flagMs("${kind}"):0;${gw}(self).${kar}(new ${mod}.$_$.${near}(st,fn))}catch(e){window.__tkHud&&window.__tkHud.warn&&window.__tkHud.warn("flag message",e)}})(this,t,n);`;
       const edits = hs.map(([kind, m]) => ({ at: m.index + m[0].length, len: 0, text: post(kind) }));
       // A plain white battle message for the client (window.__tkMsg(store, text)), e.g.
       // "Loading battles…", in the game's WHITE message colour. That colour has no export,
@@ -1141,6 +1142,12 @@ function battleOfApi(code, { N, esc, all, one, keyNear, slotBattles, loaded }) {
   return `battleOf:function(s,u){var F=s.bas_1,B=F.${slotBattles};if(!B.${loaded}||null==u)return null;`
     + `for(var it=B.${users}.${entries}().${iter}();it.${hasNext}();){var e=it.${next}(),id=e.${key}(),p=B.${battles}.${get}(id);if(!p)continue;`
     + `if(e.${value}().${contains}(u))return(${info})(F,B,id,p,u)}return null},`
+    // Tab already knows the battle. Check its member set directly, without
+    // scanning every battle or computing scores for each missing player.
+    + `battleMember:function(s,id,u){var B=s.bas_1.${slotBattles};if(!B.${loaded})return null;`
+    + `var us=B.${users}.${get}(id);return !!(us&&B.${battles}.${get}(id)&&us.${contains}(u))},`
+    // Same store slices across unrelated actions: reuse the friends and team index.
+    + `friendRevision:function(s,r){var F=s.bas_1,b=F.${slotBattles},f=F.${slotFriends}.${fr[1]},m=F.${slotMaps};return r&&r[0]===b&&r[1]===f&&r[2]===m?r:[b,f,m]},`
     + `friendBattles:function(s){var F=s.bas_1,B=F.${slotBattles};if(!B.${loaded})return null;var fr=F.${slotFriends}.${fr[1]},out=[];`
     + `for(var it=B.${users}.${entries}().${iter}();it.${hasNext}();){var e=it.${next}(),id=e.${key}(),p=B.${battles}.${get}(id);if(!p)continue;`
     + `for(var j=e.${value}().${iter}();j.${hasNext}();){var u=j.${next}();if(fr.${contains}(u))out.push((${info})(F,B,id,p,u))}}return out},`
@@ -1281,7 +1288,16 @@ function matchApi(code, { N, esc, all, one, iter, hasNext, next, enumName, entri
     // (score = the experience points: the account switcher sorts by them, 0.2.18)
     ? `me:function(s){var u=s.bas_1.${slotMe};return u&&null!=u.${Me.id}&&u.${Me.uid}?{id:u.${Me.id},name:u.${Me.uid},clan:u.${Me.clanTag},rank:u.${Me.rank}${Me.score ? `,score:u.${Me.score}` : ''}}:null},`
     : '';
-  return meApi + `matchSnap:function(s){var F=s.bas_1,S=F.${slotS},U=F.${slotU},W=F.${slotR};if(!S||!U||null==S.${S.battleId})return null;`
+  // The online set and name map are replaced on roster changes. Reuse the
+  // snapshot across score, clock and damage updates (including with Tab shut).
+  return meApi + `awayRoster:function(s,r){var F=s.bas_1,S=F.${slotS},U=F.${slotU},W=F.${slotR};`
+    + `if(!S||!U||S.${isMM}||null==S.${S.battleId}||W&&W.${R.hasBattleResult})return null;`
+    + `var id=S.${S.battleId},on=U.${U.onlineUsers},names=U.${uids};if(r&&r.battle===id&&r.on===on&&r.names===names)return r;`
+    + `var pl=[];${loop('k', 'on', `pl.push({id:k,name:names.${get}(k)})`)}return{battle:id,on:on,names:names,players:pl}},`
+    // The clock doesn't need scores, rewards or a walk of every player's statistics.
+    + `battleClock:function(s){var F=s.bas_1,S=F.${slotS},W=F.${slotR};return !S||null==S.${S.battleId}?null:`
+    + `{battle:S.${S.battleId},done:!!(W&&W.${R.hasBattleResult}),mode:${en(`S.${S.mode}`)}}},`
+    + `matchSnap:function(s){var F=s.bas_1,S=F.${slotS},U=F.${slotU},W=F.${slotR};if(!S||!U||null==S.${S.battleId})return null;`
     + `var me=F.${slotMe}.${meId},done=!!(W&&W.${R.hasBattleResult}),rw={},pl=[],ts={};`
     + `if(done&&W.${rewards}){${loop('p', `W.${rewards}`, `rw[String(p.${rid})]={cr:(+p.${cr1}||0)+(+p.${cr2}||0),stars:p.${stars}}`)}}`
     + `if(S.${S.score}){${loop('e', `S.${S.score}.${entries}()`, `ts[String(${en(`e.${key}()`)})]=e.${value}()`)}}`
@@ -2728,7 +2744,7 @@ const FRIEND_MENU_PATCHES = [{
   /*
    * Who invites you (0.2.19, his wish: the name clickable, a way to the battle in the battle list): the notification
    * box's state function takes the shown notification and, for a user's one, that user's data by the user's id; the id
-   * goes to window.__tkInvite ({ id, at }). The box itself only shows the name.
+   * goes to window.__tkInvite ({ id, note, at }). Keep the queued object across redraws.
    */
   id: 'inviteInfo',
   label: 'Invitation box: who invites you',
@@ -2743,7 +2759,7 @@ const FRIEND_MENU_PATCHES = [{
     const at = m[0].index + m[0][0].length - `${m[0].groups.r}=(`.length;
     // (and null for any other notification: preload styles only users' ones (the invitation, the answers to yours))
     const iff = m[0].index + m[0][0].indexOf(';if(') + 1;
-    return { matches: 1, code: code.slice(0, iff) + 'window.__tkInvite=null;' + code.slice(iff, at) + `window.__tkInvite={id:${m[0].groups.o},at:Date.now()};` + code.slice(at) };
+    return { matches: 1, code: code.slice(0, iff) + 'window.__tkInvite=null;' + code.slice(iff, at) + `window.__tkInvite={id:${m[0].groups.o},note:${m[0].groups.u},at:Date.now()};` + code.slice(at) };
   },
 }, {
   /*
@@ -2821,14 +2837,27 @@ const FRIEND_MENU_PATCHES = [{
     if (code.includes('window.__tkHud.inviteReceived(')) return { matches: 0 };
     const start = code.indexOf('window.__tkInviteBattle={from:n,');
     if (start < 0) return { matches: 0 };
-    const head = code.slice(start, start + 650);
-    const ready = /return function\(t,n\)\{if\(null==n\.([\w$]+)\)return [\w$]+;var i,r=function\(t,n,i\)/.exec(head);
+    const head = code.slice(start, start + 2400).split('}function ', 1)[0];
+    const ready = /return function\(t,n\)\{if\(null==n\.([\w$]+)\)return ([\w$]+);var i,r=function\(t,n,i\)/.exec(head);
     if (!ready || !head.slice(0, ready.index).includes('null==i?null:i.')) return { matches: 0 };
+    const post = /;t\.[\w$]+\.cas\(new [\w$]+\((?<note>new [\w$]+\(t\.[\w$]+,!0,[^;]{1,400}?\))\)\),(?<cleanup>function\(t\)\{var n=t\.(?<slot>[\w$]+);null==n\|\|n\.(?<stop>[\w$]+)\(\),t\.\k<slot>=null\}\((?<owner>[\w$]+)\(\)\))\}\(e,t\),/.exec(head);
+    if (!post || post.index <= ready.index) return { matches: 0, missing: 'invitation dispatch and unsubscribe' };
+    const { note, cleanup, slot, stop, owner } = post.groups;
+    const queue = start + post.index + post[0].indexOf(note);
+    const end = start + post.index + post[0].indexOf(cleanup);
     const at = start + ready.index + ready[0].indexOf(';var i,r=') + 1;
-    // Keep the receiver from this message's store, even if the screen changes before the username arrives.
-    const snapshot = 'var tkReceiver,tkIncoming;try{tkReceiver=window.__tkNav.me(t).id}catch(tkErr){}tkIncoming=';
-    const call = 'try{if(tkIncoming&&window.__tkHud){window.__tkHud.inviteReceived(tkIncoming,n.' + ready[1] + ',tkReceiver);tkIncoming=null}}catch(tkErr){}';
-    return { matches: 1, code: code.slice(0, start) + snapshot + code.slice(start, at) + call + code.slice(at) };
+    // Capture the original account and associate the actual queued object before dispatch can render it.
+    const snapshot = 'var tkReceiver,tkIncoming,tkHandled;try{tkReceiver=window.__tkNav.me(t).id}catch(tkErr){}tkIncoming=';
+    const call = `if(tkHandled)return ${ready[2]};tkHandled=true;function tkAttach(note){window.__tkInviteNotes.set(note,tkIncoming);return note}`
+      + `try{if(tkIncoming&&window.__tkHud)window.__tkHud.inviteReceived(tkIncoming,n.${ready[1]},tkReceiver)}catch(tkErr){}`;
+    // The game keeps only the latest waiter in a shared slot. A slow name lookup must
+    // unsubscribe its own listener, even if another invite arrived during dispatch.
+    const release = `function(t,n){if(t.${slot}===n)t.${slot}=null;n.${stop}()}(${owner}(),t)`;
+    const init = code.indexOf('window.__tkInviteBattle=null;');
+    if (init < 0 || init >= start) return { matches: 0 };
+    return { matches: 1, code: code.slice(0, init) + 'window.__tkInviteNotes=new WeakMap;' + code.slice(init, start)
+      + snapshot + code.slice(start, at) + call + code.slice(at, queue) + 'tkAttach(' + note + ')'
+      + code.slice(queue + note.length, end) + release + code.slice(end + cleanup.length) };
   },
 }, {
   // A second InvitationResponse creates a new queued notification with its own timer.
@@ -2849,7 +2878,11 @@ const FRIEND_MENU_PATCHES = [{
     if (ctor.length !== 1 || action.length !== 1) return { matches: 0 };
     const mark = 'try{window.__tkHud&&window.__tkHud.inviteReply(t,null)}catch(tkErr){}';
     const check = 'try{if(window.__tkHud&&window.__tkHud.inviteReply(i,r))return ' + action[0][1] + '}catch(tkErr){}';
-    const edits = [[ctor[0].index + ctor[0][0].length - 1, ';' + mark], [action[0].index + action[0][0].length, check]];
+    // A replayed action stays consumed even after a fresh send clears the short duplicate window.
+    const once = 'if(tkShown)return ' + action[0][1] + ';tkShown=true;';
+    const edits = [[ctor[0].index + ctor[0][0].length - 1, ';' + mark],
+      [action[0].index + action[0][0].indexOf('var i,r;'), 'var tkShown;'],
+      [action[0].index + action[0][0].length, once + check]];
     for (const [at, text] of edits.sort((a, b) => b[0] - a[0])) code = code.slice(0, at) + text + code.slice(at);
     return { matches: 1, code };
   },
@@ -3142,7 +3175,9 @@ const FRIEND_MENU_PATCHES = [{
       // (a mesh of a ready-made atlas doesn't count with a font set)
       { at: look[0].index, from: `if(${g.gm}.${g.has}.has(${g.a}))`, to: `if(${g.gm}.${g.has}.has(${g.a})&&!(${F}&&t.${g.atl}.some(function(x){return x.${g.info}[0]===${g.o}.${g.mi}})))` },
       { at: look[0].index, from: `,${g.c}=t.${g.atl};`, to: `,${g.c}=/*tk-chatlook*/${F}?[]:t.${g.atl};` },
-      { at: font[0].index, from: font[0][0], to: `${font[0][1]}"+(${F}||"'Open Sans', sans-serif")` },
+      // Web faces are supplied at regular weight. Synthetic bold fills in the
+      // counters of small display fonts, especially on the per-glyph canvas.
+      { at: font[0].index, from: font[0][0], to: `(f=>${font[0][1].replace('"bold "', `(f&&f.startsWith("'tk ")?"":"bold ")`)}"+(f||"'Open Sans', sans-serif"))(${F})` },
       { at: white[0].index, from: white[0][0], to: `${white[0][1]}(window.__tkHud&&window.__tkHud.chatColorInt&&window.__tkHud.chatColorInt()!=null?${col[0][1]}(window.__tkHud.chatColorInt()):${white[0][2]})${white[0][3]}` },
     ].sort((x, y) => y.at - x.at);
     for (const e of edits) {
@@ -4526,20 +4561,28 @@ const REPLAY_PATCHES = [{
  * Never in it: the recorder's.
  */
 function replayScript(original) {
-  const build = (skip) => {
+  const build = (skip, isolate = false) => {
     const r = applyPatches(original, skip), failed = [], slow = [], why = {};
     let code = r.code;
     const cam = r.report.find((x) => x.id === 'endCamera');
     if (!cam || !cam.ok) {
-      const c = ALL_PATCHES().find((x) => x.id === 'endCamera').apply(code);
-      if (c && c.code) code = c.code; else failed.push('endCamera');
+      try {
+        const c = ALL_PATCHES().find((x) => x.id === 'endCamera').apply(code);
+        if (c && c.code) code = c.code; else failed.push('endCamera');
+      } catch (e) { failed.push('endCamera'); why.endCamera = String(e.message); }
     }
     for (const p of REPLAY_PATCHES) {
       let x;
       try { x = p.apply(code); } catch (err) { x = { missing: `threw ${err && err.message}` }; }
+      if (isolate && x && x.code && p.optional && !compiles(x.code)) x = { missing: 'invalid script after patch' };
       if (x && x.code) code = x.code; else { (p.optional ? slow : failed).push(p.id); if (x && x.missing) why[p.id] = String(x.missing); }
     }
-    if (!failed.length && !compiles(code)) failed.push('script');
+    if (!compiles(code)) {
+      // Only pay for individual syntax checks on a broken build. Keep the HUD and every
+      // independent optional patch when just one rewrite produced invalid JavaScript.
+      if (!isolate && compiles(original)) return build(skip, true);
+      failed.push('script');
+    }
     return { code, failed, slow, why, hud: !skip.includes('all') };
   };
   const full = build(['replayRec', 'recTank', 'recWho', 'recReload', 'recAim', 'recDot']);

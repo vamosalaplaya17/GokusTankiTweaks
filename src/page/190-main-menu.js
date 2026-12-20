@@ -2,8 +2,7 @@
  * Main menu: quick buttons under PLAY for the tiles of the game's Play window (Quick battle, Pro
  * battles, Modes, the event), saving a click. A button opens the Play window hidden and clicks
  * that tile, so the game does exactly what the tile does (its own checks: rank, group, search,
- * event). The names are the tiles' own (the game's language), read from the window once each time
- * the main menu appears (it's opened hidden and closed again); a locked tile's button is dimmed.
+ * event). Learn the names and pictures when the actual tiles arrive, including when a shortcut opened the window.
  */
 const MS = 'MainScreenComponentStyle-', BP = 'BattlePickComponentStyle-';
 function pickTiles(cards) {
@@ -32,15 +31,39 @@ function pickTiles(cards) {
   }
   return out;
 }
-/*
- * Opens the Play window and runs `then(cards)` (which clicks a tile) before it is painted. Meanwhile
- * (only then) the window's own elements are hidden: they get data-tk-pickhide, and a rule hides them
- * while <html> has data-tk-picking. Nothing is closed by the client: a tile click makes the game go
- * on (and close its window itself); a locked tile leaves the real window there, shown again.
- */
-function withPickWindow(then) {
+// A slow screen can arrive after Esc, another shortcut or a click elsewhere.
+// Stop looking as soon as the user takes over, even if they later reopen the same screen.
+let cancelLobbyChoice = null;
+function waitForLobbyChoice(find, run, cancel, ms) {
+  cancelLobbyChoice?.();
+  const stop = () => {
+    observer.disconnect();
+    clearTimeout(timer);
+    window.removeEventListener('keydown', key, true);
+    window.removeEventListener('pointerdown', abort, true);
+    cancelLobbyChoice = null;
+  };
+  const abort = () => { stop(); cancel(); };
+  const key = e => { if (!e.repeat) abort(); };
+  const check = () => {
+    const target = find();
+    if (!target) return;
+    stop();
+    run(target);
+  };
+  const observer = new MutationObserver(check);
+  const timer = setTimeout(abort, ms);
+  cancelLobbyChoice = abort;
+  window.addEventListener('keydown', key, true);
+  window.addEventListener('pointerdown', abort, true);
+  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  check();
+}
+/** Wait for the requested tile, even if the game renders the window first. Reveal the real picker on cancellation. */
+function withPickWindow(then, tile) {
   const play = document.querySelector(`.${MS}buttonPlay`) || document.querySelector(`.${MS}playButtonContainer`);
   if (!play || hud._picking) return false;
+  cancelLobbyChoice?.();
   if (!document.getElementById('tk-pick-css')) {
     const st = document.createElement('style');
     st.id = 'tk-pick-css';
@@ -48,46 +71,42 @@ function withPickWindow(then) {
     document.head.append(st);
   }
   const html = document.documentElement;
-  let ran = false;
   const my = hud._pickN = (hud._pickN || 0) + 1;
-  const end = () => {
-    obs.disconnect(); clearTimeout(timer);
-    // (the next press is taken at once: 2, Esc, 3 quickly did nothing for 0.4 s)
+  const reveal = () => {
+    if (hud._pickN !== my) return;
     hud._picking = false;
-    // shown again a moment later (the window is gone by then if the game went on); not if a newer press runs
-    setTimeout(() => {
-      if (hud._pickN !== my) return;
-      html.removeAttribute('data-tk-picking');
-      document.querySelectorAll('[data-tk-pickhide]').forEach((x) => x.removeAttribute('data-tk-pickhide'));
-    }, 400);
+    html.removeAttribute('data-tk-picking');
+    document.querySelectorAll('[data-tk-pickhide]').forEach(x => x.removeAttribute('data-tk-pickhide'));
   };
-  const seen = () => {
-    const cards = document.querySelector(`.${BP}modeCards`);
-    if (!cards || ran) return;
-    ran = true;
-    // the window's own elements, up to (not including) what also holds the main menu
-    for (let w = cards; w && w !== document.body && !w.querySelector(`.${MS}playButtonContainer`); w = w.parentElement) w.setAttribute('data-tk-pickhide', '');
-    try { then(cards); } catch (e) { hud.warn('play window', e); }
-    end();
-  };
-  const obs = new MutationObserver(seen);
-  obs.observe(document.body, { childList: true, subtree: true });
-  const timer = setTimeout(end, 1500);
   hud._picking = true;
   html.setAttribute('data-tk-picking', '');
   play.click();
-  seen();
+  waitForLobbyChoice(() => {
+    const cards = document.querySelector(`.${BP}modeCards`);
+    if (!cards) return null;
+    // Never hide a shared root when the game unmounts PLAY before rendering its picker.
+    for (let w = cards; w && !w.matches('body,#root,#app-root,#modal-root') && !w.contains(play); w = w.parentElement) {
+      w.setAttribute('data-tk-pickhide', '');
+    }
+    const tiles = readPickWindow(cards);
+    return (tile ? tiles[tile] : Object.keys(tiles).length) && { cards, tiles };
+  }, ({ cards, tiles }) => {
+    hud._picking = false;
+    try { then(cards, tiles); } catch (e) { hud.warn('play window', e); }
+    setTimeout(reveal, 400);
+  }, reveal, 1500);
   return true;
 }
-/** The Play window's tiles (names, pictures, locked), read whenever it is open; kept in the settings. */
-function readPickWindow() {
-  const cards = document.querySelector(`.${BP}modeCards`);
-  if (!cards || cards === hud._pickReadFrom) return;
-  hud._pickReadFrom = cards;
-  const t = pickTiles(cards);
-  if (!Object.keys(t).length) return;
-  const names = Object.fromEntries(Object.entries(t).map(([k, v]) => [k, { name: v.name, off: v.off, img: v.img }]));
-  if (JSON.stringify(names) !== JSON.stringify(settings.playTiles || null)) { settings.playTiles = names; save(); }
+/** The game can mount an empty picker first, then fill or update those same nodes. */
+function readPickWindow(cards = document.querySelector(`.${BP}modeCards`)) {
+  if (!cards) return;
+  const tiles = pickTiles(cards);
+  // A group can lack Pro battles and there isn't always an event.
+  if (tiles.quick && tiles.modes) {
+    const names = Object.fromEntries(Object.entries(tiles).map(([k, v]) => [k, { name: v.name, off: v.off, img: v.img }]));
+    if (JSON.stringify(names) !== JSON.stringify(settings.playTiles || null)) { settings.playTiles = names; save(); }
+  }
+  return tiles;
 }
 const PICK_DEFAULT = { quick: { name: 'Quick battle' }, pro: { name: 'Pro battles' }, modes: { name: 'Modes' } };
 // the block's corners: only its top ones round (the Quick access row sits right under it)
@@ -111,11 +130,12 @@ function playQuick() {
   } else if (settings.playButtons === false && hide) hide.remove();
   if (!block || !r.width || settings.playButtons === false) {
     if (row) row.remove();
-    document.querySelectorAll('[data-tk-menushift]').forEach((e) => { e.style.transform = ''; e.removeAttribute('data-tk-menushift'); });
+    document.querySelectorAll('[data-tk-menushift]').forEach((e) => { e.style.removeProperty('--tk-menu-shift'); e.removeAttribute('data-tk-menushift'); });
     return;
   }
   // the names and pictures as last seen in the Play window (until it was opened once: plain names)
-  const names = settings.playTiles && Object.keys(settings.playTiles).length ? settings.playTiles : PICK_DEFAULT;
+  const cached = settings.playTiles;
+  const names = cached?.quick?.name && cached.modes?.name ? cached : PICK_DEFAULT;
   if (!row) {
     row = document.createElement('div');
     row.setAttribute('data-tk-playrow', '');
@@ -181,10 +201,7 @@ function playQuick() {
       });
       b.addEventListener('click', (e) => {
         e.preventDefault(); e.stopPropagation();
-        withPickWindow((cards) => {
-          const t = pickTiles(cards)[k];
-          if (t) t.el.click();
-        });
+        withPickWindow((_cards, tiles) => tiles[k].el.click(), k);
       });
       row.append(b);
     }
@@ -205,98 +222,74 @@ function playQuick() {
     st.id = 'tk-menushift-css';
     // (the list itself is a tall ul: only its entries take the mouse; the game's client info line at the
     // bottom is a full-width strip of text over the icons too)
-    st.textContent = '[data-tk-menushift], [data-tk-menushift] ul { pointer-events: none !important; }'
+    st.textContent = '[data-tk-menushift] { translate: 0 var(--tk-menu-shift); }'
+      + ' [data-tk-menushift], [data-tk-menushift] ul { pointer-events: none !important; }'
       + ' [data-tk-menushift] li, [data-tk-menushift] li * { pointer-events: auto !important; }'
       + ' .ClientInfoComponentStyle-main { pointer-events: none !important; }';
     document.head.append(st);
   }
   const menu = document.querySelector(`.${MS}blockMainMenu`);
   if (menu) {
-    const cur = parseFloat((menu.style.transform.match(/-?[\d.]+/) || [0])[0]) || 0;
+    // The game can animate the menu with its own transform. Only subtract our vertical offset.
+    const cur = parseFloat(menu.style.getPropertyValue('--tk-menu-shift')) || 0;
     const top = menu.getBoundingClientRect().top - cur;
     // (the block (bigger than PLAY), the "Quick access" row right under it, the battle link field: 2.4em each)
     const quick = Math.round(2.4 * fs);
     const link = menuLinkOn() ? gap + Math.round(2.4 * fs) : 0;
     const need = Math.max(0, Math.round(r.top + bh + quick + link + gap - top));
-    const tr = need ? `translateY(${need}px)` : '';
-    if (menu.style.transform !== tr) { menu.style.transform = tr; menu.setAttribute('data-tk-menushift', ''); }
+    if (need !== cur) {
+      if (need) menu.style.setProperty('--tk-menu-shift', `${need}px`);
+      else menu.style.removeProperty('--tk-menu-shift');
+      menu.toggleAttribute('data-tk-menushift', !!need);
+    }
   }
 }
-/**
- * In the lobby (not in a battle) the battle list is asked for when it isn't loaded (as the game's
- * Pro Battles screen does), so the friends list has its battles right away. At most every 15 s.
- */
+// Prepare the last known rows before the first visit, even if a battle
+// starts and the server drops its list before the user opens a picker.
 function preloadList() {
   if (settings.friendBattles === false && settings.listFriends === false) return;
   const nav = window.__tkNav, store = lobbyStore();
-  if (!nav || !store || !nav.loaded) return;
-  askList(nav, store);
-}
-/**
- * Asks the server for the battle list (friend lines, battle list friends) while it isn't there:
- * soon again if the first ask goes unanswered: right after start the lobby answers only after some
- * seconds (log: asks at 3.5 s and 5.5 s unanswered, the one at 9.5 s answered in 1.8 s), so every
- * 1.5 s for the first 8 asks, then every 15 s.
- */
-function askList(nav, store) {
-  // The request (the Pro Battles screen's own, handled by the game's lobby battle-select model, which
-  // asks the server) must never go out around a battle start: the server drops the list when a battle
-  // starts, and asks made while the battle loaded were answered into the battle, waking the lobby there
-  // (Tab opened the lobby chat in battle, 0.1.113-0.1.131). So:
-  if (nav.loaded(store)) { hud._frTries = 0; hud._listHad = true; return; }
-  // 1) the list just went away (had it, now not): a battle is starting; wait (the battle itself resets this)
-  if (hud._listHad) { hud._listHad = false; hud._listGone = Date.now(); }
-  if (nav.inBattle(store)) { hud._listGone = 0; return; }
-  if (hud._listGone && Date.now() - hud._listGone < 15000) return;
-  // 2) only while a lobby screen is showing and not covered (by the battle's loading screen, say). (Main
-  // menu: PLAY, not the menu list, which the client makes ignore the mouse, so the check would see through
-  // it; garage: its cards / item row)
-  const lobby = [...document.querySelectorAll(`.${MS}playButtonContainer, .${PB}battlesContainer, .${PB}scrollBattlePick, .MountedItemsStyle-containerBlockGarage, .ListItemsComponentStyle-itemsListContainer, ${FR_BOX}, [data-tk-invhistory]`)]
-    .find((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && freeAt(el, r); });
-  if (!lobby) return;
-  const wait = (hud._frTries || 0) < 8 ? 1500 : 15000;
-  if (hud._frTries && Date.now() - (hud._frAsked || 0) < wait) return;
-  hud._frAsked = Date.now();
-  hud._frTries = (hud._frTries || 0) + 1;
-  try { nav.request(store); } catch (e) { hud.warn('battle list request', e); }
-}
-
-/**
- * In a battle, for the pause menu's "Invite friends" screen: the battle list is asked for (the server
- * dropped it at the battle's start), as the pause menu's battle list does: already when the pause menu
- * opens (the answer takes a second or two, so it's mostly there when Invite friends opens), and on that
- * screen. Safe only with patch chatTabBattle (asked in a battle, the lobby chat took Tab before it):
- * without it, no lines there. At most every 1.5 s for the first 8 asks, then every 15 s.
- */
-function askListInvite(nav, store) {
-  if ((settings.friendBattles === false && !invHistory.view) || !nav.inBattle(store)) return;
-  if (nav.loaded(store)) { hud._invTries = 0; return; }
-  // (not on the results screen: it is an auto-pause too, its AFK countdown runs; not in a battle's first 3 s: the
-  // server drops the list as a battle starts. 15 s until 0.2.13: a margin from before patch chatTabBattle (0.1.136) fixed
-  // the real cause (an early answer woke the lobby chat's Tab in the battle); this ask runs only with that patch on, and
-  // an ask the server drops is asked again after 1.5 s)
-  if (document.querySelector(RESULTS_SEL)) return;
-  if (!hud._bt || Date.now() - hud._bt.start < 3000) return;
-  const box = invHistory.view || document.querySelector(FR_INVITE);
-  const br = box && box.getBoundingClientRect();
-  const onScreen = !!(br && br.width && freeAt(box, br));
-  // (paused = the pause menu itself is on screen and its AFK countdown runs)
-  const pause = [...document.querySelectorAll('[class*="BattlePauseMenuComponentStyle-"]')].some((x) => { const r = x.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
-  if (!onScreen && !(pause && (afkLeft(store) || 0) > 0)) return;
-  if (hud._chatTabOk == null) {
-    if (!hud._reportAsking) {
-      hud._reportAsking = true;
-      ipcRenderer.invoke('tk:patch-report').then((r) => { hud._chatTabOk = Array.isArray(r) && r.some((p) => p.id === 'chatTabBattle' && p.ok); })
-        .catch(() => { hud._chatTabOk = false; });
-    }
+  if (!nav || !store || !nav.loaded || hud._accBusy || window.__tkRpSkip) return;
+  const s = friendSession(nav, store);
+  if (!friendReady(nav, store, s)) {
+    if (!nav.inBattle(store)) askList(nav, store);
     return;
   }
-  if (!hud._chatTabOk) return;
-  const wait = (hud._invTries || 0) < 8 ? 1500 : 15000;
-  if (hud._invTries && Date.now() - (hud._invAsked || 0) < wait) return;
-  hud._invAsked = Date.now();
-  hud._invTries = (hud._invTries || 0) + 1;
-  try { nav.request(store); } catch (e) { hud.warn('battle list request (invite friends)', e); }
+  if (settings.friendBattles !== false && nav.friendBattles && !nav.inBattle(store) && !hud._frVisible) {
+    friendSnapshot(nav, store, s, true);
+  }
+}
+
+// Never wake the lobby around a battle start. The server drops the list
+// during that transition, before inBattle reliably reflects the new state.
+function askList(nav, store, foreground = false) {
+  const s = friendSession(nav, store);
+  if (friendReady(nav, store, s) || nav.inBattle(store)) return;
+  if (s.gone && Date.now() - s.gone < 15000) return;
+  if (Date.now() - s.asked < 1500) return;
+  const screens = `.${MS}playButtonContainer, .${PB}battlesContainer, .${PB}scrollBattlePick, .MountedItemsStyle-containerBlockGarage, .ListItemsComponentStyle-itemsListContainer`;
+  const panels = `${FRIEND_LISTS}, ${FR_BOX}, [data-tk-invhistory]`;
+  const lobby = [...document.querySelectorAll(foreground ? panels : screens + ', ' + panels)]
+    .some(el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && freeAt(el, r); });
+  if (lobby) friendRequest(nav, store, s, foreground);
+}
+
+// Pause can start the request before the picker mounts. The in-battle list
+// also opens Friends. Neither route needs to wait for an online row.
+function askListInvite(nav, store) {
+  if ((settings.friendBattles === false && !invHistory.view) || !nav.inBattle(store)) return;
+  const s = friendSession(nav, store);
+  if (friendReady(nav, store, s) || document.querySelector(RESULTS_SEL)) return;
+  if (!hud._bt || hud._bt.done || Date.now() - hud._bt.start < 3000 || Date.now() - s.asked < 1500) return;
+  const box = invHistory.view || document.querySelector(FRIEND_LISTS) || document.querySelector(FR_BOX);
+  const br = box && box.getBoundingClientRect();
+  const onScreen = !!(br && br.width && br.height && freeAt(box, br));
+  if (!onScreen) {
+    const pause = [...document.querySelectorAll('[class*="BattlePauseMenuComponentStyle-"]')]
+      .some(x => { const r = x.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+    if (!pause || !(afkLeft(store) > 0)) return;
+  }
+  if (friendBattleSafe()) friendRequest(nav, store, s, !!onScreen);
 }
 
 /*
@@ -323,8 +316,8 @@ function learnModes() {
   if (names.length >= 4 && JSON.stringify(names) !== JSON.stringify(settings.modeNames || null)) { settings.modeNames = names; save(); }
 }
 /*
- * A matchmaking mode: the Play window (hidden) -> its Modes tile -> the Modes page, whose cards stay
- * hidden until the chosen one is clicked (by its name, else by its place). The game does the rest.
+ * A reordered or missing favourite must never queue the card at its old position.
+ * Leave the Modes page open for manual selection if its name no longer matches.
  */
 function openMode(f) {
   if (!document.getElementById('tk-modepick-css')) {
@@ -333,25 +326,23 @@ function openMode(f) {
     st.textContent = `html[data-tk-modepick] ${MODE_CARD} { visibility: hidden !important; }`;
     document.head.append(st);
   }
-  const html = document.documentElement;
-  const ok = withPickWindow((cards) => {
-    const t = pickTiles(cards).modes;
-    if (!t || t.off) return; // (locked: the Play window shows)
+  withPickWindow((_cards, tiles) => {
+    if (tiles.modes.off) return;
+    const html = document.documentElement;
+    const reveal = () => html.removeAttribute('data-tk-modepick');
     html.setAttribute('data-tk-modepick', '');
-    t.el.click();
-    const started = Date.now();
-    clearInterval(hud._modeWait);
-    hud._modeWait = setInterval(() => {
-      const list = [...document.querySelectorAll(MODE_CARD)];
-      if (list.length) {
-        clearInterval(hud._modeWait);
-        const card = list.find((c) => { const h = c.querySelector('h2'); return h && tabKey(h.textContent) === tabKey(f.name); }) || list[f.index];
-        if (card) card.click();
-        setTimeout(() => html.removeAttribute('data-tk-modepick'), 300);
-      } else if (Date.now() - started > 4000) { clearInterval(hud._modeWait); html.removeAttribute('data-tk-modepick'); }
-    }, 30);
-  });
-  if (!ok) html.removeAttribute('data-tk-modepick');
+    tiles.modes.el.click();
+    waitForLobbyChoice(() => {
+      const cards = [...document.querySelectorAll(MODE_CARD)];
+      const card = cards.find(c => tabKey(c.querySelector('h2')?.textContent) === tabKey(f.name));
+      if (!card && (!cards.length || cards.some(c => !c.querySelector('h2')?.textContent.trim()))) return null;
+      return { card };
+    }, ({ card }) => {
+      reveal();
+      if (card) card.click();
+      else lobbyToast('That favourite is unavailable. Choose a mode.');
+    }, reveal, 4000);
+  }, 'modes');
 }
 const tabKey = (s) => String(s || '').trim().toLowerCase();
 /** The battle list's tab names (read whenever it is open; kept in the settings). */
@@ -375,6 +366,7 @@ function listTab(name) {
 }
 /** Opens the battle list on the tab with that name. */
 function openListTab(name) {
+  cancelLobbyChoice?.();
   const nav = window.__tkNav, store = lobbyStore();
   if (!nav || !store) return;
   // a battle of that type: its format object, selected the way the game's format cards do
@@ -383,21 +375,31 @@ function openListTab(name) {
     if (b && b.format) store.cas(nav.selectFormat(b.format));
     store.cas(nav.list());
   } catch (e) { hud.warn('favourite', e); return; }
-  if (b) return;
-  // otherwise: click its tab once the list is there
-  const started = Date.now();
-  clearInterval(hud._favWait);
-  hud._favWait = setInterval(() => {
-    const t = listTab(name);
-    if (t) { clearInterval(hud._favWait); t.click(); } else if (Date.now() - started > 5000) clearInterval(hud._favWait);
-  }, 100);
+  if (b && b.format) return;
+  // Otherwise click its tab once the list is there, unless the user moved on.
+  waitForLobbyChoice(() => listTab(name), tab => tab.click(), () => {}, 5000);
 }
-/** A small menu at the mouse (the look of the game's context menus): items [{text, act, on}]. */
-function chooseMenu(x, y, title, items) {
-  document.querySelectorAll('[data-tk-linkmenu]').forEach((e) => e.remove());
+// The favourite picker and the battle link's Paste menu share one set of dismissal handlers.
+let lobbyMenu = null;
+function checkLobbyMenu() {
+  const owner = lobbyMenu?._owner;
+  if (owner && (!owner.isConnected || owner.closest('[inert]') || !owner.checkVisibility({ visibilityProperty: true }))) lobbyMenu._close();
+}
+window.addEventListener('keydown', e => {
+  if (!lobbyMenu || e.key !== 'Escape') return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  lobbyMenu._close();
+}, true);
+function chooseMenu(x, y, title, items, owner) {
+  lobbyMenu?._close();
+  document.querySelectorAll('[data-tk-linkmenu]').forEach(e => e.remove());
   const menu = document.createElement('div');
+  lobbyMenu = menu;
+  menu._owner = owner;
   menu.setAttribute('data-tk-linkmenu', '');
-  menu.style.cssText = 'position:fixed;z-index:2147483000;min-width:12em;padding:.35em 0;border-radius:.375em;box-sizing:border-box;'
+  menu.style.cssText = 'position:fixed;z-index:2147483000;min-width:min(12em,100vw - 8px);max-width:calc(100vw - 8px);max-height:calc(100vh - 8px);'
+    + 'overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;padding:.35em 0;border-radius:.375em;box-sizing:border-box;'
     + 'background:rgba(0,25,38,.97);border:1px solid rgba(255,255,255,.12);box-shadow:0 .5em 1.5em rgba(0,0,0,.5);'
     + 'font-family:RubikRegular,sans-serif;font-size:15px;color:#fff;user-select:none';
   // (in and out quickly: a fade with a small slide from its top; a closing menu no longer takes clicks)
@@ -406,7 +408,10 @@ function chooseMenu(x, y, title, items) {
     if (menu._closing) return;
     menu._closing = true;
     menu.setAttribute('data-tk-closing', '');
-    window.removeEventListener('mousedown', away, true); window.removeEventListener('keydown', esc, true); window.removeEventListener('blur', close); window.removeEventListener('resize', close);
+    if (lobbyMenu === menu) lobbyMenu = null;
+    window.removeEventListener('mousedown', away, true);
+    window.removeEventListener('blur', close);
+    window.removeEventListener('resize', close);
     menu.style.pointerEvents = 'none';
     menu.style.opacity = '0';
     menu.style.transform = SHUT;
@@ -414,7 +419,6 @@ function chooseMenu(x, y, title, items) {
   };
   menu._close = close;
   const away = (e) => { if (!menu.contains(e.target)) close(); };
-  const esc = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); close(); } };
   if (title) {
     const h = document.createElement('div');
     h.textContent = title;
@@ -431,11 +435,16 @@ function chooseMenu(x, y, title, items) {
     }
     const el = document.createElement('div');
     el.textContent = (it.on ? '★ ' : '') + it.text;
-    el.style.cssText = `padding:.45em 1.1em;cursor:pointer;white-space:nowrap;${it.on ? 'color:#ffd24a' : ''}`;
+    el.style.cssText = `padding:.45em 1.1em;cursor:pointer;white-space:normal;${it.on ? 'color:#ffd24a' : ''}`;
     el.addEventListener('mouseenter', () => { el.style.background = 'rgba(255,255,255,.08)'; });
     el.addEventListener('mouseleave', () => { el.style.background = ''; });
     el.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
-    el.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); close(); it.act(); });
+    el.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (menu._closing) return;
+      close();
+      if (owner.isConnected) it.act();
+    });
     menu.append(el);
   }
   document.body.append(menu);
@@ -448,12 +457,9 @@ function chooseMenu(x, y, title, items) {
   menu.style.transformOrigin = 'top left';
   menu.style.transition = 'opacity .12s ease-out, transform .12s ease-out';
   requestAnimationFrame(() => requestAnimationFrame(() => { if (!menu._closing) { menu.style.opacity = '1'; menu.style.transform = 'none'; } }));
-  setTimeout(() => {
-    window.addEventListener('mousedown', away, true);
-    window.addEventListener('keydown', esc, true);
-    window.addEventListener('blur', close);
-    window.addEventListener('resize', close);
-  }, 0);
+  window.addEventListener('mousedown', away, true);
+  window.addEventListener('blur', close);
+  window.addEventListener('resize', close);
 }
 function playFavourite() {
   const block = document.querySelector(`.${MS}playButtonContainer`);
@@ -488,7 +494,7 @@ function playFavourite() {
       ...tabs.map((n) => ({ text: n, on: !!cur && !cur.mode && tabKey(cur.name) === tabKey(n), act: pickIt(n) })),
       { head: 'Matchmaking' },
       ...modes.map((n, i) => ({ text: niceCase(n), on: !!cur && !!cur.mode && tabKey(cur.name) === tabKey(n), act: pickIt({ mode: n, index: i + 1 }) })),
-    ]);
+    ], fav);
   };
   if (!fav) {
     fav = document.createElement('div');
@@ -538,8 +544,10 @@ function playFavourite() {
     const star = document.createElement('span');
     star.textContent = '★';
     star.style.cssText = 'color:#ffd24a;font-size:1.15em;line-height:1';
-    go.append(star, fv ? fv.name : 'Favourite');
-    go.title = '';
+    const text = document.createElement('span');
+    text.style.cssText = 'min-width:0;overflow:hidden;text-overflow:ellipsis';
+    text.textContent = fv ? fv.name : 'Favourite';
+    go.append(star, text);
   }
   // the row right under the PLAY block (touching: its top corners square, the block's bottom ones too),
   // as wide as it; dimmed / hidden with the block when the game covers the menu

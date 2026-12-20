@@ -2,10 +2,9 @@
  * Disconnected players in Tab (0.2.17, his wish; patch tabAway, setting tabAway). In the battle the server sends one
  * "removed" for a disconnect (F5, window closed) and a real leave; only the battle list (BattlesSelect, asked in the
  * battle as the pause menu's Invite friends does) still has a disconnected player in the battle, until the game kicks
- * him ~90 s after (measured 2026-11-29: out of the list at +91 s; a real leave: out at once). So: a player going offline
- * is checked against the list (asked once if it isn't there, again every 3 s while it's missing); still in this battle =
- * away: his Tab row stays (window.__tkHud.tabAway), greyed out, with the time left; back online, out of the list (kick,
- * leave) or 95 s gone by: gone from Tab. Not decided within 6 s (no list): not shown.
+ * him ~90 s after. Time from the observed drop, including time spent waiting for the list. If the check takes
+ * more than 6 s, hide the provisional row but let a late list confirm the original countdown. Stop on a return,
+ * a confirmed leave, the end of the round or the 90 s deadline.
  * (0.2.19, his find: a real leaver got the timer for a moment: the list update that drops him comes a little after the
  * battle's "left". So the row is greyed at once without a timer; the timer after awayGrace (learnt) of still being listed;
  * dropped from the list meanwhile: hidden at once, no timer. A first try kept the row normal meanwhile: it flashed.)
@@ -29,91 +28,124 @@ const awayGrace = (() => {
     },
   };
 })();
-const tabAway = { map: new Map(), prev: null, bid: null, askAt: 0 }; // map: hex id -> { name, at, raw, state 'check' | 'away' }
-// (the game asks this the moment a player drops out (it redraws Tab at once), before the 0.5 s tick has seen it: a player
-// still known as online here has just dropped out, so his check starts right now and the row is kept. Answered "no"
-// until the tick, the row disappeared and came back, his find 0.2.19)
+const tabAway = { map: new Map(), prev: null, roster: null, bid: null, askAt: -Infinity };
+function awayStart(id, p, now) {
+  const a = { name: String(p.name || ''), at: now, raw: p.id, state: 'check' };
+  tabAway.map.set(id, a);
+  return a;
+}
+// Tab can redraw before the roster tick. Start the same check here so the row
+// never disappears and comes back, and never restart it on the next tick.
 hud.tabAway = (id) => {
+  if (settings.tabAway === false) return false;
   const k = longHex(id);
   let a = tabAway.map.get(k);
-  if (!a && settings.tabAway !== false && tabAway.prev && tabAway.prev.has(k)) {
-    const p = tabAway.prev.get(k);
-    a = { name: String(p.name || ''), at: Date.now(), raw: p.id, state: 'check' };
-    tabAway.map.set(k, a);
-    tabAway.prev.delete(k);
-    // (greyed in the next frame, once the game has drawn Tab, not up to 0.1 s later)
+  if (!a && tabAway.prev?.has(k)) {
+    a = awayStart(k, tabAway.prev.get(k), performance.now());
     requestAnimationFrame(() => { try { tabAwayRows(); } catch (e) { /* the tick */ } });
   }
-  return !!a && (a.state === 'away' || a.state === 'check');
+  return !!a && a.state !== 'gone';
 };
 function awayAsk(nav, store) {
   if (Date.now() - tabAway.askAt < 3000) return;
   try {
     if (nav.loaded(store) || document.querySelector(RESULTS_SEL)) return;
-    if (!hud._bt || Date.now() - hud._bt.start < 3000) return; // (the server drops the list as a battle starts)
-    if (hud._chatTabOk === false) return; // (the in-battle ask needs patch chatTabBattle, as askListInvite)
+    if (!hud._bt || hud._bt.done || Date.now() - hud._bt.start < 3000 || !friendBattleSafe()) return;
     tabAway.askAt = Date.now();
-    if (hud._chatTabOk == null) {
-      ipcRenderer.invoke('tk:patch-report').then((r) => {
-        hud._chatTabOk = Array.isArray(r) && r.some((p) => p.id === 'chatTabBattle' && p.ok);
-        if (hud._chatTabOk) { try { nav.request(store); } catch (e) { /* next time */ } }
-      }).catch(() => { hud._chatTabOk = false; });
-      return;
-    }
-    nav.request(store);
+    friendRequest(nav, store, friendSession(nav, store), false);
   } catch (e) { hud.warn('tab away: battle list', e); }
 }
 function awayTick() {
-  const nav = window.__tkNav, store = lobbyStore();
+  const nav = window.__tkNav, store = settings.tabAway !== false && nav && lobbyStore();
   let s = null;
-  if (settings.tabAway !== false) {
-    try { s = nav && store && nav.inBattle && nav.inBattle(store) && nav.matchSnap ? nav.matchSnap(store) : null; } catch (e) { s = null; }
+  if (store && nav.inBattle?.(store)) {
+    try { s = nav.awayRoster(store, tabAway.roster); }
+    catch (e) { s = nav.matchSnap?.(store); } // older collection implementation
   }
-  // (matchmaking: its battles are never in the battle list, so nothing to check and nothing asked; 0.2.18, his find)
-  if (!s || !s.players || s.mm) { tabAway.prev = null; tabAway.map.clear(); return; }
-  const bid = longHex(s.battle);
-  if (bid !== tabAway.bid) { tabAway.bid = bid; tabAway.prev = null; tabAway.map.clear(); }
-  const on = new Map(s.players.filter((p) => p.online !== false).map((p) => [longHex(p.id), p]));
-  const now = Date.now();
-  if (tabAway.prev) for (const [id, p] of tabAway.prev) if (!on.has(id)) {
-    tabAway.map.set(id, { name: String(p.name || ''), at: now, raw: p.id, state: 'check' });
+  if (!s || s.mm || s.done) {
+    tabAway.roster = tabAway.prev = tabAway.bid = null;
+    tabAway.map.clear();
+    if (tabAway.dirty) tabAwayRows();
+    return;
   }
-  tabAway.prev = on;
-  if (!tabAway.map.size) return;
-  let listed = null; // (the loaded list's answer per player; null: no list)
-  const loaded = (() => { try { return nav.loaded(store); } catch (e) { return false; } })();
-  if (!loaded) awayAsk(nav, store);
-  // (an away player kicked / gone: 'gone' for 5 s, his row hidden at once (tabAwayRows); Tab drops it with the game's next
-  // update. Without it the row came back bright for a moment, 0.2.17, his find)
-  // (also while still being checked: the row was kept meanwhile, so it's hidden at once too)
-  const gone = (id, a, left = false) => {
-    // (a real leave: how long the server took to drop him from the list, for the next waits; also when it came after the
-    // timer already showed (the wait was too short: it grows). A kick (~90 s) isn't learnt: only under 5 s)
-    if (left && (a.state === 'check' || a.state === 'away')) awayGrace.learn(now - a.at);
-    a.state = 'gone'; a.goneAt = now;
-  };
+  const now = performance.now();
+  let draw = false;
+  if (s !== tabAway.roster) {
+    const bid = longHex(s.battle);
+    if (bid !== tabAway.bid) {
+      tabAway.bid = bid;
+      tabAway.prev = null;
+      tabAway.map.clear();
+      tabAway.askAt = -Infinity;
+      draw = tabAway.dirty;
+    }
+    const on = new Map();
+    for (const p of s.players) if (p.online !== false) on.set(longHex(p.id), p);
+    if (tabAway.prev) for (const [id, p] of tabAway.prev) {
+      if (!on.has(id) && !tabAway.map.has(id)) { awayStart(id, p, now); draw = true; }
+    }
+    tabAway.prev = on;
+    tabAway.roster = s;
+  }
+  let loaded, ask = false;
   for (const [id, a] of tabAway.map) {
-    if (on.has(id)) { tabAway.map.delete(id); continue; } // (back)
-    if (a.state === 'gone') { if (now - a.goneAt > 5000) tabAway.map.delete(id); continue; }
-    const age = (now - a.at) / 1000;
-    if (age > AWAY_KICK_S + 5) { gone(id, a); continue; }
-    if (!loaded) { if (a.state === 'check' && age > 6) gone(id, a); continue; }
-    try { listed = nav.battleOf(store, a.raw); } catch (e) { listed = null; }
-    const here = !!listed && longHex(listed.battle) === bid;
-    if (here) {
-      if (a.state === 'check' && now - a.at >= awayGrace.ms()) a.state = 'away';
-    } else gone(id, a, true); // (left, or kicked)
+    if (tabAway.prev.has(id)) {
+      tabAway.map.delete(id);
+      draw = true;
+      continue;
+    }
+    if (a.state === 'gone') {
+      // Keep stale rows hidden until the game has had a chance to replace them.
+      if (now - a.goneAt > 5000 && !tabWasOpen) tabAway.map.delete(id);
+      continue;
+    }
+    const age = now - a.at;
+    const before = a.state;
+    let here = null;
+    if (age < AWAY_KICK_S * 1000) {
+      try {
+        loaded ??= nav.loaded(store);
+        if (loaded) {
+          if (nav.battleMember) here = nav.battleMember(store, s.battle, a.raw);
+          else here = longHex(nav.battleOf(store, a.raw)?.battle) === tabAway.bid;
+        }
+      } catch (e) { /* no evidence of a leave */ }
+    }
+    if (age >= AWAY_KICK_S * 1000 || here === false) {
+      if (here === false && !a.waited) awayGrace.learn(age);
+      a.state = 'gone';
+      a.goneAt = now;
+    } else if (here === true) {
+      if (age >= awayGrace.ms()) a.state = 'away';
+    } else {
+      a.waited = true;
+      if (before === 'check' && age >= 6000) a.state = 'waiting';
+      if (loaded === false && a.state !== 'waiting') ask = true;
+    }
+    const second = Math.floor(age / 1000);
+    if (before !== a.state || (a.state === 'away' && a.second !== second)) draw = true;
+    a.second = second;
   }
+  if (ask) awayAsk(nav, store);
+  if (draw) tabAwayRows();
 }
-// (every 0.5 s; every 0.1 s while a player is being checked, so the timer comes right when the grace is over)
-setInterval(() => { try { awayTick(); } catch (e) { hud.warn('tab away', e); } }, 500);
-setInterval(() => { try { if ([...tabAway.map.values()].some((a) => a.state === 'check')) { awayTick(); tabAwayRows(); } } catch (e) { /* the 0.5 s tick */ } }, 100);
+// A roster check is normally just a reference comparison. Follow reconnects
+// closely while someone is away, and touch the DOM only on a visible change.
+let awayPass = 0;
+setInterval(() => {
+  try {
+    if (tabAway.map.size || ++awayPass >= 3) { awayPass = 0; awayTick(); }
+  } catch (e) { hud.warn('tab away', e); }
+}, 100);
 /** Tab's rows of away players: greyed out, the time until the kick after the name (from the Tab watcher and the tick). */
 function tabAwayRows() {
+  if (!tabAway.map.size && !tabAway.dirty) return;
   const cells = document.querySelectorAll('td.BattleTabStatisticComponentStyle-nicknameCell');
+  tabAway.dirty = !!(cells.length && tabAway.map.size);
   if (!cells.length) return;
+  const now = performance.now();
   // (a player being checked: greyed at once, no timer yet; then the timer (still in the battle) or gone, his wish 0.2.19)
-  const away = [...tabAway.map.values()];
+  const away = [...tabAway.map.values()].sort((a, b) => b.name.length - a.name.length);
   for (const td of cells) {
     const tr = td.parentElement;
     if (!tr) continue;
@@ -122,29 +154,51 @@ function tabAwayRows() {
     const t = (td.textContent || '').trim();
     const a = away.find((x) => x.name && (t === x.name || t.endsWith(` ${x.name}`) || t.endsWith(`]${x.name}`)));
     let tm = td.querySelector('[data-tk-awayt]');
-    if (!a) { if (tr.hasAttribute('data-tk-away')) tr.removeAttribute('data-tk-away'); tr.removeAttribute('data-tk-awaygone'); if (tm) tm.remove(); continue; }
+    if (!a) { if (tr.hasAttribute('data-tk-away')) tr.removeAttribute('data-tk-away'); if (tr.hasAttribute('data-tk-awaygone')) tr.removeAttribute('data-tk-awaygone'); if (tm) tm.remove(); continue; }
     if (!tr.hasAttribute('data-tk-away')) tr.setAttribute('data-tk-away', '');
-    tr.toggleAttribute('data-tk-awaygone', a.state === 'gone');
+    tr.toggleAttribute('data-tk-awaygone', a.state === 'gone' || a.state === 'waiting');
     if (a.state !== 'away') { if (tm) tm.remove(); continue; }
-    const left = Math.max(0, Math.ceil(AWAY_KICK_S - (Date.now() - a.at) / 1000));
+    const left = Math.max(0, Math.ceil(AWAY_KICK_S - (now - a.at) / 1000));
     const txt = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
     if (!tm) {
       tm = document.createElement('span');
+      tm.setAttribute('role', 'timer');
       // (a click on the timer isn't a click on the name: the game's player menu only from the name, his find 0.2.19)
       for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'contextmenu']) tm.addEventListener(t, (e) => e.stopPropagation());
       const host = [...td.querySelectorAll('*')].reverse().find((x) => x.children.length === 0 && (x.textContent || '').trim());
       (host?.parentElement || td).append(tm);
     }
-    if (tm.getAttribute('data-tk-awayt') !== txt) tm.setAttribute('data-tk-awayt', txt);
+    if (tm.getAttribute('data-tk-awayt') !== txt) {
+      tm.setAttribute('data-tk-awayt', txt);
+      tm.setAttribute('aria-label', 'Disconnected, about ' + left + ' seconds left to reconnect');
+      tm.style.setProperty('--tk-remaining', (left / AWAY_KICK_S) + 'turn');
+      tm.toggleAttribute('data-tk-soon', left <= 15);
+      tm.toggleAttribute('data-tk-final', left <= 5);
+    }
   }
   if (!document.getElementById('tk-away-css')) {
     const st = document.createElement('style');
     st.id = 'tk-away-css';
-    st.textContent = 'tr[data-tk-awaygone] { display: none !important; } tr[data-tk-away] > td { opacity: .45; } [data-tk-awayt] { cursor: default; margin-left: .5em; font-size: .85em; color: rgba(255,255,255,.85); font-variant-numeric: tabular-nums; } [data-tk-awayt]::after { content: attr(data-tk-awayt); }';
+    st.textContent = `
+      tr[data-tk-awaygone] { display: none !important; }
+      tr[data-tk-away] > td:not(:has([data-tk-awayt])),
+      tr[data-tk-away] :has(> [data-tk-awayt]) > :not([data-tk-awayt]) { opacity: .48; }
+      tr[data-tk-away] [data-tk-awayt] {
+        display: inline-flex; align-items: center; flex: none; gap: .32em; margin-left: .5em;
+        vertical-align: middle; cursor: default; white-space: nowrap; font-size: .86em;
+        font-variant-numeric: tabular-nums; line-height: 1.15; color: #d3e6f8 !important;
+      }
+      tr[data-tk-away] [data-tk-awayt][data-tk-soon] { color: #ffce69 !important; }
+      tr[data-tk-away] [data-tk-awayt][data-tk-final] { color: #ff927c !important; }
+      [data-tk-awayt]::before {
+        content: ''; width: .87em; height: .87em; border-radius: 50%;
+        background: conic-gradient(currentColor var(--tk-remaining), #ffffff45 0);
+        mask: radial-gradient(closest-side, transparent 56%, #000 65%);
+      }
+      [data-tk-awayt]::after { content: attr(data-tk-awayt); }`;
     document.head.append(st);
   }
 }
-setInterval(() => { try { tabAwayRows(); } catch (e) { hud.warn('tab away rows', e); } }, 250);
 
 
 
@@ -180,12 +234,15 @@ function menuOrderFix() {
     x.style.order = x.classList.contains('ContextMenuStyle-menuItemRank') ? '-1' : String(k >= 0 ? k : 10 + i);
   });
 }
-// (started once the page has its document: at the preload's start there is none yet, and observing it threw, which
-// stopped everything after it in this file)
-const menuWatchStart = () => {
-  try { new MutationObserver(() => { try { menuOrderFix(); } catch (e) { /* the game's order then */ } }).observe(document.documentElement, { childList: true, subtree: true }); } catch (e) { hud.warn('menu order', e); }
-};
-if (document.documentElement) menuWatchStart(); else window.addEventListener('DOMContentLoaded', menuWatchStart, { once: true });
+// Use the existing document watcher. Text changes elsewhere don't require a document-wide search.
+function menuOrderChanges(records) {
+  for (const r of records) {
+    if (r.target.closest?.('.ContextMenuStyle-menu')) return menuOrderFix();
+    for (const node of r.addedNodes) {
+      if (node.nodeType === 1 && (node.classList.contains('ContextMenuStyle-menu') || node.querySelector('.ContextMenuStyle-menu'))) return menuOrderFix();
+    }
+  }
+}
 
 // (the darker background from the very start: the loading screen shows before anything else of the client runs)
 try { darkBg(); } catch (e) { /* the 1 s tick sets it */ }

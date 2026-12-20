@@ -3,6 +3,38 @@ const assert = require('node:assert/strict');
 const { load } = require('./sandbox.js');
 const { preloadFns } = require('./preload-fns.js');
 
+test('a queued invitation keeps its own link through long waits and replies from the same player', () => {
+  const first = { from: 1, battle: 100, at: 1 }, second = { from: 1, battle: 200, at: 20001 };
+  const a = {}, b = {}, reply = {}, inv = { id: 1, note: a };
+  const window = { __tkInvite: inv, __tkInviteBattle: second, __tkInviteNotes: new WeakMap([[a, first], [b, second]]) };
+  const { invNow, invNowId } = preloadFns(['invNow', 'invNowId', 'longHex'], {
+    window, hud: {}, invStore: () => null, Date: { now: () => 20002 },
+  });
+  assert.equal(invNow(true).ib, first);
+  assert.equal(invNowId(), a);
+  inv.note = reply;
+  assert.equal(invNow(true).ib, null);
+  assert.equal(invNowId(), reply);
+  inv.note = b;
+  assert.equal(invNow().ib, second);
+});
+
+test('reply suppression is isolated by account and expires separately for each answer', () => {
+  let now = 0;
+  const { invReplyDuplicate: duplicate } = preloadFns(['invReplies', 'invReplyDuplicate', 'longHex'], {
+    Date: { now: () => now },
+  });
+  assert.equal(duplicate(7, 'ACCEPTED', 'a'), false);
+  assert.equal(duplicate(7, 'ACCEPTED', 'b'), false);
+  now += 10000;
+  assert.equal(duplicate(7, 'REJECTED', 'a'), false);
+  now += 20000;
+  assert.equal(duplicate(7, 'ACCEPTED', 'a'), false);
+  assert.equal(duplicate(7, 'REJECTED', 'a'), true);
+  duplicate(7, null, 'b');
+  assert.equal(duplicate(7, 'ACCEPTED', 'a'), true);
+});
+
 test('open History updates elapsed minutes and hours in place across midnight, even for finished battles', () => {
   const at = Date.UTC(2026, 11, 16, 23, 59, 30);
   let now = at;
@@ -28,7 +60,8 @@ test('History uses the first map preview sent to Replays and keeps its fallback 
   const sent = [], images = [];
   const catalog = [{ name: 'Island', url: 'day.webp' }, { name: 'Island', url: 'night.webp' }];
   const { replayMaps, invHistoryPreview } = preloadFns(['lobbyMaps', 'replayMaps', 'invHistoryPreview'], {
-    window: { __tkCreateApi: () => ({ pics: () => catalog }) }, lobbyStore: () => ({}), performance: { now: () => 1 },
+    window: { __tkCreateApi: () => ({ pics: () => catalog }), __tkNav: { battleMap: (_, id) => id === '123' && 'Island' } },
+    lobbyStore: () => ({}), performance: { now: () => 1 },
     ipcRenderer: { send: (channel, rows) => sent.push([channel, rows]) },
     document: { createElement: () => ({ remove() { images.splice(images.indexOf(this), 1); } }) },
   });
@@ -48,6 +81,11 @@ test('History uses the first map preview sent to Replays and keeps its fallback 
   images[0].onerror();
   invHistoryPreview(item);
   assert.equal(images.length, 0);
+  item.retryAt = 0;
+  invHistoryPreview(item);
+  assert.equal(images[0].src, 'day.webp');
+  invHistoryPreview({ map: 'Остров', preview: item.preview }, {}, { battle: '123' });
+  assert.equal(images[1].src, 'day.webp');
 });
 
 test('invitation history follows the account across windows and reloads, never another account or a new session', async () => {
@@ -101,17 +139,50 @@ test('incoming invitations keep the full game ID through storage, public lookup 
         __tkLink: (_, id) => links.push(id) },
       ipcRenderer: { invoke: (ch, ...args) => s.invoke(ch, pg, ...args), send: (_, msg) => logs.push(msg) },
     });
-    await invRemember({ battle, map: 'Island (Sport)', mode: 'ctf', priv: true }, 'Friend');
+    await invRemember({ battle, map: 'Island (Sport)', mode: 'ctf', priv: true, at: 5000 }, 'Friend');
     const rows = await s.invoke('tk:invites', pg, 'aa');
     assert.equal(rows.length, 1);
     assert.equal(rows[0].battle, 'ffffff67fffffffa');
     assert.equal(rows[0].mode, 'CTF');
+    assert.equal(rows[0].at, 5000);
     assert.equal(invBattles(store).get(rows[0].battle), list[0]);
     list.length = 0;
     Object.assign(h, { account: 'aa', view: { isConnected: true } });
     invHistoryGo(rows[0]);
     assert.deepEqual(links, [rows[0].battle]);
     assert.deepEqual(logs, []);
+  } finally { s.cleanup(); }
+});
+
+test('History inserts delayed names by receipt time and preserves existing buttons and real re-invites', async () => {
+  const s = load('src/main.js');
+  try {
+    const pg = s.page(1);
+    await s.invoke('tk:profile-bind', pg, 'aa', 'Player', {});
+    const save = (at, name) => s.invoke('tk:invites', pg, 'aa', { at, name, battle: 'abc', map: 'Island', mode: 'CTF' });
+    const list = { children: [], insertBefore(button, before) {
+      this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, button);
+    } };
+    const h = { account: 'aa', view: { isConnected: true, querySelector: key => key === 'header b' ? {} : list }, rows: [] };
+    const { invHistoryRead } = preloadFns(['invHistoryRead'], {
+      invHistory: h, invAccount: () => 'aa', invHistoryUpdate() {},
+      ipcRenderer: { invoke: (ch, key) => s.invoke(ch, pg, key) },
+      invHistoryRow: row => ({ row: { ...row }, button: { name: row.name } }),
+    });
+    await save(1000, 'First');
+    await save(3000, 'Third');
+    await invHistoryRead();
+    const [third, first] = list.children;
+    await save(2000, 'Second');
+    await save(4000, 'First');
+    await invHistoryRead();
+    assert.deepEqual(list.children.map(b => b.name), ['First', 'Third', 'Second', 'First']);
+    assert.equal(list.children[1], third);
+    assert.equal(list.children[3], first);
+    await s.invoke('tk:invites', pg, 'aa', { battle: 'abc', finished: true });
+    await invHistoryRead();
+    assert.ok(h.rows.every(item => item.row.finished));
+    assert.equal(list.children.length, 4);
   } finally { s.cleanup(); }
 });
 

@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.3.7
+
+### New
+
+- Railgun Master replays now use the battle’s friendly fire setting. A shot through a teammate no longer takes HP off them when friendly fire is off, even if the shooter was already in battle when recording began. Replay results also exclude healing from damage dealt when the full hit record is available.
+- Railgun barrels in recent replays line up more closely with shots that hit a tank without hitting terrain. A tilted hull now accounts for the height of the hit when aiming sideways.
+- Other tanks in recent replays turn more smoothly and are less likely to jump when the battle loads or position updates arrive late. This also applies to battles already saved with the new recorder.
+- **Match History** now has the same filter menu as Replays. Show or hide battles you left and battles where you scored zero. The battle count, win rate and bulk delete follow the visible list.
+- New replays capture fast camera turns, landings, recoil and turret movement in more detail. If the recorder is unavailable, you’ll see a warning when you join a battle. Older recordings still play as before.
+- **Replays → Events** lets you search by map or player, choose **Only mine** and find gold pickups. Use the arrows beside **Multi-hit** and **Kill streak** to choose which hit counts and streak lengths to show. All counts start checked. Streaks allow up to four seconds between kills.
+- During playback, open **Moments** beside the Replays title for a team-coloured activity chart. Hover over a bar to preview the play and see when playback will start. Click to follow the featured player from up to three seconds before the action. Watch highlights or pick a **Flag run** to follow the delivery from pickup to capture, including handoffs. Save bookmarks and clips here. Search across replays in **Bookmarks** and jump straight to a saved play. Clips play from the original, so star it to protect it from automatic cleanup.
+- **Match History → Statistics** graphs battle time, K/D and crystals earned by day, week or month. Hover to see values above the graph or drag across the graph for totals and combined K/D. Explore personal records, sessions and results by map, mode and teammate. Open a highlight from a personal record.
+- In the **HUD editor**, Ctrl+click several elements to move or group them. The compact toolbar puts alignment and spacing under **Align** and shortcuts under **Tips**. Use the arrow keys or X and Y fields for precise placement. Ctrl+Z undoes an edit and Ctrl+Y redoes it.
+- **F8** has a wider layout with aligned Favorites stars, Recently used, Changed settings and individual resets. The chat font picker floats over the menu without resizing it. Preview your HUD with live positions in battle and save a layout for another resolution.
+- In **Profiles**, preview a share code or your main account’s selected profile and import just the sections you want. Graphics, replay storage limits and unticked sections stay yours.
+- Untick **Other accounts** in Replays to focus on your recordings. The current replay and older recordings with no known owner stay visible.
+
+### Changed
+
+- **Auto switch (F4)** looks ahead for flag runs, interceptions, multi-kills and gold pickups. It gives you time to see the play develop and stays for the finish. Pick a player manually to take over.
+- **Seeking is faster.** Drag the timeline or rewind to preview recently watched frames when available. Tap Left or Right to jump five seconds, or hold to pick a time and release to jump. Recording quality and file format stay the same.
+- **Friends, Invite friends and Invitation History** load battle details earlier and share updates. While refreshing, “Last seen” shows a recent map without offering a stale link.
+- **Tab** keeps disconnected players’ names grey while checking their status. In listed PRO battles, a countdown ring changes colour at 15 and 5 seconds and clears on reconnect. A slow battle list no longer restarts the 90-second timer.
+- **CTF** keeps a faint team tint between pulses while a flag is away. The return timer centres the ring and whole seconds vertically, flashes in the last five seconds and follows quick pickups and drops, even with flag messages muted.
+- The **results screen** shows your place within your team next to Duration. Deathmatch ranks you among finishers. Long stats and supplies wrap. The screenshot button now expands to the left of **Save replay**.
+- **Battle messages** have a more transparent background that fits wrapped text and stops cutting off new messages during a fade. Text and flag icons keep their brightness.
+- If another client control already uses a shortcut, press it again to confirm the new assignment.
+
+### Fixed
+
+- **Continue** keeps consecutive rounds separate in replays. Round starts and highlights also line up in older recordings with round markers.
+- **Save replay** shows progress and lets you retry failed saves. Prompts follow the account that played the battle. Recording failures show a warning, and recoverable unfinished replays are marked **Partial**.
+- **Invitations** no longer hide one another or keep reopening the same reply. Invites keep their original battle link if the sender moves. History keeps arrival order and your scroll position. It retries missing map previews and checks the local map name for translated invitations.
+- **Settings, Friends and Invite friends** keep the right screen blurred behind them. Clicking the card’s padding keeps it open. Choosing a Settings tab stops the automatic search.
+- **Battle chat** applies font, size and spacing changes more reliably. Downloaded fonts use their original weight for clearer lettering. Long logs scroll more efficiently and fit narrow windows. Ctrl+C respects selected text in other fields and skips messages outside the visible log.
+- **Tab’s battle clock** stays in the same spot and handles brief interruptions. F5 is less likely to split a Match History entry.
+- **Battle presets** prevent Enter from starting a battle while editing and explain unavailable maps or missing limits. All on and All off stop when you leave battle creation.
+- **Battle list** sorting uses full map names. Scrolling, arrow keys and battle links follow your latest input. The slide-out menu beside Create Battle ignores clicks while closing and shows only Friends in battle.
+- **Lobby and Garage** shortcuts wait for menus to load and stop acting on old selections. Quick access leaves Modes open if your favourite mode is missing. Long menus scroll in smaller windows.
+- **Profiles** show Saved once the file is written. Failed writes retry with your latest edits. Switching profiles protects the new selection from late saves.
+- **Spotify** ignores late track and library updates when you reopen F9 or like a song. Cancelling sign-in keeps it cancelled.
+- Lobby music no longer triggers **Downloading assets** after a battle.
+- Reduced repeated HUD checks during battles. If a game update breaks an optional replay patch, the client can skip it and keep the others working.
+
 ## 0.3.6
 
 - Invitation History now shows how long ago each invitation arrived, updating while the panel is open.

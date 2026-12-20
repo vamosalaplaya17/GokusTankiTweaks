@@ -248,32 +248,52 @@ function blTileNext(items, cur, key) {
   }
   return best;
 }
-function blArrowKey(e) {
-  if (settings.battleListKeys === false || panel || editLayer || keyWait) return false;
+let blPending = null, blPendingTimer = 0;
+function blCancelMove() {
+  clearTimeout(blPendingTimer);
+  blPending = null;
+}
+window.addEventListener('pointerdown', blCancelMove, true);
+function blArrowKey(e, snapshot = null, steps = 1) {
+  if (settings.battleListKeys === false || panel || editLayer || keyWait || numKeyBusy() || e.isComposing) return false;
   if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return false;
   const t = e.composedPath ? e.composedPath()[0] : e.target;
   if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return false;
-  const found = blItems();
+  const found = snapshot || blItems();
   if (!found) return false;
   const { tiles, items } = found;
   if (!tiles && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return false;
   if (!blOnTop(items[0])) return false;
-  const cur = items.find(blIsSelected);
+  hud._stopReveal?.();
+  // React can draw the ring several frames after a click. Count from the latest request.
+  const cur = items.includes(blPending) ? blPending : items.find(blIsSelected);
   let next;
-  if (!cur) next = items[0];
+  if (!cur) next = items[e.key === 'ArrowDown' ? Math.min(items.length, steps) - 1 : 0];
   else if (tiles) next = blTileNext(items, cur, e.key);
-  else next = items[items.indexOf(cur) + (e.key === 'ArrowDown' ? 1 : -1)];
+  else {
+    const index = items.indexOf(cur), to = index + (e.key === 'ArrowDown' ? steps : -steps);
+    if (e.repeat && (to < 0 || to >= items.length)) {
+      const last = Math.max(0, Math.min(to, items.length - 1));
+      if (last !== index) next = items[last];
+    } else next = items[to];
+  }
   // list view at its end: a held key stops there, a fresh press goes round to the other end
   if (!next && cur && !tiles && !e.repeat) next = e.key === 'ArrowDown' ? items[0] : items[items.length - 1];
   // (list view: selected first, scrolled once the game has drawn its green frame on it (0.2.18, his find: scrolled first,
   // the old frame showed one row off for a frame before the new one came: it seemed to jump). At most 6 frames)
+  if (next) {
+    blCancelMove();
+    blPending = next;
+    blPendingTimer = setTimeout(blCancelMove, 220);
+  }
   if (next && !tiles && blScrollBox(next)) {
     next.click();
     let n = 0;
     const scroll = () => {
-      if (!next.isConnected) return;
-      if (!blIsSelected(next) && ++n < 6) { requestAnimationFrame(scroll); return; }
-      blScrollTo(next, items);
+      if (blPending !== next || !next.isConnected) return;
+      if (!blIsSelected(next)) { if (++n < 6) requestAnimationFrame(scroll); return; }
+      const live = blItems();
+      if (live && live.items.includes(next)) blScrollTo(next, live.items);
     };
     if (blIsSelected(next)) blScrollTo(next, items); else requestAnimationFrame(scroll);
   } else if (next) {
@@ -301,9 +321,10 @@ function blArrowKey(e) {
  * Not over something that scrolls itself (the preview's player list when it's longer than its box ...), not with a game
  * window / layer over the list (battle creation, news, chat ...), not with a client window open.
  */
-let blWheelSum = 0;
+let blWheelSum = 0, blWheelAt = 0;
 window.addEventListener('wheel', (e) => {
-  if (settings.battleListKeys === false || panel || editLayer || keyWait || e.altKey || e.shiftKey || !e.deltaY) return;
+  if (settings.battleListKeys === false || panel || editLayer || keyWait || e.altKey || e.shiftKey || e.metaKey || !e.deltaY || lobbyMenu) return;
+  if (!document.querySelector('.ProBattlesComponentStyle-battlesContainer')) return;
   if (wheelSt.el || hud._presetOpen || hud._histOpen || hud._accOpen || document.querySelector('[data-tk-presets], [data-tk-hist], [data-tk-spotify]')) return;
   // (the list = its battle rows (list view); its own scrolling box = the nearest one around the rows: the game's table
   // body, TableComponentStyle-tBody (found with a log, 0.2.11: searched from the battlesContainer it was missed, so the
@@ -332,11 +353,14 @@ window.addEventListener('wheel', (e) => {
     if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1) return;
   }
   const px0 = wheelPx(e);
+  hud._stopReveal?.();
   // A long list (scroll bar): the plain wheel scrolls it as usual (his pick), also with the mouse elsewhere on the screen:
   // gliding towards a target quick notches add up to (wheelGlide, 0.3.4: was a smooth scrollTo per notch, which stalled); over the
   // list the browser's own scrolling. Ctrl + wheel goes through the battles (taken from the browser: it would zoom the
   // page). A short list: battle by battle either way.
   if (!e.ctrlKey && scroller && scroller.scrollHeight > scroller.clientHeight + 1) {
+    blCancelMove();
+    blWheelSum = 0;
     if (scroller.contains(e.target)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -346,26 +370,17 @@ window.addEventListener('wheel', (e) => {
   const px = px0;
   e.preventDefault();
   e.stopImmediatePropagation();
-  if (Math.sign(px) !== Math.sign(blWheelSum)) blWheelSum = 0;
+  const now = performance.now();
+  if (now - blWheelAt > 350 || Math.sign(px) !== Math.sign(blWheelSum)) blWheelSum = 0;
+  blWheelAt = now;
   blWheelSum += px;
-  const move = (key, repeat) => {
-    try { blArrowKey({ key, repeat, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, target: document.body, composedPath: () => [document.body] }); } catch (err) { hud.warn('battle list wheel', err); }
-  };
-  // (where the selection is: the game's green ring shows a moment after a click, so it's counted along here)
-  const f = blItems();
-  const n = f && !f.tiles ? f.items.length : 0;
-  let at = n ? f.items.findIndex(blIsSelected) : -1;
-  while (Math.abs(blWheelSum) >= 100) {
-    const down = blWheelSum > 0;
-    blWheelSum -= down ? 100 : -100;
-    const key = down ? 'ArrowDown' : 'ArrowUp';
-    const atEnd = at >= 0 && (down ? at === n - 1 : at === 0);
-    // (at the first / last battle it stays: no going round to the other end any more, 0.2.11, his wish)
-    if (!atEnd) {
-      move(key, true);
-      at = at < 0 ? 0 : at + (down ? 1 : -1);
-    }
-  }
+  // One snapshot and one selection per event, even when Windows batches several notches.
+  const steps = Math.floor(Math.abs(blWheelSum) / 100);
+  if (!steps) return;
+  const key = blWheelSum > 0 ? 'ArrowDown' : 'ArrowUp';
+  blWheelSum %= 100;
+  try { blArrowKey({ key, repeat: true, target: document.body }, f0, steps); }
+  catch (err) { hud.warn('battle list wheel', err); }
 }, { capture: true, passive: false });
 
 /*
@@ -408,58 +423,46 @@ function homeCenter(el) {
   return { x: parseFloat(node.style.left) + node.offsetWidth / 2, y: parseFloat(node.style.top) + node.offsetHeight / 2 };
 }
 
-/*
- * A CTF battle running and on screen? (the flag timer only there: rugby's ball blinks the score box the same way, and
- * after leaving the timer stayed on the loading screen until the blink layers were cleared). Asked at most twice a
- * second.
- */
-function ctfNow() {
-  const t = performance.now();
-  if (hud._ctfAt && t - hud._ctfAt < 500) return hud._ctf;
-  hud._ctfAt = t;
-  let ok = false;
-  try {
-    const nav = window.__tkNav, store = lobbyStore();
-    const s = nav && nav.inBattle && store && nav.inBattle(store) && nav.matchSnap ? nav.matchSnap(store) : null;
-    ok = !!s && String(s.mode || '') === 'CTF' && !!document.querySelector('.BattleComponentStyle-canvasContainer');
-  } catch (e) { ok = false; }
-  hud._ctf = ok;
-  return ok;
-}
+// The score hook supplies the mode, box and team. A drop normally updates
+// one side at most 30 times/s. The slower sweep also hides stale layers.
 function flagTimers() {
+  if (window.__tkRpSkip?.()) return;
   const now = performance.now();
-  const editing = !!editLayer;
-  const on = settings.flagTimer !== false && (editing || ctfNow());
-  // (the blue box is the left one, with Legacy Team Colors the red one: ALFA's, 0.2.22)
-  let legacy = false;
-  try { legacy = !!(window.__tkTeamLegacy && window.__tkTeamLegacy()); } catch (e) { legacy = false; }
   for (const side of ['blue', 'red']) {
     let st = null;
     for (const s of hud._blink.values()) if (s.blue === (side === 'blue') && now - s.at < 1000) st = s;
-    const left = st && st.dropAt != null ? Math.max(0, FLAG_RETURN_S - (now - st.dropAt) / 1000) : null;
-    const behind = !!(flagTimerEls[side] && flagTimerEls[side].hasAttribute('data-tk-behind'));
-    const show = on && !hud._endHide && st && st.rect && (left != null || editing) && (editing || behind || !coveredAt(st.rect.x + st.rect.w / 2, st.rect.y + st.rect.h / 2));
-    const el = show || flagTimerEls[side] ? flagTimerEl(side) : null;
-    if (!el) continue;
-    el.classList.toggle('on', !!show);
-    if (!show) continue;
-    const secs = left != null ? Math.ceil(left) : FLAG_RETURN_S;
-    const num = el.lastChild;
-    if (num.textContent !== String(secs)) num.textContent = String(secs);
-    el.querySelector('.arc').setAttribute('stroke-dashoffset', String(100 - 100 * (left != null ? left : FLAG_RETURN_S) / FLAG_RETURN_S));
-    el.classList.toggle('urgent', left != null && left <= 5);
-    el.classList.toggle('preview', left == null);
-    // its own place: beside its score box, outside (the left box's left of it, the right box's right of it), same height
-    const r = st.rect;
-    const fs = Math.max(11, r.h * 0.64);
-    el.style.fontSize = fs + 'px';
-    const gap = Math.max(4, r.h * 0.22);
-    const w = el.offsetWidth, h = el.offsetHeight;
-    el.style.left = ((side === 'blue') !== legacy ? r.x - gap - w : r.x + r.w + gap) + 'px';
-    el.style.top = (r.y + (r.h - h) / 2) + 'px';
+    if (flagTimerEls[side] || st?.dropAt != null || editLayer) paintFlagTimer(side, st, now);
   }
 }
-
+function paintFlagTimer(side, st, now) {
+  const editing = !!editLayer;
+  const r = st?.rect;
+  const timer = st?.mode === 3 ? flagCountdown(st.dropAt, now) : null;
+  let el = flagTimerEls[side];
+  const show = settings.flagTimer !== false && r && !hud._endHide && !hud._allHidden
+    && (editing || (timer && !hud._bt?.done && (el?.hasAttribute('data-tk-behind') || !coveredAt(r.x + r.w / 2, r.y + r.h / 2))));
+  if (!show) { if (el?.classList.contains('on')) el.classList.remove('on'); return; }
+  el = flagTimerEl(side);
+  if (!el.classList.contains('on')) el.classList.add('on');
+  const text = timer?.text || String(FLAG_RETURN_S);
+  if (el.lastChild.textContent !== text) el.lastChild.firstChild.data = text;
+  const offset = timer?.offset || '0';
+  if (el._offset !== offset) { el._arc.setAttribute('stroke-dashoffset', offset); el._offset = offset; }
+  el.classList.toggle('urgent', !!timer?.urgent);
+  el.classList.toggle('preview', !timer);
+  // Reserve two digits so the ring stays put when 10 becomes 9.
+  const legacy = !!window.__tkTeamLegacy?.();
+  const key = [r.x, r.y, r.w, r.h, legacy, devicePixelRatio].join('|');
+  if (el._position === key) return;
+  // Snap the ring and both vertical insets to the same physical pixel grid.
+  el.style.setProperty('--ft-pixel', 1 / devicePixelRatio + 'px');
+  el.style.fontSize = Math.max(11, r.h * 0.64) + 'px';
+  const gap = Math.max(4, r.h * 0.22);
+  const w = el.offsetWidth, h = el.offsetHeight;
+  el.style.left = ((side === 'blue') !== legacy ? r.x - gap - w : r.x + r.w + gap) + 'px';
+  el.style.top = (r.y + (r.h - h) / 2) + 'px';
+  el._position = w && h ? key : null;
+}
 /*
  * Battle timer: how long you've been in this battle, counting up from the moment the client sees you in
  * it. When the round ends (the game's results are up) it stands still; with the next round it starts
@@ -501,17 +504,51 @@ var BATTLE_KEEP = 'tk-battle';
 function keptBattle(id) {
   try {
     const k = JSON.parse(localStorage.getItem(BATTLE_KEEP) || 'null');
-    return k && k.id === id && Date.now() - k.at < 600000 ? k : null;
+    const age = k ? Date.now() - k.at : -1;
+    return k && k.id === id && age >= 0 && age < 600000 ? k : null;
   } catch (e) { return null; }
 }
+// Use the game's monotonic clock while a page is alive (also the replay
+// clock). Wall time only bridges a reload. Freeze the same value for results.
+function battleElapsed(t, tick = performance.now()) {
+  return Math.max(0, t.done ? t.end - t.start : t.elapsed + tick - t.anchor);
+}
+function battleTimeText(t) {
+  return fmtDur(Math.floor(battleElapsed(t) / 1000) * 1000);
+}
+function startBattleClock(id, done, keep, now, tick) {
+  const saved = keep?.bt;
+  const resume = Number.isFinite(saved?.start) && !(saved.done && !done);
+  const elapsed = !resume ? 0 : Number.isFinite(saved.elapsed)
+    ? saved.elapsed + (saved.done ? 0 : Math.max(0, now - keep.at))
+    : Math.max(0, (saved.end || now) - saved.start);
+  const start = resume ? saved.start : now;
+  return { id, start, done, anchor: tick, elapsed, end: done ? start + elapsed : null,
+    pendingMatch: resume ? keep.match : null };
+}
 function battleTimer() {
-  const on = settings.battleTimer !== false;
   const nav = window.__tkNav, store = lobbyStore();
-  let s = null;
-  try { if (nav && nav.matchSnap && store && nav.inBattle(store)) s = nav.matchSnap(store); } catch (e) { s = null; }
+  let s = null, inBattle = null;
+  try {
+    if (nav && store) {
+      inBattle = nav.inBattle(store);
+      if (inBattle) s = nav.battleClock ? nav.battleClock(store) : nav.matchSnap(store);
+    }
+  } catch (e) { /* a changing store isn't a confirmed exit */ }
   const id = s && longHex(s.battle);
-  const now = Date.now();
+  const now = Date.now(), tick = performance.now();
   let t = hud._bt;
+  if (!id && t && inBattle !== false) {
+    hud._btMissing ??= tick;
+    if (tick - hud._btMissing < 1500) { tabTimerDraw(); return; }
+  }
+  hud._btMissing = null;
+  const changed = t && (t.id !== id || t.done !== !!s?.done);
+  if (changed) {
+    hud._flags = {};
+    for (const st of hud._blink.values()) st.dropAt = null;
+    hud._btKept = null;
+  }
   // (your stats go with the timer's round: new with it, stopped at its end; kept after the battle for the
   // end screen until the next one)
   const fresh = () => { hud._my = { id, dealt: 0, hits: 0, crits: 0, taken: 0, healed: 0, hp: null, dist: 0, last: null, done: false, diag: false, sup: {} }; };
@@ -528,30 +565,43 @@ function battleTimer() {
     // joined (or another battle). The same battle again after F5 / the client reopened (within 10 min): its time and your
     // stats go on from where they were (they started from 0, his friend's find, 0.2.14)
     const k = !t ? keptBattle(id) : null;
-    if (k && k.bt && !(k.bt.done && !s.done)) {
-      t = hud._bt = { id, start: k.bt.start, done: !!s.done, end: s.done ? k.bt.end || now : null };
-      if (k.my && k.my.id === id) hud._my = { ...k.my, last: null, hp: null, diag: false, done: !!s.done }; else { fresh(); if (s.done) hud._my.done = true; }
-    } else { t = hud._bt = { id, start: now, done: !!s.done, end: s.done ? now : null }; fresh(); if (s.done) hud._my.done = true; }
+    t = hud._bt = startBattleClock(id, !!s.done, k, now, tick);
+    hud._btKept = null;
+    if (k?.my?.id === id && !(k.bt?.done && !s.done)) {
+      hud._my = { ...k.my, last: null, hp: null, diag: false, done: !!s.done };
+    } else { fresh(); hud._my.done = !!s.done; }
+  } else if (t.done && !s.done) {
+    t = hud._bt = startBattleClock(id, false, null, now, tick);
+    fresh();
+  } else if (!t.done && s.done) {
+    t.end = t.start + battleElapsed(t, tick);
+    t.done = true;
+    if (hud._my) { hud._my.done = true; myStatsLog(); }
   }
-  else if (t.done && !s.done) { t.start = now; t.done = false; t.end = null; fresh(); } // the next round: from 0:00
-  else if (!t.done && s.done) { t.done = true; t.end = now; if (hud._my) { hud._my.done = true; myStatsLog(); } } // the round is over: stands still
   if (t && !t.done) myDistance();
-  if (t && now - (hud._btKept || 0) > 1000) {
-    hud._btKept = now;
-    const m = hud._match && hud._match.id === id ? { key: hud._match.key, start: hud._match.start, over: !!hud._match.result } : null;
-    try { localStorage.setItem(BATTLE_KEEP, JSON.stringify({ id, at: now, bt: { start: t.start, done: t.done, end: t.end }, my: hud._my, match: m })); } catch (e) { /* only a convenience */ }
+  if (t && (hud._btKept == null || tick - hud._btKept >= 1000)) {
+    hud._btKept = tick;
+    // The timer can resume before the first history tick after F5. Do not
+    // overwrite the saved match key with null during that interval.
+    if (hud._match?.id === id) t.pendingMatch = { key: hud._match.key, start: hud._match.start, over: !!hud._match.result };
+    const bt = { start: t.start, done: t.done, end: t.end, elapsed: battleElapsed(t, tick) };
+    try { localStorage.setItem(BATTLE_KEEP, JSON.stringify({ id, at: now, bt, my: hud._my, match: t.pendingMatch })); } catch (e) { /* only a convenience */ }
   }
-  // (the flag timers also from here: they were only updated when the game drew its score box; and the score boxes'
-  // blink layers go at once when the battle is gone: they stayed until their own clean-up, up to a second)
-  try { flagTimers(); } catch (e) { hud.warn('flag timers', e); }
   if (hud._blink.size && (!id || !document.querySelector('.BattleComponentStyle-canvasContainer'))) {
     for (const st of hud._blink.values()) st.el.remove();
     hud._blink.clear();
   }
+  try { flagTimers(); } catch (e) { hud.warn('flag timers', e); }
   if (t) { try { flagIconsWatch(); } catch (e) { hud.warn('flag icons', e); } }
   try { myStatsPanel(); } catch (e) { hud.warn('end screen stats', e); }
   try { endShotButton(); } catch (e) { hud.warn('end screen screenshot button', e); }
-  // shown in the Tab statistics: right on the line of the battle's name, in that title's look
+  tabTimerDraw();
+}
+// Opening or closing Tab only needs a display update. Keep stat sampling,
+// persistence and flag painting on their own schedules.
+function tabTimerDraw() {
+  const on = settings.battleTimer !== false;
+  const t = hud._bt;
   let el = document.getElementById('tk-battletimer');
   const tt = t ? tabTitle() : null;
   try { if (tt) tabIconsCss(); } catch (e) { hud.warn('tab icons', e); }
@@ -563,9 +613,9 @@ function battleTimer() {
   };
   if (!tab) { if (el) { el.classList.remove('on'); unshift(el); } return; }
   el = battleTimerEl();
-  const text = fmtDur((t.done ? t.end : now) - t.start);
+  const text = battleTimeText(t);
   const num = el.lastChild;
-  if (num.textContent !== text) num.textContent = text;
+  if (num.textContent !== text) num.firstChild.data = text;
   el.classList.toggle('done', !!t.done);
   const cs = getComputedStyle(tab.leaf);
   const look = { fontSize: cs.fontSize, fontFamily: cs.fontFamily, fontWeight: cs.fontWeight, letterSpacing: cs.letterSpacing, textShadow: cs.textShadow };
@@ -657,6 +707,11 @@ function tabIconsCss() {
  * the table; its row the game's strip (else the title's first ancestor well wider than it).
  */
 function tabTitle() {
+  const cached = hud._tabTitle;
+  if (cached?.leaf.isConnected && cached.table?.isConnected && cached.panel.contains(cached.table)
+    && cached.row.contains(cached.leaf) && cached.leaf.getClientRects().length && getComputedStyle(cached.panel).visibility !== 'hidden') return cached;
+  hud._tabTitle = null;
+  if (!document.querySelector('[class*="BattleTabStatisticComponentStyle-"]')) return null;
   let panel = null, area = 0;
   for (const p of document.querySelectorAll('[class*="BattleTabStatisticComponentStyle-"]')) {
     const r = p.getBoundingClientRect();
@@ -676,7 +731,7 @@ function tabTitle() {
   const strip = leaf.closest('.BattleTabStatisticComponentStyle-header');
   let row = strip || leaf.parentElement;
   while (!strip && row && row !== panel && row.getBoundingClientRect().width < lw * 2.5) row = row.parentElement;
-  return { leaf, row: row || panel, table, panel };
+  return hud._tabTitle = { leaf, row: row || panel, table, panel };
 }
 /*
  * Your stats of the round (hud._my): damage dealt (patch myStats -> __tkHud.dmgOut) and distance driven

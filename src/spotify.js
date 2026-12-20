@@ -111,7 +111,7 @@ function limited(key) {
   return { error: left < 60000 ? 'Spotify says slow down a bit.' : `Too many requests: Spotify paused this for ${waitText(left)}.`, retryAfter: Math.ceil(left / 1000) };
 }
 
-async function tokenRequest(params) {
+async function tokenRequest(params, current = () => true) {
   const mine = auth;
   const res = await fetch('https://accounts.spotify.com/api/token', {
     method: 'POST',
@@ -122,7 +122,16 @@ async function tokenRequest(params) {
   const json = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(json.error_description || json.error || `token ${res.status}`), { code: json.error });
   // (logged out meanwhile: that stays; the answer logged you in again)
-  if (auth !== mine) throw Object.assign(new Error('logged out meanwhile'), { code: 'gone' });
+  if (auth !== mine || !current()) throw Object.assign(new Error('login changed meanwhile'), { code: 'gone' });
+  // Commit a new login only after the exchange completes. A cancelled attempt
+  // must never change the existing session, including its Client ID.
+  if (params.grant_type === 'authorization_code') {
+    if (!json.access_token || !json.refresh_token) throw new Error('Incomplete Spotify login');
+    if (params.client_id !== mine.clientId) blockedAt.clear();
+    auth = { clientId: params.client_id };
+    ctxNames.clear();
+    likedCache = { uri: null, value: null, at: 0 };
+  }
   auth.access = json.access_token;
   auth.expires = Date.now() + (json.expires_in || 3600) * 1000;
   if (json.refresh_token) auth.refresh = json.refresh_token;
@@ -142,6 +151,12 @@ const page = (title, text) => `<!doctype html><meta charset="utf-8"><title>${tit
  * waiting for the browser (an error page there never answers: the panel waited 5 minutes).
  */
 let cancelLogin = null;
+let loginAttempt = 0;
+function cancelSignIn() {
+  loginAttempt++;
+  if (cancelLogin) cancelLogin();
+  stopServer();
+}
 /*
  * Is the Client ID one Spotify knows? (0.2.25, his find: a made-up ID opened a bare "client_id: Invalid" page in the browser.)
  * The token address answers a made-up code with "invalid_client" for an unknown app and "invalid_grant" for a real one
@@ -170,16 +185,17 @@ async function idCheck(id) {
   return { use };
 }
 async function login(id) {
+  cancelSignIn();
+  const attempt = loginAttempt;
   const chk = await idCheck(id);
+  if (attempt !== loginAttempt) return { cancelled: true };
   if (chk.error) return chk;
   const use = chk.use;
   const verifier = b64url(crypto.randomBytes(64));
   const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
   const state = b64url(crypto.randomBytes(16));
-  if (cancelLogin) cancelLogin(); // (one still waiting for the browser (another window's): over, not after its 5 minutes)
-  stopServer();
   return new Promise((resolve) => {
-    let done = false;
+    let done = false, exchanging = false;
     // (closes its own server only: a new login within the 0.5 s had its server closed by the old one's timer, found by the
     // tests 0.2.19)
     let mine = null;
@@ -187,6 +203,8 @@ async function login(id) {
     const timer = setTimeout(() => finish({ error: 'The login took too long. Try again.' }), 5 * 60 * 1000);
     cancelLogin = () => finish({ cancelled: true });
     server = http.createServer(async (req, res) => {
+      res.setHeader('Connection', 'close');
+      if (done || exchanging) { res.writeHead(409); res.end(); return; }
       const url = new URL(req.url, REDIRECT);
       if (url.pathname !== '/callback') { res.writeHead(404); res.end(); return; }
       const err = url.searchParams.get('error');
@@ -197,19 +215,16 @@ async function login(id) {
         finish({ error: err === 'access_denied' ? 'Login cancelled.' : `Login failed (${err || 'no code'}).` });
         return;
       }
-      const prev = auth.clientId;
+      exchanging = true;
       try {
-        auth.clientId = use; // (kept by the token's save only when it works)
-        await tokenRequest({ grant_type: 'authorization_code', code, redirect_uri: REDIRECT, code_verifier: verifier });
-        ctxNames.clear(); // (names a login without the playlists permission couldn't read)
-        if (use !== prev && blockedAt.size) { blockedAt.clear(); saveAuth(); } // (another app: Spotify's waits were the old one's)
+        await tokenRequest({ grant_type: 'authorization_code', client_id: use, code, redirect_uri: REDIRECT, code_verifier: verifier }, () => !done);
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(page('Logged in to Spotify', 'You can close this tab and go back to the game.'));
         finish({ ok: true });
       } catch (e) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        if (done) { res.end(page('Login ended', 'Close this tab and return to the game.')); return; }
         res.end(page('Not logged in', 'Spotify refused the login. Close this tab and try again from the game.'));
-        auth.clientId = prev;
         log('spotify: token exchange failed:', e.message);
         finish({ error: `Spotify refused the login: ${e.message}` });
       }
@@ -217,15 +232,19 @@ async function login(id) {
     mine = server;
     server.on('error', (e) => finish({ error: `Port ${PORT} is busy (${e.code}). Close what uses it and try again.` }));
     server.listen(PORT, '127.0.0.1', () => {
+      if (done) return;
       const q = new URLSearchParams({ client_id: use, response_type: 'code', redirect_uri: REDIRECT, scope: SCOPES,
         code_challenge_method: 'S256', code_challenge: challenge, state });
-      shell.openExternal(`https://accounts.spotify.com/authorize?${q}`);
+      shell.openExternal(`https://accounts.spotify.com/authorize?${q}`).catch(() => finish({ error: 'Couldn’t open the login page in your browser.' }));
     });
   });
 }
 function logout() {
+  cancelSignIn();
   loadAuth();
   auth = { clientId: auth.clientId };
+  ctxNames.clear();
+  likedCache = { uri: null, value: null, at: 0 };
   saveAuth();
 }
 
@@ -260,6 +279,7 @@ async function api(method, p, retry = true, body = null) {
       return { error: msg };
     }
   }
+  const session = auth;
   const headers = { Authorization: `Bearer ${auth.access}` };
   if (body) headers['Content-Type'] = 'application/json';
   let res;
@@ -271,9 +291,11 @@ async function api(method, p, retry = true, body = null) {
     logErr(where, (e && e.cause && e.cause.code) || (e && e.message) || 'failed');
     return { error: 'No connection to Spotify.' };
   }
+  if (session !== auth) return { loggedOut: true };
   if (res.status === 401 && retry) { auth.access = null; return api(method, p, false, body); }
   if (res.status === 204 || res.status === 202) return { ok: true, empty: true };
   const json = await res.json().catch(() => null);
+  if (session !== auth) return { loggedOut: true };
   if (res.status === 429) {
     const secs = Math.max(1, +res.headers.get('retry-after') || 2);
     const quota = !!(json && json.error && json.error.reason === 'QUOTA_EXCEEDED');
@@ -342,9 +364,13 @@ let likedCache = { uri: null, value: null, at: 0 };
 async function likedOf(uri) {
   if (!likeable(uri) || !hasScope('user-library-read')) return null;
   if (likedCache.uri === uri && Date.now() - likedCache.at < 15000) return likedCache.value;
+  const before = likedCache;
   const r = await api('GET', `/me/library/contains?uris=${encodeURIComponent(uri)}`);
+  if (r.loggedOut) return null;
+  // A click can finish while a previous library read is on the wire.
+  if (before !== likedCache && likedCache.uri === uri) return likedCache.value;
   const v = r.ok && Array.isArray(r.data) ? !!r.data[0] : (likedCache.uri === uri ? likedCache.value : null);
-  likedCache = { uri, value: v, at: Date.now() };
+  if (before === likedCache) likedCache = { uri, value: v, at: Date.now() };
   return v;
 }
 /** Into / out of your Liked Songs: { ok, liked } or { needLogin } (a login from before 0.2.20) or { error }. */
@@ -597,7 +623,7 @@ const ACTIONS = {
   seek: (v) => api('PUT', `/me/player/seek?position_ms=${Math.max(0, Math.round(+v || 0))}`),
   login: (v) => login(v),
   check: async (v) => { const r = await idCheck(v); return r.error ? r : { ok: true }; },
-  cancel: () => { if (cancelLogin) cancelLogin(); stopServer(); return { ok: true }; },
+  cancel: () => { cancelSignIn(); return { ok: true }; },
   logout: () => { logout(); return { ok: true }; },
   // the cover as a data: URL (when the page can't load Spotify's picture itself)
   cover: async (url) => {

@@ -161,20 +161,34 @@ function openSpotify() {
   // dragged by its top bar; the place is kept
   const head = el.querySelector('.tks-head');
   head.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('button')) return;
+    if (e.button !== 0 || e.target.closest('button')) return;
+    sp.cancelDrag?.();
     if (sp.layer) head.setPointerCapture(e.pointerId);
     const r = el.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
     const move = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
       el.style.bottom = 'auto';
       spFit(ev.clientX - dx, ev.clientY - dy);
     };
-    const up = () => { window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true);
+    const stop = () => {
+      window.removeEventListener('pointermove', move, true);
+      window.removeEventListener('pointerup', up, true);
+      window.removeEventListener('pointercancel', stop, true);
+      window.removeEventListener('blur', stop);
+      sp.cancelDrag = null;
+    };
+    const up = ev => {
+      if (ev.pointerId !== e.pointerId) return;
+      stop();
       // (only dragged: just a click on the bar saved no height, and from the next start the panel opened below the screen, 0.3.0)
       const x = parseFloat(el.style.left), y = parseFloat(el.style.top);
       if (Number.isFinite(x) && Number.isFinite(y)) { settings.spotifyPos = { x, y, v: 2 }; save(); }
     };
     window.addEventListener('pointermove', move, true);
     window.addEventListener('pointerup', up, true);
+    window.addEventListener('pointercancel', stop, true);
+    window.addEventListener('blur', stop);
+    sp.cancelDrag = stop;
   });
   // where it was dragged to; else at the bottom in the middle (above the game's info line)
   // (places from before 0.2.25 (no v) dropped once: back to the default, his wish with the bigger login page)
@@ -236,6 +250,9 @@ function spDropFocus(always = false) {
   try { a.blur(); } catch (e) { /* stays */ }
 }
 function closeSpotify() {
+  sp.cancelDrag?.();
+  sp.checking = false;
+  sp.poll = null;
   window.removeEventListener('pointerdown', spOutside, true);
   if (sp.size) { sp.size.disconnect(); sp.size = null; }
   spDropFocus(true);
@@ -259,14 +276,15 @@ function closeSpotify() {
 async function spPoll() {
   clearTimeout(sp.timer);
   if (!sp.el) return;
+  const poll = sp.poll = { like: sp.lastLike };
   const s = await spCall('state');
-  if (!sp.el) return;
+  if (!sp.el || poll !== sp.poll) return;
   let wait = 1000;
   // (Spotify says wait: main.js sends nothing until then, so asking it costs nothing; every 30 s at most, the time left in
   // the text stays right and a wait of hours can't overflow the timer, 0.3.1)
   if (s && s.retryAfter) wait = Math.min(30000, Math.max(1000, s.retryAfter * 1000));
   // (a like on its way: the heart stays as clicked, the answer may still be the old one)
-  if (s && !s.error && sp.liking && sp.state && s.uri === sp.state.uri) s.liked = sp.state.liked;
+  if (s && !s.error && (sp.liking || poll.like !== sp.lastLike) && sp.state && s.uri === sp.state.uri) s.liked = sp.state.liked;
   if (s && !s.error) {
     if (s.canVolume && s.volume != null && sp.volTarget != null && (sp.volSending || sp.volTimer || Date.now() < sp.volUntil)) s.volume = sp.volTarget;
     sp.state = s; sp.at = Date.now();
@@ -283,8 +301,11 @@ function spActionError(message) {
 }
 /** A button's action, then the state again soon (Spotify needs a moment). */
 async function spDo(action, value, optimistic) {
+  const el = sp.el;
+  if (optimistic) { sp.poll = null; clearTimeout(sp.timer); }
   if (optimistic && sp.state) { optimistic(sp.state); sp.at = Date.now(); spRender(); }
   const r = await spCall(action, value);
+  if (!el || el !== sp.el) return;
   if (r && r.error) spActionError(r.error);
   else sp.errUntil = 0;
   clearTimeout(sp.timer);
@@ -396,16 +417,22 @@ function spDraw() {
     const btn = body.querySelector('.tks-login');
     const cancel = body.querySelector('[data-cancel]');
     if (cancel) cancel.addEventListener('click', () => { spCall('cancel'); });
-    body.querySelector('.tks-id').addEventListener('input', (e) => { btn.disabled = sp.waiting || !e.target.value.trim(); });
+    body.querySelector('.tks-id').addEventListener('input', (e) => {
+      sp.checking = false;
+      btn.disabled = sp.waiting || !e.target.value.trim();
+    });
     const go = async () => {
       const id = body.querySelector('.tks-id');
       if (sp.waiting || sp.checking || !id || !id.value.trim()) return;
       sp.idDraft = id ? id.value : '';
       // (the Client ID checked first, the page left as it is meanwhile (only the button greyed): a wrong ID's answer
       // comes in a moment, the waiting note flashed for a frame before the error, his find)
-      sp.checking = true; btn.disabled = true;
+      const check = sp.checking = {};
+      btn.disabled = true;
       const c = await spCall('check', sp.idDraft);
+      if (sp.checking !== check || sp.el !== el) return;
       sp.checking = false;
+      if (!id.isConnected) return;
       if (!c || c.error) { sp.loginErr = (c && c.error) || 'No answer. Try again.'; btn.disabled = false; spRender(); return; }
       sp.waiting = true; sp.loginErr = ''; spRender();
       const r = await spCall('login', sp.idDraft);
@@ -415,7 +442,7 @@ function spDraw() {
       spPoll();
     };
     body.querySelector('.tks-login').addEventListener('click', go);
-    body.querySelector('.tks-id').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+    body.querySelector('.tks-id')._onEnter = go;
     body.querySelector('[data-howto]').addEventListener('click', () => window.open(`${RELEASES.slice(0, -'/releases'.length)}#spotify-panel`));
     const gl = body.querySelector('[data-guide]');
     if (gl) gl.addEventListener('click', () => { sp.guide = !sp.guide; spRender(); });
@@ -557,10 +584,11 @@ async function spLike() {
     sp.err = 'Liking songs needs one more permission: log in on the Spotify page that opened in your browser.';
     spRender();
     const l = await spCall('login');
-    r = l && l.error ? l : await spCall('like', { uri, on });
+    r = l?.ok ? await spCall('like', { uri, on }) : l;
     if (r && r.needLogin) r = { error: 'Spotify didn’t give the permission.' };
   }
   sp.liking = false;
+  sp.lastLike = {};
   if (r && r.ok) sp.listsAt = 0;
   if (sp.state && sp.state.uri === uri) sp.state.liked = r && r.ok ? r.liked : !on;
   sp.err = r && r.error ? r.error : '';
@@ -843,14 +871,16 @@ for (const type of ['keydown', 'keyup', 'keypress']) {
     // (the client's fields: in its own layer, or marked data-tk-input in the game's page)
     const ours = !!t && /^(INPUT|TEXTAREA)$/.test(t.tagName) && (t.hasAttribute('data-tk-input') || !!(host && host.shadowRoot && t.getRootNode() === host.shadowRoot));
     if (fieldRelease(e, ours) || !ours) return;
+    // Let the IME accept or cancel a candidate without submitting the field.
+    if (e.isComposing || e.keyCode === 229) { e.stopImmediatePropagation(); return; }
     // (Esc in the F8 menu's search: the menu's own Esc below empties it / closes the menu; taken here it did nothing, 0.2.25)
     if (e.key === 'Escape' && type === 'keydown' && panel && t.closest('.msearch')) return;
     // (a clicked checkbox / slider keeps the focus: Esc then did nothing in F8 and the match history, 0.3.0)
     if (e.key === 'Escape' && !t._onEscape && /^(checkbox|radio|range|color|textarea)$/.test(t.type)) return;
     // our own text field: the game must not see these keys (the text still goes into the field)
     e.stopImmediatePropagation();
-    if (type === 'keydown' && e.key === 'Enter' && t._onEnter) { e.preventDefault(); t._onEnter(); }
-    if (type === 'keydown' && e.key === 'Escape' && t._onEscape) { e.preventDefault(); t._onEscape(); }
+    if (type === 'keydown' && e.key === 'Enter' && t._onEnter) { e.preventDefault(); if (!e.repeat) t._onEnter(); }
+    if (type === 'keydown' && e.key === 'Escape' && t._onEscape) { e.preventDefault(); if (!e.repeat) t._onEscape(); }
     if (type === 'keydown' && t._onKey) t._onKey(e); // (e.g. arrow keys through suggestions)
   }, true);
 }
@@ -875,6 +905,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && editLayer) {
     e.preventDefault();
     e.stopImmediatePropagation();
+    if (editLayer._popup) { editLayer._popup.close(); return; }
     closeEditor();
     return;
   }
@@ -905,6 +936,8 @@ window.addEventListener('pointerdown', (e) => {
 
 let resizeTimer = null;
 window.addEventListener('resize', () => {
+  fontPop?.close();
+  editLayer?._popup?.close();
   remCache = 0;
   viewCache = null;
   applyCss(); // HTML parts follow by themselves (CSS calc); this re-reads the size

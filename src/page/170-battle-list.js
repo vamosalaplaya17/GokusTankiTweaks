@@ -13,6 +13,7 @@ function listTick() {
   perfStep('favourite button', playFavourite);
   // (after the quick buttons: the link field goes under them, the history button above the news)
   perfStep('menu link box', menuLinkBox);
+  if (lobbyMenu) perfStep('menu visibility', checkLobbyMenu);
   perfStep('match history button', historyButton);
   perfStep('replay map pictures', replayMaps);
   perfStep('account switcher', () => { accCapture(); accButton(); });
@@ -25,7 +26,6 @@ function listTick() {
   perfStep('news corners', newsCorners);
   perfStep('battle list hover', listHoverFix);
   perfStep('battle presets', presetButton);
-  perfStep('friend battles', () => { if (document.querySelector(FR_BOX)) friendLines(); });
   perfStep('battle list preload', preloadList);
   // (a paint picked by the client: the game's rarity restore stays off until the garage is left (patch paintRarity))
   if (window.__tkPaintPick && !document.querySelector('.GarageCommonStyle-garageContainer, .GarageMenuComponentStyle-garageMenuContainer')) window.__tkPaintPick = 0;
@@ -40,13 +40,47 @@ function listTick() {
   perfStep('Esc ends the search', mmSearchTick);
   perfStep('copy link key', copyLinkBadge);
 }
-let listTickQueued = false;
+let listTickQueued = false, listFullFrame = false;
+// Text in game rows often changes without a new element. Observe character data only
+// in the live table. A ticker, a badge or a search result must not wake the entire lobby.
+const listDecorations = '[data-tk-ft],[data-tk-col],[data-tk-gsuggest],[data-tk-asuggest],[data-tk-toast],[data-tk-clock],#tk-hud-ui';
+function listDecoration(m) {
+  const el = m.target.nodeType === 1 ? m.target : m.target.parentElement;
+  return !!el?.closest(listDecorations) || (m.type === 'childList' &&
+    [...m.addedNodes, ...m.removedNodes].every(n => n.nodeType === 1 && n.matches(listDecorations)));
+}
 function watchList() {
-  new MutationObserver(() => {
+  let table = null, rowFrame = 0;
+  const rows = new MutationObserver(changes => {
+    if (rowFrame || listTickQueued || changes.every(listDecoration)) return;
+    rowFrame = requestAnimationFrame(() => {
+      rowFrame = 0;
+      if (listTickQueued || !table?.isConnected) return;
+      perfStep('battle list columns', listColumns);
+      perfStep('battle list friends', listFriends);
+    });
+  });
+  const bindTable = () => {
+    const next = document.querySelector('.ProBattlesComponentStyle-battlesContainer, .ProBattlesComponentStyle-scrollBattlePick');
+    if (table === next) return;
+    rows.disconnect();
+    table = next;
+    if (table) rows.observe(table, { characterData: true, subtree: true });
+  };
+  bindTable();
+  const queue = () => {
     if (listTickQueued) return;
     listTickQueued = true;
     requestAnimationFrame(function listFrame() {
       listTickQueued = false;
+      bindTable();
+      const full = listFullFrame;
+      listFullFrame = false;
+      // Start on the panel shell, even before the game mounts its first online row.
+      if (full || hud._frVisible || hud._frWaiting || document.querySelector(FRIEND_LISTS + ', ' + FR_BOX + ', [class*="BattlePauseMenuComponentStyle-"]')) {
+        perfStep('friend battles', friendPanelTick);
+      }
+      if (full || table || document.querySelector(`.${ANN}mainContainer, [data-tk-menulink], .${MS}playButtonContainer, [data-tk-playrow], [data-tk-presetbtn], [data-tk-lfstrip], .${BP}modeCards, ${MODE_CARD}, ${CREATE_CARDS.join()}, .GarageCommonStyle-garageContainer, [data-tk-gbar], [data-tk-paintbox], [data-tk-gsearch], .BattleOptionsComponentStyle-commonBlockCheckBoxCreateBattle, .SettingsComponentStyle-scrollingMenu, [data-tk-profiles], [class*="ScrollingCardsComponentStyle-"]`)) { listTick(); return; }
       // (the account button as soon as the top bar is there, on any screen)
       perfStep('account switcher', accButton);
       perfStep('top bar clock', topClock);
@@ -54,17 +88,17 @@ function watchList() {
       perfStep('Esc ends the search', mmSearchTick); // (the search notice: Esc at once)
       // (the 2FA step's Back: at once, not on the next tick; only while nobody is logged in: no cost in the lobby / battles)
       perfStep('2FA back', () => { if (!hud._accMe || document.querySelector('[data-tk-2faback]')) loginBack(); });
-      if (document.querySelector(`.${PB}battlesContainer, .${PB}scrollBattlePick, .${ANN}mainContainer, [data-tk-menulink], .${MS}playButtonContainer, [data-tk-playrow], [data-tk-presetbtn], .${BP}modeCards, ${FR_BOX}, ${MODE_CARD}, ${CREATE_CARDS.join()}, .GarageCommonStyle-garageContainer, [data-tk-gbar], [data-tk-paintbox], [data-tk-gsearch], .BattleOptionsComponentStyle-commonBlockCheckBoxCreateBattle, .SettingsComponentStyle-scrollingMenu, [data-tk-profiles], [class*="ScrollingCardsComponentStyle-"]`)) listTick();
     });
+  };
+  new MutationObserver(changes => {
+    if (!listTickQueued && !changes.every(listDecoration)) queue();
   }).observe(document.body, { childList: true, subtree: true });
   // (the window resizing changes no element, nor do the game's slide-in animations: follow them
   // too, so the client's parts land where they belong)
-  const soon = () => {
-    if (listTickQueued) return;
-    listTickQueued = true;
-    requestAnimationFrame(() => { listTickQueued = false; listTick(); });
-  };
+  const soon = () => { listFullFrame = true; queue(); };
   window.addEventListener('resize', soon);
+  document.addEventListener('fullscreenchange', soon);
+  document.fonts?.addEventListener('loadingdone', soon);
   document.addEventListener('animationend', soon, true);
   document.addEventListener('transitionend', soon, true);
 }
@@ -187,6 +221,7 @@ let coverDim = 0.65;
  * layer darkens what's under it, not see-through (his find 0.2.25: the hangar showed through at servers restart).
  */
 function coverLook(part, kind) {
+  if (part.inert !== (kind !== 'free')) part.inert = kind !== 'free';
   const disp = kind === 'hidden' ? 'none' : '', pe = kind === 'dim' ? 'none' : '';
   const fl = kind === 'dim' ? `brightness(${Math.max(0.15, 1 - coverDim).toFixed(2)})` : '';
   if (part.style.visibility !== (disp ? 'hidden' : '')) part.style.visibility = disp ? 'hidden' : '';

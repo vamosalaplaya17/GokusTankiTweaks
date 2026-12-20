@@ -64,27 +64,35 @@ function reactKey(el) {
   return null;
 }
 function optionsAll(on) {
-  if (hud._optAllBusy) return;
-  hud._optAllBusy = true;
+  const firstRow = document.querySelector(OPT_ROW);
+  const panel = firstRow?.closest('.BattleOptionsComponentStyle-rightBlock') ||
+    firstRow?.closest('.BattleOptionsComponentStyle-commonBlockCheckBoxCreateBattle');
+  if (!panel) return;
+  // Finish the outstanding click before reversing direction. Never pick up
+  // the next creation screen's switches if the original panel disappears.
+  if (hud._optAllBusy?.panel === panel) { hud._optAllBusy.on = on; return; }
+  const run = hud._optAllBusy = { panel, on };
   // One switch at a time (0.2.21, found by the live tests): the game handles a click with the options as last drawn, so
   // several clicks in one go kept only the last one (All off left 9 of 14 on). The next click once the last one shows;
   // the game's rules may switch others along. A switch the game doesn't change (its rules) is left alone.
   const stuck = new Set();
   let wait = null, waited = 0, steps = 0;
   const step = () => {
+    if (hud._optAllBusy !== run) return;
+    if (!panel.isConnected || settings.createInline === false) { hud._optAllBusy = null; return; }
     if (wait && wait.input.isConnected && wait.input.checked === wait.was) {
       if (waited++ < 15) { setTimeout(step, 30); return; }
       stuck.add(wait.input);
     }
     wait = null; waited = 0;
-    const first = document.querySelector(OPT_ROW);
-    for (const row of document.querySelectorAll(OPT_ROW)) {
+    const rows = panel.querySelectorAll(OPT_ROW);
+    for (const row of rows) {
       const input = row.querySelector('input[type="checkbox"]');
       if (!input || input.disabled || stuck.has(input)) continue;
       // (the game's rows had the option's name as their React key; since update #850 they don't: Private is the first row)
       const key = reactKey(row) || '';
-      const isPrivate = /private/i.test(key) || (!key && row === first);
-      const want = on ? !isPrivate || input.checked : false;
+      const isPrivate = /private/i.test(key) || (!key && row === rows[0]);
+      const want = run.on ? !isPrivate || input.checked : false;
       if (input.checked !== want && ++steps <= 60) {
         wait = { input, was: input.checked };
         input.click();
@@ -92,7 +100,7 @@ function optionsAll(on) {
         return;
       }
     }
-    hud._optAllBusy = false;
+    hud._optAllBusy = null;
   };
   step();
 }
@@ -108,12 +116,20 @@ function optionsAllLinks() {
   const br = box && box.getBoundingClientRect(), rr = reset && reset.getBoundingClientRect();
   if (!reset || !br.width || !rr.width || settings.createInline === false) {
     if (mine) mine.remove();
+    document.querySelector('[data-tk-presetname]')?._dismiss();
     if (settings.createInline === false) { const st = document.getElementById('tk-optall-css'); if (st) st.remove(); }
     return;
+  }
+  const canSave = !!window.__tkCreateApi && settings.battlePresetsOn !== false;
+  if (mine && mine._canSave !== canSave) {
+    document.querySelector('[data-tk-presetname]')?._dismiss();
+    mine.remove();
+    mine = null;
   }
   if (!mine) {
     mine = document.createElement('div');
     mine.setAttribute('data-tk-optall', '');
+    mine._canSave = canSave;
     mine.style.cssText = 'position:fixed;z-index:5;display:flex;align-items:center;gap:1.4em;white-space:nowrap';
     for (const [text, on] of [['All on', true], ['All off', false]]) {
       const a = document.createElement('span');
@@ -125,7 +141,7 @@ function optionsAllLinks() {
       mine.append(a);
     }
     // the whole setup as a battle preset (patch battlePresets)
-    if (window.__tkCreateApi && settings.battlePresetsOn !== false) {
+    if (canSave) {
       const sep = document.createElement('span');
       sep.textContent = '|';
       sep.style.opacity = '.35';
@@ -189,10 +205,11 @@ function presetSnap() {
 }
 /** "Save preset" next to "All on / All off": a name (map + mode to start with), then it's kept. */
 function presetSave(anchor) {
+  if (hud._optAllBusy?.panel.isConnected) { flashNote(anchor, 'Wait for the switches to finish, then save again.'); return; }
   const p = presetSnap();
   if (!p) { flashNote(anchor, 'Can\'t read the battle setup here'); return; }
   const old = document.querySelector('[data-tk-presetname]');
-  if (old) old.remove();
+  if (old) old._dismiss();
   const r = anchor.getBoundingClientRect();
   const box = document.createElement('div');
   box.setAttribute('data-tk-presetname', '');
@@ -208,10 +225,16 @@ function presetSave(anchor) {
   ok.textContent = 'Save';
   ok.style.cssText = 'padding:6px 12px;border:0;border-radius:5px;background:rgb(118,255,51);color:#08151d;font:inherit;font-weight:700;cursor:pointer';
   const done = () => { box.remove(); document.removeEventListener('mousedown', away, true); };
+  box._dismiss = done;
   const away = (e) => { if (!box.contains(e.target)) done(); };
   const commit = () => {
     const name = input.value.trim() || input.placeholder || 'Preset';
-    settings.battlePresets = [...(settings.battlePresets || []).filter((x) => x.label !== name), { ...p, label: name, saved: Date.now() }];
+    if (!box.isConnected) return;
+    const list = [...(settings.battlePresets || [])];
+    const index = list.findIndex(x => x.label === name);
+    if (index < 0 && presetNameTaken(name)) { flashNote(input, 'Preset name already taken'); return; }
+    list[index < 0 ? list.length : index] = { ...p, label: name, saved: Date.now() };
+    settings.battlePresets = list;
     save();
     done();
     lobbyToast(`Saved preset: ${name}`);
@@ -223,7 +246,8 @@ function presetSave(anchor) {
   for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click']) box.addEventListener(t, (e) => e.stopPropagation());
   box.append(input, ok);
   document.body.append(box);
-  setTimeout(() => { document.addEventListener('mousedown', away, true); input.focus(); input.select(); }, 0);
+  document.addEventListener('mousedown', away, true);
+  setTimeout(() => { if (box.isConnected) { input.focus(); input.select(); } }, 0);
 }
 /*
  * A lobby message like the battle messages: centred under the top bar, fades in and out after 3 s.

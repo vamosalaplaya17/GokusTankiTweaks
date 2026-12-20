@@ -6,10 +6,16 @@
  * lookups (the client's and the game's) never find it, and nothing in it can be clicked; the page's style rules are copied
  * into it so it looks the same.
  */
-const menuCopy = { node: null, at: 0, shown: 0, kind: '', scroll: [] };
+const menuCopy = { node: null, source: null, at: 0, kind: '', scroll: [], expire: null };
+function forgetMenuCopy() {
+  clearTimeout(menuCopy.expire);
+  menuCopy.node = menuCopy.source = null;
+  menuCopy.scroll = [];
+}
 // In a battle the router replaces the list inside canvasContainer. Take just that screen before Friends or Invite friends.
 function battleListCopy() {
-  if (settings.settingsOverlay === false || !hud._blOn) return;
+  if (settings.settingsOverlay === false) return;
+  if (!hud._blOn) { menuCopyOnHome(); return; }
   try {
     const list = document.querySelector('.BattleComponentStyle-canvasContainer :is(.ProBattlesComponentStyle-battlesContainer, .ProBattlesComponentStyle-scrollBattlePick, [data-tk-lfstrip])');
     if (list) menuCopyTake('battleList', list);
@@ -18,6 +24,9 @@ function battleListCopy() {
 function menuCopyTake(kind = 'menu', from = null) {
   // (from: an element of the screen to copy (the battle list); else the main menu)
   const play = from || document.querySelector(`.${MS}playButtonContainer`);
+  // Only coalesce presses on the same screen. Home and the battle list can be visited in one burst.
+  if (menuCopy.node && play === menuCopy.source && kind === menuCopy.kind && Date.now() - menuCopy.at < 300) return;
+  forgetMenuCopy();
   const scr = play && play.closest(kind === 'battleList' ? '.BattleComponentStyle-canvasContainer > div' : '#app-root > div');
   if (!scr) return;
   const copy = scr.cloneNode(true);
@@ -66,12 +75,14 @@ function menuCopyTake(kind = 'menu', from = null) {
     wrap.append(c);
   }
   menuCopy.node = wrap;
+  menuCopy.source = play;
+  menuCopy.expire = setTimeout(forgetMenuCopy, 10000);
   menuCopy.scroll = scroll;
   menuCopy.at = Date.now();
   menuCopy.kind = kind;
 }
 function menuCopyShow(kind = 'menu', layer = null) {
-  if (!menuCopy.node || menuCopy.kind !== kind || menuCopy.shown === menuCopy.at || Date.now() - menuCopy.at > 10000) return;
+  if (!menuCopy.node || menuCopy.kind !== kind || Date.now() - menuCopy.at > 10000) return;
   const root = document.getElementById('root');
   if (!root) return;
   const id = layer ? 'tk-battlelistcopy' : 'tk-menucopy';
@@ -81,7 +92,7 @@ function menuCopyShow(kind = 'menu', layer = null) {
     host.id = id;
     host.inert = true;
     host.attachShadow({ mode: 'open' });
-    if (!layer) root.insertBefore(host, document.getElementById('modal-root'));
+    if (!layer) root.insertBefore(host, root.querySelector(':scope > #modal-root'));
   }
   if (layer) layer.parentElement.insertBefore(host, layer);
   // (the page's style rules: the game's own and the client's; sheets that can't be read are left out. Rules starting at
@@ -95,8 +106,7 @@ function menuCopyShow(kind = 'menu', layer = null) {
   host.shadowRoot.replaceChildren(menuCopy.node);
   host.setAttribute('data-tk-for', kind);
   for (const [el, top] of menuCopy.scroll) el.scrollTop = top;
-  menuCopy.shown = menuCopy.at;
-  if (layer) { menuCopy.node = null; menuCopy.scroll = []; }
+  forgetMenuCopy();
 }
 // The preview row holds Copy link first and Invite friends last. Capture the click before the game replaces the list.
 document.addEventListener('click', (e) => {
@@ -113,7 +123,7 @@ document.addEventListener('pointerdown', (e) => {
 // (also the battle list (0.2.19, his wish: the friends list opened there (F, or the strip's friends icon) shows the battle
 // list behind it))
 function menuCopyOnHome(blOk = true) {
-  if (Date.now() - menuCopy.at < 300 || accInBattle()) return;
+  if (accInBattle()) return;
   let g = '';
   try { g = gameScreen(lobbyStore()); } catch (err) { return; }
   if (g === 'Lobby.Home') { try { menuCopyTake('menu'); } catch (err) { hud.warn('settings: main menu copy', err); } return; }
@@ -125,12 +135,12 @@ function menuCopyOnHome(blOk = true) {
 // list; another key there (arrow keys through the battles) isn't worth a copy))
 // (and I: the preview's Invite friends, 0.2.25; not while typing: every i would copy the screen)
 window.addEventListener('keydown', (e) => {
-  if (settings.settingsOverlay === false) return;
+  if (settings.settingsOverlay === false || e.repeat) return;
   const a = document.activeElement;
   if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
   menuCopyOnHome(/^[fi]$/i.test(e.key || '') && !e.ctrlKey && !e.altKey && !e.metaKey);
 }, true);
-window.addEventListener('resize', () => { try { panelMeasure(); } catch (err) { /* next change */ } });
+window.addEventListener('resize', () => { try { settingsOverlay(); } catch (err) { /* next change */ } });
 // (pictured while the pointer is on the main menu's items; drawn as soon as the settings' block shows up)
 document.addEventListener('pointerover', (e) => {
   if (settings.settingsOverlay === false || !e.target.closest || !e.target.closest(`.${MS}blockMainMenu`)) return;
@@ -138,24 +148,25 @@ document.addEventListener('pointerover', (e) => {
 }, true);
 // (on the document itself: the client's page script starts before the page's HTML exists, document.documentElement is
 // still null then. The first changes add the darker background's style before the loading screen is drawn)
-new MutationObserver(() => {
+new MutationObserver(records => {
   if (!document.documentElement) return;
-  const behind = document.getElementById('tk-battlelistcopy');
-  if (behind && !PANELS.some((p) => behind.parentElement.querySelector(p.card))) behind.remove();
-  // An ignored key must never leave a pending list behind Invite friends opened later from pause.
-  if (menuCopy.kind === 'battleList' && menuCopy.node && document.querySelector('.BattleHudComponentStyle-hudContainer')) {
-    menuCopy.node = null;
-    menuCopy.scroll = [];
-  }
+  try { menuOrderChanges(records); } catch (e) { /* keep the game's order */ }
   try { if (!document.getElementById('tk-darkbg')) darkBg(); } catch (err) { /* next change */ }
   try { bgPicPlace(); } catch (err) { /* the tick */ } // (with the battle list itself, before it's drawn)
   try { if (settings.chatLogCard !== false && !document.getElementById('tk-chatcard')) chatLogCard(); } catch (err) { /* next change */ }
-  if (settings.settingsOverlay !== false && document.querySelector(SET_BLOCK)) { try { settingsOverlay(); } catch (err) { /* next tick */ } }
+  const behind = document.getElementById('tk-battlelistcopy');
+  const menu = document.getElementById('tk-menucopy');
+  const options = document.querySelector(SET_BLOCK);
+  if (options || document.querySelector(PANEL_PARTS)) {
+    try { settingsOverlay(); } catch (err) { hud.warn('panel overlay', err); }
+  }
+  if (behind && !behind.parentElement?.querySelector(FRIEND_LISTS)) behind.remove();
+  if (menu && !options && !document.querySelector(FRIEND_LISTS)) menu.remove();
+  // Drop an unconsumed list when returning to the battle, after the new panel has had a chance to use it.
+  if (menuCopy.kind === 'battleList' && menuCopy.node && !hud._blOn && document.querySelector('.BattleHudComponentStyle-hudContainer')) forgetMenuCopy();
   // (the battle extras under a panel / the settings / the pause menu the moment it shows, before it's drawn: from the 150 ms
   // tick only they stayed bright on top for a moment, his find)
   if (document.querySelector('[data-tk-behind]') || document.querySelector('.BattleComponentStyle-canvasContainer :is([data-tk-panel], ' + SET_BLOCK + '), #modal-root [class*="BattlePauseMenuComponentStyle-"]')) { try { battleExtrasPlace(); } catch (err) { /* the tick */ } }
-  if (settings.settingsOverlay !== false && PANELS.some((p) => document.querySelector(`${p.card}:not([data-tk-panel])`))) { try { settingsOverlay(); panelOverlay(); } catch (err) { /* next change */ } }
-  else if (document.querySelector('[data-tk-panel]')) { try { panelMeasure(); } catch (err) { /* next change */ } }
   if (invHistory.tab || document.querySelector(FRIEND_LISTS)) {
     try { invHistoryTabs(); } catch (err) { hud.warn('invitation history', err); }
   }
@@ -171,21 +182,17 @@ new MutationObserver(() => {
 // battle: Esc, as there)
 document.addEventListener('pointerdown', (e) => {
   if (settings.settingsOverlay === false || e.button !== 0 || !e.target.closest) return;
-  const card = document.querySelector('[data-tk-panel]');
-  const root = card && e.target.closest('[data-tk-panelov]');
-  if (!root) return;
-  // (the friends list's block is as wide as the screen: "on the card" = inside the card drawn behind its contents)
-  {
-    if (e.target !== card) { if (card.contains(e.target)) return; }
-    else {
-      const b = card.getBoundingClientRect(), px = (k) => parseFloat(card.style.getPropertyValue(k)) || 0;
-      const l = b.left + px('--tk-pl'), t = b.top + px('--tk-pt');
-      if (e.clientX >= l && e.clientX <= l + px('--tk-pw') && e.clientY >= t && e.clientY <= t + px('--tk-ph')) return;
-    }
-  }
+  const root = e.target.closest('[data-tk-panelov="root"]');
+  const card = root && root.querySelector('[data-tk-panel]');
+  if (!card) return;
   // (only on the screen's bare background: the marked layers themselves (or the friends block's empty sides), not a part
   // inside them (tabs, buttons))
   if (!e.target.hasAttribute('data-tk-panelov') && e.target !== card) return;
+  // The card's padding is painted by a pointer-transparent pseudo-element. A click on it can target the layer.
+  const b = card.getBoundingClientRect(), px = k => parseFloat(card.style.getPropertyValue(k)) || 0;
+  const l = b.left + px('--tk-pl'), t = b.top + px('--tk-pt');
+  if (!px('--tk-pw') || !px('--tk-ph')) return;
+  if (e.clientX >= l && e.clientX <= l + px('--tk-pw') && e.clientY >= t && e.clientY <= t + px('--tk-ph')) return;
   const cell = accFullscreenCell();
   const bar = cell && topBarOf(cell);
   if (bar && bar.contains(e.target)) return;
@@ -195,7 +202,7 @@ document.addEventListener('pointerdown', (e) => {
     if (back) back.click();
     return;
   }
-  if (accInBattle()) { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true })); return; }
+  if (root.closest('.BattleComponentStyle-canvasContainer')) { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true })); return; }
   const nav = window.__tkNav, store = lobbyStore();
   try { if (nav && store) store.cas(nav.back()); } catch (err) { hud.warn('panel: back', err); }
 }, true);
@@ -204,7 +211,7 @@ document.addEventListener('pointerdown', (e) => {
   if (settings.settingsOverlay === false || e.button !== 0) return;
   const block = document.querySelector(SET_BLOCK);
   const scr = block && e.target.closest ? e.target.closest(`#app-root > div:has(${SET_BLOCK})`) : null;
-  if (!scr || block.contains(e.target)) return;
+  if (!scr || block.contains(e.target) || !e.target.contains(block)) return;
   const cell = accFullscreenCell();
   const bar = cell && topBarOf(cell);
   if (bar && bar.contains(e.target)) return;

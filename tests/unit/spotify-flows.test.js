@@ -362,6 +362,27 @@ test('a saved tracks quota or an old login leaves ordinary playlists available',
   }
 });
 
+test('a late library check cannot undo a successful heart click', async () => {
+  const sp = new FakeSpotify({ devices: [PC], activeId: 'pc', playing: true });
+  const t = spotify(sp), checking = Promise.withResolvers(), resume = Promise.withResolvers();
+  const respond = sp.fetch.bind(sp);
+  sp.fetch = async (url, init) => {
+    const reply = await respond(url, init);
+    if (url.includes('/me/library/contains')) {
+      checking.resolve();
+      await resume.promise;
+    }
+    return reply;
+  };
+  try {
+    const before = t.call('state');
+    await checking.promise;
+    assert.equal((await t.call('like', { uri: song(0).uri, on: true })).liked, true);
+    resume.resolve();
+    assert.equal((await before).liked, true);
+    assert.equal((await t.call('state')).liked, true);
+  } finally { resume.resolve(); t.s.cleanup(); }
+});
 test('the heart: liked state per song, like / unlike, an old login is asked to log in again', async () => {
   const A = 'spotify:track:songsongso0';
   let t = spotify(new FakeSpotify({ devices: [PC], activeId: 'pc', playing: true, liked: [A] }));
@@ -559,6 +580,41 @@ test('login: your own app\'s Client ID (saved once a login worked; empty, a typo
   }
 });
 
+test('cancelling while Spotify exchanges the login code leaves the previous login untouched', async tt => {
+  const sp = new FakeSpotify(), t = spotify(sp, { loggedIn: false });
+  const token = Promise.withResolvers(), arrived = Promise.withResolvers();
+  const respond = sp.fetch.bind(sp);
+  sp.fetch = async (url, init) => {
+    if (new URLSearchParams(init.body).get('code') === 'GOODCODE') {
+      arrived.resolve();
+      await token.promise;
+    }
+    return respond(url, init);
+  };
+  try {
+    const login = t.call('login', APP_ID);
+    for (let i = 0; i < 50 && !t.opened.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    if (!t.opened.length) {
+      const result = await login;
+      if (/busy/.test(result.error || '')) return tt.skip('port 43821 is busy');
+      assert.fail('no login page opened');
+    }
+    const state = new URL(t.opened[0]).searchParams.get('state');
+    const page = fetch('http://127.0.0.1:43821/callback?code=GOODCODE&state=' + state);
+    await arrived.promise;
+    await t.call('cancel');
+    token.resolve();
+    await page;
+    assert.deepEqual(await login, { cancelled: true });
+    const current = await t.call('state');
+    assert.equal(current.loggedIn, false);
+    assert.equal(current.clientId, '');
+  } finally {
+    token.resolve();
+    await t.call('cancel');
+    t.s.cleanup();
+  }
+});
 test('a second login while the first still waits for the browser (another window): the first one ends at once, the second one works', async (tt) => {
   const t = spotify(new FakeSpotify(), { loggedIn: false });
   const waitOpened = async (n) => { for (let i = 0; i < 50 && t.opened.length < n; i++) await new Promise((r) => setTimeout(r, 20)); };

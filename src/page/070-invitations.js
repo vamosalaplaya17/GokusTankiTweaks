@@ -9,15 +9,22 @@ const INV_BOX = '.NotificationViewStyle-positionBlock';
 // The game's response has a player and a result, but no battle ID. Reset on a new
 // outgoing invitation, even if the answer is the same as the last one.
 const invReplies = new Map();
-function invReplyDuplicate(player, response) {
-  const id = longHex(player);
-  if (!id) return false;
+function invReplyDuplicate(player, response, account = '') {
+  const hex = longHex(player);
+  if (!hex) return false;
+  const id = account + '/' + hex;
   const now = Date.now();
-  for (const [key, value] of invReplies) if (now - value.at >= 30000) invReplies.delete(key);
+  for (const [key, results] of invReplies) {
+    for (const [result, at] of results) if (now - at >= 30000) results.delete(result);
+    if (!results.size) invReplies.delete(key);
+  }
   if (response == null) { invReplies.delete(id); return false; }
-  const result = String(response), previous = invReplies.get(id);
-  invReplies.set(id, { result, at: now });
-  return previous?.result === result;
+  // Copies can be interleaved with a different response for the same recipient.
+  const result = String(response), results = invReplies.get(id) || new Map();
+  const duplicate = results.has(result);
+  results.set(result, now);
+  invReplies.set(id, results);
+  return duplicate;
 }
 const INV_CSS = `
 /* (the card is the outer box; the inner one carries the texts and the bar) */
@@ -51,7 +58,12 @@ html[data-tk-inv] [data-tk-invmapline] { display: none !important; }
   border: 1px solid rgba(255, 255, 255, .12); box-shadow: 0 .8em 2em rgba(0, 0, 0, .6); font-family: RubikRegular, sans-serif; font-size: 14px; color: #fff; }
 [data-tk-invmenu] div { padding: .45em .8em; border-radius: .35em; cursor: pointer; white-space: nowrap; }
 [data-tk-invmenu] div:hover { background: rgba(255, 255, 255, .08); }`;
-const keepClick = (el) => { for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) el.addEventListener(t, (e) => e.stopPropagation()); };
+const keepClick = (el, options) => { for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) el.addEventListener(t, (e) => e.stopPropagation(), options); };
+function invReleaseName(el) {
+  el._invClicks?.abort();
+  delete el._invClicks;
+  el.removeAttribute('data-tk-invname');
+}
 function invCssOn() {
   if (!document.getElementById('tk-inv-css')) { const st = document.createElement('style'); st.id = 'tk-inv-css'; st.textContent = INV_CSS; (document.head || document.documentElement).append(st); }
 }
@@ -79,27 +91,37 @@ function invMenu(nameEl, given, opt = {}) {
   setTimeout(() => window.addEventListener('pointerdown', function off(e) { if (!e.target.closest('[data-tk-invmenu]')) { invMenuClose(); window.removeEventListener('pointerdown', off, true); } }, true), 0);
 }
 const invStore = () => (hud._blOn && hud._blStore ? hud._blStore : lobbyStore());
-/** The invitation now shown: the game's battle data from the invitation (patch inviteBattle; only when it's the same
- * sender and fresh: a refusal of YOUR invitation shows the same box without it) and the battle in the loaded list. */
-function invNow() {
-  const inv = window.__tkInvite, ib = window.__tkInviteBattle, nav = window.__tkNav, store = invStore();
+/** A queued invitation can outlive several newer invites. Replies have no entry in the WeakMap.
+ * Only fall back to the last sender on game versions without the queue hook. */
+function invNow(render = false) {
+  const inv = window.__tkInvite;
   if (!inv || inv.id == null) return null;
-  const mine = ib && longHex(ib.from) === longHex(inv.id) && Date.now() - ib.at < 15000 ? ib : null;
+  const notes = inv.note && window.__tkInviteNotes;
+  const mine = notes ? notes.get(inv.note) : window.__tkInviteBattle;
+  if (!mine || longHex(mine.from) !== longHex(inv.id) || (!notes && Date.now() - mine.at >= 15000)) return { inv, ib: null };
+  const nav = window.__tkNav, store = invStore();
+  // Notifications can redraw on every lobby mutation. Resolve the display
+  // once per invitation. Navigation always reads the live list again.
+  const cached = hud._inviteDisplay;
+  if (render && cached?.ib === mine && cached.store === store) return { inv, ib: mine, b: cached.b, nav, store };
   let b = null;
-  try { b = nav && store && nav.loaded(store) ? nav.battleOf(store, inv.id) : null; } catch (e) { /* none */ }
+  try {
+    if (nav && store && nav.loaded(store)) {
+      b = nav.battleOf(store, inv.id);
+      if (b && invBattleHex(b.battle) !== invBattleHex(mine.battle)) b = null;
+    }
+  } catch (e) { b = null; }
+  if (render) hud._inviteDisplay = { ib: mine, store, b };
   return { inv, ib: mine, b, nav, store };
 }
 const INV_LOCK = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 10V7.5a5 5 0 0 1 10 0V10h1.5v11h-13V10zm2.5 0h5V7.5a2.5 2.5 0 0 0-5 0z"/></svg>';
 /** The link's text: lock (private), map, mode, (type). No score (0.2.22, his call: the invitation carries none
  * (BattleInfoData: id, map name, mode, private, pro, range), from the battle list it came late or not at all). The loaded
  * list's battle (map in the game's language) only when there as the card came: the text never changes under him. */
-function invRender(go) {
+function invRender(go, x = invNow(true)) {
   if (go._busy) return;
-  const x = invNow();
   const ib = x && x.ib;
-  const at = ib ? ib.at : null;
-  if (at != null && hud._invListAt !== at) { hud._invListAt = at; hud._invList = !!(x && x.b); }
-  const b = x && x.b && (at == null || hud._invList) ? x.b : null;
+  const b = x && x.b;
   // (the server's map name carries the type in brackets: "Island (Railgun Master)")
   const raw = ib && ib.map ? String(ib.map) : '';
   const br = /^(.*?)\s*\(([^()]*)\)\s*$/.exec(raw);
@@ -122,7 +144,7 @@ function invRender(go) {
  * a half-built box looked like another one). While the game still shows that player's notification (window.__tkInvite,
  * patch inviteInfo; null once it's gone) a new box is the same one: no fade in, the old one no fade out. */
 const invCard = { el: null, rect: null, font: '', key: '', last: null, live: null };
-const invNowId = () => { const i = window.__tkInvite; return i && i.id != null ? longHex(i.id) : null; };
+const invNowId = () => { const i = window.__tkInvite; return i && i.id != null ? i.note || longHex(i.id) : null; };
 function invKey(box) {
   const desc = box.querySelector('.NotificationViewStyle-descriptionNotification');
   const lines = desc ? [...desc.children].filter((e) => !e.hasAttribute('data-tk-invgo')).length : 0;
@@ -139,17 +161,19 @@ function invTrack(box) {
   invCard.last = { key: invCard.key, at: Date.now() };
   invCard.live = invNowId();
 }
-/** The tracked card gone from the page (the game closed it at once): put back where it was, faded out, removed. */
+/** Fade a non-interactive copy. Never put the game's detached controls back on the page. */
 function invFadeOut(boxes) {
-  const el = invCard.el;
-  if (!el || el.isConnected) return;
+  const old = invCard.el;
+  if (!old || old.isConnected) return;
   invCard.el = null;
   // (rebuilt: the game still shows that player's notification)
   if (invCard.live && invNowId() === invCard.live) return;
-  for (const b of boxes) if (invKey(b) === invCard.key) return;
   invCard.live = null;
   const r = invCard.rect;
-  if (!r || settings.inviteBox === false) return;
+  if (boxes.length || !r || settings.inviteBox === false) return;
+  const el = old.cloneNode(true);
+  el.inert = true;
+  el.setAttribute('aria-hidden', 'true');
   el.setAttribute('data-tk-invghost', '');
   Object.assign(el.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, fontSize: invCard.font, transform: 'none' });
   // (the client's mark: no fade in on the way out)
@@ -189,13 +213,18 @@ function invBarColor(prog) {
 /** The inviter's battle in the battle list (asked for when it isn't loaded), then the list on it. */
 async function invGo(link) {
   const x = invNow();
-  if (!x || !x.nav || !x.store) return;
+  if (!x?.ib || x.ib !== link._invite || !x.nav || !x.store) return;
   const { nav, store, inv, ib } = x;
-  const find = () => { try { return nav.loaded(store) ? nav.battleOf(store, inv.id) : null; } catch (e) { return null; } };
+  const find = () => {
+    try {
+      const current = nav.loaded(store) ? nav.battleOf(store, inv.id) : null;
+      return current && invBattleHex(current.battle) === invBattleHex(ib.battle) ? current : null;
+    } catch (e) { return null; }
+  };
   let b = x.b;
   // (not in the loaded list (private battles never are) or no list yet: the invited battle by its id (patch inviteBattle),
   // the game's GoToBattleInfoByBattleId as the battle link field: the server answers, private battles show too)
-  const hex = !b && ib ? invBattleHex(ib.battle) : null;
+  const hex = !b ? invBattleHex(ib.battle) : null;
   if (hex && window.__tkLink) {
     let ok = false;
     try { ok = !!window.__tkLink(store, hex.padStart(16, '0')); } catch (e) { hud.warn('invitation: battle by id', e); }
@@ -223,17 +252,26 @@ async function invGo(link) {
 function inviteBox() {
   const on = settings.inviteBox !== false;
   if (on !== document.documentElement.hasAttribute('data-tk-inv')) document.documentElement.toggleAttribute('data-tk-inv', on);
-  if (!on) return;
+  if (!on) {
+    clearInterval(hud._invTick);
+    hud._invTick = hud._inviteDisplay = invCard.el = invCard.live = null;
+    document.querySelectorAll('[data-tk-invgo], [data-tk-invghost]').forEach(el => el.remove());
+    document.querySelectorAll('[data-tk-invname]').forEach(invReleaseName);
+    return;
+  }
   invCssOn();
   const boxes = [...document.querySelectorAll(INV_BOX)].filter((b) => !b.closest('[data-tk-invghost]'));
   invFadeOut(boxes);
   // (the card's line as the game redraws the box, while one is up)
   if (boxes.length && !hud._invTick) hud._invTick = setInterval(() => { try { inviteBox(); } catch (e) { /* next */ } }, 1000);
-  else if (!boxes.length && hud._invTick) { clearInterval(hud._invTick); hud._invTick = null; }
+  else if (!boxes.length && hud._invTick) { clearInterval(hud._invTick); hud._invTick = hud._inviteDisplay = null; }
   for (const box of boxes) {
     const desc = box.querySelector('.NotificationViewStyle-descriptionNotification');
     const old = desc && desc.querySelector('[data-tk-invgo]');
-    if (old) { invRender(old); continue; }
+    const x = desc && invNow(true);
+    if (old && old._invite === x?.ib) { invRender(old, x); continue; }
+    if (old) old.remove();
+    if (desc) for (const line of desc.querySelectorAll('[data-tk-invmapline]')) line.removeAttribute('data-tk-invmapline');
     // (a user's notification (patch inviteInfo: window.__tkInvite, null for any other): the invitation and the answers
     // to yours ("... refused / is joining ..."): all as a card, the name with Copy name / Profile)
     const user = !!(desc && box.querySelector('.NotificationViewStyle-commonBlockButtonYesNo') && window.__tkInvite);
@@ -245,7 +283,10 @@ function inviteBox() {
       box.setAttribute('data-tk-invcard', '');
       // (its fade in once: after it the card never replays it (his find: it flashed while the friends list updated))
       setTimeout(() => { if (box.isConnected) box.setAttribute('data-tk-invnofade', ''); }, 150);
-    } else if (!user && was && !window.__tkInvite) box.removeAttribute('data-tk-invcard');
+    } else if (!user && was && !window.__tkInvite) {
+      box.removeAttribute('data-tk-invcard');
+      box.querySelectorAll('[data-tk-invname]').forEach(invReleaseName);
+    }
     // (a card stays a card while the game redraws its insides: its texts / buttons are gone for a moment then, and taking
     // the card look away for it flashed the game's own look (his find, friends list open). Only another kind of
     // notification (window.__tkInvite null) takes it away)
@@ -254,12 +295,12 @@ function inviteBox() {
     const nameEl = desc.firstElementChild;
     if (nameEl && !nameEl.hasAttribute('data-tk-invname')) {
       nameEl.setAttribute('data-tk-invname', '');
-      keepClick(nameEl);
-      nameEl.addEventListener('click', () => invMenu(nameEl));
+      const { signal } = nameEl._invClicks = new AbortController();
+      keepClick(nameEl, { signal });
+      nameEl.addEventListener('click', () => invMenu(nameEl), { signal });
     }
     // (an invitation TO you: the battle from the invitation (patch inviteBattle) by the same sender. Not the box saying
     // someone refused YOUR invitation (his find): that one's strip keeps the game's colour (red / green), darker)
-    const x = invNow();
     if (!(x && x.ib)) {
       const prog = box.querySelector('progress');
       const col = prog && invBarColor(prog);
@@ -270,8 +311,9 @@ function inviteBox() {
     // (the game's own "Island (Railgun Master) CTF" line: the link says it now)
     if (x.ib.map) for (const el of desc.children) if (el !== desc.firstElementChild && el.textContent.trim().startsWith(String(x.ib.map))) el.setAttribute('data-tk-invmapline', '');
     const go = document.createElement('span');
+    go._invite = x.ib;
     go.setAttribute('data-tk-invgo', '');
-    invRender(go);
+    invRender(go, x);
     keepClick(go);
     go.addEventListener('click', () => { if (!go.classList.contains('off')) invGo(go); });
     desc.append(go);

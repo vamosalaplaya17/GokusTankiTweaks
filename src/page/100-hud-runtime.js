@@ -153,7 +153,7 @@ for (const type of ['keydown', 'keyup']) {
 }
 
 const hud = {
-  inviteReply(player, response) { return invReplyDuplicate(player, response); },
+  inviteReply(player, response) { return invReplyDuplicate(player, response, invAccount() || hud._profKey || ''); },
   inviteReceived(ib, name, receiver) { invRemember(ib, name, receiver).catch(e => hud.warn('invitation history', e)); },
   inviteMissing() { invMissing(); },
   scale: 1,          // the game's UI scale (learned from the patched setter)
@@ -424,10 +424,17 @@ const hud = {
     const od = hud._od;
     const now = performance.now();
     if (od.charge !== null && rate > 0 && rate === od.rate && charge > od.charge && charge - od.charge < 2 && now - od.lastAt > 4 && now - od.lastAt < 500) {
-      od.units.push((charge - od.charge) / (rate * (now - od.lastAt) / 1000));
-      if (od.units.length > 40) od.units.shift();
+      // Maintain the exact rolling median without copying and sorting 40 samples per frame.
+      const value = (charge - od.charge) / (rate * (now - od.lastAt) / 1000);
+      const sorted = od.sorted || (od.sorted = []);
+      if (!od.units.length) sorted.length = 0;
+      if (od.units.length === 40) sorted.splice(sorted.indexOf(od.units.shift()), 1);
+      od.units.push(value);
+      let lo = 0, hi = sorted.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (sorted[mid] < value) lo = mid + 1; else hi = mid; }
+      sorted.splice(lo, 0, value);
       if (od.units.length >= 10) {
-        const m = [...od.units].sort((a, b) => a - b)[od.units.length >> 1];
+        const m = sorted[sorted.length >> 1];
         // snap to the likely unit (per millisecond or per second) when close
         od.unit = Math.abs(m / 1000 - 1) < 0.25 ? 1000 : Math.abs(m - 1) < 0.25 ? 1 : m;
       }
@@ -527,11 +534,18 @@ const hud = {
    * is always lighter than the box, so the two never meet.
    */
   _blink: new Map(), // score box -> { el, at, base, keys, max, col, blue, rect, dropAt }
-  _flags: {}, // 'mine' / 'other' (team) -> { state, dropAt, seen }
+  _flags: {},
+  flagEvent(kind, relation) {
+    if (relation !== 0 && relation !== 1) return;
+    flagState(relation === 0 ? 'mine' : 'other', kind === 'dropped' ? 1 : kind === 'taken' ? 2 : 0, performance.now(), true);
+  },
   ctfBlink(box, v, bg, text, field, mode, names, state) {
     try {
+      if (mode !== 3 && mode !== 6 && !editLayer) return;
       let st = hud._blink.get(box);
-      const blinkOn = settings.ctfBlink !== false && v > 0.001 && !hud._allHidden; // (the whole HUD hidden: its layer over the score box too, his report 2026-12-09)
+      const now = performance.now();
+      const blinking = mode === 3 && (state === 1 || state === 2);
+      const blinkOn = settings.ctfBlink !== false && (blinking || v > 0.001) && !hud._endHide && !hidNow('score');
       // the game gave this box the other colour (Legacy Team Colors switched): its layer and colours anew
       if (st) {
         const cur = text[field];
@@ -558,34 +572,27 @@ const hud = {
         let my = -1;
         try { my = window.__tkTeamSide ? window.__tkTeamSide() : -1; } catch (e) { my = -1; }
         const team = my < 0 ? (blue ? 'mine' : 'other') : ((blue ? 1 : 0) === my ? 'mine' : 'other');
-        st = { el, base, keys, max, col, blue, team, at: 0, rect: null, dropAt: null, born: performance.now() };
+        // A replaced box must not keep glowing underneath its replacement.
+        for (const [old, layer] of hud._blink) if (layer.team === team && mode === 3 && now - layer.at > 2) {
+          layer.el.remove();
+          hud._blink.delete(old);
+        }
+        st = { el, base, keys, max, col, blue, team, at: 0, rect: null, dropAt: null, born: now, mode };
         hud._blink.set(box, st);
         hud.blinkSweep();
       }
-      st.at = performance.now();
-      // the flag of this side: dropped (1) after being carried (2) starts the return timer.
-      // Kept per team, not per box: the game rebuilds its boxes (scoreboard hidden and
-      // shown again, HUD rebuilt) and the countdown has to survive that. Per team, not colour: Legacy Team Colors
-      // switched in a battle swaps the colours.
-      const fs = hud._flags[st.team] || (hud._flags[st.team] = { state: undefined, dropAt: null, seen: 0 });
-      const now = performance.now();
-      if (now - fs.seen > 3000) { fs.state = undefined; fs.dropAt = null; } // not seen for a while: another battle
-      // a rebuilt box starts out "at base" until the game hands it the real state
-      const settling = now - st.born < 1500 && state !== 1 && fs.state === 1 && fs.dropAt != null;
-      if (!settling) {
-        if (state === 1 && fs.state === 2) fs.dropAt = now;
-        if (state !== 1) fs.dropAt = null;
-        fs.state = state;
-      }
-      fs.seen = now;
-      st.dropAt = fs.dropAt;
+      st.at = now;
+      st.mode = mode;
+      const previous = st.dropAt;
+      if (state !== 0) st.ready = true;
+      st.dropAt = mode === 3 ? flagState(st.team, state, now, false, !st.ready && now - st.born < 350) : null;
       // where the game really draws the box (through its anchor: moved / resized panel); only when it's needed: blinking,
       // a return timer up, the HUD editor, not known yet (0.2.17: measured on all ~290 calls a second, two thirds of the
       // client's time in a CTF battle)
       // (a replay's jump, window.__tkRpSkip: nothing is drawn on the way, so nothing is measured or painted here either, the flags' states go on. Measuring
       // made the page lay itself out at every step: over a second of a 7 s jump back in a long CTF battle)
       const skip = !!(window.__tkRpSkip && window.__tkRpSkip());
-      const vw = !skip && (blinkOn || st.dropAt != null || editLayer || !st.rect) ? viewNow() : null;
+      const vw = !skip && (blinkOn || (st.dropAt != null && settings.flagTimer !== false) || editLayer || !st.rect) ? viewNow() : null;
       if (vw) {
         const o = makeRect(names);
         bg[names.place]({ [names.w]: () => vw.W, [names.h]: () => vw.H }, o);
@@ -594,7 +601,7 @@ const hud = {
       if (skip) return;
       if (!blinkOn) {
         if (text[field] !== st.base) text[field] = st.base;
-        st.el.style.opacity = '0';
+        if (st.el.style.opacity !== '0') st.el.style.opacity = '0';
       } else {
         // number: team colour -> white
         for (const k of st.keys) st.col[k] = st.base[k] + (st.max - st.base[k]) * v;
@@ -608,15 +615,24 @@ const hud = {
           // the whole box, edge to edge (the game draws it on whole pixels)
           const s = st.el.style;
           const L = Math.round(x), T = Math.round(y);
-          s.left = L + 'px';
-          s.top = T + 'px';
-          s.width = Math.max(0, Math.round(x + w) - L) + 'px';
-          s.height = Math.max(0, Math.round(y + h) - T) + 'px';
-          s.borderRadius = Math.max(1.5, h * 0.1) + 'px';
-          s.opacity = String(Math.min(1, v) * 0.85);
+          if (st.x !== x || st.y !== y || st.w !== w || st.h !== h) {
+            st.x = x; st.y = y; st.w = w; st.h = h;
+            s.left = L + 'px';
+            s.top = T + 'px';
+            s.width = Math.max(0, Math.round(x + w) - L) + 'px';
+            s.height = Math.max(0, Math.round(y + h) - T) + 'px';
+            s.borderRadius = Math.max(1.5, h * 0.1) + 'px';
+          }
+          // Keep the native phase and fast/slow distinction. A faint tint at
+          // the trough keeps an absent flag distinguishable from one at base.
+          const pulse = Math.max(0, Math.min(1, v));
+          s.opacity = String(blinking ? 0.12 + pulse * 0.62 : pulse * 0.85);
         }
       }
-      flagTimers();
+      if (st.nextPaint == null || previous !== st.dropAt || ((st.dropAt != null || editLayer) && now >= st.nextPaint)) {
+        st.nextPaint = now + 1000 / 30;
+        paintFlagTimer(st.blue ? 'blue' : 'red', st, now);
+      }
     } catch (e) {
       hud.warn('flag blink', e);
     }
@@ -953,7 +969,7 @@ const hud = {
     const n = hud.chatFontName();
     if (!n) return '';
     if (isWebFont(n) && !webFontOk.has(n)) {
-      if (!webFontJobs.has(n)) webFontLoad(n).then((ok) => { if (ok && hud.chatFontName() === n) { hud.requestRebuild(); chatLookCss(); } });
+      if (!webFontJobs.has(n)) webFontLoad(n);
       return '';
     }
     return chatFontCss(n);

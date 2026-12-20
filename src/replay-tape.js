@@ -7,7 +7,7 @@
  * - What came in goes back in as it was.
  * - The recorder's own tank: the server never sent it back to him, so what his client sent becomes what everybody else was sent (OWN, ownShot).
  *   His shots: most turrets (SHOTS). The recording has all of them, so files made now gain the others later.
- * - His tank's way: as it was drawn for him (20 times a second). A file without that (the very first ones): worked out from what his client sent (ownWay).
+ * - His tank's way: as it was drawn for him. A file without that (the very first ones): worked out from what his client sent (ownWay).
  * - The other tanks' ways (otherWays): nobody has more of them than a place every 100 - 350 ms, but here the next one is known as well.
  * - "Loaded" (the game's answer once a player's parts are there): the tape waits there until the replay's game has said the same.
  */
@@ -194,17 +194,37 @@ const away = (a, b) => Math.hypot(...a.pos.map((x, k) => b.pos[k] - x));
  * The server sends every 50 ms what came in since: a place can be so much older than the one after it, and the tank would drive in jerks. How long it really took from one to the
  * next is in the places and speeds; every time is moved so that this fits and it's still near where it came in (least squares, one row after the other).
  */
-function rightTimes(l) {
+function rightTimes(l, adaptive) {
   const n = l.length, pull = 0.2, mid = Array(n).fill(pull), off = Array(n).fill(0), r = Array(n).fill(0);
+  const fit = (i, w, error) => {
+    mid[i] += w; mid[i + 1] += w; off[i] -= w;
+    r[i] -= w * error; r[i + 1] += w * error;
+  };
   for (let i = 0; i + 1 < n; i++) {
     const a = l[i], b = l[i + 1], h = b.ms - a.ms;
     if (h > LATE.gap || a.end) continue;
+    // A tank spinning in place provides no linear timing signal. The same 30° turn
+    // can arrive 40 ms after one report and 250 ms after another. Use the shortest
+    // quaternion arc only while the reported angular velocity is steady.
+    if (adaptive && h < 600) {
+      const speed = Math.hypot(...a.spin.map((x, k) => (x + b.spin[k]) / 2));
+      const change = Math.hypot(...a.spin.map((x, k) => x - b.spin[k]));
+      if (speed > 1 && change < speed * 0.5) {
+        const q = quatOf(a.rot), to = quatOf(b.rot);
+        const angle = 2 * Math.acos(Math.min(1, Math.abs(q.reduce((s, x, k) => s + x * to[k], 0))));
+        const took = 1000 * angle / speed;
+        if (angle > 0.1 && took < 600 && Math.abs(took - h) < 200) {
+          const w = Math.min(1, speed / 3) / (1 + change * change);
+          fit(i, w, took - h);
+        }
+      }
+    }
     const way = a.pos.map((x, k) => b.pos[k] - x), v = a.vel.map((x, k) => (x + b.vel[k]) / 2), fast = Math.hypot(...v);
     if (fast < 150) continue;
     const took = (1000 * way.reduce((s, x, k) => s + x * v[k], 0)) / (fast * fast);
     if (took < 0 || took > LATE.took || Math.abs(took - h) > LATE.off || Math.hypot(...way.map((x, k) => x - (v[k] * took) / 1000)) > 60) continue;
     const w = Math.min(1, fast / 600) / (1 + (Math.hypot(...a.vel.map((x, k) => b.vel[k] - x)) / 500) ** 2);
-    mid[i] += w; mid[i + 1] += w; off[i] = -w; r[i] -= w * (took - h); r[i + 1] += w * (took - h);
+    fit(i, w, took - h);
   }
   for (let i = 1; i < n; i++) { const m = off[i - 1] / mid[i - 1]; mid[i] -= m * off[i - 1]; r[i] -= m * r[i - 1]; }
   for (let i = n - 1; i >= 0; i--) r[i] = (r[i] - (i + 1 < n ? off[i] * r[i + 1] : 0)) / mid[i];
@@ -216,6 +236,56 @@ const LATE = { gap: 1000, took: 600, off: 400, most: 350 };
 const HIT = 60; // (units: two places' speeds so far from the way between them = something stopped the tank on the way)
 // (most: s without a place of a tank that drove, up to which the way to the next one is still drawn (4); fast: units a second it can have made in that time)
 const LONG = { most: 3, fast: 1800 };
+// After silence a backlog of old positions can arrive immediately before a current one.
+// Only redistribute those timestamps if the last hop is impossible at its reported speed
+// and the whole run fits the elapsed time. Keep both ends fixed and never cross a spawn.
+function paceBurst(l) {
+  for (let i = 1; i < l.length; i++) {
+    const a = l[i - 1], b = l[i];
+    if (a.end || b.ms - a.ms < 800 || b.ms - a.ms >= LONG.most * 1000) continue;
+    const distances = [away(a, b)];
+    if (distances[0] < 20) continue;
+    for (let j = i + 1; j < l.length && l[j].ms - b.ms < 800; j++) {
+      const prev = l[j - 1], next = l[j], dt = next.ms - prev.ms;
+      if (prev.end || dt <= 0) break;
+      const hop = away(prev, next), total = distances.at(-1) + hop, elapsed = next.ms - a.ms;
+      if (hop < 5) break;
+      const speed = Math.max(LONG.fast, Math.hypot(...prev.vel), Math.hypot(...next.vel));
+      if (hop > 300 + speed * dt / 1000 && total < LONG.fast * elapsed / 1000) {
+        for (let k = i; k < j; k++) l[k] = { ...l[k], ms: a.ms + elapsed * distances[k - i] / total };
+        break;
+      }
+      distances.push(total);
+    }
+  }
+}
+// On joining, the game can hold a tank at its loading position until the first
+// movement report, then snap it forward. Only bridge a confirmed hold when that
+// report agrees with the direction of travel and is reachable in the time given.
+function openingPose(samples, first, reports, from) {
+  const start = samples?.[0];
+  if (!start || start[0] > from || first.ms <= from) return null;
+  const seconds = (first.ms - start[0]) / 1000;
+  if (seconds < 0.12 || seconds >= LONG.most) return null;
+  const dx = first.pos[0] - start[1], dy = first.pos[1] - start[2], distance = Math.hypot(dx, dy);
+  const [vx, vy] = first.vel, speed = Math.hypot(vx, vy);
+  if (distance < 40 || distance > LONG.fast * seconds || speed < 60 || dx * vx + dy * vy < 0.8 * distance * speed) return null;
+  if (reports.some(r => r.cut && r.ms > start[0] && r.ms <= first.ms)) return null;
+  let held = false;
+  for (const s of samples) {
+    if (s[0] > first.ms + 120) break;
+    if (s[0] >= first.ms - 60) {
+      // Confirm the update against the rendered tank, including reports read
+      // from the tail of a packet whose movement offset was inferred.
+      if (held && Math.hypot(s[1] - first.pos[0], s[2] - first.pos[1], s[3] - first.pos[2]) < Math.min(60, distance / 3)) return start;
+      continue;
+    }
+    if (Math.hypot(s[1] - start[1], s[2] - start[2]) > 5) return null;
+    if (s[0] >= first.ms - 180) held = true;
+  }
+  return null;
+}
+
 /**
  * -> { ids (one per tank, the game's numbers: "low,high"), at (at[i] .. at[i + 1] = its places), ms, v (15 each: x y z, speed, rotation w x y z, how that changes per second,
  * its way to the next place: 1 = a curve through both, 2 = it stands until just before that one, 3 = a curve that stays between both (it ran into something), 4 = nothing
@@ -223,7 +293,7 @@ const LONG = { most: 3, fast: 1800 };
  * the next one came): the game's own way, turning more and more into the curve to the next place, 0 = not known) }:
  * replay-page.js draws that (wayAt).
  */
-function otherWays(places) {
+function otherWays(places, adaptive, drawn, from) {
   const ids = [], at = [0], ms = [], v = [];
   for (const [obj, all] of places) {
     let l = [];
@@ -239,7 +309,8 @@ function otherWays(places) {
     l = real;
     if (l.length < 2) continue;
     // (two that end up at the same moment: the later one)
-    l = rightTimes(l).filter((x, i, all) => x.end || !all[i + 1] || all[i + 1].ms - x.ms >= 5);
+    if (adaptive) paceBurst(l);
+    l = rightTimes(l, adaptive).filter((x, i, all) => x.end || !all[i + 1] || all[i + 1].ms - x.ms >= 5);
     if (l.length < 2) continue;
     let last = null;
     l.forEach((x, i) => {
@@ -253,7 +324,23 @@ function otherWays(places) {
       // (miss: how far the two speeds are from the way between them. Much = it ran into something on the way, the ground after a fall, a wall, a tank: 3, a curve
       // that never leaves what's between both places; with those speeds it went on through the ground for a moment and came back, every dip of more than 20 units had > 60)
       const miss = b ? Math.hypot(...x.pos.map((y, n) => b.pos[n] - y - ((x.vel[n] + b.vel[n]) / 2) * h)) : 0;
-      const known = !b || x.end ? 0 : h < 0.8 ? (miss < HIT ? 1 : miss < 300 ? 3 : 0) : away(x, b) < 20 && Math.hypot(...x.vel) < 60 ? 2 : h < LONG.most && away(x, b) < LONG.fast * h ? 4 : 0;
+      // On adaptive recordings the rendered tank can drift far away and snap back
+      // during a gap. Keep the bounded path through both reports (also for shotTurn).
+      let known = 0;
+      if (b && !x.end) {
+        if (h < 0.8) known = miss < HIT ? 1 : miss < 300 ? 3 : 0;
+        else if (away(x, b) < 20 && Math.hypot(...x.vel) < 60) known = 2;
+        else if (h < LONG.most && away(x, b) < LONG.fast * h) known = adaptive ? 3 : 4;
+      }
+      if (adaptive && i === 0 && known) {
+        const start = openingPose(drawn.get(obj), x, all, from);
+        if (start) {
+          // A bounded segment from rest joins the first known velocity. The
+          // original packets and the tank's recorded turret stay untouched.
+          ms.push(start[0]);
+          v.push(...start.slice(1, 4), 0, 0, 0, ...q, 0, 0, 0, 0, 3);
+        }
+      }
       ms.push(x.ms); v.push(...x.pos, ...x.vel, ...q, ...turn, known);
     });
     const id = BigInt(`0x${obj}`);
@@ -289,13 +376,13 @@ function placedAgain(places, least = 15000) {
  * Who was killed when, and by whom (the 8 bytes behind KILLED: the killer, in every one of 56 looked at) -> { ids ("low,high"), ms, who, by (index into ids; -1: by nobody
  * else) }: the auto switch looks ahead with it (replay-page.js autoNext).
  */
-function fights(list) {
+function fights(list, since = 0) {
   const ids = [], at = new Map(), ms = [], who = [], by = [];
   const k = (hex) => { if (!at.has(hex)) { const id = BigInt(`0x${hex}`); at.set(hex, ids.push([id, id >> 32n].map((y) => Number(BigInt.asIntN(32, y))).join()) - 1); } return at.get(hex); };
   let packet = null;
   for (const x of list) {
     if (x.kind === 0) packet = x;
-    if (x.kind !== 2 || x.method !== KILLED || !/^[0-9a-f]{16}$/.test(x.obj)) continue;
+    if (x.ms < since || x.kind !== 2 || x.method !== KILLED || !/^[0-9a-f]{16}$/.test(x.obj)) continue;
     const d = packet && packet.data, killer = d && x.at >= 0 && x.at + 8 <= d.length ? ID(d, x.at) : '';
     ms.push(x.ms); who.push(k(x.obj)); by.push(killer && killer !== x.obj && !/^0+$/.test(killer) ? k(killer) : -1);
   }
@@ -336,38 +423,68 @@ function highlights(list, me, meta = {}, from = NaN) {
   const ids = [], at = new Map(), ms = [], kind = [], who = [], n = [], side = [];
   const k = (hex) => { if (!at.has(hex)) { const id = BigInt(`0x${hex}`); at.set(hex, ids.push([id, id >> 32n].map((y) => Number(BigInt.asIntN(32, y))).join()) - 1); } return at.get(hex); };
   const team = new Map(), died = new Map(), carrier = new Map(), flagOf = new Map(); // (tank -> its team; -> when it was killed; flag -> who has it; flag -> whose it is)
+  // Keep the flag identity while decoding. Two flags can travel concurrently.
+  const trips = new Map(), deliveries = [];
   for (const x of list) if (x.kind === 2 && x.method === SPAWNED) team.set(x.obj, null); // (every tank, for the shots' lists: its team comes with each spawn)
   const teams = () => new Set([...team.values()].filter((v) => v != null)).size > 1;
   const sideOf = (t) => (!teams() || team.get(t) == null || team.get(mine) == null ? 0 : team.get(t) === team.get(mine) ? 1 : 2);
-  const foes = (a, b) => (teams() ? team.get(a) != null && team.get(b) != null && team.get(a) !== team.get(b) : a !== b);
-  const add = (t, what, tank, count = 0, s = tank ? sideOf(tank) : 0) => { ms.push(t); kind.push(what); who.push(tank ? k(tank) : -1); n.push(count); side.push(s); };
+  const foes = (a, b) => {
+    if (a === b) return false;
+    const by = team.get(a), target = team.get(b);
+    if (by == null || target == null) return ![...team.values()].some(t => t === 0 || t === 1);
+    return by === 2 || by !== target;
+  };
+  const add = (t, what, tank, count = 0, s = tank ? sideOf(tank) : 0) => {
+    if (t < from) return;
+    ms.push(t); kind.push(what); who.push(tank ? k(tank) : -1); n.push(count); side.push(s);
+  };
   let d = null;
   for (const x of list) {
-    if (x.kind === 0) d = Buffer.from(x.data);
+    if (x.kind === 0) {
+      d = Buffer.from(x.data);
+      for (const { id, team: side } of loadedTanks(d)) { team.set(id, side); died.delete(id); }
+    }
     if (x.kind !== 2 || !d || !(x.at >= 0)) continue;
     const a = x.at, m = x.method;
     if (m === SPAWNED) { if (a + 4 <= d.length) team.set(x.obj, d.readInt32BE(a)); died.delete(x.obj); }
     else if (m === KILLED) died.set(x.obj, x.ms);
     else if (m === FLAG.taken && a + 12 <= d.length) {
       const f = d.readInt32BE(a), t = ID(d, a + 4);
+      if (x.ms >= from) {
+        const trip = trips.get(f);
+        const legs = trip?.at(-1)?.drop != null ? trip : [];
+        legs.push({ at: x.ms, id: ids[k(t)] });
+        trips.set(f, legs);
+      }
       carrier.set(f, t);
       if (team.get(t) != null && teams()) flagOf.set(f, [...new Set(team.values())].find((v) => v != null && v !== team.get(t)));
       add(x.ms, MARK.taken, t);
-    } else if (m === FLAG.home && a + 16 <= d.length) { const f = d.readInt32BE(a); carrier.delete(f); add(x.ms, MARK.home, ID(d, a + 8)); }
-    else if (m === FLAG.dropped && a + 4 <= d.length) { const f = d.readInt32BE(a), t = carrier.get(f); carrier.delete(f); add(x.ms, MARK.dropped, t || ''); }
+    } else if (m === FLAG.home && a + 16 <= d.length) {
+      const f = d.readInt32BE(a), t = ID(d, a + 8), legs = trips.get(f);
+      if (legs && carrier.get(f) === t) deliveries.push({ legs, end: x.ms });
+      trips.delete(f); carrier.delete(f);
+      add(x.ms, MARK.home, t);
+    } else if (m === FLAG.dropped && a + 4 <= d.length) {
+      const f = d.readInt32BE(a), t = carrier.get(f), leg = trips.get(f)?.at(-1);
+      if (t && leg) leg.drop = x.ms;
+      carrier.delete(f); add(x.ms, MARK.dropped, t || '');
+    }
     else if (m === FLAG.back && a + 5 <= d.length) {
       // (a tank or nobody: the bit for it is in the packet's map, which is for all its commands; a tank of this battle with a 0 / 1 behind it = one)
       const f = d.readInt32BE(a), t = a + 13 <= d.length ? ID(d, a + 4) : '', by = team.has(t) && d[a + 12] <= 1, told = by ? d[a + 12] : d[a + 4];
-      carrier.delete(f);
+      trips.delete(f); carrier.delete(f);
       if (told !== 1) continue;
       const own = flagOf.get(f), s = by ? sideOf(t) : own == null || team.get(mine) == null ? 0 : own === team.get(mine) ? 1 : 2;
       add(x.ms, MARK.back, by ? t : '', 0, s);
     } else if (m === GOLD && a + 8 <= d.length) { const t = ID(d, a); add(x.ms, MARK.gold, team.has(t) ? t : ''); }
-    else if (m === FINISH) add(x.ms, MARK.round, '');
+    else if (m === FINISH) {
+      trips.clear(); carrier.clear(); flagOf.clear(); died.clear();
+      add(x.ms, MARK.round, '');
+    }
     else if (m === DAMAGES && mine && a < d.length) {
       // (his: [count][critical 1, damage 4, 4, killed 1, target 8] each)
       const hit = new Set();
-      for (let j = 0; j < d[a] && a + 19 + j * 18 <= d.length; j++) { const e = d.subarray(a + 1 + j * 18, a + 19 + j * 18), t = ID(e, 10); if (e.readFloatBE(1) > 0 && foes(mine, t)) hit.add(t); }
+      for (let j = 0; j < d[a] && a + 19 + j * 18 <= d.length; j++) { const e = d.subarray(a + 1 + j * 18, a + 19 + j * 18), t = ID(e, 10); if (e.readInt32BE(5) === 0 && e.readFloatBE(1) > 0 && foes(mine, t)) hit.add(t); }
       if (hit.size >= 2) add(x.ms, MARK.hits, mine, hit.size);
     } else if (m === FIRE[1] && a + 8 <= d.length) {
       // (a Railgun's: shooter 8, the point it ended 12 (not always), count + 8 each, the same count + 12 each; an empty entry: a wreck)
@@ -384,7 +501,7 @@ function highlights(list, me, meta = {}, from = NaN) {
     }
   }
   for (const c of teamsFull(list, meta, from)) add(c.ms, c.full ? MARK.full : MARK.thin, '', c.a * 64 + c.b, 0);
-  return { ids, ms: Float64Array.from(ms), kind: Uint8Array.from(kind), who: Int32Array.from(who), n: Uint16Array.from(n), side: Uint8Array.from(side) };
+  return { ids, ms: Float64Array.from(ms), kind: Uint8Array.from(kind), who: Int32Array.from(who), n: Uint16Array.from(n), side: Uint8Array.from(side), deliveries };
 }
 
 /*
@@ -466,13 +583,13 @@ function teamsFull(list, meta, from = NaN) {
 }
 
 /*
- * Enemies' health in a Railgun Master battle (his wish 2026-12-09; notes/replay.md "ENEMIES' HP IN A RAILGUN-ONLY BATTLE"). The server never sends an enemy's health,
+ * Enemies' health in a Railgun Master battle (his wish 2026-12-09; notes/replay.md "ENEMIES' HP IN A RAILGUN-ONLY BATTLE"). The server doesn't stream enemy health updates,
  * but there everything that changes it is in the file:
- * - a tank's full health comes with its spawn (u16 behind team, place, direction), enemies' too
+ * - current health and team come with an already active tank (TankCC), then full health with each spawn (u16 behind team, place, direction)
  * - a Railgun's shot (on the turret's object) names the tanks it went through, in order; an entry can be empty (most likely a wreck). Critical = TankCrit on the tank hit,
  *   in the same packet. Normal 610, critical 1110; a normal shot loses the shooter's factor for every place before the tank (teammates of the shooter and, assumed,
  *   empty entries count as places): the factor is RailgunCC's weakeningCoeff, sent with each tank (0.70741 - 0.93651 by the turret's Mk), behind RAIL_CC in the load
- * - the recorder's own shots don't come back, their damage numbers do (DamageIndicator: critical 1, damage float, 4 bytes, killed 1, target 8)
+ * - the recorder's own shots don't come back, their damage numbers do (DamageIndicator: critical 1, damage float, type int, killed 1, target 8)
  * - a kill
  * Nothing is taken on trust: what's worked out is compared with what IS known (the sent health of the recorder's team, his own damage numbers, every kill), and only a
  * file where that fits (`ok`) gets the enemies' health, as health messages of its own (tape()). Any other battle (other turrets, supplies, upgrades) fails that at once.
@@ -485,14 +602,46 @@ const HEALTH = '297d8dcfcab30f91', CRIT = '0978d52a126ef183', DAMAGES = '162aba2
 const CHARGING = '1db76ecf1c560691', NO_HIT = '114630e913eae172'; // (a Railgun starts charging; its shot that hit nothing at all)
 // (factor, charge, reload: for a turret whose own aren't in the file; near: so close counts as the same health)
 const RAIL = { normal: 610, critical: 1110, factor: 0.93651, charge: 1100, reload: 2600, near: 1 };
+const TANK_CC = hex('1dd92f87b3f87698'), BATTLEFIELD_CC = hex('66b71fab7366f25d');
+const NO_LOADS = [];
+// Before a first respawn: tank id, TankCC, HP, local, state, two ints, position/movement (23 bytes), team.
+function loadedTanks(d) {
+  let loads;
+  for (let i = d.indexOf(TANK_CC, 8); i >= 0 && i + 50 <= d.length; i = d.indexOf(TANK_CC, i + 8)) {
+    const hp = d.readInt16BE(i + 8), state = d.readInt32BE(i + 11), team = d.readInt32BE(i + 46);
+    if (hp <= 0 || d[i + 10] > 1 || (state !== 2 && state !== 3) || team < 0 || team > 2) continue;
+    const id = ID(d, i - 8);
+    if (!/^0+$/.test(id)) (loads ??= []).push({ id, hp, team });
+  }
+  return loads || NO_LOADS;
+}
+// BattlefieldCC: active, debug, option count, then 32-bit option ids. Ignore model registrations and incomplete loads.
+function friendlyFire(d) {
+  for (let i = d.indexOf(BATTLEFIELD_CC); i >= 0 && i + 11 <= d.length; i = d.indexOf(BATTLEFIELD_CC, i + 8)) {
+    const n = d[i + 10];
+    if (d[i + 8] > 1 || d[i + 9] > 1 || n > 21 || i + 11 + 4 * n > d.length) continue;
+    const options = new Set();
+    for (let j = 0; j < n; j++) {
+      const option = d.readInt32BE(i + 11 + 4 * j);
+      if (option < 0 || option > 20) break;
+      options.add(option);
+    }
+    if (options.size === n) return options.has(7);
+  }
+  return null;
+}
 function railHealth(list, me) {
   const mine = me ? me.toString('hex') : '', none = /^0+$/;
   // the packets with their commands; the tanks, whose health is sent, the turrets that shot
   const packets = [], tanks = new Set(), sent = new Set(), turrets = new Set(), shots = new Map(), gunOf = new Map(); // (shots: tank -> [[ms, kind]])
   const at = (who, ms, kind) => { if (!shots.has(who)) shots.set(who, []); shots.get(who).push([ms, kind]); };
+  let friendly = null;
   for (let n = 0; n < list.length; n++) {
     if (list[n].kind !== 0) continue;
     const p = { n, d: Buffer.from(list[n].data), cmds: [] };
+    friendly ??= friendlyFire(p.d);
+    p.loads = loadedTanks(p.d);
+    for (const { id } of p.loads) tanks.add(id);
     while (list[n + 1] && list[n + 1].kind === 2) p.cmds.push(list[++n]);
     for (const c of p.cmds) {
       if (c.method === SPAWNED) { tanks.add(c.obj); at(c.obj, list[p.n].ms, 0); } else if (c.method === HEALTH) sent.add(c.obj);
@@ -529,10 +678,13 @@ function railHealth(list, me) {
     }
     return null;
   };
-  const run = (friendly) => {
-    const s = { ok: false, good: 0, bad: 0, hits: 0, own: 0, mates: [0, 0], guessed: 0, empty: 0, at: new Map() };
+  const run = () => {
+    const s = { ok: false, good: 0, bad: 0, hits: 0, own: 0, guessed: 0, empty: 0, at: new Map(), indicators: [] };
     const tank = new Map(); // tank -> { hp, team, alive }
-    for (const { n, d, cmds } of packets) {
+    // NONE (2) is free-for-all. Only the recorded battle option can enable teammate damage.
+    const canHit = (by, t) => by !== t && (by.team === 2 || by.team !== t.team || friendly === true);
+    for (const { n, d, cmds, loads } of packets) {
+      for (const { id, team, hp } of loads) tank.set(id, { hp, team, alive: true });
       const crit = new Set(), killed = new Map(), touched = new Set();
       for (const c of cmds) {
         if (c.method === CRIT) crit.add(c.obj);
@@ -548,11 +700,7 @@ function railHealth(list, me) {
         l.forEach((id, k) => {
           const t = id && tank.get(id);
           if (!id) s.empty++;
-          if (!t || !t.alive) return;
-          if (by && by !== t && by.team === t.team) { // (a teammate of the shooter: no damage unless the battle has friendly fire, seen where the health is sent)
-            if (sent.has(id)) s.mates[cmds.some((x) => x.method === HEALTH && x.obj === id) ? 1 : 0]++;
-            if (!friendly) return;
-          }
+          if (!by || !t || !t.alive || !canHit(by, t)) return; // still counts as a place for the next tank's weakening
           s.hits++;
           t.hp -= crit.has(id) ? RAIL.critical : RAIL.normal * f ** k;
           touched.add(id);
@@ -563,6 +711,10 @@ function railHealth(list, me) {
           const count = d[c.at];
           for (let k = 0; k < count && c.at + 19 + k * 18 <= d.length; k++) {
             const e = d.subarray(c.at + 1 + k * 18, c.at + 19 + k * 18), id = ID(e, 10), v = e.readFloatBE(1), t = tank.get(id);
+            // These are also the recorder's end-screen numbers in any battle. Type 0 = DAMAGE, 1 = HEAL, 2 = DEBUG_INFO.
+            const by = tank.get(mine), damage = e.readInt32BE(5) === 0 && id !== mine && (!by || !t || canHit(by, t));
+            if (v > 0) s.indicators.push({ ms: list[n].ms, amount: v, crit: !!e[0], damage });
+            if (!damage) continue;
             s.own++;
             // (is it this format's damage: the critical one, or the normal one behind 0 - 4 places with his turret's factor)
             const fits = e[0] ? Math.abs(v - RAIL.critical) < RAIL.near : [0, 1, 2, 3, 4].some((p) => Math.abs(v - RAIL.normal * myFactor ** p) < RAIL.near);
@@ -594,13 +746,12 @@ function railHealth(list, me) {
     }
     return s;
   };
-  let s = run(false);
-  if (s.mates[1] > s.mates[0]) s = run(true);
+  const s = run();
   s.ok = s.good >= 3 && s.bad * 50 <= s.good;
   const who = [...shots.keys()].filter((id) => id !== mine && tanks.has(id)), all = who.flatMap((id) => shots.get(id)), n = who.map((id) => shots.get(id).length);
   s.guns = { ids: who.map((id) => { const v = BigInt(`0x${id}`); return [v, v >> 32n].map((y) => Number(BigInt.asIntN(32, y))).join(); }), at: Uint32Array.from([0, ...n.map(((sum) => (x) => (sum += x))(0))]),
     ms: Float64Array.from(all, (x) => x[0]), kind: Uint8Array.from(all, (x) => x[1]), charge: who.map((id) => (times.get(gunOf.get(id)) || [RAIL.charge])[0]), reload: who.map((id) => (times.get(gunOf.get(id)) || [0, RAIL.reload])[1]) };
-  s.says = `health ${s.ok ? 'worked out' : 'not worked out'}: fits ${s.good}, doesn't ${s.bad}, Railgun hits ${s.hits}, own numbers ${s.own}, turrets with a factor ${factor.size} of ${turrets.size}${s.guessed ? `, shots without one ${s.guessed}` : ''}, empty entries ${s.empty}${s.mates[1] > s.mates[0] ? ', friendly fire' : ''}`;
+  s.says = `health ${s.ok ? 'worked out' : 'not worked out'}: fits ${s.good}, doesn't ${s.bad}, Railgun hits ${s.hits}, own numbers ${s.own}, turrets with a factor ${factor.size} of ${turrets.size}${s.guessed ? `, shots without one ${s.guessed}` : ''}, empty entries ${s.empty}${friendly ? ', friendly fire' : ''}`;
   return s;
 }
 
@@ -648,11 +799,11 @@ function madeDot(camMs, cam, way) {
  * l: one tank's samples [ms, x y z, w x y z, turret, barrel], changed in place; gaps of `hold` ms or more (it stood, or wasn't drawn) are never looked across.
  */
 const STEADY = { place: 3, turn: 0.02, gun: 0.01, most: [400, 1, 1], span: 1200, after: 0.5, hold: 120, rounds: 3 };
-function steady(l) {
+function steady(l, adaptive = false) {
   // (written out number by number, 2026-12-12: with small arrays for every step it took 0.76 s of the 1.3 s a 34-minute recording needs before its window opens; the
   // sums are in the order they always were, so the result is the same to the last bit: checked on every file he has)
   const TAU = 2 * Math.PI, turns = (x) => x - TAU * Math.round(x / TAU), hold = STEADY.hold, n = l.length;
-  const least = [STEADY.place, STEADY.turn, STEADY.gun], most = STEADY.most;
+  const least = adaptive ? [6, 0.04] : [STEADY.place, STEADY.turn, STEADY.gun], most = adaptive ? [800, 1.5] : STEADY.most;
   // (the step from sample j - 1 to j: kind 0 = the place, 1 = the turn as a vector, seen from the hull, 2 = the turret; into o)
   const o = [0, 0, 0];
   const step = (k, j) => {
@@ -664,12 +815,13 @@ function steady(l) {
     o[0] = q1 * s; o[1] = q2 * s; o[2] = q3 * s;
   };
   let taken = 0;
-  for (let round = 0; round < STEADY.rounds; round++) {
+  for (let round = 0; round < (adaptive ? 1 : STEADY.rounds); round++) {
     let some = 0;
     for (let i = 2; i + 1 < n; i++) {
       const dt0 = l[i - 1][0] - l[i - 2][0], dt1 = l[i][0] - l[i - 1][0], dt2 = l[i + 1][0] - l[i][0];
       if (!(dt0 > 0 && dt0 < hold) || !(dt1 > 0 && dt1 < hold) || !(dt2 > 0 && dt2 < hold)) continue;
-      for (let k = 0; k < 3; k++) {
+      let corrected = false;
+      for (let k = 0; k < least.length; k++) {
         // (the step at i beside the line between the speeds before and after it: what's too much, d)
         let d0 = 0, d1 = 0, d2 = 0, far = 0;
         if (k === 2) {
@@ -689,9 +841,16 @@ function steady(l) {
           far = Math.hypot(d0, d1, d2);
         }
         if (!(far > least[k]) || far > most[k]) continue;
+        // A short recorded impact can be real. Only soften sudden rotation when the
+        // position also jumped, or the angle itself snapped over ten degrees.
+        if (adaptive) {
+          if (dt1 > 50 || (k && !corrected && far < Math.PI / 18)) continue;
+          if (!k) corrected = true;
+        }
         // (into the way around it: the samples before it go towards where it leads, those after it come from where it began; never across a gap, up to it instead)
         const at = (l[i - 1][0] + l[i][0]) / 2;
-        let a = i - 1, b = i, from = at - STEADY.span * (1 - STEADY.after), to = at + STEADY.span * STEADY.after;
+        const span = adaptive ? (k ? 160 : Math.min(600, Math.max(180, 2 * far))) : STEADY.span;
+        let a = i - 1, b = i, from = at - span * (1 - STEADY.after), to = at + span * STEADY.after;
         while (a > 0 && l[a - 1][0] >= from && l[a][0] - l[a - 1][0] < hold) a--;
         while (b + 1 < n && l[b + 1][0] <= to && l[b + 1][0] - l[b][0] < hold) b++;
         if (!(a > 0 && l[a][0] - l[a - 1][0] < hold)) from = Math.max(from, l[a][0]);
@@ -713,6 +872,33 @@ function steady(l) {
     if (!some) break;
   }
   return taken;
+}
+
+// Average the turret over equal time before and after each pose. Weight by elapsed
+// time, since fast turns have many more recorded samples than steady movement.
+// Keep short isolated reactions and the endpoints at gaps and life changes intact.
+function settleGun(l) {
+  const tau = 2 * Math.PI, radius = 45;
+  const angle = new Float64Array(l.length);
+  for (let i = 1; i < l.length; i++) {
+    const delta = l[i][8] - l[i - 1][8];
+    angle[i] = angle[i - 1] + delta - tau * Math.round(delta / tau);
+  }
+  for (let i = 1; i + 1 < l.length; i++) {
+    const start = l[i][0] - radius, end = l[i][0] + radius;
+    let a = i, b = i;
+    while (a > 0 && l[a][0] > start && l[a][0] > l[a - 1][0] && l[a][0] - l[a - 1][0] < STEADY.hold) a--;
+    while (b + 1 < l.length && l[b][0] < end && l[b + 1][0] > l[b][0] && l[b + 1][0] - l[b][0] < STEADY.hold) b++;
+    if (l[a][0] > start || l[b][0] < end) continue;
+    let sum = 0;
+    for (let j = a; j < b; j++) {
+      const t = l[j][0], next = l[j + 1][0];
+      const lo = Math.max(start, t), hi = Math.min(end, next);
+      const u = ((lo + hi) / 2 - t) / (next - t);
+      sum += (hi - lo) * (angle[j] + u * (angle[j + 1] - angle[j]));
+    }
+    l[i][8] += sum / (2 * radius) - angle[i];
+  }
 }
 
 /**
@@ -742,11 +928,11 @@ function lostWays(l, died = []) {
 /**
  * The other tanks as the recorder's game drew them (kind 9, his wish 2026-12-09: "why can't other tanks be as accurate?"; files recorded from then on): what the server
  * sends of a tank is its place 3 times a second, but his game moved it with its own physics in between, with the recoil of its shots and the way it rocks; the jumps where his
- * game put its guess right are taken out (steady()). by: id (hex)
+ * game put its guess right are softened with shorter windows in adaptive recordings. by: id (hex)
  * -> [[ms, x y z, rotation w x y z, turret, barrel]]. -> { ids ("low,high"), at (at[i] .. at[i + 1] = its samples), ms, v (9 each, like tank), cutAt, cuts (ms: it was
  * killed / came back, or the recorder's game lost its way there: lostWays(); cutAt[i] .. cutAt[i + 1]) }; a file without them: no ids. Where a tank has none (dead, far before the first one) the curve through what was sent stays.
  */
-function drawnTanks(by, list) {
+function drawnTanks(by, list, adaptive) {
   const ids = [], at = [0], ms = [], v = [], cutAt = [0], cuts = [], died = new Map([...by.keys()].map((k) => [k, []]));
   for (const x of list) if (x.kind === 2 && (x.method === KILLED || x.method === SPAWNED) && died.has(x.obj)) died.get(x.obj).push(x.ms);
   for (const [hex, l] of by) {
@@ -754,7 +940,19 @@ function drawnTanks(by, list) {
     const id = BigInt(`0x${hex}`);
     ids.push([id, id >> 32n].map((y) => Number(BigInt.asIntN(32, y))).join());
     const lost = lostWays(l, died.get(hex));
-    steady(l);
+    if (!adaptive) steady(l);
+    else {
+      // Separate lives even if the last wreck and first respawn samples are adjacent.
+      let start = 0;
+      for (const cut of [...died.get(hex), Infinity]) {
+        let end = start;
+        while (end < l.length && l[end][0] < cut) end++;
+        const life = l.slice(start, end);
+        steady(life, true);
+        settleGun(life);
+        start = end;
+      }
+    }
     for (const s of l) { ms.push(s[0]); v.push(...s.slice(1)); }
     at.push(ms.length); cuts.push(...died.get(hex).concat(lost).sort((a, b) => a - b)); cutAt.push(cuts.length);
   }
@@ -768,27 +966,47 @@ function drawnTanks(by, list) {
  * (seen from that tank)]. A shot that hit nothing at all has the shooter only, and what follows it in the packet (movement) isn't a point: the three floats count when they're
  * a place on a map (within 30 000 units, 5 000 up or down, no number that's almost nothing: what isn't a point reads as 1e-38 or so, a beam into the floor has -0.0002 as its
  * height; his file: 295 of 327). replay-page.js still leaves a barrel alone that would have to turn far.
- * -> { ids ("low,high": the shooters), at (at[i] .. at[i + 1] = its shots), ms, to (3 each) }: replay-page.js gun() turns the barrel onto it for that moment.
+ * If there's no map point, a hit can still supply an offset in the struck tank's
+ * coordinates. Keep the target alongside it so playback can use its pose at firing.
+ * -> { ids ("low,high": the shooters), at (at[i] .. at[i + 1] = its shots), ms, to (3 each), targets (shot index -> tank id for local points) }.
  */
-function shotAims(list) {
+function shotAims(list, drawn, mine) {
   const by = new Map(), sane = (v) => v.every((x) => Number.isFinite(x) && (x === 0 || Math.abs(x) > 1e-5)) && Math.abs(v[0]) < 30000 && Math.abs(v[1]) < 30000 && Math.abs(v[2]) < 5000 && v.some((x) => Math.abs(x) > 50);
   let d = null;
   for (const x of list) {
     if (x.kind === 0) d = Buffer.from(x.data);
     if (x.kind !== 2 || x.method !== FIRE[1] || !d || !(x.at >= 0) || x.at + 20 > d.length) continue;
-    const to = [0, 4, 8].map((o) => d.readFloatBE(x.at + 8 + o)), who = ID(d, x.at);
-    if (!sane(to) || /^0+$/.test(who)) continue;
+    const who = ID(d, x.at), at = x.at + 8;
+    if (/^0+$/.test(who)) continue;
+    const point = p => [0, 4, 8].map(o => d.readFloatBE(p + o));
+    let to = point(at), target = null;
+    if (!sane(to)) {
+      // [count][8-byte ids][same count][12-byte hit points]. Reject unrelated
+      // bytes after a miss, including the next command in the same packet.
+      const count = d[at], points = at + 1 + count * 8;
+      if (!drawn || !count || count > 12 || points + 1 + count * 12 > d.length || d[points] !== count) continue;
+      target = ID(d, at + 1);
+      if (target === who || (target !== mine && !drawn.has(target))) continue;
+      to = point(points + 1);
+      if (!to.every(Number.isFinite) || Math.hypot(...to) > 600) continue;
+    }
     if (!by.has(who)) by.set(who, []);
-    by.get(who).push([x.ms, ...to]);
+    by.get(who).push({ ms: x.ms, to, target });
   }
-  const ids = [], at = [0], ms = [], to = [];
-  for (const [hex, l] of by) {
+  const ids = [], at = [0], ms = [], to = [], targets = {};
+  const key = hex => {
     const id = BigInt(`0x${hex}`);
-    ids.push([id, id >> 32n].map((y) => Number(BigInt.asIntN(32, y))).join());
-    for (const s of l) { ms.push(s[0]); to.push(s[1], s[2], s[3]); }
+    return [id, id >> 32n].map(y => Number(BigInt.asIntN(32, y))).join();
+  };
+  for (const [hex, l] of by) {
+    ids.push(key(hex));
+    for (const s of l) {
+      if (s.target) targets[ms.length] = key(s.target);
+      ms.push(s.ms); to.push(...s.to);
+    }
     at.push(ms.length);
   }
-  return { ids, at: Uint32Array.from(at), ms: Float64Array.from(ms), to: Float32Array.from(to) };
+  return { ids, at: Uint32Array.from(at), ms: Float64Array.from(ms), to: Float32Array.from(to), targets };
 }
 
 /*
@@ -879,12 +1097,44 @@ function lifeNeeds(list) {
 }
 // (least: a round that begins later than this into the file is a later one; before: fighting counts up to this long before the round, what sets the numbers back comes right before it)
 const ROUND = { least: 120000, gap: 1000, before: 3000 };
-function laterRound(list, meta = {}) {
+// A later file replays earlier setup, including all earlier results. Old
+// recordings timestamped Continue on the next history tick. Match the actual
+// finish/start pair to that tick or to the camera starting on those results.
+// Only the battle's own commands count. Preserve whole packets on either side.
+function recordedRound(list, meta) {
+  const first = list.find(x => x.kind === 1);
+  if (first?.data.length !== 41) return { list };
+  const battle = ID(first.data, 33), end = list[list.length - 1].ms;
+  const hint = Number.isFinite(meta.from) && Number.isFinite(meta.start) ? meta.from - meta.start : -1;
+  const camera = list.find(x => x.kind === 3)?.ms;
+  const at = Math.max(camera ?? -1, hint >= 0 && hint < end ? hint : -1);
+  if (at < 0) return { list };
+  let packet = -1, finish = null, start = null;
+  for (let i = 0; i < list.length; i++) {
+    const x = list[i];
+    if (x.kind === 0) packet = i;
+    if (x.kind !== 2 || x.obj !== battle || packet < 0) continue;
+    if (x.method === FINISH) finish = x.ms;
+    if (x.method !== ROUND_START || finish == null || x.ms <= finish) continue;
+    if (finish > at) {
+      // The old recording caught the next round before the history poll.
+      if (list[packet - 1]?.ms > at) return { list: list.slice(0, packet), start };
+      break;
+    }
+    if (x.ms < end && (x.ms <= at || camera >= finish)) {
+      start = x.ms;
+    }
+    finish = null;
+  }
+  return { list, start };
+}
+function laterRound(list, meta = {}, start = null) {
   const same = { list, meta, says: '' };
   const round = Number.isFinite(meta.from) && Number.isFinite(meta.start) ? meta.from - meta.start : -1;
   if (!list.length || round < ROUND.least || round >= list[list.length - 1].ms) return same;
   let last = -1;
-  for (const x of list) { if (x.ms >= round - ROUND.before) break; if (x.kind === 2 && FOUGHT.has(x.method)) last = x.ms; }
+  const before = Math.min(round, start ?? round) - ROUND.before;
+  for (const x of list) { if (x.ms >= before) break; if (x.kind === 2 && FOUGHT.has(x.method)) last = x.ms; }
   if (last < 0) return same;
   const first = list.find((x) => x.kind === 1), kept = [];
   let gone = false, ins = 0, packets = 0, bytes = 0;
@@ -918,14 +1168,15 @@ function laterRound(list, meta = {}) {
  * list: records(), meta: the file's. Throws when there's no battle in it.
  */
 function tape(all, about = {}) {
-  const { list, meta, says: trim } = laterRound(all, about);
+  const selected = recordedRound(all, about);
+  const { list, meta, says: trim } = laterRound(selected.list, about, selected.start);
   const first = list.find((x) => x.kind === 1), ins = list.filter((x) => x.kind === 0).length;
   if (!first || first.data.length !== 41 || first.data[0] !== 3 || ins < 2) throw new Error('no battle in it');
-  const move = all.find((x) => x.kind === 1 && x !== first && x.data.length >= 16 && ID(x.data, 8) === MOVE); // (all: his driving before a later round isn't in list)
+  const move = selected.list.find((x) => x.kind === 1 && x !== first && x.data.length >= 16 && ID(x.data, 8) === MOVE);
   const me = move ? Buffer.from(move.data.subarray(0, 8)) : null;
   const ms = [], kind = [], light = [], until = [], parts = [], camMs = [], cam = [], zoomMs = [], zoom = [], fillMs = [], fill = [], aimMs = [], aim = [], dotMs = [], dot = [], userMs = [], user = [], fpsMs = [], fps = [];
   let way = [];
-  const drawn = new Map();
+  const drawn = new Map(), adaptive = meta.motion === 1;
   const add = (t, k, b, l = 0) => { ms.push(t); kind.push(k); light.push(l); until.push(0); parts.push(b); };
   /*
    * A jump leaves old movement out, but not what a tank said last: one that has stood somewhere for a minute would be where it came into the battle, its turret straight on.
@@ -991,11 +1242,25 @@ function tape(all, about = {}) {
   const end = list[list.length - 1].ms, cam0 = camMs.length ? camMs[0] : 0;
   // (a later round's file begins with what built the battle; its first camera = the round before it was over)
   const round = Number.isFinite(meta.from) && Number.isFinite(meta.start) ? meta.from - meta.start : -1;
-  const from = round >= 0 && round < end ? Math.max(cam0, round) : cam0;
+  const cut = selected.list[selected.list.length - 1].ms - end;
+  const from = Math.max(cam0, selected.start != null ? selected.start - cut : round >= 0 && round < end ? round : 0);
+  const player = whose(meta);
+  correctDamage(player.my, rail.indicators, from);
   return { space: new Uint8Array(first.data.subarray(33, 41)), ms: Float64Array.from(ms), kind: Uint8Array.from(kind), light: Uint8Array.from(light), until: Float64Array.from(until), at, bytes: new Uint8Array(Buffer.concat(parts)),
-    camMs: Float64Array.from(camMs), cam: Float32Array.from(cam), tankMs: Float64Array.from(way, (x) => x[0]), tank: Float32Array.from(way.flatMap((x) => x.slice(1))), tankCuts: Float64Array.from(tankCuts), reborn: Float64Array.from(reborn, (x) => x[0]), rebornOf: Uint16Array.from(reborn, (x) => x[1]), ways: otherWays(places), again: placedAgain(places), kills: fights(list), lives: lives(list), marks: highlights(list, me, meta, from), seen: drawnTanks(drawn, list), aims: shotAims(list),
+    adaptive, camMs: Float64Array.from(camMs), cam: Float32Array.from(cam), tankMs: Float64Array.from(way, (x) => x[0]), tank: Float32Array.from(way.flatMap((x) => x.slice(1))), tankCuts: Float64Array.from(tankCuts), reborn: Float64Array.from(reborn, (x) => x[0]), rebornOf: Uint16Array.from(reborn, (x) => x[1]), ways: otherWays(places, adaptive, drawn, from), again: placedAgain(places), kills: fights(list, from), lives: lives(list), marks: highlights(list, me, meta, from), seen: drawnTanks(drawn, list, adaptive), aims: shotAims(list, adaptive ? drawn : null, mine),
     zoomMs: Float64Array.from(zoomMs), zoom: Float32Array.from(zoom), fillMs: Float64Array.from(fillMs), fill: Float32Array.from(fill),
-    aimMs: Float64Array.from(aimMs), aim: Float32Array.from(aim), dotMs: Float64Array.from(dotMs), dot: Float32Array.from(dot), userMs: Float64Array.from(userMs), user: Float64Array.from(user), fpsMs: Float64Array.from(fpsMs), fps: Float64Array.from(fps), from, end, trim, rail: { ok: rail.ok, says: rail.says, guns: rail.ok ? rail.guns : null }, ...whose(meta) };
+    aimMs: Float64Array.from(aimMs), aim: Float32Array.from(aim), dotMs: Float64Array.from(dotMs), dot: Float32Array.from(dot), userMs: Float64Array.from(userMs), user: Float64Array.from(user), fpsMs: Float64Array.from(fpsMs), fps: Float64Array.from(fps), from, end, trim, rail: { ok: rail.ok, says: rail.says, guns: rail.ok ? rail.guns : null }, ...player };
+}
+// Older HUDs counted every positive indicator. Only correct the playback copy when this round reproduces the saved totals.
+function correctDamage(my, indicators, from) {
+  if (!my) return;
+  const all = indicators.filter(x => x.ms >= from), hits = all.filter(x => x.damage);
+  const total = list => Math.round(list.reduce((sum, x) => sum + x.amount, 0));
+  const crits = list => list.filter(x => x.crit).length;
+  if (all.length === hits.length || my.hits !== all.length || my.dealt !== total(all) || my.crits !== crits(all)) return;
+  my.dealt = total(hits);
+  my.hits = hits.length;
+  my.crits = crits(hits);
 }
 /** The recorder's own numbers of the battle (its match history entry), only numbers: they're written into the page. */
 function numbers(my) {
@@ -1010,13 +1275,19 @@ function whose(meta) {
   const id = [p.id, e.acc].find((x) => typeof x === 'string' && /^[0-9a-f]{1,16}$/.test(x));
   const n = id ? BigInt(`0x${id}`) : 0n;
   // (everybody's name, also of those who left before the moment one looks at: the highlights' texts)
-  const names = {};
+  const names = {}, sides = {};
   for (const q of (Array.isArray(e.players) ? e.players : []).slice(0, 100)) {
     if (!q || typeof q.id !== 'string' || !/^[0-9a-f]{1,16}$/.test(q.id) || typeof q.name !== 'string') continue;
     const v = BigInt(`0x${q.id}`);
-    names[[v, v >> 32n].map((y) => Number(BigInt.asIntN(32, y))).join()] = q.name.slice(0, 40);
+    const key = [v, v >> 32n].map((y) => Number(BigInt.asIntN(32, y))).join();
+    names[key] = q.name.slice(0, 40);
+    if (['TEAM_A', 'TEAM_B'].includes(p.team) && ['TEAM_A', 'TEAM_B'].includes(q.team)) sides[key] = q.team === p.team ? 1 : 2;
   }
-  return { me: n ? [Number(BigInt.asIntN(32, n)), Number(BigInt.asIntN(32, n >> 32n))] : null, alfa: p.team === 'TEAM_A', my: numbers(e.my), names };
+  // The recorded end screen can outlast some players' connections. Use only
+  // the two final numbers from history, never arbitrary replay text in the HUD.
+  const placing = ['win', 'loss', 'draw', 'dm'].includes(e.result) && Number.isInteger(e.place) && Number.isInteger(e.of)
+    && e.place > 0 && e.place <= e.of && e.of <= 100 ? { place: e.place, of: e.of } : null;
+  return { me: n ? [Number(BigInt.asIntN(32, n)), Number(BigInt.asIntN(32, n >> 32n))] : null, alfa: p.team === 'TEAM_A', my: numbers(e.my), placing, names, sides };
 }
 
 /**

@@ -15,7 +15,7 @@ function recorder({ settings = { replays: true, matchHistory: true }, send = () 
   const hud = { _match: null }, document = { fps: [], querySelectorAll: (s) => (s === '.BattleHudFpsComponentStyle-value' ? document.fps : []) }; // (document.fps: the FPS & ping box's two value fields)
   // (the Keep notice's asking and timer: nothing here)
   const heard = {}, toasts = []; // (heard: what main.js can tell the page, by channel; toasts: what the page said)
-  const fns = new Function('hud', 'settings', 'ipcRenderer', 'performance', 'window', 'document', 'setInterval', 'toast', `${fs.readFileSync(PART, 'utf8')}\nreturn { REC, recTick, recCam, REC_MOVE, REC_LOADED, recKeys, recMode };`)(
+  const fns = new Function('hud', 'settings', 'ipcRenderer', 'performance', 'window', 'document', 'setInterval', 'toast', `${fs.readFileSync(PART, 'utf8')}\nreturn { REC, recTick, recCam, REC_MOVE, REC_LOADED, REC_SHOOTERS, recKeys, recMode };`)(
     hud, settings, { send: (ch, d) => send(ch, d), on: (ch, f) => { heard[ch] = f; }, invoke: () => new Promise(() => {}) }, { now: () => clock.now, timeOrigin: 1.7e12 }, window, document, () => 0, (t) => toasts.push(t));
   const long = (hex) => ({ lo: parseInt(hex.slice(8), 16) | 0, hi: parseInt(hex.slice(0, 8), 16) | 0 });
   /** A packet as the game holds it (data sits somewhere inside a bigger buffer, like there). */

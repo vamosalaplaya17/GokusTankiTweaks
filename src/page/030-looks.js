@@ -21,6 +21,7 @@ function chatLogCard() {
   const w = `html[data-tk-chatcard] ${CHAT_CARD}`;
   st.textContent = `${w} { margin: .6em !important; background: rgba(14, 17, 20, .97) !important; border: 1px solid rgba(255, 255, 255, .08) !important;
   border-radius: .9em !important; box-shadow: 0 1.5em 4.5em rgba(0, 0, 0, .55) !important; box-sizing: border-box;
+  min-width: min(37.5em, 100% - 1.2em) !important;
   top: auto !important; bottom: 0 !important; height: auto !important; min-height: 3em; max-height: calc(100% - 1.2em) !important;
   display: flex !important; flex-direction: column; }
 /* (as high as its messages, up to the window's height, then they scroll: the game's wrapper and messages box are absolute) */
@@ -55,7 +56,7 @@ function chatLookCss() {
   const c = hud.chatColorInt() != null ? settings.chatColor : '', f = hud.chatFont(), z = hud.chatSize();
   const css = [
     c && `${CHAT_IN} input { color: ${c} !important; caret-color: ${c} !important; }`,
-    f && `${CHAT_IN} input, ${CHAT_IN} input::placeholder { font-family: ${f} !important; }`,
+    f && `${CHAT_IN} input, ${CHAT_IN} input::placeholder { font-family: ${f} !important; font-synthesis:none; }`,
     // (the input takes the room left, not its text's width: the row kept changing width between team / all with another font
     // or size; the row keeps its height (the team button is 100 % of it), the zoomed input loses its padding above / below)
     // (always: the row (inputContainerAllies / ...All, no base class) can't get narrower than its icon + label + the input's
@@ -67,7 +68,7 @@ function chatLookCss() {
     z !== 1 && `${CHAT_IN} > input, ${CHAT_IN} > span { font-size: ${+(1.25 * z).toFixed(4)}em !important; } ${CHAT_IN} > input { padding-top: 0 !important; padding-bottom: 0 !important; }`,
     ...(settings.chatLookLog !== true ? [] : [
       c && `${CHAT_CARD} .ChatComponentStyle-message { color: ${c} !important; }`,
-      f && `${CHAT_CARD} .ChatComponentStyle-messageRow, ${CHAT_CARD} .ChatComponentStyle-messageRow * { font-family: ${f} !important; }`,
+      f && `${CHAT_CARD} .ChatComponentStyle-messageRow, ${CHAT_CARD} .ChatComponentStyle-messageRow * { font-family: ${f} !important; font-synthesis:none; }`,
       z !== 1 && `${CHAT_CARD} .ChatComponentStyle-messageRow { font-size: ${Math.round(z * 100)}% !important; }`,
     ]),
   ].filter(Boolean).join('\n');
@@ -236,7 +237,7 @@ html[data-tk-setov] ${SET_BLOCK} .SettingsComponentStyle-scrollingMenu[data-tk-s
 html[data-tk-setov] ${SET_BLOCK} .SettingsComponentStyle-scrollingMenu[data-tk-setmid] > * { flex: none; height: auto !important; min-height: 0 !important; }
 #tk-setbg { display: none; position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 /* (patch keepHangar: the real hangar keeps running under the settings: blurred live, the picture isn't needed) */
-html[data-tk-setov] #app-root:has(> canvas.-visible:not(#tankPreviewCanvas)) > div:has(${SET_BLOCK}) {
+html[data-tk-setov] #app-root > div:has(${SET_BLOCK}):not(:has(.BattleComponentStyle-canvasContainer ${SET_BLOCK})) {
   backdrop-filter: blur(.75em) brightness(.55) saturate(.9); }
 html[data-tk-setov] body:has(#app-root > canvas.-visible:not(#tankPreviewCanvas)) #tk-setbg { display: none !important; }
 /* (shown, the game lifts the hangar's canvas above the screens: under the settings it goes below them, with the copy of
@@ -265,6 +266,11 @@ html[data-tk-setov] .BattleComponentStyle-canvasContainer:has([data-tk-panel]) >
    block keeps its own sizes: padding on it squeezed Invitations (rows cut off, INVITE outside), and the friends list's
    column is centred by its size) */
 html[data-tk-setov] [data-tk-panel] { isolation: isolate; }
+html[data-tk-setov] [data-tk-panel][data-tk-relative] { position: relative; }
+html[data-tk-setov] [data-tk-panel][data-tk-lower] { top: 1.1em; }
+html[data-tk-setov] [data-tk-panel="friends"][style*="--tk-request-x"] > .TableComponentStyle-table { translate: var(--tk-request-x) 0; }
+html[data-tk-setov] [data-tk-panel="invite"][style*="--tk-buttons-y"] .InvitationWindowsComponentStyle-buttonsContainer { translate: 0 var(--tk-buttons-y); }
+html[data-tk-setov] [data-tk-panel="invite"][style*="--tk-users-max"] .InvitationWindowsComponentStyle-usersScroll { max-height: var(--tk-users-max) !important; }
 /* (REQUEST tab, his wish "make it look better": a title like the friends tab's, a flat header, rows like the friends list's
    (taller, rounded, a larger rank picture and name), ACCEPT filled green, DECLINE / DECLINE ALL a red outline; the table
    lined up with the header row (panelMeasure)) */
@@ -303,7 +309,7 @@ html[data-tk-setov] [data-tk-panel="friends"][style*="--tk-tbmax"] .TableCompone
 html[data-tk-setov] [data-tk-panel][style*="--tk-pw"]::before { content: ''; position: absolute; z-index: -1; pointer-events: none;
   left: var(--tk-pl); top: var(--tk-pt); width: var(--tk-pw); height: var(--tk-ph); background: rgba(14, 17, 20, .93);
   border: 1px solid rgba(255, 255, 255, .08); border-radius: .9em; box-shadow: 0 1.5em 4.5em rgba(0, 0, 0, .55); box-sizing: border-box; }`;
-const setOv = { bmp: null, at: 0, asking: false, drawn: 0 };
+const setOv = { bmp: null, at: 0, asking: false };
 function settingsSnap() {
   if (settings.settingsOverlay === false || setOv.asking || Date.now() - setOv.at < 1500) return;
   setOv.asking = true;
@@ -321,18 +327,18 @@ function settingsBackdrop() {
   if (!root) return;
   let c = document.getElementById('tk-setbg');
   if (!c) { c = document.createElement('canvas'); c.id = 'tk-setbg'; root.insertBefore(c, root.firstChild); }
-  if (setOv.drawn === setOv.at) return;
-  setOv.drawn = setOv.at;
   const w = Math.max(1, Math.round(innerWidth / 2)), h = Math.max(1, Math.round(innerHeight / 2));
+  const picture = setOv.bmp && Date.now() - setOv.at < 300000 ? setOv.bmp : null;
+  if (c._picture === picture && c.width === w && c.height === h) return;
+  c._picture = picture;
   c.width = w; c.height = h;
   const g = c.getContext('2d');
   g.fillStyle = '#06080a';
   g.fillRect(0, 0, w, h);
   // (a picture of the main menu from the last 5 minutes; a bit larger than the window, so the blur has no light edge)
-  if (setOv.bmp && Date.now() - setOv.at < 300000) {
-    g.filter = 'blur(9px) brightness(.5) saturate(.85)';
-    g.drawImage(setOv.bmp, -w * 0.03, -h * 0.03, w * 1.06, h * 1.06);
-    g.filter = 'none';
+  if (picture) {
+    // The full-screen layer blurs the fallback and the menu together.
+    g.drawImage(picture, -w * 0.03, -h * 0.03, w * 1.06, h * 1.06);
   }
 }
 function settingsOverlay() {
@@ -340,11 +346,17 @@ function settingsOverlay() {
   // (in a battle too, 0.2.19 his wish: there the live battle is behind it, blurred; the main menu's picture / copy only in
   // the lobby)
   const on = settings.settingsOverlay !== false;
+  if (hud._setCrawling && (!on || !hud._setCrawling.block.isConnected)) stopSettingsScan();
   if (on !== document.documentElement.hasAttribute('data-tk-setov')) document.documentElement.toggleAttribute('data-tk-setov', on);
-  if (!on) return;
+  if (!on) {
+    if (document.querySelector('[data-tk-panelov], [data-tk-panel]')) panelOverlay();
+    hud._setOpened = hud._setFront = null;
+    return;
+  }
   if (!document.getElementById('tk-setov-css')) { const st = document.createElement('style'); st.id = 'tk-setov-css'; st.textContent = SETOV_CSS + SETTABS_CSS; (document.head || document.documentElement).append(st); }
+  if (document.querySelector(PANEL_PARTS)) panelOverlay();
   const block = document.querySelector(SET_BLOCK);
-  if (!block) return;
+  if (!block) { hud._setOpened = hud._setFront = null; return; }
   if (!block.closest('.BattleComponentStyle-canvasContainer')) { settingsBackdrop(); menuCopyShow(); }
   // (over a battle: in front once more when the panel appears, in case the game put it in the background before its screen
   // said Settings (patch battleBehind keeps it there from then on))

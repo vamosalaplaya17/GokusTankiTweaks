@@ -54,8 +54,8 @@ const ELEMENTS = [
   // The whole team score panel at the top (both teams + the number in the middle) moves/resizes as one.
   { id: 'score', label: 'Scoreboard', hint: 'team scores & flags at the top', canvas: true, patches: ['scoreAnchor', 'scorePanel'],
     sub: [
-      { feature: 'ctfBlink', label: 'Stronger flag blink', hint: 'number & box blink too', patches: ['ctfBlink'], always: true },
-      { feature: 'flagTimer', label: 'Flag return timer', hint: '30 s countdown for a dropped flag', patches: ['ctfBlink'], always: true },
+      { feature: 'ctfBlink', label: 'Stronger flag blink', hint: 'Fast when carried, slow when dropped', patches: ['ctfBlink'], always: true },
+      { feature: 'flagTimer', label: 'Flag return timer', hint: '30 s, with tenths in the last 5 s', patches: ['ctfBlink'], always: true },
     ] },
   // CTF: countdown next to each team's score box while its flag lies dropped (ours, see flagTimers)
   { id: 'flagTimerBlue', label: 'Blue flag timer', hint: 'CTF', sel: '#tk-flagtimer-blue', optional: true },
@@ -153,7 +153,7 @@ const MENU_AREAS = [
     ] },
     { title: 'Tab statistics', icon: 'tab', items: [
       { feature: 'battleTimer', label: 'Battle timer', hint: 'in the Tab statistics, right of the battle’s name: counts up from when you join, starts again with the next round', patches: ['battleList'] },
-      { feature: 'tabAway', label: 'Disconnected players in Tab', hint: 'who lost the connection (F5, window closed) stays in Tab, greyed out, with the time until the game removes them', patches: ['tabAway', 'battleList'] },
+      { feature: 'tabAway', label: 'Disconnected players in Tab', hint: 'Keep disconnected players greyed out in Tab while they hold a spot in a listed PRO battle. The timer estimates how long they have to reconnect.', patches: ['tabAway', 'battleList'] },
       { feature: 'tabSides', label: 'Bravo on the right', hint: 'in team Bravo your table on the right, Alfa’s on the left', patches: ['battleList'] },
       ...TAB_COLS.map((c) => ({ tab: c.id, label: c.label, hint: c.hint })),
     ] },

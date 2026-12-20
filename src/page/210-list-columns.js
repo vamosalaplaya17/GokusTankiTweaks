@@ -321,7 +321,7 @@ function clientSortRows(box) {
   const valueOf = (r) => {
     if (s.col === 'fund') { const f = r.querySelector(':scope > [data-tk-col="fund"]'); const n = f && f._t ? parseInt(f._t.replace(/\D/g, ''), 10) : NaN; return Number.isFinite(n) ? n : null; }
     const m = r.querySelector(':scope > [data-tk-col="map"] .tk-colt');
-    return m && m.textContent ? m.textContent : null;
+    return m?._full || m?.textContent || null;
   };
   const cmp = (a, b) => (typeof a === 'number' ? a - b : a.localeCompare(b));
   // 1st click (dir -1): the map A to Z, the fund highest first; 2nd click the other way
@@ -347,7 +347,7 @@ function fitTexts(list) {
     if (!cell || !inner || s._tick) continue;
     const cs = getComputedStyle(cell);
     const avail = cell.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
-    const full = s._full || '', key = `${full}|${avail}`;
+    const full = s._full || '', key = `${full}|${avail}|${cs.fontSize}|${cs.fontFamily}|${cs.letterSpacing}`;
     if (s._fitKey === key) continue;
     s._fitKey = key;
     todo.push({ s, inner, avail, full, lo: 0, hi: full.length });
@@ -393,8 +393,9 @@ function listFriends() {
     mine.forEach((e) => e.remove());
     return;
   }
-  const byHex = new Map();
-  for (const t of nav.friendTeams(store) || []) { const k = longHex(t.battle); if (k) byHex.set(k, t); }
+  const data = settings.friendBattles !== false && nav.friendBattles && friendSnapshot(nav, store, friendSession(nav, store));
+  const byHex = data?.byBattle || new Map();
+  if (!data) for (const t of nav.friendTeams(store) || []) { const k = longHex(t.battle); if (k) byHex.set(k, t); }
   for (const cell of cells) {
     // the list and the tiles only, not the selected battle's preview on the right
     if (!cell.closest(`.${PB}battlesContainer, .${PB}scrollBattlePick`)) {
@@ -404,9 +405,14 @@ function listFriends() {
     const id = reactBattleId(cell);
     const t = id != null ? byHex.get(longHex(id)) : null;
     const spans = [...cell.children].filter((c) => !c.hasAttribute('data-tk-ft'));
+    // A recycled row can spend a frame with no counts at all.
+    if (!t || !spans.length) {
+      cell.querySelectorAll(':scope > [data-tk-ft]').forEach(el => el.remove());
+      continue;
+    }
     const team = spans.length >= 3; // "a", "VS", "b"; DM has one count
-    const want = { a: t ? (team ? t.a : 0) : 0, b: t ? (team ? t.b : t.a + t.b + t.none) : 0 };
-    if (!spans.length) continue;
+    const want = { a: team ? t.a : 0, b: team ? t.b : (t.a || 0) + (t.b || 0) + (t.none || 0) };
+    if (!want.a && !want.b && !cell.querySelector(':scope > [data-tk-ft]')) continue;
     // out of the flow (the counts stay where the game has them), 10px beside the first / last count
     const cr = cell.getBoundingClientRect();
     const first = spans[0].getBoundingClientRect(), last = spans[spans.length - 1].getBoundingClientRect();
@@ -447,7 +453,7 @@ function friendFormat(box, b) {
   const text = b && b.formatName && (b.priv || (b.formatId && b.formatId !== 'CLASSIC')) ? b.formatName : null;
   // the type ("Railgun Master", the game's "PRO battles") as big as the map line under it (.875em of the row)
   const row = box.closest('[id]');
-  const rowSize = row ? parseFloat(getComputedStyle(row).fontSize) : 0;
+  const rowSize = b && row ? parseFloat(getComputedStyle(row).fontSize) : 0;
   const size = b && rowSize > 0 ? `${Math.round(rowSize * 0.875 * 10) / 10}px` : '';
   // ... and in the map line's font (the row's; the game's label has its own), normal weight
   const font = b && row ? getComputedStyle(row).fontFamily : '';

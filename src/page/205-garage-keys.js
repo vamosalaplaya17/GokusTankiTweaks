@@ -118,8 +118,9 @@ document.addEventListener('click', (e) => {
   setTimeout(protDraw, 0);
 }, true);
 window.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.code !== 'Delete' || prot.pick == null || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || keyWait) return;
-  const a = document.activeElement;
+  const a = shortcutFocus();
   if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
   if (numKeyBusy()) return;
   const t = garageKeyTargets();

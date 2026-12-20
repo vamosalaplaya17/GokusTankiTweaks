@@ -14,6 +14,7 @@ const path = require('path');
 const { expect, poll, check, home, screen, clip } = require('../client.js');
 const { tab: settingsTab } = require('./settings.js');
 const { install: fakeInstall } = require('../../../scripts/fake-players.js');
+const { checkHudEditor } = require('../../ui/hud-editor.js');
 
 const HUD = '.BattleHudComponentStyle-hudContainer';
 const TAB = 'BattleTabStatisticComponentStyle-';
@@ -314,6 +315,36 @@ module.exports = async function battle(client) {
 
     await inside('Tab with Legacy Team Colors in Bravo: the red block on top, your blue one below', () => legacyTab('bravo'));
 
+    await inside('Battle messages cover wrapped text, including a row reused after a fade', async () => {
+      const fits = await T(() => {
+        // Use the game's styles without changing a row the game owns.
+        const source = document.querySelector('.BattleMessagesComponentStyle-messageRow');
+        const row = source.cloneNode(true), msg = row.querySelector('.BattleMessagesComponentStyle-message');
+        row.style.cssText = 'width:10rem;opacity:1';
+        msg.textContent = 'A long battle message that wraps across several lines. '.repeat(3);
+        const covered = (minLines) => {
+          const text = document.createRange();
+          text.selectNodeContents(msg);
+          const box = msg.getBoundingClientRect();
+          return text.getClientRects().length >= minLines && text.getBoundingClientRect().bottom <= box.bottom
+            && box.bottom <= row.getBoundingClientRect().bottom && getComputedStyle(row).opacity === '1';
+        };
+        source.parentNode.appendChild(row);
+        try {
+          const wrapped = covered(4);
+          row.style.opacity = '0';
+          row.style.maxHeight = '0px';
+          const collapsed = row.offsetHeight === 0;
+          row.style.transition = 'opacity 1s, max-height 1s 1s';
+          row.style.opacity = '1';
+          msg.textContent = 'Player has returned the flag';
+          row.style.width = 'auto';
+          return { wrapped, collapsed, reused: covered(1) };
+        } finally { row.remove(); }
+      });
+      expect(fits).toEqual({ wrapped: true, collapsed: true, reused: true });
+    });
+
     await inside('F8 over the battle: nothing unavailable, W in its search doesn\'t reach the tank', async () => {
       await client.press('F8');
       await expect(ui.locator('.panel')).toBeVisible();
@@ -333,36 +364,14 @@ module.exports = async function battle(client) {
       await expect(ui.locator('.panel')).toBeHidden();
     });
 
-    await inside('HUD editor: a box on every part that shows, a dragged one moves its part (put back)', async () => {
-      const presets = await T(() => JSON.parse(JSON.stringify(window.__tkTest.settings().presets)));
-      await client.press('F8');
-      await ui.locator('.tile', { hasText: 'Battle HUD' }).first().click();
-      await ui.getByText('Edit layout', { exact: true }).click();
-      await poll(async () => (await state()).edit).toBe(true);
-      try {
-        await poll(async () => (await state()).boxes.length).toBeGreaterThan(3);
-        const ids = (await state()).boxes;
-        const part = [['fps', 'FPS & ping', `${HUD} .BattleHudFpsComponentStyle-container`], ['playerInfo', 'Player info', `${HUD} .UserInfoContainerStyle-userTitleContainer`]].find((x) => ids.includes(x[0]));
-        expect(part, `a part to drag (${ids})`).toBeTruthy();
-        const at = () => T((q) => { const r = document.querySelector(q).getBoundingClientRect(); return { x: r.left, y: r.top }; }, part[2]);
-        const a = await at();
-        const b = await ui.locator('.edit .box').filter({ has: page.locator('.name', { hasText: part[1] }) }).first().boundingBox();
-        const dx = part[0] === 'fps' ? -160 : 160, x = b.x + b.width / 2, y = b.y + b.height / 2;
-        await page.mouse.move(x, y);
-        await page.mouse.down();
-        await page.keyboard.down('Shift');
-        await page.mouse.move(x + dx, y + 90, { steps: 6 });
-        await page.mouse.up();
-        await page.keyboard.up('Shift');
-        await poll(async () => { const c = await at(); return [Math.abs(c.x - a.x - dx) < 4, Math.abs(c.y - a.y - 90) < 4].join(); }, { message: `${part[1]} moved with its box` }).toBe('true,true');
-        await T((p) => window.__tkTest.setSome({ presets: p }), presets);
-        await poll(async () => { const c = await at(); return Math.hypot(c.x - a.x, c.y - a.y) < 2; }, { message: 'back where it was' }).toBe(true);
-      } finally {
-        await T((p) => window.__tkTest.setSome({ presets: p }), presets);
-        await client.press('Escape');
-      }
-      await poll(async () => (await state()).edit).toBe(false);
-    });
+    // Spend part of Bravo's existing minute on the editor. No extra join or round.
+    await inside('HUD editor: single drag, group HTML with radar and scoreboard, undo and redo', () =>
+      checkHudEditor(page, async () => {
+        await client.press('F8');
+        await ui.locator('.tile', { hasText: 'Battle HUD' }).first().click({ timeout: 3000 });
+        await ui.getByText('Edit layout', { exact: true }).click({ timeout: 3000 });
+        await poll(async () => (await state()).edit, { timeout: 2500 }).toBe(true);
+      }));
 
     await inside('pause menu: its keys; the battle list over the battle on your battle, its bar, Esc back', async () => {
       await pauseMenu();
@@ -631,9 +640,10 @@ module.exports = async function battle(client) {
       const at = await T((k) => {
         const q = (s) => { const e = document.querySelector(s); const r = e && e.getBoundingClientRect(); return r && r.width ? { l: r.left, r: r.right, t: r.top, b: r.bottom } : null; };
         const nav = [...document.querySelectorAll('[class*="BattleResultNavigationComponentStyle-button"]')].map((e) => e.getBoundingClientRect()).map((r) => ({ l: r.left, r: r.right, t: r.top, b: r.bottom }));
-        return { table: q(k), foot: q('[data-tk-mystats]'), btn: q('body > [data-tk-endshot]'), nav, h: innerHeight };
+        return { table: q(k), foot: q('[data-tk-mystats]'), btn: q('body > [data-tk-endshot]'), save: q('[data-tk-endkeep]'), nav, h: innerHeight };
       }, KILLS);
-      expect(Math.abs(at.btn.r - at.table.r), 'right edges in line').toBeLessThanOrEqual(1);
+      expect(Math.abs((at.save || at.btn).r - at.table.r), 'right edges in line').toBeLessThanOrEqual(1);
+      if (at.save) expect(at.btn.r, 'camera left of Save replay').toBeLessThan(at.save.l);
       expect(at.btn.t, 'under the footer').toBeGreaterThan(at.foot ? at.foot.b : at.table.b);
       expect(at.btn.b, 'inside the window').toBeLessThanOrEqual(at.h);
       expect(at.nav.filter((n) => n.l < at.btn.r && n.r > at.btn.l && n.t < at.btn.b && n.b > at.btn.t), 'not over a button of the game').toEqual([]);

@@ -4,18 +4,25 @@
  * (patch viewListL moved the battle preview's "View list" from F to L). Never in a battle (F = the game's grenade / drop flag), while typing,
  * with a client window open or a game window over the screen.
  */
+/** Follow focus through the HUD and player panels, where activeElement is just the host. */
+function shortcutFocus() {
+  let a = document.activeElement;
+  while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
+  return a;
+}
 function friendsKeyScreen() {
   // (in a battle only over its battle list (pause menu): the battle is paused there, F isn't the flag drop; 0.2.14)
   if (typeof window.__tkFriends !== 'function' || (accInBattle() && !hud._blOn)) return false;
-  if (hud._histOpen || hud._accOpen || document.querySelector('[data-tk-presets]')) return false;
+  if (lobbyMenu || hud._histOpen || hud._accOpen || document.querySelector('[data-tk-presets]')) return false;
   const shown = (el) => el && el.getClientRects().length && coverAt(el, el.getBoundingClientRect()) === 'free';
   return !!(shown(document.querySelector(`.${MS}playButtonContainer`)) || shown(document.querySelector(`.${PB}battlesContainer`))
     || shown(document.querySelector(`.${PB}scrollBattlePick`)));
 }
 window.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   const k = ownKey('friendsKey', FRIENDS_KEY);
   if (keyWait || panel || editLayer || !wheelKeyIs(e, k) || e.repeat) return;
-  const a = document.activeElement;
+  const a = shortcutFocus();
   if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
   let ok = false;
   try { ok = friendsKeyScreen(); } catch (err) { ok = false; }
@@ -32,15 +39,16 @@ window.addEventListener('keydown', (e) => {
 function garageKeyScreen() { return garageReady() && lobbyKeyFree(); }
 /** The main menu or the battle list is in front, no client window open. */
 function lobbyKeyFree() {
-  if (hud._histOpen || hud._accOpen || document.querySelector('[data-tk-presets]')) return false;
+  if (lobbyMenu || hud._histOpen || hud._accOpen || document.querySelector('[data-tk-presets]')) return false;
   return [`.${MS}playButtonContainer`, `.${PB}battlesContainer`, `.${PB}scrollBattlePick`].some((q) => {
     const el = document.querySelector(q);
     return !!el && el.getClientRects().length > 0 && coverAt(el, el.getBoundingClientRect()) === 'free';
   });
 }
 window.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   if (keyWait || panel || editLayer || !wheelKeyIs(e, ownKey('garageKey', GARAGE_KEY)) || e.repeat) return;
-  const a = document.activeElement;
+  const a = shortcutFocus();
   if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
   let ok = false;
   try { ok = garageKeyScreen(); } catch (err) { ok = false; }
@@ -50,8 +58,9 @@ window.addEventListener('keydown', (e) => {
 }, true);
 /* Match history key (0.2.25, his wish; setting historyKey, default M): opens it where G opens the garage, closes it again. */
 window.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   if (keyWait || panel || editLayer || !wheelKeyIs(e, ownKey('historyKey', HISTORY_KEY)) || e.repeat) return;
-  const a = document.activeElement;
+  const a = shortcutFocus();
   if (a && (a.isContentEditable || /^(TEXTAREA|SELECT)$/.test(a.tagName) || (a.tagName === 'INPUT' && a.type !== 'checkbox'))) return;
   let ok = false;
   try { ok = hud._histOpen ? !tkAskOpen() : histReady() && !accInBattle() && lobbyKeyFree(); } catch (err) { ok = false; }
@@ -75,11 +84,12 @@ window.addEventListener('keydown', (e) => {
  * has the focus and no client window is open.
  */
 window.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || keyWait || panel || editLayer) return;
   const kind = Object.keys(PAUSE_KEYS).find((k) => PAUSE_KEYS[k].code === e.code);
   if (!kind || typeof window.__tkPauseRun !== 'function' || !accInBattle() || hud._blOn) return;
   if (kind === 'list' && !hud.battleListEnabled()) return;
-  const a = document.activeElement;
+  const a = shortcutFocus();
   if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
   const menu = [...document.querySelectorAll('[class*="BattlePauseMenuComponentStyle-"]')].find((x) => x.getClientRects().length && x.getBoundingClientRect().width > 0);
   if (!menu || !freeAt(menu, menu.getBoundingClientRect())) return;
@@ -101,8 +111,9 @@ function inviteTarget() {
   return el && el !== t.el && el.getClientRects().length ? { row: t.row, el } : null;
 }
 window.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.code !== 'KeyI' || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || keyWait || panel || editLayer) return;
-  const a = document.activeElement;
+  const a = shortcutFocus();
   if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
   let t = null, store = null, before = '';
   try {
@@ -180,9 +191,10 @@ function copyLinkBadge() {
   if (b._css !== css) { b._css = css; b.style.cssText = css; }
 }
 window.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   const k = ownKey('copyLinkKey', COPY_LINK_KEY);
   if (keyWait || !wheelKeyIs(e, k) || e.repeat) return;
-  const a = document.activeElement;
+  const a = shortcutFocus();
   if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
   const sel = window.getSelection && window.getSelection();
   if (sel && String(sel).trim()) return; // (selected text: copied as usual)
@@ -203,7 +215,7 @@ window.addEventListener('keydown', (e) => {
  */
 /** A client window that closes on Esc is open: in fullscreen the Esc is its (0.3.0: only F8 was; with the others open Esc left fullscreen instead). */
 function escWindow() {
-  return !!(panel || editLayer || wheelSt.el || hud._histOpen || hud._accOpen || hud._presetOpen || tkAskOpen()
+  return !!(lobbyMenu || panel || editLayer || wheelSt.el || hud._histOpen || hud._accOpen || hud._presetOpen || tkAskOpen()
     || document.querySelector('[data-tk-worldclock]:not([data-closing])'));
 }
 function mmSearchTick() {
@@ -265,8 +277,9 @@ function escClose(kind) {
   return false;
 }
 window.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key !== 'Escape' || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
-  const a = document.activeElement;
+  const a = shortcutFocus();
   const typing = a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
   let kind = null;
   try { kind = escCloseTarget(); } catch (err) { kind = null; }
@@ -294,7 +307,6 @@ function escHoldEnd() {
 window.addEventListener('keyup', (e) => { if (e.key === 'Escape' && hud._escHold) setTimeout(escHoldEnd, 300); }, true);
 // (the held key's repeats: not on to the screen that came back, e.g. the battle's pause menu)
 window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && e.repeat && hud._escHold) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
-window.addEventListener('blur', () => { if (hud._escHold) escHoldEnd(); });
 /*
  * Esc on the battle list opened from a battle (0.2.10, his wish): back to the battle (the client's "Back to the battle"),
  * in fullscreen too (the keyboard lock is held meanwhile, mmEscLock). Only with the list itself on top: news / chat /
@@ -308,8 +320,9 @@ function blEscOk() {
   return !!list && freeAt(list, list.getBoundingClientRect());
 }
 window.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key !== 'Escape' || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
-  const a = document.activeElement;
+  const a = shortcutFocus();
   if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
   let ok = false;
   try { ok = blEscOk(); } catch (err) { ok = false; }
@@ -345,8 +358,9 @@ document.addEventListener('fullscreenchange', () => {
 });
 ipcRenderer.on('tk:mm-esc', () => {
   try {
+    if (lobbyMenu) { lobbyMenu._close(); return; }
     // (typing in one of the client's fields: its own Esc. The Spotify panel doesn't close on Esc: open, it made this Esc do nothing, 0.3.0)
-    const a = document.activeElement;
+    const a = shortcutFocus();
     if (a && a._onEscape && a.hasAttribute('data-tk-input')) { a._onEscape(); return; }
     if (escWindow()) {
       // (handed on as a key press: the client's windows close on Esc themselves)
@@ -359,11 +373,12 @@ ipcRenderer.on('tk:mm-esc', () => {
   } catch (e) { hud.warn('Esc ends the search', e); }
 });
 /** One of the client's own windows open: the number keys stay theirs / the game's. */
-const numKeyBusy = () => !!(panel || editLayer || hud._presetOpen || hud._accOpen || wheelSt.el || document.querySelector('[data-tk-hist], [data-tk-worldclock]:not([data-closing]), [data-tk-spotify]'));
+const numKeyBusy = () => !!(lobbyMenu || panel || editLayer || hud._presetOpen || hud._accOpen || wheelSt.el || document.querySelector('[data-tk-hist], [data-tk-worldclock]:not([data-closing]), [data-tk-spotify]'));
 window.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   const m = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
   if (!m || e.repeat || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || keyWait) return;
-  const a = document.activeElement;
+  const a = shortcutFocus();
   if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
   if (numKeyBusy()) return;
   const t = numKeyTargets();
@@ -398,10 +413,12 @@ function searchFieldOnScreen() {
   return null;
 }
 window.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   // (the key from the game's Controls settings, Tanki Tweaks: default Ctrl+F)
   const k = ownKey('searchKey', { code: 'KeyF', ctrl: true });
   if (!k || keyWait || e.code !== k.code || e.ctrlKey !== !!k.ctrl || e.altKey !== !!k.alt || e.shiftKey !== !!k.shift || e.metaKey) return;
-  const a = document.activeElement;
+  const a = shortcutFocus();
+  if (a && (a.isContentEditable || a.tagName === 'SELECT')) return;
   if (a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && !a.hasAttribute('data-tk-input')) return;
   // (a plain key, e.g. "/", still types in a field)
   if (a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && !k.ctrl && !k.alt) return;
@@ -414,10 +431,11 @@ window.addEventListener('keydown', (e) => {
 // The presets key (default Alt+C; Controls › Tanki Tweaks) opens / closes the presets while the button is there
 // (before the game: its own C would create). Not while typing in a field (Shift+C types a "C" there).
 window.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   const k = ownKey('presetsKey', PRESETS_KEY);
   if (!k || keyWait || e.repeat || e.code !== k.code || e.ctrlKey !== !!k.ctrl || e.altKey !== !!k.alt || e.shiftKey !== !!k.shift || e.metaKey) return;
-  const a = document.activeElement;
-  if (a && (a.isContentEditable || /^(INPUT|TEXTAREA)$/.test(a.tagName)) && !k.ctrl && !k.alt) return;
+  const a = shortcutFocus();
+  if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
   const btn = document.querySelector('[data-tk-presetbtn]');
   if (!btn || settings.battlePresetsOn === false) return;
   e.preventDefault(); e.stopImmediatePropagation();

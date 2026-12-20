@@ -15,20 +15,46 @@ function openEditor() {
   const resetSel = h('button', { onclick: resetSelected }, 'Reset selected');
   const note = h('span', { class: 'note' });
   const grip = h('span', { class: 'grip' }, '⠿');
+  const tips = h('div', { class: 'hudpop tips', popover: 'manual' },
+    h('div', {}, h('b', {}, 'Ctrl+click'), 'Select multiple'),
+    h('div', {}, h('b', {}, 'Arrows'), 'Move by 1 px'),
+    h('div', {}, h('b', {}, 'Shift+arrow'), 'Move by 10 px'),
+    h('div', {}, h('b', {}, 'Shift+drag'), 'Move without snapping'),
+    note);
   const toolbar = h('div', { class: 'toolbar' },
-    grip, h('span', {}, 'Drag to move · corners to resize · snaps to center and to other elements (Shift: no snapping) · Esc to finish'), note, resetSel, doneBtn);
+    grip, ...layoutToolbar(), resetSel, editorPopupButton('Tips', tips), tips, doneBtn);
   editLayer = h('div', { class: 'edit' },
     h('div', { class: 'guide v' }),
     h('div', { class: 'guide h' }),
     toolbar);
   editLayer.addEventListener('pointerdown', (e) => {
+    const active = editLayer._popup;
+    if (active && !active.pop.contains(e.target) && !active.button.contains(e.target)) active.close();
     if (e.target === editLayer) select(null);
-  });
+  }, true);
   root.append(editLayer);
   editLayer._note = note;
+  layoutControls();
   makeToolbarDraggable(toolbar);
   try { mmSearchTick(); } catch (e) { /* the next tick */ } // (fullscreen: Esc is the editor's)
   loop();
+}
+
+function editorPopupButton(label, pop) {
+  const button = h('button', { type: 'button', 'aria-expanded': 'false' }, label);
+  const close = () => {
+    pop.hidePopover();
+    button.setAttribute('aria-expanded', 'false');
+    editLayer._popup = null;
+  };
+  button.addEventListener('click', () => {
+    if (pop.matches(':popover-open')) return close();
+    editLayer._popup?.close();
+    showHudPopup(pop, button);
+    button.setAttribute('aria-expanded', 'true');
+    editLayer._popup = { pop, button, close };
+  });
+  return button;
 }
 
 /**
@@ -44,9 +70,19 @@ function makeToolbarDraggable(bar) {
     return { x: Math.round(x), y: Math.round(y) };
   };
   if (settings.toolbar) requestAnimationFrame(() => place(settings.toolbar.x, settings.toolbar.y));
+  // Avoid pushing Done off-screen when selecting several items expands a moved toolbar.
+  const resize = new ResizeObserver(() => {
+    if (!bar.isConnected) { resize.disconnect(); return; }
+    if (bar.style.transform === 'none') {
+      const r = bar.getBoundingClientRect();
+      place(r.left, r.top);
+    }
+  });
+  resize.observe(bar);
+  bar._resize = resize;
 
   bar.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('button')) return;
+    if (e.target.closest('button,input,label,.hudpop')) return;
     e.preventDefault();
     e.stopPropagation();
     const r = bar.getBoundingClientRect();
@@ -66,7 +102,7 @@ function makeToolbarDraggable(bar) {
   });
   // Double-click the bar (not a button): back to the default spot (top center, below the team score).
   bar.addEventListener('dblclick', (e) => {
-    if (e.target.closest('button')) return;
+    if (e.target.closest('button,input,label,.hudpop')) return;
     settings.toolbar = null;
     Object.assign(bar.style, { left: '', top: '', transform: '' });
     save();
@@ -75,17 +111,14 @@ function makeToolbarDraggable(bar) {
 
 function closeEditor() {
   cancelAnimationFrame(rafId);
+  if (drag) onDragEnd({ pointerId: drag.pointerId });
+  editLayer?.querySelector('.toolbar')?._resize?.disconnect();
   if (editLayer) editLayer.remove();
   editLayer = null;
-  if (drag) { drag = null; save(); } // (closed in the middle of a drag: what it changed is kept)
   boxes.clear();
 }
 
-function select(id) {
-  selected = id;
-  for (const [bid, box] of boxes) box.classList.toggle('sel', bid === id);
-  selectSync();
-}
+function select(id) { layoutPick(id, false); }
 /** The chat history box's lock (bottom right, his wish): closed = on the chat box (moves with it), open = on its own. */
 const LOCK_SVG = {
   on: '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg>',
@@ -150,7 +183,7 @@ function resetSelected() {
     if (selected === 'chatHistory' && cur().layout.chatHistory) { delete cur().layout.chatHistory; hud.requestRebuild(); }
   }
   applyCss();
-  save();
+  layoutCommit();
 }
 
 /** Toolbar note: radar status and anything that can't be edited right now. */
@@ -237,7 +270,7 @@ function makeBox(el) {
   if (el.id === 'chatHistory') {
     const lock = h('button', { class: 'lock', type: 'button' });
     lock.addEventListener('pointerdown', (e) => e.stopPropagation());
-    lock.addEventListener('click', (e) => { e.stopPropagation(); toggleChatDetach(); });
+    lock.addEventListener('click', (e) => { e.stopPropagation(); toggleChatDetach(); layoutCommit(); });
     box.append(lock);
   }
   box.addEventListener('pointerdown', (e) => {
@@ -258,7 +291,9 @@ function loop() {
   let any = false;
   const missing = [];
   for (const el of ELEMENTS) {
-    const r = rectOf(el);
+    // Keep every selection frame on the same pointer sample. Some game
+    // elements update each frame, others only after a deferred HUD rebuild.
+    const r = drag?.frames?.get(el.id) || rectOf(el);
     let box = boxes.get(el.id);
     if (!r) {
       if (box) { box.remove(); boxes.delete(el.id); }
@@ -271,10 +306,18 @@ function loop() {
     if (!box) {
       box = makeBox(el);
       boxes.set(el.id, box);
-      box.classList.toggle('sel', selected === el.id);
+      box.classList.toggle('sel', layoutTools.ids.has(el.id));
       if (el.id === 'chatHistory') selectSync();
     }
-    Object.assign(box.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+    if (el.id === selected) layoutTools.fields.forEach((f, i) => {
+      const value = String(Math.round(i ? r.top : r.left));
+      if (root.activeElement !== f && f.value !== value) f.value = value;
+    });
+    const old = box._bounds;
+    if (!old || old.left !== r.left || old.top !== r.top || old.width !== r.width || old.height !== r.height) {
+      box._bounds = { left: r.left, top: r.top, width: r.width, height: r.height };
+      Object.assign(box.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+    }
     if (el.id === 'chatHistory') {
       const w = Math.round(hud.chatWidth() * 100);
       const nm = box.querySelector('.name'), t = `${labelOf(el)} · ${hud.chatRows()} lines${w !== 100 ? ` · ${w} % wide` : ''}`;
@@ -282,7 +325,8 @@ function loop() {
     }
     // Smaller boxes on top; screen-sized ones are only grabbed by their name tag.
     const area = r.width * r.height;
-    box.style.zIndex = String(Math.max(1, 1000000 - Math.round(area / 10)));
+    const z = String(Math.max(1, 1000000 - Math.round(area / 10)));
+    if (box.style.zIndex !== z) box.style.zIndex = z;
     // (the chat history grown to the top stays a normal box: grabbed anywhere, smaller ones still on top of it)
     box.classList.toggle('big', el.id !== 'chatHistory' && area > 0.35 * innerWidth * innerHeight);
     // (a box at the window's top: its name tag inside, else it sat above the screen)
@@ -313,11 +357,13 @@ function layoutNow(id) {
 function startDrag(e, el, corner) {
   e.preventDefault();
   e.stopPropagation();
-  select(el.id);
+  if (!corner && (e.ctrlKey || e.metaKey)) { layoutPick(el.id, true); return; }
+  if (corner || !layoutTools.ids.has(el.id)) select(el.id);
   const r = rectOf(el);
   if (!r) return;
   drag = {
     el,
+    items: !corner && layoutTools.ids.size > 1 ? layoutItems() : null,
     corner,                                   // null = move
     x0: e.clientX,
     y0: e.clientY,
@@ -329,6 +375,13 @@ function startDrag(e, el, corner) {
     layout0: layoutNow(followOf(el.id) || el.id),
     pointerId: e.pointerId,
   };
+  if (drag.items) {
+    drag.frames = new Map();
+    for (const id of layoutTools.ids) {
+      const box = boxes.get(id);
+      if (box?._bounds) drag.frames.set(id, { ...box._bounds, x0: box._bounds.left, y0: box._bounds.top });
+    }
+  }
   e.target.setPointerCapture(e.pointerId);
   window.addEventListener('pointermove', onDragMove, true);
   window.addEventListener('pointerup', onDragEnd, true);
@@ -375,6 +428,12 @@ function onDragMove(e) {
   const { el, r0 } = drag;
   const ddx = e.clientX - drag.x0;
   const ddy = e.clientY - drag.y0;
+  if (drag.items) {
+    const dx = Math.round(ddx), dy = Math.round(ddy);
+    for (const r of drag.frames.values()) { r.left = r.x0 + dx; r.top = r.y0 + dy; }
+    layoutTranslate(drag.items, dx, dy);
+    return;
+  }
 
   if (drag.corner === 'n') {
     // ---- the chat history's lines: one more per line height dragged up (the game rebuilds its HUD for each change), up to
@@ -509,7 +568,7 @@ function onDragEnd(e) {
   window.removeEventListener('pointermove', onDragMove, true);
   window.removeEventListener('pointerup', onDragEnd, true);
   window.removeEventListener('pointercancel', onDragEnd, true);
-  save();
+  layoutCommit();
 }
 
 /** Elements inside another one (chat log button in the chat box) move in its scaled space. */
@@ -519,9 +578,10 @@ function parentScale(el) {
   return (p && p.s) || 1;
 }
 
-function setLayout(id, l) {
+function setLayout(id, l, batch) {
   const { W, H, px, py, ax, ay, R0, rx0, ry0, ref, fol, ...rest } = l; // re-pinned below for the current window
   cur().layout[id] = rest;
+  if (batch) { batch.push(id); return; }
   applyCss();
   pinHtml(id);
 }

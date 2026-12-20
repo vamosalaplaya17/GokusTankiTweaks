@@ -11,7 +11,14 @@
  * battle list comes, his choice). -> false when there is no such footer (copies of the old kind then).
  */
 function realListFooter(list) {
+  if (!list.isConnected) return false;
   const lf = [...document.querySelectorAll('.FooterComponentStyle-footer')].find((f) => f.parentElement && f.parentElement.contains(list));
+  // The game can keep the screen and replace either the list or its footer.
+  let strip = document.querySelector('[data-tk-lfstrip]');
+  if (strip && (strip._list !== list || strip._footer !== lf || strip.parentElement !== lf?.parentElement)) {
+    strip.remove();
+    strip = null;
+  }
   if (!lf || !lf.parentElement) return false;
   if (!document.getElementById('tk-lfoot-css')) {
     const st = document.createElement('style');
@@ -20,14 +27,13 @@ function realListFooter(list) {
     // ended above it with a short player list (room for the game's version line) and reached the bottom with a long one:
     // the join buttons jumped; in the browser (no footer there) the preview always reaches the bottom)
     st.textContent = '[data-tk-lfoot]{visibility:hidden!important;pointer-events:none!important;position:absolute!important;left:0;bottom:0}'
-      + '[data-tk-lfstrip]{position:absolute;box-sizing:border-box;overflow:hidden;pointer-events:none}'
+      + '[data-tk-lfstrip]{position:absolute;box-sizing:border-box;overflow:hidden;pointer-events:auto}'
       + '[data-tk-lfstrip]:not([data-ok]){visibility:hidden}'
       + '[data-tk-lfstrip][data-off],[data-tk-lfstrip][data-off] *{visibility:hidden!important;pointer-events:none!important}'
-      // (open, it takes the mouse itself: its empty room let it through to the battles behind, one lit up, 0.2.13)
-      + '[data-tk-lfstrip][data-open]{pointer-events:auto}'
+      // The strip takes clicks until the slide finishes, so they cannot reach a battle underneath.
       + '[data-tk-lfstrip][data-ok]{transition:width .25s ease}'
       + '[data-tk-lfstrip] > ul{position:absolute;margin:0;padding:0;transition:opacity .2s ease}'
-      + '[data-tk-lfstrip]:not([data-open]) > ul{opacity:0;pointer-events:none!important}'
+      + '[data-tk-lfstrip]:not([data-open]) > ul{opacity:0}'
       + '[data-tk-lfstrip] li{pointer-events:auto}'
       + '[data-tk-lfstrip] li[data-tk-lfhide]{visibility:hidden!important;pointer-events:none!important}'
       + '[data-tk-lftab]{position:absolute;top:0;bottom:0;right:0;pointer-events:auto;cursor:pointer;display:flex;align-items:center;'
@@ -38,6 +44,17 @@ function realListFooter(list) {
     document.head.append(st);
   }
   if (!lf.hasAttribute('data-tk-lfoot')) lf.setAttribute('data-tk-lfoot', '');
+  const only = accInBattle() || !!hud._blOn;
+  if (settings.listFooter === false || (only && !hud._blOn) || !list.getClientRects().length) {
+    if (strip) {
+      strip._open = false;
+      strip.setAttribute('data-off', '');
+      strip.removeAttribute('data-open');
+      if (strip._geo) strip.style.width = `${strip._geo.tabW + strip._geo.bw}px`;
+    }
+    colLine(null, null);
+    return true;
+  }
   const ul = lf.querySelector('ul');
   const btns = FOOT_CLS.map((c) => lf.querySelector(`.FooterComponentStyle-${c}`));
   // (the clan button comes only once the clan's data is there, up to a second after the others: placed without it, its
@@ -47,11 +64,16 @@ function realListFooter(list) {
   // (not ready: again next frame, up to 6 s (then the 1 s tick); one chain at a time. 0.2.14: 1 s before, and the create
   // button not laid out yet (the list coming in from a battle) waited for the 1 s tick: the strip came late)
   const later = () => {
+    if (strip) strip.setAttribute('data-off', '');
     if (lf._tkRaf || (lf._tkWait = (lf._tkWait || 0) + 1) > 360) return true;
-    lf._tkRaf = requestAnimationFrame(() => { lf._tkRaf = 0; try { realListFooter(list); } catch (e) { /* the 1 s tick goes on */ } });
+    lf._tkRaf = requestAnimationFrame(() => {
+      lf._tkRaf = 0;
+      if (!lf.parentElement?.contains(list)) return;
+      try { realListFooter(list); } catch (e) { /* the 1 s tick goes on */ }
+    });
     return true;
   };
-  if (!ul || !btns[0] || !btns[1] || btns.some((b) => b && !footIcon(b))) return later();
+  if (!ul || !btns[0] || !btns[1] || (only && !btns[2]) || btns.some((b) => b && !footIcon(b))) return later();
   const cell = createButtonCell();
   const cr = cell && cell.getBoundingClientRect();
   if (!cr || !cr.width || !cr.height) return later();
@@ -69,9 +91,10 @@ function realListFooter(list) {
   if (line) hud._lfLine = line;
   line = hud._lfLine || '1px solid rgba(255,255,255,.15)';
   colLine(lf, lineEl);
-  let strip = lf.parentElement.querySelector(':scope > [data-tk-lfstrip]');
   if (!strip) {
     strip = document.createElement('div');
+    strip._list = list;
+    strip._footer = lf;
     strip.setAttribute('data-tk-lfstrip', '');
     const tab = document.createElement('div');
     tab.setAttribute('data-tk-lftab', '');
@@ -79,6 +102,7 @@ function realListFooter(list) {
     for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup']) tab.addEventListener(t, (e) => e.stopPropagation());
     tab.addEventListener('click', (e) => {
       e.preventDefault(); e.stopPropagation();
+      if (!strip.isConnected || strip.hasAttribute('data-off') || !lf.parentElement?.contains(list)) return;
       strip._open = !strip._open;
       try { realListFooter(list); } catch (err) { /* the 1 s tick goes on */ }
     });
@@ -89,9 +113,12 @@ function realListFooter(list) {
       const li = e.target.closest('li');
       if (!li || !strip.contains(li)) return;
       e.preventDefault(); e.stopPropagation();
+      if (!strip._open || !strip.isConnected || strip.hasAttribute('data-off') || li.hasAttribute('data-tk-lfhide')
+          || !lf.parentElement?.contains(list) || settings.listFooter === false) return;
       const mine = STRIP_OWN.find((x) => x.id === li.getAttribute('data-tk-lfown'));
+      const kind = FOOT_CLS.find((c) => li.classList.contains(`FooterComponentStyle-${c}`) || li.querySelector(`.FooterComponentStyle-${c}`));
+      if ((accInBattle() || hud._blOn) && (!hud._blOn || kind !== 'friendButton')) return;
       if (mine) { mine.run(); return; }
-      const kind = FOOT_CLS.find((c) => li.classList.contains(`FooterComponentStyle-${c}`));
       const real = kind && lf.querySelector(`.FooterComponentStyle-${kind}`);
       if (!real) return;
       if (kind === 'friendButton') battleListCopy();
@@ -104,7 +131,7 @@ function realListFooter(list) {
   strip.toggleAttribute('data-open', open);
   // the copies: the game's button row as it is (its own size, so it lays out the same), rebuilt when it changes (a
   // notification dot, the clan button coming)
-  const own = STRIP_OWN.filter((x) => x.on());
+  const own = only ? [] : STRIP_OWN.filter((x) => x.on());
   const sig = `${own.map((x) => x.id)}|${ul.innerHTML.replace(/<span data-tk-fkey[^]*?<\/span>/g, '')}`;
   let copy = strip.querySelector(':scope > ul');
   if (!copy || strip._sig !== sig) {
@@ -117,13 +144,14 @@ function realListFooter(list) {
     strip._placedKey = '';
     ownCopies(copy, own);
   }
+  if (copy.inert !== !open) copy.inert = !open;
   // geometry: from the game's (unseen, unmoving) row; measured anew only when the window's size changes or the row was
   // rebuilt (copies measured on screen would move with a hovered icon's animation)
   // (in a battle (its battle list from the pause menu) only the friends button: the others do nothing there, 0.2.14, his wish)
-  let only = false;
-  try { only = accInBattle() && !!btns[2]; } catch (e) { only = false; }
+  const labels = numKeyLook() ? [keyText(ownKey('friendsKey', FRIENDS_KEY)), ...own.map(x => keyText(x.key()))] : [];
+  const labelKey = labels.join('|');
   const key = `${innerWidth}x${innerHeight}|${cr.left.toFixed(2)},${cr.top.toFixed(2)},${cr.height.toFixed(2)}|${edge.toFixed(2)}|${only}|${bgPic.canvas && bgPic.canvas.isConnected ? bgPic.ver : ''}`;
-  if (strip._placedKey !== key) {
+  if (strip._placedKey !== key || strip._labels !== labelKey) {
     const ur = ul.getBoundingClientRect();
     const icons = btns.map((b) => (b ? footIcon(b).getBoundingClientRect() : null));
     const gap = Math.max(0, icons[1].left - icons[0].right);
@@ -131,8 +159,8 @@ function realListFooter(list) {
     let li = 3;
     while (!icons[li]) li--;
     // (the icon at the strip's start: the client's own ones sit right before friends, in the places of news and chat)
-    const first = only ? 2 : 2 - copy.querySelectorAll('[data-tk-lfown]').length;
-    const x0 = icons[0].left + first * step;
+    const first = 2 - copy.querySelectorAll('[data-tk-lfown]').length;
+    const x0 = only ? icons[2].left : icons[0].left + first * step;
     const lastRight = only ? icons[2].width : icons[li].right + (3 - li) * step - x0; // (from the first shown icon's left)
     const tabW = Math.max(14, Math.round(Math.min(gap * 0.8, cr.height * 0.28)));
     const bw = parseFloat(line) || 1;
@@ -158,16 +186,17 @@ function realListFooter(list) {
       const has = (c) => l.matches(`.FooterComponentStyle-${c}`) || !!l.querySelector(`.FooterComponentStyle-${c}`);
       l.toggleAttribute('data-tk-lfhide', has('friendButton') ? false : only || ((has('newsButton') || has('chatButton')) && !l.hasAttribute('data-tk-lfown')));
     }
-    copy.style.top = `${(cr.height - bw) / 2 - (icons[0].top + icons[0].height / 2 - ur.top)}px`;
+    const anchor = only ? icons[2] : icons[0];
+    copy.style.top = `${(cr.height - bw) / 2 - (anchor.top + anchor.height / 2 - ur.top)}px`;
     const tab = strip.querySelector('[data-tk-lftab]');
     tab.style.width = `${tabW}px`;
     if (btns[2]) {
       const f = copy.querySelector('.FooterComponentStyle-friendButton');
-      if (f) keyBadge(f, keyText(ownKey('friendsKey', FRIENDS_KEY)), 'data-tk-fkey');
+      if (f) keyBadge(f, labels[0], 'data-tk-fkey');
     }
-    for (const x of only ? [] : own) {
+    for (const [i, x] of own.entries()) {
       const l = copy.querySelector(`[data-tk-lfown="${x.id}"]`);
-      if (l) keyBadge(l.matches('[class*="FooterComponentStyle-"]') ? l : l.firstElementChild, keyText(x.key()), 'data-tk-fkey');
+      if (l) keyBadge(l.matches('[class*="FooterComponentStyle-"]') ? l : l.firstElementChild, labels[i + 1], 'data-tk-fkey');
     }
     // (checked where it really is: the container's edge can shift it; the difference kept as a correction)
     const sr = strip.getBoundingClientRect();
@@ -178,6 +207,7 @@ function realListFooter(list) {
       strip.style.top = `${cr.top - pr.top + strip._fy}px`;
     }
     strip._placedKey = key;
+    strip._labels = labelKey;
   } else {
     // (placed: still where it belongs? A correction measured while the game animated the lobby in kept the strip off by
     // that much (his find, 0.2.17: shifted left over the create button until F5). More than 1 px off: placed anew, the
@@ -192,10 +222,7 @@ function realListFooter(list) {
   const g = strip._geo;
   const w = `${open ? g.W : g.tabW + g.bw}px`;
   if (strip.style.width !== w) strip.style.width = w;
-  // (unseen while the list itself isn't shown: still on the page but not displayed, or a battle over the lobby)
-  let off = !list.getClientRects().length;
-  try { off = off || (accInBattle() && !hud._blOn); } catch (e) { /* as it is */ }
-  strip.toggleAttribute('data-off', off);
+  strip.removeAttribute('data-off');
   if (!strip.hasAttribute('data-ok')) requestAnimationFrame(() => strip.setAttribute('data-ok', ''));
   // the list: room at its end only for what the game's layout cuts off; the open strip simply covers the list (his
   // choice, 0.2.13: the room for it made the list longer the moment it opened)

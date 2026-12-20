@@ -379,8 +379,8 @@ real.timeout(begins, 5000);
 const SPEEDS = [0.25, 0.5, 1, 1.5, 2], KEEP = 15000, LAST = 2000, DRAWN = 16; // (ms before a jump's goal: movement counts, small steps, drawn)
 // (ms a step is long before that. 4000 took twice as long; with 16000 a few more old flag messages are on the screen at the goal, for their seconds: his choice 2026-12-08)
 const FAR = 16000;
-// (far steps from one turn for the browser's other work to the next: every step cost 3 - 5 ms of it, 60 - 150 ms a long jump; the game's own promises go on after each step)
-const YIELD = 4;
+// Bound batches of hidden frames by both work and time. The game's own promises run between every pair.
+const YIELD = 4, SLICE_MS = 8;
 const REBORN = tape.reborn || [], REBORN_OF = tape.rebornOf || []; // (ms: a tank was killed that came back later, and which tank)
 /**
  * ONLY WITHOUT THE PATCH replayBlow (a game update it no longer fits; with it the game is kept from taking a living tank's turret off: __tkRpBlow below).
@@ -405,12 +405,14 @@ const LIVES = (() => {
   for (let i = 0; i < L.ms.length; i++) { const id = L.ids[L.who[i]]; if (!m.has(id)) m.set(id, { ms: [], on: [] }); const e = m.get(id); e.ms.push(L.ms[i]); e.on.push(L.on[i]); }
   return m;
 })();
-function aliveAt(id, ms) {
-  const e = LIVES.get(id);
-  if (!e) return null;
+function lifeIndex(e, ms) {
   let a = 0, b = e.ms.length; // (the first one after ms)
   while (a < b) { const c = (a + b) >> 1; if (e.ms[c] <= ms) a = c + 1; else b = c; }
-  return a > 0 ? e.on[a - 1] === 1 : null;
+  return a - 1;
+}
+function aliveAt(id, ms) {
+  const e = LIVES.get(id), i = e ? lifeIndex(e, ms) : -1;
+  return i >= 0 ? e.on[i] === 1 : null;
 }
 // (patch replayBlow: a critical kill takes the tank's turret off a moment later, by the game's clock. A jump gives the game a kill and the tank's return in one step: the
 // turret of the tank that's back went, for good (his report 2026-12-09). Never off a tank that's alive where the tape is; any other time as the game does it)
@@ -419,13 +421,14 @@ const AGAIN = [12000, 9000, 6000, 3000]; // (ms before a jump's goal: what a tan
 let speed = 1, paused = false, dead = false, goal = null, deep = false, jumping = false, hush = false, skipped = false, built = null, heard = null, fxOff = false;
 // (patch replayFx: no smoke, dust or sparks are born for what nobody sees. Every shot's and hit's were most of a long jump's frames, and none lives as long as the last KEEP ms, which get all of theirs)
 window.__tkRpFx = () => running && fxOff;
+let skipHold = null;
 /** The clock as it should run now. */
-const tick = () => setRate(paused || over || dead || view ? 0 : speed);
+const tick = () => setRate(paused || over || dead || view || skipHold ? 0 : speed);
 /** Where the player is: at a kept picture, on the way to a jump's goal, or where the game is. */
 const here = () => (view ? view.f.t : goal == null ? pos() : goal);
 /** Sounds are heard while the game itself plays (as fast as it does: setTune). */
 function sound() {
-  const on = playing && !jumping && !paused && !over && !view;
+  const on = playing && !jumping && !paused && !over && !view && !skipHold && !(preview && drag != null);
   if (on !== heard) { heard = on; say('sound', on ? 'on' : 'off'); }
 }
 /** Play / pause; at the end: from the start again. */
@@ -465,10 +468,13 @@ function nudge(ms) {
 /** To `to` ms. Asked again while it's on its way: the last one counts. Paused and kept as a picture: that one (game: not then either). steps: a step back frame by frame (fill). */
 async function jump(to, game = false, steps = false) {
   if (dead || !playing) return;
+  if (!watchRun.seeking) watchRun.queue = [];
+  skipHold = null;
   to = Math.min(tape.end, Math.max(tape.from, to));
   if (zoom) zoom.bring = true; // (the zoomed timeline shows where it went)
   const f = paused && (!jumping || refill) && !game && kept(to);
-  if (f) { show(f); return; }
+  if (f) { clearPreview(); show(f); return; }
+  if (jumping && goal !== to) clearPreview();
   goal = to; deep = steps;
   if (refill) leave(); // (the run behind the kept picture goes on as this jump: older())
   if (jumping) return;
@@ -477,7 +483,7 @@ async function jump(to, game = false, steps = false) {
   let anew = false;
   sound();
   try {
-    coverOn();
+    coverOn(!game && !view ? kept(to) : null);
     if (view && view.f.eye && eyes === 2) spot = spotAt(view.f.eye); // (from a kept picture: where that one was seen from)
     unview(); cut();
     while (goal != null && !dead) {
@@ -542,7 +548,7 @@ async function runTo() {
   // (the game's own work in between: it builds tanks in the background)
   const turn = () => new Promise((r) => { go = r; ch.port2.postMessage(0); });
   const t = real.now(), p0 = pos();
-  let far = 0, was = Infinity, cuts = [], cutsFor = null, shown = false; // (far: far steps so far; was: ms left before the last step; cuts: lastKills of this goal; shown: its drawn end began)
+  let batch = 0, slice = t, was = Infinity, cuts = [], cutsFor = null, shown = false;
   running = true; over = false; stood = null;
   setRate(0);
   while (goal != null && pos() < goal - 0.5) {
@@ -596,8 +602,9 @@ async function runTo() {
     if (refill) { try { drift(step); } catch (e) { oops('film', e); } }
     if (old || first) look = false;
     if (first) { /* raw */ } else if (old) { try { if (refill === old && old.draw) shoot(false, old); } catch (e) { oops('film', e); } } else if (!running && last > DRAWN) { try { shoot(true); } catch (e) { oops('film', e); } }
-    // (far steps: the page's other work only every YIELD-th time, what the game itself waits for (promises) after each)
-    if (isFar && !refill && ++far % YIELD) await null; else await turn(); // (older pictures are made: he steps through the kept ones meanwhile)
+    // Let the browser catch up before the first visible frame. Drawn frames and background refills always yield.
+    if (running && !refill && left - step > last && ++batch < YIELD && real.now() - slice < SLICE_MS) await null;
+    else { await turn(); batch = 0; slice = real.now(); }
     running = true;
     if (goal != null && (goal < pos() - 0.5 || lost >= goal - KEEP)) { running = false; ch.port1.close(); return; } // (another one, behind or too near for what was left out: jump() goes on)
   }
@@ -618,6 +625,7 @@ const FILM = { off: false, ms: limits.ms, bytes: limits.video, open: limits.open
 let film = [], reel = null, view = null, drew = false, broke = 0;
 /** Nothing kept any more. all: the encoder too (not for a jump: a new one took up to 2.6 s until its first picture). */
 function cut(all = false) {
+  if (!jumping || all) clearPreview();
   for (const f of film) if (f.group.whole) drop(f);
   film = [];
   for (const n of KSC.nodes) n.remove();
@@ -884,8 +892,8 @@ function filmStep() {
   const r = real.now(), ms = Math.min(100, r - viewAt);
   viewAt = r;
   if (!view) return;
-  if (paused && !jumping && r - olderAt > 250) { olderAt = r; try { older(); } catch (e) { oops('older', e); } }
-  if (!paused && view.seen === view.f) {
+  if (paused && !jumping && !skipHold && drag == null && r - olderAt > 250) { olderAt = r; try { older(); } catch (e) { oops('older', e); } }
+  if (!paused && !skipHold && view.seen === view.f) {
     view.t += ms * speed;
     const f = kept(view.t, true);
     if (!f) { unview(); return; }
@@ -1010,50 +1018,73 @@ navigator.sendBeacon = () => false;
 try { if (navigator.serviceWorker) Object.defineProperty(navigator.serviceWorker, 'register', { configurable: true, value: () => new Promise(() => {}) }); } catch (e) { oops('service worker', e); }
 
 // ------------------------------------------------------------------- the recorded camera, zoom and own tank
-const CUT = 1500, HOLD = 120; // (farther than CUT in one step: it was put somewhere else, no gliding there; HOLD ms or more between two samples: it stood still)
+const CUT = 1500, HOLD = 120;
+// Shape-preserving Hermite slopes for uneven frame intervals. A short
+// recoil or a reversal mustn't pull a long, steady segment past its end.
+// a,b are neighbouring velocities (including angle changes in rad/ms).
+// Bound their time-weighted average by twice the slower speed.
+function motionSpeed(a, b, left, right) {
+  if (a * b <= 0) return 0;
+  return Math.sign(a) * Math.min(2 * Math.abs(a), 2 * Math.abs(b), Math.abs((left * a + right * b) / (left + right)));
+}
 /**
- * What was written down 20 times a second, and only when it had changed (a longer gap = it stood still): M = the times, C = `w` numbers each.
- * The recorder writes in the first frame 49 ms after the last sample: every 50 - 56 ms at 60 or 144 frames a second, every 62 - 80 at 25 - 48. All that is still moving.
+ * M = the times, C = `w` numbers each. Older files omit unchanged samples
+ * at ~20 Hz. Adaptive poses repeat the last stationary frame on departure.
  * -> f(t) = the numbers at `t` ms, a curve through the points. angle(j): number j goes round. place: the first three are one. cuts: ms at which it was put
  * somewhere else, however near (the own tank killed, back): a standing gap with one in it is no way from one place to the other.
  */
-function track(M, C, w, angle = () => false, place = true, cuts = null) {
+function track(M, C, w, angle = () => false, place = true, cuts = null, adaptive = false) {
   const n = M.length, v = (k, j) => C[k * w + j], cut = new Uint8Array(n);
-  for (let k = 0, c = 0; cuts && k + 1 < n; k++) {
-    while (c < cuts.length && cuts[c] <= M[k]) c++;
-    if (M[k + 1] - M[k] >= HOLD && c < cuts.length && cuts[c] <= M[k + 1]) cut[k] = 1;
+  for (let k = 0, c = 0; (cuts || adaptive) && k + 1 < n; k++) {
+    const gap = M[k + 1] - M[k] >= HOLD;
+    while (cuts && c < cuts.length && cuts[c] <= M[k]) c++;
+    if ((gap || adaptive) && cuts && c < cuts.length && cuts[c] <= M[k + 1]) cut[k] = 1;
+    if (adaptive && gap) {
+      for (let j = 0; j < w; j++) if (v(k, j) !== v(k + 1, j)) { cut[k] = 1; break; }
+    }
   }
   const far = (a, b) => cut[a] === 1 || (place && Math.hypot(v(b, 0) - v(a, 0), v(b, 1) - v(a, 1), v(b, 2) - v(a, 2)) > CUT);
   const turn = (d, j) => (angle(j) ? d - 2 * Math.PI * Math.round(d / (2 * Math.PI)) : d);
-  const near = (k) => k >= 0 && k + 1 < n && M[k + 1] - M[k] < HOLD && !far(k, k + 1);
+  const near = (k) => k >= 0 && k + 1 < n && M[k + 1] > M[k] && M[k + 1] - M[k] < HOLD && !far(k, k + 1);
   let i = 0;
-  const f = (t) => {
-    if (!n) return null;
+  const seek = (t) => {
     if (i >= n || M[i] > t) i = 0;
     while (i + 1 < n && M[i + 1] <= t) i++;
+  };
+  const f = (t) => {
+    if (!n) return null;
+    seek(t);
     const a = Array.from(C.subarray(i * w, i * w + w));
     if (i + 1 >= n || t <= M[i]) return a;
     const t1 = M[i + 1], t0 = t1 - M[i] < HOLD ? M[i] : t1 - 60;
     if (t <= t0 || far(i, i + 1)) return a;
     const s = (t - t0) / (t1 - t0), dt = t1 - t0, s2 = s * s, s3 = s2 * s;
-    // (its direction in each point from the ones beside it: straight lines between them would jerk 20 times a second)
+    const left = near(i - 1) && t0 === M[i], right = near(i + 1);
     return a.map((x, j) => {
       const d = turn(v(i + 1, j) - x, j);
-      const m0 = near(i - 1) && t0 === M[i] ? ((turn(x - v(i - 1, j), j) + d) / (t1 - M[i - 1])) * dt : 0;
-      const m1 = near(i + 1) ? ((d + turn(v(i + 2, j) - v(i + 1, j), j)) / (M[i + 2] - t0)) * dt : d;
+      const before = left ? turn(x - v(i - 1, j), j) : 0, after = right ? turn(v(i + 2, j) - v(i + 1, j), j) : 0;
+      let m0, m1;
+      if (adaptive) {
+        const l = left ? t0 - M[i - 1] : 0, r = right ? M[i + 2] - t1 : 0;
+        m0 = left ? motionSpeed(before / l, d / dt, l, dt) * dt : (i === 0 || cut[i - 1] ? d : 0);
+        m1 = right ? motionSpeed(d / dt, after / r, dt, r) * dt : (i + 2 === n || cut[i + 1] ? d : 0);
+      } else {
+        m0 = left ? ((before + d) / (t1 - M[i - 1])) * dt : 0;
+        m1 = right ? ((d + after) / (M[i + 2] - t0)) * dt : d;
+      }
       return x + (s3 - 2 * s2 + s) * m0 + (3 * s2 - 2 * s3) * d + (s3 - s2) * m1;
     });
   };
   // (is it known where it was then? Not before the first point, nor between its death and where it came back)
-  f.knows = (t) => { f(t); return n > 0 && t >= M[0] && !(i + 1 < n && t > M[i] + 60 && far(i, i + 1)); };
+  f.knows = (t) => { seek(t); return n > 0 && t >= M[0] && !(i + 1 < n && t > M[i] + 60 && far(i, i + 1)); };
   return f;
 }
-const camOwn = track(tape.camMs, tape.cam, 6, (j) => j > 2);
+const camOwn = track(tape.camMs, tape.cam, 6, (j) => j > 2, true, null, tape.adaptive);
 const zoomAt = track(tape.zoomMs, tape.zoom, 1, undefined, false);
 const fillAt = track(tape.fillMs, tape.fill, 1, undefined, false);
 const aimAt = track(tape.aimMs, tape.aim, 3, undefined, false);
 const dotAt = track(tape.dotMs, tape.dot, 1, undefined, false);
-const tankAt = track(tape.tankMs, tape.tank, 9, (j) => j > 6, true, tape.tankCuts);
+const tankAt = track(tape.tankMs, tape.tank, 9, (j) => j > 6, true, tape.tankCuts, tape.adaptive);
 /*
  * The camera goes ROUND his tank (it follows the turret): seen from the tank, turned with the camera, it stands almost still. A fast turn is up to 44 degrees between two points
  * (his flick at 1:43.3 of the matchmaking file, his report 2026-12-09 "the camera is somehow turning in a glitchy way"): a curve through the places cut across the circle
@@ -1080,7 +1111,7 @@ const camRel = (() => {
     const p = tankAt(t), [x, y] = turnZ(c[k * 6] - p[0], c[k * 6 + 1] - p[1], -c[k * 6 + 5]);
     out.set([x, y, p[0], p[1]], k * 4);
   }
-  return track(tape.camMs, out, 4, undefined, false);
+  return track(tape.camMs, out, 4, undefined, false, null, tape.adaptive);
 })();
 function camAt(t) {
   const c = camOwn(t);
@@ -1098,7 +1129,7 @@ const now = () => (started == null ? null : atStand(frameAt) - started);
 const WAY = { late: 30, soft: 200, far: 400 }; // (late: ms, so much later a tank is drawn than it sends its place, in its own game)
 const ways = new Map(((tape && tape.ways && tape.ways.ids) || []).map((id, k) => [id, { i: tape.ways.at[k], from: tape.ways.at[k], to: tape.ways.at[k + 1], t: NaN, on: 0, off: null, k: 0, last: null, seen: null, gun: null, aims: null }]));
 /*
- * A file recorded since 2026-12-09 has them as the recorder's game drew them, 20 times a second like his own (tape.seen). His game moved them with its physics between the
+ * A file recorded since 2026-12-09 has them as the recorder's game drew them (tape.seen). His game moved them with its physics between the
  * places it got: the recoil of a shot, the way a hull rocks, a turret as it turned. But WHERE it had them is a guess that drifts and is put right once a second (he: "now they are
  * a little like boats and they jump around more as well"), so the two are put together: where a tank is and which way it points = the curve through what was sent, how its
  * hull leans (forward / back, to a side: lean()) and its turret = as drawn. No place sent for long: all of it as drawn. Nothing drawn: the curve alone, as in an older file.
@@ -1106,7 +1137,7 @@ const ways = new Map(((tape && tape.ways && tape.ways.ids) || []).map((id, k) =>
 for (const [k, id] of ((tape && tape.seen && tape.seen.ids) || []).entries()) {
   const S = tape.seen, a = S.at[k], b = S.at[k + 1];
   if (!ways.has(id)) ways.set(id, { i: 0, from: 0, to: 0, t: NaN, on: 0, off: null, k: 0, last: null, seen: null, gun: null, aims: null });
-  ways.get(id).seen = track(S.ms.subarray(a, b), S.v.subarray(a * 9, b * 9), 9, (j) => j > 6, true, S.cuts.subarray(S.cutAt[k], S.cutAt[k + 1]));
+  ways.get(id).seen = track(S.ms.subarray(a, b), S.v.subarray(a * 9, b * 9), 9, (j) => j > 6, true, S.cuts.subarray(S.cutAt[k], S.cutAt[k + 1]), tape.adaptive);
 }
 /*
  * A Railgun's barrel at its shot: his game's guess of another turret was 4 degrees beside the beam half the time ("it looks like horizontal aimbot"), but the shot says where
@@ -1115,6 +1146,21 @@ for (const [k, id] of ((tape && tape.seen && tape.seen.ids) || []).entries()) {
  */
 const AIM = { before: 300, after: 500, most: 0.8, near: 150 };
 for (const [k, id] of ((tape && tape.aims && tape.aims.ids) || []).entries()) { const w = ways.get(id); if (w) w.aims = { i: tape.aims.at[k], from: tape.aims.at[k], to: tape.aims.at[k + 1], off: new Map() }; }
+// Sample the same path and lean as drive(), without advancing its live state.
+function shotPose(w, t) {
+  const s = seenAt(w, t);
+  if (!s) return null;
+  const way = wayAt({ i: w.i, from: w.from, to: w.to }, t - WAY.late);
+  return way && way.mix == null ? { p: way.p, q: lean(way.q, s.q), gun: s.gun } : s;
+}
+function shotPoint(n, t) {
+  const target = tape.aims.targets?.[n], point = Array.from(tape.aims.to.subarray(n * 3, n * 3 + 3));
+  if (!target) return point;
+  const w = ways.get(target);
+  const hit = target === tape.me?.join() ? seenAt({ seen: tankAt }, t) : w && shotPose(w, t);
+  if (!hit) return null;
+  return turned(hit.q, point).map((x, i) => hit.p[i] + x);
+}
 /** How far the turret of w is to be turned at t (radians), for the shots around it. */
 function shotTurn(w, t) {
   const A = w.aims, M = tape.aims.ms;
@@ -1127,12 +1173,21 @@ function shotTurn(w, t) {
     if (ts < t - AIM.after) continue;
     if (!A.off.has(n)) {
       // (what the replay draws at the shot: the hull as drive() makes it, the turret as it was drawn)
-      const s = seenAt(w, ts), far = s && wayAt({ i: w.i, from: w.from, to: w.to }, ts - WAY.late), way = far && far.mix == null ? far : null;
+      const s = shotPose(w, ts), point = s && shotPoint(n, ts);
       let d = 0;
-      if (s) {
-        const q = way ? lean(way.q, s.q) : s.q, p = way ? way.p : s.p, on = w.mount ? turned(q, w.mount) : [0, 0, 0], a = s.gun[0], b = turned(q, [-Math.sin(a), Math.cos(a), 0]);
-        const to = [0, 1].map((j) => tape.aims.to[n * 3 + j] - p[j] - on[j]); // (from where the turret sits on the hull)
-        if (Math.hypot(...to) > AIM.near && Math.hypot(b[0], b[1]) > 0.3) d = Math.atan2(-to[0], to[1]) - Math.atan2(-b[0], b[1]);
+      if (point) {
+        const { p, q, gun } = s, mount = w.mount || [0, 0, 0];
+        if (tape.adaptive) {
+          // The turret turns around the hull's up axis. Transform the hit into
+          // that frame before taking yaw, keeping the shot's elevation independent.
+          const local = turned([q[0], -q[1], -q[2], -q[3]], point.map((x, i) => x - p[i]));
+          const x = local[0] - mount[0], y = local[1] - mount[1];
+          if (Math.hypot(x, y) > AIM.near) d = Math.atan2(-x, y) - gun[0];
+        } else {
+          const on = turned(q, mount), b = turned(q, [-Math.sin(gun[0]), Math.cos(gun[0]), 0]);
+          const to = [0, 1].map(j => point[j] - p[j] - on[j]);
+          if (Math.hypot(...to) > AIM.near && Math.hypot(b[0], b[1]) > 0.3) d = Math.atan2(-to[0], to[1]) - Math.atan2(-b[0], b[1]);
+        }
         d -= 2 * Math.PI * Math.round(d / (2 * Math.PI));
         if (!(Math.abs(d) <= AIM.most)) d = 0;
       }
@@ -1284,6 +1339,7 @@ let own = null; // (the own tank in this frame)
 window.__tkHud = Object.assign(window.__tkHud || {}, {
   _hideStays: true, // (V: also after a jump back, which leaves the battle for a moment)
   _myEnd: tape.my, // (the line under the results: distance and damage taken can't be counted again)
+  _placingEnd: tape.placing,
   // (patch replayParts: the reload bar of the own tank; a file without it has none)
   reload: tape.fill.length ? () => { const t = now(); return t == null ? 1 : Math.min(1, Math.max(0, fillAt(t)[0])); } : undefined,
   // (patch replayScope: Shaft's outer reticle beside the middle, is the turret moving)
@@ -1530,7 +1586,7 @@ function gunAt(n, t) {
 /** Follow this one (the recorder: what he saw). Chosen by hand: the auto switch is off. */
 function follow(p, tell = true, byHand = true) {
   if (!p || dead || !playing) return;
-  if (byHand) auto = null;
+  if (byHand) { auto = null; watchRun.changes = []; }
   setView(1, p.me ? null : p.id);
   if (tell) hint(p.name);
 }
@@ -1539,77 +1595,183 @@ function next_(by) {
   const l = players(true), i = l.findIndex((p) => (who ? p.id === who : p.me));
   if (l.length) follow(l[i < 0 ? 0 : (i + by + l.length) % l.length]);
 }
-// the auto switch (F4): somebody else every few seconds, by chance, rather one with enemies around him. By the replay's clock. It knows what comes (tape.kills): rather one who's
-// about to kill somebody, and it stays for that; never one who dies in the next seconds (his words 2026-12-09: "switching to people who die pretty much the second it switches
-// to", "i don't mind seeing someone drive a little before they get into action")
-// (longest: while he goes on killing he stays so long; wreck, gone: after his death, after his tank is gone; life: nobody who dies within that, unless he kills somebody before;
-// ahead: a kill within that = worth going to, lead: but not so soon that it's over before one has looked; stay: so long after his kill; wait: his time is up, but his next kill is so near)
-const AUTO = { least: 8000, most: 14000, longest: 25000, near: 5000, wreck: 2200, gone: 700, idle: 8000, life: 7000, ahead: 12000, lead: 1500, stay: 2500, wait: 6000 };
-const fights = { died: new Map(), killed: new Map() }; // (by player: the moments, in order)
-{
-  const K = (tape && tape.kills) || { ids: [], ms: [], who: [], by: [] }, put = (m, k, t) => { const id = K.ids[k]; if (id == null) return; if (!m.has(id)) m.set(id, []); m.get(id).push(t); };
-  for (let i = 0; i < K.ms.length; i++) { put(fights.died, K.who[i], K.ms[i]); if (K.by[i] >= 0) put(fights.killed, K.by[i], K.ms[i]); }
+// the auto switch (F4). Look for a play with time to see it develop, then give it room to finish.
+// All times are on the replay clock. Only reconsider the view twice a second, even in a busy battle.
+const AUTO = { check: 500, early: 5500, least: 8000, quiet: 12000, longest: 25000, wreck: 2200, gone: 700, idle: 8000, life: 7000, ahead: 12000, lead: 1500, stay: 2500, wait: 6000 };
+const AUTO_VALUE = { kill: 5, stop: 10, taken: 4, back: 6, home: 17, gold: 18, hits: 7, lost: 7 };
+let auto = null, autoEvents = null;
+const fell = { at: null, deaths: new Map(), died: new Map() }; // (the scoreboard also catches deaths missing from the recording)
+
+/** Index once on first use, independently of the timeline's filters. No guesses for anonymous returns or gold pickups. */
+function autoPlays() {
+  const events = new Map(), K = tape.kills, M = tape.marks;
+  function add(id, t, k) {
+    if (!id || t < tape.from || t > tape.end) return;
+    if (!events.has(id)) events.set(id, []);
+    const e = { t, k };
+    events.get(id).push(e);
+    return e;
+  }
+  const drops = new Map(), carrying = new Map();
+  if (M) for (let i = 0; i < M.ms.length; i++) {
+    const k = KIND[M.kind[i]], id = M.ids[M.who[i]], t = M.ms[i];
+    if (k === 'round') carrying.clear();
+    if (!id || t < tape.from || t > tape.end) continue;
+    if (k === 'taken') carrying.set(id, t);
+    if (k === 'dropped') {
+      if (!drops.has(id)) drops.set(id, []);
+      drops.get(id).push(t);
+    }
+    if (AUTO_VALUE[k]) {
+      const e = add(id, t, k);
+      if (k === 'home') e.from = carrying.get(id);
+    }
+    if (k === 'home' || k === 'dropped') carrying.delete(id);
+  }
+  if (K) for (let i = 0; i < K.ms.length; i++) {
+    const t = K.ms[i], victim = K.ids[K.who[i]], killer = K.ids[K.by[i]];
+    // Drop and kill can arrive in either order. The carrier's view can tell this story too.
+    const stop = killer && drops.get(victim)?.some(ms => Math.abs(ms - t) <= 500);
+    if (stop) add(victim, t, 'lost');
+    add(killer, t, stop ? 'stop' : 'kill');
+  }
+  // Deaths include self-destructs. Stable sorting keeps a last shot before death at the same instant.
+  for (const [id, life] of LIVES) for (let i = 0; i < life.ms.length; i++) {
+    if (!life.on[i]) add(id, life.ms[i], 'death');
+  }
+  for (const list of events.values()) {
+    list.sort((a, b) => a.t - b.t);
+    let last = null;
+    for (const e of list) {
+      if (e.k === 'death') last = null;
+      if (e.k === 'kill' || e.k === 'stop') {
+        if (last && e.t - last.t <= HL.gap) last.multi = true;
+        last = e;
+      }
+    }
+  }
+  return events;
 }
-/** The first of these moments after t: so long until then (Infinity: none). */
-const until = (l, t) => { const x = (l || []).find((y) => y > t); return x == null ? Infinity : x - t; };
-let auto = null; // (on: { from, until: this one; seen: the last ones })
-const fell = { at: -1e9, deaths: new Map(), died: new Map() }; // (looked at last; how many deaths each had, when the last one was. Always: switched on, it has to know who's a wreck)
+
+/** The best moment in this life plus a smaller bonus for the rest of the sequence. */
+function autoPlay(id, t, current) {
+  const list = autoEvents.get(id) || [];
+  let a = 0, b = list.length;
+  while (a < b) { const i = (a + b) >> 1; if (list[i].t <= t - AUTO.stay) a = i + 1; else b = i; }
+  let best = 0, total = 0, next = Infinity, end = Infinity, recent = false, payoff = false, carrying = false;
+  for (let i = a; i < list.length; i++) {
+    const e = list[i], dt = e.t - t;
+    if (dt > AUTO.ahead) break;
+    if (e.k === 'death') { if (dt > 0) { end = dt; break; } recent = false; continue; }
+    if (dt <= 0) { recent = true; continue; }
+    if (e.from <= t || e.k === 'lost') carrying = true;
+    next = Math.min(next, dt);
+    if (dt >= AUTO.lead && e.k !== 'taken' && e.k !== 'lost') payoff = true;
+    // A few seconds of approach are ideal. A late cut spoils the shot, but the current view already has the buildup.
+    let timing = 1;
+    if (!current && dt < 3000) timing = dt < AUTO.lead ? 0.1 : 0.6;
+    if (dt > AUTO.wait) timing -= 0.7 * (dt - AUTO.wait) / (AUTO.ahead - AUTO.wait);
+    const value = (AUTO_VALUE[e.k] + (e.multi ? 8 : 0)) * timing;
+    best = Math.max(best, value); total += value;
+  }
+  return { score: best + 0.45 * (total - best), next, end, recent, payoff, carrying };
+}
+
 function setAuto(on) {
   if (dead || !playing || on === !!auto) return;
-  auto = on ? { from: 0, until: 0, seen: [] } : null;
-  if (on && now() != null) autoNext(now());
+  auto = on ? { from: -Infinity, check: -Infinity, seen: [] } : null;
+  if (!on) return;
+  if (!autoEvents) autoEvents = autoPlays();
+  if (now() != null && !jumping && !running) autoNext(now());
 }
-/** How much goes on around him: enemies, the closer the more (one beside him = 1). */
+
+/** Prefer a fight in front of the turret. Cap the bonus so a crowd can't drown out a flag capture. */
 function action(p, l) {
   const a = tanks.get(p.id), team = /_[AB]$/.test(p.team);
-  return l.reduce((n, x) => { const b = x.id !== p.id && !(team && x.team === p.team) && tanks.get(x.id); return b ? n + Math.max(0, 1 - Math.hypot(...a.p.map((y, i) => y - b.p[i])) / AUTO.near) : n; }, 0);
+  let score = 0;
+  for (const x of l) {
+    if (x === p || (team && x.team === p.team)) continue;
+    const b = tanks.get(x.id), dx = b.p[0] - a.p[0], dy = b.p[1] - a.p[1], d = Math.hypot(dx, dy, b.p[2] - a.p[2]);
+    const front = a.yaw == null ? 0 : Math.max(0, (dy * Math.cos(a.yaw) - dx * Math.sin(a.yaw)) / Math.max(1, d));
+    score += Math.max(0, 1 - d / 6000) * (1 + front);
+  }
+  return Math.min(3, score);
 }
+
 function autoNext(t) {
-  const all = players(), cur = all.find((p) => (who ? p.id === who : p.me));
-  const l = all.filter((p) => { const a = tanks.get(p.id); return a && Math.abs(t - a.t) < 250 && !(fell.died.get(p.id) >= a.since); });
-  // (what comes for him: his next kill, his death. Worth it: a kill he makes before he dies)
-  const soon = (p) => { const kill = until(fights.killed.get(p.id), t), end = until(fights.died.get(p.id), t); return { kill, end, makes: kill <= end && kill < AUTO.ahead }; };
-  let picks = l.filter((p) => p !== cur || eyes === 2);
-  const lives = picks.filter((p) => { const s = soon(p); return s.end >= AUTO.life || (s.makes && s.kill >= AUTO.lead); });
-  if (lives.length) picks = lives; // (all of them die in a moment: one of them then)
-  auto.from = t; auto.until = t + AUTO.least + Math.random() * (AUTO.most - AUTO.least);
-  if (!picks.length) { auto.until = t + 1000; return; }
-  const worth = picks.map((p) => { const s = soon(p); return (0.15 + action(p, l)) * (auto.seen.includes(p.id) ? 0.2 : 1) * (s.makes ? (s.kill < AUTO.lead ? 2 : 8) : t - tanks.get(p.id).moved > AUTO.idle ? 0.05 : 1); });
-  let x = Math.random() * worth.reduce((a, b) => a + b, 0), i = 0;
-  while (i < picks.length - 1 && (x -= worth[i]) > 0) i++;
-  const keep = Math.max(0, Math.min(3, l.length - 2));
-  auto.seen = keep ? [...auto.seen, picks[i].id].slice(-keep) : [];
-  const s = soon(picks[i]);
-  if (s.makes) auto.until = Math.max(auto.until, t + s.kill + AUTO.stay);
-  follow(picks[i], !window.__tkHud._allHidden, false);
+  auto.check = t + AUTO.check;
+  const all = players(), cur = eyes === 1 && all.find(p => who ? p.id === who : p.me), age = t - auto.from;
+  const live = all.filter(p => {
+    const a = tanks.get(p.id);
+    return a && Math.abs(t - a.t) < 250 && !(fell.died.get(p.id) >= a.since) && aliveAt(p.id, t) !== false;
+  });
+  const here = cur && live.includes(cur) && autoPlay(cur.id, t, true);
+  const first = auto.from === -Infinity, moving = here && t - tanks.get(cur.id).moved <= AUTO.idle;
+  if (here && !first && (here.recent || here.next <= 3000 || tape.end - t < 4000)) return;
+  let pick = null, fallback = null;
+  for (const p of live) {
+    if (p === cur) continue;
+    const s = autoPlay(p.id, t, false), idle = t - tanks.get(p.id).moved > AUTO.idle;
+    if (moving && idle && !s.score) continue; // Don't leave the only active tank just because its time is up.
+    if (s.end < AUTO.life && (s.end < 5000 || !s.payoff)) {
+      if (!fallback || s.end > fallback.end) fallback = { p, end: s.end };
+      continue;
+    }
+    const repeat = auto.seen.indexOf(p.id);
+    let score = s.score + (idle ? 0.1 : 1) * (action(p, live) + Math.random());
+    if (repeat >= 0) score *= 0.65 + 0.1 * repeat;
+    if (!pick || score > pick.score) pick = { p, score };
+  }
+  // Everyone is about to die and the camera has no living subject. Prefer the longest view available.
+  if (!pick && !here) pick = fallback;
+  if (!pick) return;
+  if (here && first && here.score >= 10 && here.score >= pick.score) { auto.from = t; return; }
+  if (here && !first && age < AUTO.longest) {
+    // Stay through a close fight. Only a much bigger play can interrupt it, or justify an early switch.
+    const busy = here.next <= AUTO.wait || here.carrying;
+    const margin = age < AUTO.least ? 11 : age < AUTO.quiet ? 4 : 0;
+    if (pick.score < here.score + Math.max(margin, busy ? 7 : 0)) return;
+  }
+  auto.from = t;
+  if (cur) auto.seen = [cur.id, ...auto.seen.filter(id => id !== cur.id)].slice(0, 3);
+  follow(pick.p, !window.__tkHud._allHidden, false);
 }
-/** Every frame: who died; time for somebody else? */
+
+/** Even with F4 off keep track of wrecks, so enabling it never lands on one. */
 function autoStep() {
   const t = now();
-  if (t == null || dead || !playing || jumping || running || paused || over || view) return;
-  const l = players();
-  if (Math.abs(t - fell.at) > 1500) { fell.deaths.clear(); fell.died.clear(); } // (a jump)
+  if (t == null || dead || !playing || jumping || running || paused || over || view || skipHold) return;
+  const sought = fell.at != null && (t < fell.at || t - fell.at > 1500);
+  if (sought) {
+    // The cached scoreboard can still predate the jump. Deaths in the skipped part aren't fresh wrecks.
+    fell.deaths.clear(); fell.died.clear();
+    asked.at = -Infinity;
+    if (auto) { auto.from = -Infinity; auto.check = t; auto.seen = []; }
+  }
   fell.at = t;
+  if (sought) return; // Give the game a frame to draw the tanks at the destination.
+  const l = players();
   for (const p of l) { if (p.deaths > fell.deaths.get(p.id)) fell.died.set(p.id, t); fell.deaths.set(p.id, p.deaths); }
   if (!auto) return;
-  if (t < auto.from) { auto.from = t; auto.until = t + AUTO.least; } // (a jump back)
-  const cur = l.find((p) => (who ? p.id === who : p.me)), a = cur && tanks.get(cur.id), died = a && fell.died.get(cur.id);
-  const over_ = !a || t - a.t > AUTO.gone || (died >= auto.from && t - died > AUTO.wreck);
-  // (his time is up: not while he killed somebody a moment ago or is about to)
-  if (over_ ? t - auto.from < 1000 : t < auto.until || (t - auto.from < AUTO.longest && until(fights.killed.get(cur.id), t - AUTO.stay) < AUTO.stay + AUTO.wait)) return;
+  const cur = l.find(p => who ? p.id === who : p.me), a = cur && tanks.get(cur.id);
+  const life = a && LIVES.get(cur.id), i = life ? lifeIndex(life, t) : -1;
+  const died = i >= 0 && !life.on[i] ? life.ms[i] : a && fell.died.get(cur.id);
+  const wreck = a && died >= a.since, gone = !a || t - a.t > AUTO.gone;
+  if (wreck && t - died < AUTO.wreck && !gone) return;
+  if (t < auto.check || (!wreck && !gone && t - auto.from < AUTO.early)) return;
   autoNext(t);
 }
 // ------------------------------------------------------------------- highlights (stage 5, notes/replay.md "Stage 5")
 // Markers on the timeline: what the watched player did (the one followed, else the recorder; as the spectator whoever was followed last): his kills, deaths, multi kills (kills
 // with at most HL.gap between them), multi hits; and what's everybody's: flags brought home, taken / dropped / returned, the gold box, the round's end (replay-tape.js highlights).
 // Each kind has its switch in the star's menu, kept for the next replay and after a restart (say 'marks'). A click on a marker, Up / Down: to HL.lead before it.
-const MARKS = [['kills', 'Kills', 1, false], ['deaths', 'Deaths', 1, false], ['multi', 'Multi kills', 1, true], ['hits', 'Multi hits', 1, true],
+const MARKS = [['kills', 'Kills', 1, false], ['deaths', 'Deaths', 1, false], ['multi', 'Kill streaks', 1, true], ['hits', 'Multi-hits', 1, true],
   ['home', 'Flags captured', 0, true], ['flags', 'Flags taken, dropped, returned', 0, false], ['gold', 'Gold boxes', 0, true], ['full', 'Teams full', 0, true], ['thin', 'Teams no longer full', 0, true], ['round', 'Round end', 0, true]]; // ([key, its name, 1 = the watched player's, on at first]; kills / deaths off at first: his wish 2026-12-10)
 const MARK_ON = Object.fromEntries(MARKS.map(([k, , , on]) => [k, T && T.marks && typeof T.marks[k] === 'boolean' ? T.marks[k] : on])), MARK0 = JSON.stringify(Object.fromEntries(MARKS.map((m) => [m[0], m[3]])));
 // (lead: ms before it a jump lands; gap: ms between two kills of a multi kill; near: px the mouse may be beside a marker; back: so long after a highlight he's still on it (Up = the one before); group: ms, markers this close say what they are together)
 const HL = { lead: 3000, gap: 4000, near: 6, back: 1500, group: 1000 };
 const KIND = ['taken', 'home', 'back', 'dropped', 'gold', 'round', 'hits', 'full', 'thin']; // (replay-tape.js MARK; full / thin: Railgun Master's teams, n = Alfa x 64 + Bravo)
-const NTH = ['', '', 'Double', 'Triple', 'Quadruple', 'Quintuple'];
+
 /** Whose highlights: the followed player, else the recorder. */
 const watched = () => who || ME || ((players().find((p) => p.me) || {}).id) || null;
 const nameOf = (id) => { if (!id) return ''; const p = players().find((x) => x.id === id); return p ? p.name : (tape.names && tape.names[id]) || ''; };
@@ -1640,8 +1802,8 @@ function markText(m) {
   const n = nameOf(m.by), did = { taken: 'took', home: 'captured', back: 'returned', dropped: 'dropped' }[m.what];
   if (m.k === 'kills') return nameOf(m.other) ? `Killed ${nameOf(m.other)}` : 'Kill';
   if (m.k === 'deaths') return nameOf(m.other) ? `Killed by ${nameOf(m.other)}` : 'Died';
-  if (m.k === 'multi') return NTH[m.n] ? `${NTH[m.n]} kill` : `${m.n} kills`;
-  if (m.k === 'hits') return NTH[m.n] ? `${NTH[m.n]} hit` : `${m.n} tanks hit`;
+  if (m.k === 'multi') return `${m.n}-kill streak`;
+  if (m.k === 'hits') return `${m.n} tanks hit in one shot`;
   if (m.k === 'round') return 'Round over';
   if (m.k === 'full' || m.k === 'thin') { const a = m.n >> 6, b = m.n & 63, bravo = ((players().find((p) => p.me) || {}).team || '').endsWith('_B'); return `${m.k === 'full' ? 'Teams full' : 'Teams no longer full'}  ${bravo ? b : a} v ${bravo ? a : b}`; } // (his team first)
   if (m.k === 'gold') return n ? `${n} took the gold box` : 'Gold box taken';
@@ -2009,7 +2171,7 @@ function outside(s) {
   return { p: [own[0] + x, own[1] + y, own[2] + 1500], r: [-0.6, 0, s.r[2]] };
 }
 /** The spectator's view (2), back to the followed player's (1); from that one: the recorder's. */
-function setEyes(n) { auto = null; setView(n, n === 1 && eyes === 1 ? null : who); }
+function setEyes(n) { auto = null; watchRun.changes = []; setView(n, n === 1 && eyes === 1 ? null : who); }
 /** A jump the player didn't ask for: without the bar. */
 function quietly(to) { const q = !jumping || !!refill; if (q) hush = true; jump(to, true); if (q && jumping) hush = true; } // (again after it: leaving the making of older pictures (leave) took it away)
 /** Every frame, before the game's: the spectator's camera goes on, by the real clock. */
@@ -2098,7 +2260,7 @@ function tabKey(down) {
   if (tabTook && !scoreMenu && spot && !turn && lockMouse) { turn = { down: false, from: 0, x: 0, y: 0, cx: 0, cy: 0, way: 0, locked: false }; takeMouse(); }
   tabTook = false;
 }
-window.addEventListener('blur', () => { closeScoreMenu(); slide = false; tabTook = false; timelineKey = ''; held.clear(); endTurn(); });
+window.addEventListener('blur', () => { closeScoreMenu(); cancelDrag(); finishSkip(); tabTook = false; timelineKey = ''; held.clear(); endTurn(); });
 // (another size: the game's picture is empty until it draws again, the kept ones don't fit. The client lays its HUD out again a moment later, by the replay's clock: standing still, that never comes)
 let sized = 0;
 window.addEventListener('resize', () => {
@@ -2122,6 +2284,7 @@ for (const k of [...KEYS, ...MOUSE]) {
       if (k === 'keydown') key(e);
       else if (k === 'keyup') {
         held.delete(e.code);
+        if (skipHold && skipHold.key === e.code) finishSkip();
         if (e.code === 'KeyT') {
           const tap = timelineKey === 'tap';
           timelineKey = '';
@@ -2134,6 +2297,20 @@ for (const k of [...KEYS, ...MOUSE]) {
   }, { capture: true, passive: false });
 }
 const VIEWS = { F1: 1, F2: 2 }, ESC_MS = 3000;
+// A tap seeks immediately. During key repeat move the timeline every 5 s increment, but rebuild
+// only for the final target. Also finish if a keyup is lost (e.g. focus moved into a search box).
+function repeatSkip(key) {
+  const to = (skipHold ? skipHold.to : here()) + (key === 'ArrowLeft' ? -5000 : 5000);
+  const request = skipHold = { key, to: Math.min(tape.end, Math.max(tape.from, to)) };
+  if (!jumping) { tick(); sound(); }
+  real.timeout(() => { if (skipHold === request) finishSkip(); }, 180);
+}
+function finishSkip() {
+  if (!skipHold) return;
+  const to = skipHold.to;
+  skipHold = null;
+  jump(to);
+}
 const KEY = { Space: toggle, ArrowLeft: () => jump(here() - 5000), ArrowRight: () => jump(here() + 5000), Comma: () => nudge(-1000 / 60), Period: () => nudge(1000 / 60), ArrowUp: () => markJump(-1), ArrowDown: () => markJump(1), Backspace: () => toCue() };
 function key(e) {
   if (scoreMenu) { closeScoreMenu(); if (e.code === 'Escape') return; }
@@ -2159,7 +2336,8 @@ function key(e) {
   if (/Enter$/.test(e.code) && nextUp && !e.repeat) { goNext(); return; }
   if (WAYS[e.code] || e.code === 'KeyQ' || e.code === 'KeyE') { if (!e.metaKey) held.add(e.code); return; }
   if (!KEY[e.code] || (e.ctrlKey && !(spot && held.has('ControlLeft'))) || e.altKey || e.metaKey || (e.repeat && e.code === 'Space')) return;
-  KEY[e.code]();
+  if (e.repeat && (e.code === 'ArrowLeft' || e.code === 'ArrowRight') && playing && !dead) repeatSkip(e.code);
+  else { finishSkip(); KEY[e.code](); }
   wake();
 }
 
@@ -2360,29 +2538,80 @@ const COVER = `:host { position: fixed; inset: 0; z-index: 2147483646; backgroun
 :host([on]) { display: block }
 canvas { position: absolute; inset: 0; width: 100%; height: 100%; animation: grey .25s .15s both }
 .dots { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 12px; animation: in .25s .15s both }
+:host([preview]) canvas { animation: none }
+:host([preview]) .dots { inset: auto 24px 84px auto; transform: scale(.65); animation-delay: .4s }
+:host([scrub]) .dots { display: none }
 .dots i { width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 8px rgba(0,0,0,.5); animation: dot 1s infinite ease-in-out both }
 .dots i:nth-child(2) { animation-delay: .15s } .dots i:nth-child(3) { animation-delay: .3s }
 @keyframes grey { to { filter: grayscale(1) brightness(.5) } }
 @keyframes in { from { opacity: 0 } }
 @keyframes dot { 0%, 70%, 100% { transform: scale(.6); opacity: .45 } 35% { transform: scale(1); opacity: 1 } }`;
-let cover = null;
-function coverOn() {
-  const c = (view && view.pic) || battleCanvas();
-  if (!c || !c.width) return;
+let cover = null, preview = null;
+function makeCover() {
   if (!cover) {
     const host = document.createElement('div'), root = host.attachShadow({ mode: 'open' });
     root.innerHTML = `<style>${COVER}</style><canvas></canvas><div class="dots"><i></i><i></i><i></i></div>`;
     cover = { host, pic: root.querySelector('canvas') };
     document.documentElement.append(host);
   }
+}
+// Borrow a complete group from the rewind cache while the game seeks to the exact time.
+// Scrubbing can share a decoded group with paused frame stepping. Only release our own.
+function clearPreview(replacing = false) {
+  if (!preview) return;
+  const g = preview.group;
+  preview = null;
+  if (!view || !view.open.has(g)) forget(g);
+  if (replacing) return;
+  cover.host.toggleAttribute('preview', false);
+  cover.host.toggleAttribute('scrub', false);
+  if (!jumping) cover.host.toggleAttribute('on', false);
+  sound();
+}
+function canPreview(g) {
+  if (!reel || FILM.off) return false;
+  if (g.whole) return g.ready;
+  // Never flush an encoder for a preview. An incomplete group could still be changing under the decoder.
+  return window.VideoDecoder && g.list.length === FILM.group && g.list.every(x => x.chunk)
+    && g.list.length * reel.w * reel.h * 4 <= FILM.open;
+}
+function previewFrame(f) {
+  if (!f || !canPreview(f.group)) { clearPreview(); return; }
+  if (preview === f) return;
+  const g = f.group;
+  makeCover();
+  if (preview && preview.group !== g) clearPreview(true);
+  preview = f;
+  sound();
+  function display() {
+    if (preview !== f || !g.ready || (!jumping && drag == null)) return;
+    const p = g.pics.get(f.n);
+    if (!p) return;
+    if (cover.pic.width !== reel.w) cover.pic.width = reel.w;
+    if (cover.pic.height !== reel.h) cover.pic.height = reel.h;
+    cover.pic.getContext('2d').drawImage(p, 0, 0);
+    cover.host.toggleAttribute('preview', true);
+    cover.host.toggleAttribute('scrub', !jumping);
+    cover.host.toggleAttribute('on', true);
+  }
+  if (g.ready) display();
+  else { develop(g); reel.work.then(display); }
+}
+function coverOn(f = null) {
+  const c = (view && view.pic) || battleCanvas();
+  if (!c || !c.width) return;
+  makeCover();
+  if (f && f === preview && f.group.ready) { cover.host.toggleAttribute('scrub', false); return; }
+  clearPreview();
   // (what the game drew is only there right after it drew, and it only draws when time goes by. Paused, 1 ms is under its frame limit: look = drawn anyway)
   if (!view || !view.pic) { running = false; look = true; drew = false; vBase += 1; frames(); }
   cover.pic.width = c.width; cover.pic.height = c.height;
   cover.pic.getContext('2d').drawImage(c, 0, 0);
   cover.host.toggleAttribute('on', true);
+  if (f) previewFrame(f);
 }
 /** Gone once the new picture is on the screen. */
-function coverOff() { if (cover) real.raf(() => real.raf(() => { if (!jumping) cover.host.toggleAttribute('on', false); })); }
+function coverOff() { if (cover) real.raf(() => real.raf(() => { if (!jumping && !(drag != null && preview)) { clearPreview(); cover.host.toggleAttribute('on', false); } })); }
 
 let pressed = false; // (the mouse button went down on the picture, not on the bar)
 let hover = null; // (the time the mouse is over on the timeline, for its label)
@@ -2571,8 +2800,13 @@ function pinColour(m) {
   return (m.side === 1) !== (legacy && !b) ? '#4aa3ff' : '#ff5a4a';
 }
 const PIN_SHAPE = { home: 'f', flags: 'f', gold: 'g', round: 'r', full: 'u', thin: 'd' }, PIN_RANK = ['kills', 'deaths', 'hits', 'multi', 'flags', 'home', 'full', 'thin', 'gold', 'round'];
+function cancelDrag() {
+  if (!jumping) clearPreview();
+  slide = pressed = false; drag = scroll = null;
+  if (bar) bar.snap = null;
+}
 function mouse(k, e) {
-  if (k === 'pointercancel') { slide = false; drag = scroll = null; pressed = false; return; }
+  if (k === 'pointercancel') { cancelDrag(); return; }
   if (k === 'wheel' && timelineKey) timelineKey = 'wheel';
   // (the spectator looks around: not for the bar. The mouse is put back where it was afterwards: not a move either)
   if (turn && (k === 'mousemove' || k === 'pointermove')) {
@@ -2620,7 +2854,10 @@ function mouse(k, e) {
   if (k === 'pointermove') {
     inside = way.includes(bar.host);
     // (pressed on a highlight: its jump, unless the mouse goes on from there)
-    if (drag != null && !(bar.snap && Math.abs(e.clientX - bar.downX) <= 3)) { bar.snap = null; drag = timeAt(e); }
+    if (drag != null && !(bar.snap && Math.abs(e.clientX - bar.downX) <= 3)) {
+      bar.snap = null; drag = timeAt(e);
+      if (!jumping) previewFrame(kept(drag));
+    }
     if (scroll) moveScroll(e);
     const over_ = drag == null && !slide && !scroll && way.includes(bar.line) && !way.includes(bar.zoom);
     hover = over_ ? timeAt(e) : null;
@@ -2683,7 +2920,9 @@ function draw() {
   if (!on) { hover = null; bar.near = null; openMenu(''); bar.volume.classList.remove('on'); bar.menu.classList.remove('on'); bar.views.classList.remove('on'); bar.people.classList.remove('on'); bar.see.classList.remove('on'); bar.hl.classList.remove('on'); if (bar.root.activeElement) bar.root.activeElement.blur(); shown = ''; return; }
   if (menu === 'players') drawPlayers();
   drawNext();
-  const len = tape.end - tape.from || 1, at = Math.min(len, Math.max(0, (view ? view.f.t : pos()) - tape.from)), stands = paused || (over && !view), to = Math.min(len, drag != null ? drag - tape.from : goal != null && !refill ? goal - tape.from : at); // (refill: the run behind a kept picture isn't where he is)
+  const len = tape.end - tape.from || 1, at = Math.min(len, Math.max(0, (view ? view.f.t : pos()) - tape.from)), stands = paused || (over && !view);
+  const target = drag ?? skipHold?.to ?? (refill ? null : goal); // The background refill never moves the playhead.
+  const to = target == null ? at : Math.min(len, target - tape.from);
   followView(to + tape.from);
   const [va, vb] = viewOf(), X = (x) => ((x + tape.from - va) / (vb - va || 1)) * 100, vSign = zoom ? `${Math.round(va)} ${Math.round(vb)}` : ''; // (X: where on the line, %, ms from the start)
   // (the label: at a highlight what it is, at its moment)
@@ -2778,9 +3017,43 @@ function draw() {
 // can set the speed, toggle autoplay, toggle that the current replay just repeats on end, and toggle shuffle play in the playlist"; the rest left to the sketch: notes/replay-stage6-prompt.md)
 const NEXT = { ms: 5000, ahead: 30000 }; // (the countdown at the end; the next one's game script made ready in the last 30 s)
 let shelf = null, nextUp = null, readied = null; // (nextUp: Autoplay's next one at the end { card, left: ms, run: counting down, at: real time of the last frame, going })
+const watchRun = { queue: [], seeking: false, data: T.watch || { items: [] } };
+function saveMoments() {
+  if (!T.id || !T.moments) return;
+  ipcRenderer.invoke('tk:rp-watch', T.id, { from: tape.from, items: watchRun.data.items }).then(ok => {
+    if (!ok) hint('Could not save this moment');
+  }).catch(() => hint('Could not save this moment'));
+}
+function watchPlay(points) {
+  if (!playing || dead || !points.length) return;
+  watchRun.seeking = true;
+  try {
+    const p = points[0];
+    watchRun.queue = p.end > p.at ? points.slice() : [];
+    watchRun.changes = p.changes?.slice() || [];
+    if (p.id) { auto = null; setView(1, p.id === ME ? null : p.id); }
+    paused = false;
+    if (p.at > here() && p.at - here() < 250 && !view && !jumping) { tick(); sound(); }
+    else jump(p.at, true);
+    wake();
+  } finally { watchRun.seeking = false; }
+}
+function watchStep() {
+  if (!T.moments || !playing || jumping || dead) return;
+  while (watchRun.queue.length && watchRun.changes?.length && here() >= watchRun.changes[0].at) {
+    const next = watchRun.changes.shift();
+    if (!auto && eyes === 1) setView(1, next.id === ME ? null : next.id);
+  }
+  if (watchRun.queue.length && here() >= watchRun.queue[0].end) {
+    watchRun.queue.shift();
+    if (watchRun.queue.length) watchPlay(watchRun.queue);
+    else { if (!paused && !over) toggle(); hint('End of clip'); }
+  }
+}
 function shelfBuild() {
   if (shelf || !document.documentElement) return;
   shelf = shelfMake({ id: (T && T.id) || '', T: T || {}, say, invoke: (ch, ...a) => ipcRenderer.invoke(ch, ...a), speed: () => speed, still: () => paused || over || dead || !playing || !!view,
+    watch: T.moments && { data: watchRun.data, now: () => Math.round(here()), save: saveMoments, play: watchPlay, ready: () => playing && !dead },
     changed: () => tellEsc(), later: (fn, ms) => real.timeout(fn, ms), now: () => real.now(), wall: () => real.Date.now() });
 }
 if (ipcRenderer.on) {
@@ -2788,7 +3061,12 @@ if (ipcRenderer.on) {
   ipcRenderer.on('tk:rp-panel', () => { if (shelf) shelf.setOpen(true); }); // (the main menu's REPLAYS while this one plays)
 }
 /** The speed the replay before had (the manager, Autoplay): once it plays (the loading runs at its own pace). */
-function carried() { const x = T && T.carry && Number(T.carry.speed); if (x && x !== 1 && x >= 0.1 && x <= 2) setSpeed(x); }
+function carried() {
+  const x = T && T.carry && Number(T.carry.speed);
+  if (x && x !== 1 && x >= 0.1 && x <= 2) setSpeed(x);
+  const p = T.startAt === 'best' ? T.moments?.best : T.startAt;
+  if (p) real.timeout(() => watchPlay([{ ...p, at: T.startAt === 'best' ? p.at - 4000 : p.at, end: T.startAt === 'best' ? 0 : p.end }]), 0);
+}
 /** The bar fits in left of the panel, also while it slides (it lies over the replay, which is never resized: that rebuilds the game's HUD). */
 function roomStep() {
   const w = window.innerWidth || 0, edge = shelf ? shelf.edge() : w, r = Math.max(0, Math.round(w - edge));
@@ -2800,6 +3078,7 @@ function roomStep() {
 /** The replay is over (its results are up): Repeat = from its start at once; Autoplay = the next one in 5 s. */
 function ended() {
   if (!shelf || dead) return;
+  if (watchRun.queue.length) { watchRun.queue = []; return; }
   if (shelf.sw.repeat) { real.timeout(() => { if (over && !dead) jump(tape.from); }, 0); return; }
   const c = shelf.nextCard();
   nextUp = c ? { card: c, left: NEXT.ms, run: true, at: real.now(), going: false } : null;
@@ -2826,6 +3105,7 @@ async function goNext() {
 }
 /** Every frame: the countdown (it waits while a menu, the players popup or a note is open), its next one ready ahead, the panel's playing sign. */
 function shelfStep() {
+  watchStep();
   if (!shelf) return;
   shelf.tick();
   if (nextUp) {
@@ -2959,7 +3239,14 @@ function shelfMake(o) {
 :host([on]) { transform: none; visibility: visible; transition: transform .15s ease-out }
 .panel { position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: 20px; background: linear-gradient(180deg, rgba(16,38,54,.86), rgba(6,20,31,.92)); backdrop-filter: blur(14px) saturate(140%); border: 1px solid rgba(160,205,235,.16); box-shadow: 0 14px 40px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.07) }
 .head { position: relative; z-index: 5; display: flex; flex-direction: column; gap: 10px; padding: 14px 12px 10px 14px } /* (above the list: its menus over the cards' buttons) */
-.top { position: relative; display: flex; align-items: center; gap: 4px } .top b { flex: 1; font-size: 15px; font-weight: 600; letter-spacing: .02em }
+.top { position: relative; display: flex; align-items: center; gap: 4px }
+.shelfTitle { display:flex; flex:1; align-items:center; gap:12px }
+.shelfTitle b { font-size:15px; font-weight:600; letter-spacing:.02em }
+.currentMoments { display:flex; align-items:center; gap:6px; height:28px; padding:0 10px 0 8px; border:1px solid #8cc9ed3b; border-radius:8px; background:#8cc9ed0d; color:#c3e4f6; cursor:pointer; font:inherit; font-size:12px; font-weight:600 }
+.currentMoments svg { stroke-linecap:round; color:#80d2ff }
+.currentMoments:hover { background:#8cc9ed24; color:white }
+.currentMoments[aria-pressed=true] { border-color:#76ff3352; background:#76ff3324; color:#afff88 }
+.currentMoments[aria-pressed=true] svg { color:inherit }
 [data-act] { cursor: pointer }
 [data-act=x], [data-act=filter] { width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #9fc3da } [data-act=x]:hover, [data-act=filter]:hover, [data-act=filter].open { color: #fff; background: rgba(160,205,235,.15) }
 [data-act=filter].on { color: #76ff33 }
@@ -2983,6 +3270,56 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
 /* (scrollbar-gutter: the scroll bar's room is always kept: without it a list short enough not to scroll (a search, few replays) had its cards 10 px wider and their pictures bigger: his report 2026-12-12, "the size of the replays in the panel seems to be changing") */
 .list { flex: 1; overflow-y: auto; scrollbar-gutter: stable; padding: 2px 8px 8px; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(160,205,235,.3) transparent }
 .empty { padding: 28px 16px; text-align: center; line-height: 1.5; color: #8fb2c6 }
+.tools { display:flex; gap:5px; flex-wrap:wrap; margin:4px 0 8px; align-items:center }
+.tools button,.moment { color:#dcebf4; font:inherit; border:0; border-radius:8px; background:#9ecdeb16; cursor:pointer; padding:7px 9px }
+.tools button { flex:auto; font-size:12px }
+.tools button:hover,.moment:hover,.tools button.chosen { background:#76ff3324; color:#afff88 }
+.tools button:disabled,.moment:disabled { opacity:.45; cursor:default }
+.moment { display:block; width:100%; text-align:left; overflow-wrap:anywhere; margin-bottom:4px }
+.tools .moment { flex:1; min-width:0; margin:0 }
+.caption { font-size:12px; color:#98bace; padding:7px 1px }
+.heatHead { display:flex; gap:8px; justify-content:space-between; font-variant-numeric:tabular-nums }
+.heatHead span:first-child,.heatInfo .player,.heatInfo .play,.heatInfo .also span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.heatHead span:last-child { flex:none }
+.heat { height:68px; margin:4px 0 0; display:flex; align-items:end }
+.heat button { padding:0; border:0; min-width:0; flex:1; cursor:pointer; height:100%; background:linear-gradient(to top, var(--ink,#64daba) var(--level), #91c6ee0c var(--level)) left / calc(100% - 1px) 100% no-repeat; border-radius:2px }
+.heat button:hover,.heat button:focus-visible { filter:brightness(1.4); outline:1px solid #ffffff80 }
+.flagRuns summary { cursor:pointer; padding:6px 0; color:#bad8e9 }
+.heatInfo { box-sizing:border-box; height:84px; margin:9px 0; padding:9px 11px; display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:20px 20px 16px; gap:5px; align-items:center; background:#05121c91; border-radius:10px; font-size:12px; color:#a0bed1; font-variant-numeric:tabular-nums }
+.heatInfo .who,.heatInfo .also { display:flex; align-items:center; gap:7px; min-width:0 }
+.heatInfo .team { flex:none; margin:0; min-width:24px; text-align:center; background:color-mix(in srgb,currentColor 14%,transparent); border-radius:5px; font-size:11px; padding:2px 6px; font-weight:600 }
+.heatInfo .team:empty { display:none }
+.heatInfo .player { color:#e4f2fb; font-weight:600 }
+.heatInfo .seek { margin-left:auto; flex:none; color:#b5d3e6; font-size:11px }
+.heatInfo .play { color:#fff; font-size:14px; font-weight:600; line-height:19px }
+.heatInfo .also { align-self:stretch; font-size:11.5px }
+.heatInfo .also small { flex:none; font-size:inherit; color:#829fb3 }
+.pages { order:-1; display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:2px; margin:0; padding:3px; border-radius:10px; background:#05121c99 }
+.head .top { order:-2 }
+.pages button { min-width:0; padding:8px 0; background:none; font-weight:600; white-space:nowrap }
+.scope { position:relative; display:grid; grid-template-columns:1.08fr .55fr 1.3fr 1.45fr .68fr; gap:3px; margin:0 }
+.scope .split { display:flex; align-self:stretch; min-width:0 }
+.scope .split button { padding:6px 0; white-space:nowrap }
+.scope .split button:first-child { flex:1; border-radius:8px 0 0 8px }
+.scope .split .arrow { flex:0 0 22px; border-radius:0 8px 8px 0; border-left:1px solid #a1cce523 }
+.scope .split .arrow[aria-expanded=true] { color:white; background:#9ac8ef36 }
+.scope .split .arrow.filtered { color:#ffce72 }
+.scope [aria-expanded=false]::after { content:' ▾' }
+.scope [aria-expanded=true]::after { content:' ▴' }
+.scope > button:first-child { border:1px solid #88b8d64d }
+.scope > button { padding:6px 1px }
+.scope .amounts { position:absolute; top:100%; translate:-50% 0; width:130px; box-sizing:border-box; padding:5px; max-height:min(216px,36vh); overflow:auto; scrollbar-width:thin; background:#0b202f; border:1px solid #94bfdd42; border-radius:11px; box-shadow:0 12px 26px #0007; opacity:0; transform:translateY(-3px); visibility:hidden; pointer-events:none; transition:opacity .11s,transform .11s,visibility 0s .11s }
+.scope .amounts.open { opacity:1; transform:none; visibility:visible; pointer-events:auto; transition-delay:0s }
+.scope .amounts button { display:flex; gap:9px; align-items:center; width:100%; text-align:left; padding:7px 9px; background:none }
+.scope .amounts button::before { content:''; flex:none; width:13px; height:13px; border-radius:4px; border:1px solid #8eacbf; font:700 12px/13px "Segoe UI",sans-serif; text-align:center }
+.scope .amounts [aria-checked=true]::before { content:'✓'; background:#76db46; border-color:#76db46; color:#102432 }
+.scope .amounts [aria-checked=mixed]::before { content:'−'; color:#afff88; border-color:#76db46 }
+.scope .amounts button:first-child { border-bottom:1px solid #94bfdd29; border-radius:6px 6px 0 0; margin-bottom:3px }
+.scope .amounts button:hover,.scope .amounts button:focus-visible { background:#9ac8ef20; color:white }
+@media (prefers-reduced-motion:reduce) { .scope .amounts { transition:none } }
+.moment small { display:block; font-size:11.5px; margin-top:3px; color:#98bace }
+.tools .forget { flex:none; min-width:30px }
+.tools .forget:hover { color:#ffa49c; background:#ff756422 }
 .card { position: relative; display: flex; gap: 10px; padding: 6px; border-radius: 10px; cursor: pointer }
 .card:hover, .card.hot { background: rgba(160,205,235,.08) }
 .card.playing { cursor: default; background: rgba(118,255,51,.07); box-shadow: inset 3px 0 0 #76ff33 }
@@ -3033,14 +3370,14 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
     star: 'M8 1.900l1.800 3.800 4.100.5-3 2.900.8 4.100L8 11.200l-3.700 2 .8-4.100-3-2.900 4.100-.5z', pen: 'M10.500 2.500l3 3L6 13H3v-3z', bin: 'M3 4.500h10M6.500 4.500V3h3v1.500M4.500 4.500l.7 9h5.600l.7-9', filter: 'M2.500 3.500h11l-4.300 5v4.300l-2.400 1.200V8.500z' };
   const icon = (n) => `<svg viewBox="0 0 16 16"><path d="${ICONS[n]}"/></svg>`;
   const GROUPS = [['all', 'Default'], ['fav', 'Favourites'], ['friends', 'Friends']];
-  const SHOWS = [['showLeft', 'Battles you left'], ['showZero', 'Score 0']]; // (the filter: shown or not, kept with the panel's switches)
+  const SHOWS = [['showLeft', 'Battles you left'], ['showZero', 'Score 0'], ['showOther', 'Other accounts']]; // (the filter: shown or not, kept with the panel's switches)
   const leftOf = (c) => !c.result || c.result === 'left', zeroOf = (c) => !!c.mine && c.mine.score === 0; // (left: the match history's rule, no result = left)
   const T = o.T || {}, carry = T.carry || {}, legacy = !!T.legacy;
-  const sw = { open: !!o.alone || !!(T.shelf && T.shelf.open), group: (T.shelf && T.shelf.group) || 'all', auto: !!(T.shelf && T.shelf.auto), repeat: !!(T.shelf && T.shelf.repeat), shuffle: !!(T.shelf && T.shelf.shuffle), showLeft: !(T.shelf && T.shelf.showLeft === false), showZero: !(T.shelf && T.shelf.showZero === false) };
+  const sw = { open: !!o.alone || !!(T.shelf && T.shelf.open), group: (T.shelf && T.shelf.group) || 'all', auto: !!(T.shelf && T.shelf.auto), repeat: !!(T.shelf && T.shelf.repeat), shuffle: !!(T.shelf && T.shelf.shuffle), showLeft: !(T.shelf && T.shelf.showLeft === false), showZero: !(T.shelf && T.shelf.showZero === false), showOther: T.shelf?.showOther !== false };
   const S = { cards: null, limit: 0, armed: null, armT: 0, pop: null, left: new Set(), edit: null, busy: null, failed: new Map(), flash: '', flashT: 0, drawn: null, played: new Set([...(carry.played || []), ...(o.id ? [o.id] : [])]), gmenu: false, fmenu: false, shownTo: null, seen: false };
   const host = document.createElement('div'), root = host.attachShadow({ mode: 'open' });
   host.setAttribute('data-tk-replay', '');
-  root.innerHTML = `<style>${CSS}</style><div class="panel"><div class="head"><div class="top"><b>Replays</b><div data-act="filter">${icon('filter')}</div>${o.alone ? '' : `<div data-act="x">${icon('x')}</div>`}<div class="fmenu"><h5>SHOW</h5>${SHOWS.map(([k, t]) => `<div data-act="f" data-f="${k}"><em></em>${t}<u></u></div>`).join('')}</div></div>
+  root.innerHTML = `<style>${CSS}</style><div class="panel"><div class="head"><div class="top"><div class="shelfTitle"><b>Replays</b></div><div data-act="filter">${icon('filter')}</div>${o.alone ? '' : `<div data-act="x">${icon('x')}</div>`}<div class="fmenu"><h5>SHOW</h5>${SHOWS.map(([k, t]) => `<div data-act="f" data-f="${k}"><em></em>${t}<u></u></div>`).join('')}</div></div>
 <div class="row"><div data-act="group"><span></span>${icon('down')}</div><input type="text" placeholder="Search" maxlength="40" spellcheck="false" autocomplete="off"><div class="gmenu">${GROUPS.map(([k, t]) => `<div data-act="g" data-g="${k}">${t}<u></u></div>`).join('')}</div></div></div>
 <div class="list"></div><div class="foot"><span class="used"></span><span class="flash"></span></div></div><div class="pop"></div>`;
   const q = (s) => root.querySelector(s);
@@ -3066,12 +3403,305 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
   const mb = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(b >= 1e10 ? 0 : 1)} GB` : `${Math.max(b > 0 ? 1 : 0, Math.round(b / 1e6))} MB`);
   const add = (p, tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text != null) x.textContent = text; p.append(x); return x; };
 
+  const btn = (parent, label, action, cls) => {
+    const b = add(parent, 'button', cls, label);
+    b._momentAction = action; // replay input is captured on the window, before the button
+    return b;
+  };
+  const nav = add(q('.head'), 'div', 'tools pages');
+  const pages = ['Library', 'Events', 'Bookmarks'];
+  let page = 'Library', filter = 'All', onlyMine = false, inAt = null, note = '', indexing = false, limit = 80;
+  const indexed = new Map(), searches = {};
+  let returnTo = null;
+  function refresh() { limit = 80; el.list.scrollTop = 0; render(true); }
+  function showPage(name) {
+    if (S.edit || S.pop) outside();
+    const restore = page === 'Moments' && returnTo?.page === name ? returnTo : null;
+    returnTo = name === 'Moments' ? { page, limit, scroll: el.list.scrollTop } : null;
+    S.armed = null;
+    searches[page] = el.find.value;
+    page = name;
+    if (page !== 'Moments') el.find.value = searches[page] || '';
+    el.find.placeholder = page === 'Events' ? 'Search map or player' : page === 'Bookmarks' ? 'Search name or map' : 'Search';
+    limit = restore?.limit ?? 80;
+    render(true);
+    el.list.scrollTop = restore?.scroll ?? 0;
+  }
+  for (const name of pages) btn(nav, name, () => showPage(name), page === name ? 'chosen' : '');
+  // Moments belongs to the playing recording. Keep the browsing tabs stable.
+  const momentsButton = o.watch && btn(q('.shelfTitle'), '', () => showPage(returnTo?.page ?? 'Moments'), 'currentMoments');
+  if (momentsButton) {
+    momentsButton.innerHTML = '<svg aria-hidden="true" viewBox="0 0 16 16"><path d="M2 10v3M5 6v7M8 3v10M11 8v5M14 5v8"/></svg>Moments';
+    momentsButton.title = 'Moments in this replay';
+  }
+  const scope = add(q('.head'), 'div', 'tools scope');
+  const labels = { multi: 'Kill streak', capture: 'Capture', gold: 'Gold', return: 'Return', hit: 'Multi-hit', kill: 'Kill', pickup: 'Flag taken', drop: 'Flag dropped' };
+  let menuKind = '', menuSign = '';
+  const countOptions = new Map(), triggers = new Map();
+  const mine = btn(scope, 'Only mine', () => { onlyMine = !onlyMine; refresh(); });
+  for (const k of ['All', 'Multi-hit', 'Kill streak', 'Gold']) {
+    const split = k === 'Multi-hit' || k === 'Kill streak';
+    const group = split ? add(scope, 'div', 'split') : scope;
+    triggers.set(k, btn(group, k, () => { filter = k; openCounts(''); refresh(); }));
+    if (!split) continue;
+    const arrow = btn(group, '', () => openCounts(menuKind === k ? '' : k), 'arrow');
+    arrow.setAttribute('aria-label', k + ' counts');
+    arrow.setAttribute('aria-expanded', 'false');
+    // Exclusions are independent of the selected category. Newly indexed counts start checked.
+    countOptions.set(k, { arrow, values: new Set(), excluded: new Set() });
+  }
+  const amounts = add(scope, 'div', 'amounts');
+  amounts.setAttribute('role', 'group');
+  scope.addEventListener('focusout', e => {
+    if (!scope.matches(':hover') && !scope.contains(e.relatedTarget)) openCounts('');
+  });
+  function openCounts(kind) {
+    if (kind && (S.gmenu || S.fmenu || page !== 'Events')) return;
+    if (menuKind !== kind) {
+      if (menuKind) countOptions.get(menuKind).arrow.setAttribute('aria-expanded', 'false');
+      menuKind = kind;
+      amounts.classList.toggle('open', !!kind);
+      if (!kind) return;
+      const { arrow } = countOptions.get(kind);
+      arrow.setAttribute('aria-expanded', 'true');
+      amounts.setAttribute('aria-label', kind + ' counts');
+      amounts.style.left = Math.min(arrow.offsetLeft + arrow.offsetWidth / 2, scope.clientWidth - 65) + 'px';
+      amounts.scrollTop = 0;
+    }
+    if (kind) drawCounts();
+  }
+  function drawCounts() {
+    const { values, excluded } = countOptions.get(menuKind);
+    const unit = menuKind === 'Multi-hit' ? ' tanks' : ' kills';
+    const options = [...values].sort((a, b) => a - b);
+    const sign = JSON.stringify([menuKind, options]);
+    // Keep the checkboxes in place while the user changes several counts.
+    if (sign !== menuSign) {
+      menuSign = sign;
+      amounts.textContent = '';
+      if (!options.length) add(amounts, 'div', 'caption', 'No matches here');
+      else for (const value of [0, ...options]) {
+        const b = btn(amounts, value ? value + unit : 'All counts', () => {
+          const targets = value ? [value] : options;
+          const enable = targets.some(n => excluded.has(n));
+          for (const n of targets) {
+            if (enable) excluded.delete(n); else excluded.add(n);
+          }
+          refresh();
+        });
+        b.setAttribute('role', 'checkbox');
+      }
+    }
+    if (!options.length) return;
+    const off = options.filter(n => excluded.has(n)).length;
+    amounts.children[0].setAttribute('aria-checked', off === 0 ? 'true' : off === options.length ? 'false' : 'mixed');
+    options.forEach((value, i) => amounts.children[i + 1].setAttribute('aria-checked', String(!excluded.has(value))));
+  }
+  function eventTitle(e) {
+    const title = e.kind === 'multi' ? e.n + '-kill streak' : e.kind === 'hit' ? 'Multi-hit · ' + e.n + ' tanks' : labels[e.kind];
+    return title + (e.name ? ' · ' + e.name : '');
+  }
+  function pointPlay(id, point) {
+    if (id !== o.id) return play(id, false, point);
+    if (!o.watch?.ready()) return flash('Still loading');
+    o.watch.play(Array.isArray(point) ? point : [point]);
+    setOpen(false);
+  }
+  function showMoments() {
+    const m = o.T.moments, w = o.watch, data = w.data, list = el.list;
+    const time = t => clockOf(Math.max(0, t - m.from));
+    if (m.reel.length) btn(add(list, 'div', 'tools'), '▶ Highlights · ' + m.reel.length, () => pointPlay(o.id, m.reel));
+    const current = S.cards.find(c => c.id === o.id);
+    const head = add(list, 'div', 'caption heatHead');
+    add(head, 'span', '', [current?.map || 'Battle activity', current?.mode].filter(Boolean).join(' · '));
+    const range = add(head, 'span');
+    const chart = add(list, 'div', 'heat'), peak = Math.max(...m.heat, 1);
+    const detail = add(list, 'div', 'heatInfo');
+    // Keep the same three rows even when the interval has no player or second play.
+    const who = add(detail, 'div', 'who');
+    const badge = add(who, 'span', 'team'), player = add(who, 'span', 'player'), start = add(who, 'span', 'seek');
+    const action = add(detail, 'div', 'play'), also = add(detail, 'div', 'also');
+    const hint = add(also, 'small'), secondary = add(also, 'span');
+    const boundary = i => Math.round(m.from + (T.tape.end - m.from) * i / m.heat.length);
+    function showPreview({ interval, team, name, seek, title, extra }) {
+      range.textContent = interval;
+      badge.textContent = team;
+      badge.style.color = team === 'Blue' ? '#84c5ff' : '#ff9489';
+      player.textContent = name || (team ? '' : 'Timeline');
+      start.textContent = seek ? '▶ ' + seek : '';
+      action.textContent = title;
+      hint.textContent = extra ? 'Also here' : seek ? '' : 'Click to watch it';
+      secondary.textContent = extra;
+    }
+    function resetPreview() {
+      showPreview({ interval: '', team: '', title: 'Hover over a bar to preview the play', extra: '' });
+    }
+    function describe(e) {
+      if (!e) return 'No recorded events';
+      switch (e.kind) {
+        case 'hit': return 'Hit ' + e.n + ' tanks with one shot';
+        case 'multi': return e.n + '-kill streak in ' + (e.end - e.at < 1000 ? 'under a second' : Math.round((e.end - e.at) / 100) / 10 + ' s');
+        case 'kill': return e.victim ? 'Destroyed ' + e.victim : 'Destroyed an enemy tank';
+        case 'pickup': return 'Picked up the flag';
+        case 'drop': return 'Dropped the flag';
+        case 'capture': return 'Captured the flag';
+        case 'return': return e.id ? 'Returned the flag' : 'Flag returned to base';
+        case 'gold': return e.id ? 'Collected a gold box' : 'Gold box collected';
+        default: return labels[e.kind] || 'Battle activity';
+      }
+    }
+    resetPreview();
+    m.heat.forEach((v, i) => {
+      const at = boundary(i), bin = m.bins?.[i], play = bin?.top;
+      // Seek just before the featured event even in a long interval. Empty
+      // bars remain ordinary time jumps and leave the camera alone.
+      const point = { at: play ? Math.max(m.from, play.at - 3000) : at };
+      if (play?.id) point.id = play.id;
+      const b = btn(chart, '', () => pointPlay(o.id, point));
+      const side = play?.side, blue = (side === 1) !== (legacy && T.tape.alfa);
+      const team = side ? (blue ? 'Blue' : 'Red') : '';
+      const interval = time(at) + ' – ' + time(boundary(i + 1));
+      const name = play?.name || (play?.mine ? 'You' : play?.id ? 'Unknown player' : '');
+      const title = describe(play), seek = 'Play from ' + time(point.at);
+      const other = bin?.other;
+      const extra = other ? [other.id !== play.id && other.name, describe(other)].filter(Boolean).join(' · ') : '';
+      b.style.setProperty('--ink', side ? (blue ? '#4aa3ff' : '#ff695c') : play ? '#b5c8d6' : '#466376');
+      b.style.setProperty('--level', (6 + 94 * Math.sqrt(v / peak)) + '%');
+      b.setAttribute('aria-label', [interval, team, name, title, seek, extra].filter(Boolean).join(', '));
+      const preview = () => showPreview({ interval, team, name, seek, title, extra });
+      b.addEventListener('mouseenter', preview);
+      b.addEventListener('focus', preview);
+      b.addEventListener('blur', resetPreview);
+    });
+    chart.addEventListener('mouseleave', resetPreview);
+    if (m.deliveries?.length) {
+      const runs = add(list, 'details', 'flagRuns');
+      add(runs, 'summary', '', 'Flag runs · ' + m.deliveries.length);
+      for (const run of m.deliveries) {
+        const names = [run, ...run.changes].map(x => T.tape.names?.[x.id] || 'Carrier');
+        btn(runs, time(run.pickup) + ' – ' + time(run.capture) + '  ·  ' + names.join(' → '), () => pointPlay(o.id, run), 'moment');
+      }
+    }
+    const field = add(add(list, 'div', 'tools'), 'input', 'momentNote');
+    field.placeholder = 'Optional bookmark or clip name'; field.maxLength = 100; field.value = note;
+    field.addEventListener('input', () => { note = field.value; });
+    const controls = add(list, 'div', 'tools');
+    function keep(clip) {
+      if (!w.ready()) return flash('Still loading');
+      if (data.items.length >= 100) return flash('100 saved moments');
+      const now = w.now();
+      if (clip && now <= inAt) return flash('Seek past the start first');
+      data.items.push({ at: clip ? inAt : now, end: clip ? now : 0, note: note.trim() });
+      data.items.sort((a, b) => a.at - b.at);
+      note = ''; if (clip) inAt = null;
+      w.save(); render(true);
+    }
+    btn(controls, '+ Bookmark', () => keep(false));
+    btn(controls, inAt == null ? 'Set clip start' : 'Cancel ' + time(inAt), () => {
+      if (!w.ready()) return flash('Still loading');
+      inAt = inAt == null ? w.now() : null; render(true);
+    });
+    if (inAt != null) btn(controls, 'End & save', () => keep(true));
+    add(list, 'div', 'caption', 'Clips play a range of this recording. Keep the original.');
+    for (const item of data.items) bookmarkRow(o.id, data, item);
+  }
+  function bookmarkRow(id, data, item, card) {
+    const current = id === o.id && o.watch;
+    const from = current ? T.moments.from : data.from;
+    const kind = item.end ? 'Clip' : 'Bookmark';
+    // Older entries without a round offset still play at their exact tape times.
+    const at = Number.isFinite(from) ? clockOf(item.at - from) : '';
+    const time = at ? at + (item.end ? ' – ' + clockOf(item.end - from) : '') : item.end ? clockOf(item.end - item.at) + ' long' : '';
+    const row = add(el.list, 'div', 'tools');
+    const label = card ? [kind, item.note].filter(Boolean).join(' · ') : time + '  ' + item.note;
+    const play = btn(row, label, () => pointPlay(id, item), 'moment');
+    if (card) {
+      add(play, 'small', '', [time, card.map, whenOf(card.start)].filter(Boolean).join(' · '));
+      play.disabled = !!card.why;
+      if (card.why) play.title = card.why;
+    }
+    const remove = btn(row, '×', async () => {
+      remove.disabled = true;
+      try {
+        if (!current && !await o.invoke('tk:rp-remove-bookmark', id, item)) {
+          flash('Could not remove this ' + kind.toLowerCase());
+          return;
+        }
+        const i = data.items.indexOf(item);
+        if (i >= 0) data.items.splice(i, 1);
+        if (current) o.watch.save();
+        render(true);
+      } catch { flash('Could not remove this ' + kind.toLowerCase()); }
+      finally { remove.disabled = false; }
+    }, 'forget');
+    remove.setAttribute('aria-label', 'Remove ' + kind.toLowerCase() + (at ? ' at ' + at : '') + (card && item.note ? ' · ' + item.note : ''));
+    remove.title = 'Remove ' + kind.toLowerCase() + '. Keep the replay.';
+  }
+  function showBookmarks(cards) {
+    const query = typedNow();
+    let n = 0;
+    for (const c of cards) {
+      const data = c.id === o.id && o.watch ? o.watch.data : c.bookmarks;
+      for (const item of data?.items || []) {
+        if (query && ![item.note, c.map, c.mode, item.end ? 'clip' : 'bookmark'].some(v => String(v || '').toLowerCase().includes(query))) continue;
+        if (++n <= limit) bookmarkRow(c.id, data, item, c);
+      }
+    }
+    if (n > limit) btn(el.list, 'Show more', () => { limit += 80; render(true); }, 'moment');
+    if (!n) add(el.list, 'div', 'empty', query ? 'No matching bookmarks or clips.' : 'No bookmarks or clips here. Save them in Moments while watching a replay.');
+  }
+  async function indexNext() {
+    if (indexing || !S.cards) return;
+    indexing = true;
+    try {
+      while (page === 'Events' && (sw.open || o.alone)) {
+        const c = eventCards(view()).find(x => !x.why && !indexed.has(x.id));
+        if (!c) break;
+        let result;
+        try { result = c.id === o.id ? o.T.moments : await o.invoke('tk:rp-events', c.id); } catch { /* one bad file */ }
+        indexed.set(c.id, Array.isArray(result?.events) ? result : null);
+        if (page === 'Events') render(true);
+      }
+    } finally { indexing = false; }
+  }
+  function eventCards(cards) {
+    return onlyMine ? cards.filter(c => !c.otherAccount && c.origin === 'own') : cards;
+  }
+  function showEvents(cards) {
+    const list = el.list, query = typedNow();
+    for (const { values } of countOptions.values()) values.clear();
+    let n = 0, todo = 0, failed = 0;
+    for (const c of eventCards(cards)) {
+      const info = indexed.get(c.id);
+      if (!info) { if (c.why || indexed.has(c.id)) failed++; else todo++; continue; }
+      for (const e of info.events) {
+        if (onlyMine && !e.mine) continue;
+        const what = eventTitle(e);
+        if (query && ![c.map, c.mode, what].some(v => String(v).toLowerCase().includes(query))) continue;
+        const counts = countOptions.get(labels[e.kind]);
+        counts?.values.add(e.n);
+        if (filter !== 'All' && labels[e.kind] !== filter) continue;
+        if (counts?.excluded.has(e.n)) continue;
+        if (++n > limit) continue;
+        const point = { at: e.at - 4000, id: e.id };
+        const b = btn(list, what, () => pointPlay(c.id, point), 'moment');
+        add(b, 'small', '', clockOf(e.at - info.from) + '  ·  ' + c.map + '  ·  ' + whenOf(c.start));
+        b.disabled = !!c.why;
+      }
+    }
+    if (menuKind) drawCounts();
+    if (n > limit) btn(list, 'Show more', () => { limit += 80; render(true); }, 'moment');
+    if (todo) { add(list, 'div', 'caption', 'Scanning ' + todo + ' more…'); indexNext(); }
+    else if (!n) add(list, 'div', 'empty', onlyMine && sw.group === 'friends' ? 'Turn off Only mine to see friends’ events.' : 'No matches in this group.');
+    if (failed) add(list, 'div', 'caption', failed + ' unavailable');
+  }
   /** The cards of the view as it is (group + search), in the list's order. */
   function view() {
     if (!S.cards) return [];
-    const x = typedNow();
+    // Opening Moments should leave the autoplay queue on the same library search.
+    const x = (returnTo?.page ?? page) === 'Library' ? typedNow() : '';
     return S.cards.filter((c) => (sw.group === 'friends' ? c.origin === 'friend' : c.origin === 'own' && (sw.group !== 'fav' || c.fav)))
-      .filter((c) => c.id === o.id || ((sw.showLeft || !leftOf(c)) && (sw.showZero || !zeroOf(c))))
+      .filter((c) => c.id === o.id || ((sw.showOther || !c.otherAccount) && (sw.showLeft || !leftOf(c)) && (sw.showZero || !zeroOf(c))))
       .filter((c) => !x || [c.map, c.mode, c.type, c.note, ...c.players.map((p) => p.name), ...c.players.map((p) => p.clan)].some((t) => t && String(t).toLowerCase().includes(x)));
   }
   const playable = (c) => !c.why && !S.failed.has(c.id) && c.id !== o.id;
@@ -3114,7 +3744,7 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
     add(pic, 'div', 'tag', 'NEXT');
     const t = add(d, 'div', 'txt'), t1 = add(t, 'div', 't1', c.map || 'Replay');
     if (c.mode) add(t1, 'span', '', ` ${c.mode}`);
-    add(t, 'div', 't2', [c.people ? `${c.people}v${c.people}` : '', c.type].filter(Boolean).join(' · ') || '\u00a0');
+    add(t, 'div', 't2', [c.cut ? 'Partial' : '', c.people ? `${c.people}v${c.people}` : '', c.type].filter(Boolean).join(' · ') || '\u00a0');
     add(t, 'div', 't3', [whenOf(c.start), sizeOf(c.size)].filter(Boolean).join(' · ')); // (his words 2026-12-10: no "Round n", the file's size instead)
     if (c.mine) { const t4 = add(t, 'div', 't4', 'Score '); add(t4, 'b', '', String(c.mine.score)); t4.append(' · K/D '); add(t4, 'b', '', `${c.mine.kills} / ${c.mine.deaths}`); }
     const why = bad ? S.failed.get(c.id) || c.why : '';
@@ -3153,20 +3783,47 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
     el.gmenu.classList.toggle('on', S.gmenu);
     el.fmenu.classList.toggle('on', !!S.fmenu);
     el.filter.classList.toggle('open', !!S.fmenu);
-    el.filter.classList.toggle('on', !sw.showLeft || !sw.showZero); // (something hidden)
-    for (const x of el.fs) { const k = x.dataset.f; x.classList.toggle('on', !!sw[k]); x.querySelector('u').textContent = S.cards ? String(S.cards.filter((c) => c.origin === 'own' && (k === 'showLeft' ? leftOf(c) : zeroOf(c))).length) : ''; }
+    el.filter.classList.toggle('on', !sw.showLeft || !sw.showZero || !sw.showOther); // (something hidden)
+    for (const x of el.fs) { const k = x.dataset.f; x.classList.toggle('on', !!sw[k]); x.querySelector('u').textContent = S.cards ? String(S.cards.filter((c) => c.origin === 'own' && (k === 'showLeft' ? leftOf(c) : k === 'showZero' ? zeroOf(c) : c.otherAccount)).length) : ''; }
     const own = (S.cards || []).filter((c) => c.origin === 'own'), used = own.reduce((s, c) => s + c.size, 0), favs = own.filter((c) => c.fav).reduce((s, c) => s + c.size, 0);
     el.used.textContent = S.cards ? (S.limit ? `${mb(used)} of ${mb(S.limit)}${favs > S.limit ? ' · Favourites alone are over it' : ''}` : mb(used)) : ''; // (limit 0: Unlimited)
     el.flash.textContent = S.flash && now() < S.flashT ? S.flash : '';
     o.changed();
-    if (sign === drawn && !force) return;
+    if (sign === drawn && !force && (page === 'Library' || page === 'Moments')) return;
+    for (const b of nav.children) b.classList.toggle('chosen', b.textContent === page);
+    if (momentsButton) {
+      momentsButton.setAttribute('aria-pressed', String(page === 'Moments'));
+      momentsButton.title = returnTo ? 'Back to ' + returnTo.page : 'Moments in this replay';
+    }
+    el.find.disabled = page === 'Moments';
+    q('.row').style.display = el.filter.style.display = page === 'Moments' ? 'none' : '';
+    scope.style.display = page === 'Events' ? '' : 'none';
+    if (page !== 'Events' || S.gmenu || S.fmenu) openCounts('');
+    mine.classList.toggle('chosen', onlyMine);
+    mine.setAttribute('aria-pressed', String(onlyMine));
+    for (const [k, b] of triggers) {
+      b.classList.toggle('chosen', filter === k);
+      b.setAttribute('aria-pressed', String(filter === k));
+      const counts = countOptions.get(k);
+      if (counts) {
+        counts.arrow.classList.toggle('chosen', filter === k);
+        counts.arrow.classList.toggle('filtered', !!counts.excluded.size);
+      }
+    }
     drawn = sign;
     const st = el.list.scrollTop;
     el.list.textContent = '';
     if (!S.cards) { add(el.list, 'div', 'empty', 'Loading…'); return; }
+    if (page !== 'Library') {
+      if (page === 'Moments') showMoments();
+      else if (page === 'Bookmarks') showBookmarks(l);
+      else showEvents(l);
+      el.list.scrollTop = st;
+      return;
+    }
     if (!l.length) {
       // (gone: the chosen replays folder can't be reached, a drive that's unplugged: not "none yet")
-      add(el.list, 'div', 'empty', sw.group === 'friends' ? 'Replays from friends will be here.' : S.gone ? 'Can\'t reach the replays folder.' : typedNow() ? 'Nothing found' : (!sw.showLeft || !sw.showZero) && S.cards.some((c) => c.origin === 'own' && (sw.group !== 'fav' || c.fav)) ? 'All hidden by the filter.' : sw.group === 'fav' ? 'No favourites yet: the star on a replay.' : 'No replays yet: switch on Replays in F8 › In battle.');
+      add(el.list, 'div', 'empty', sw.group === 'friends' ? 'Replays from friends will be here.' : S.gone ? 'Can\'t reach the replays folder.' : typedNow() ? 'Nothing found' : (!sw.showLeft || !sw.showZero || !sw.showOther) && S.cards.some((c) => c.origin === 'own' && (sw.group !== 'fav' || c.fav)) ? 'All hidden by the filter.' : sw.group === 'fav' ? 'No favourites yet: the star on a replay.' : 'No replays yet: switch on Replays in F8 › In battle.');
     } else for (const c of l) el.list.append(cardEl(c, !!nx && nx.id === c.id));
     el.list.scrollTop = st;
     const ed = S.edit && root.querySelector('.ed');
@@ -3175,12 +3832,15 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
   }
   /** The playing card in sight (the panel opens, a replay starts). */
   function bring() { const c = root.querySelector('.card.playing'); if (c && c.scrollIntoView) c.scrollIntoView({ block: 'center' }); }
+  let latestList = 0;
   async function load() {
+    const request = ++latestList;
     try {
       const r = await o.invoke('tk:rp-list');
+      if (request !== latestList) return;
       if (r && Array.isArray(r.cards)) { S.cards = r.cards; S.limit = Number(r.limit) || 0; S.gone = r.gone === true; }
       else S.cards = S.cards || [];
-    } catch (e) { S.cards = S.cards || []; }
+    } catch (e) { if (request !== latestList) return; S.cards = S.cards || []; }
     for (const id of [...S.failed.keys()]) if (!S.cards.some((c) => c.id === id)) S.failed.delete(id);
     render(true);
     if (!S.seen && sw.open) { S.seen = true; bring(); }
@@ -3231,16 +3891,16 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
     if (await o.invoke('tk:rp-del', c.id)) { S.cards = S.cards.filter((x) => x !== c); if (S.pop === c.id) popSet(null); render(); } else flash('Not deleted');
   }
   /** Plays a card's replay in this window: what plays now goes (the window loads it as any replay). -> '' or why not (the card turns pale, its reason on it). */
-  async function play(id, automatic = false) {
+  async function play(id, automatic = false, point) {
     if (S.busy || id === o.id) return 'busy';
     S.busy = id; render();
     // The next page reads the saved switches as it starts, before invoke can return here.
     const close = !automatic && !o.alone && sw.open;
     if (o.alone) keepSw();
     else if (close) setOpen(false);
-    o.say('carry', JSON.stringify({ speed: o.speed ? o.speed() : 1, search: String(el.find.value || ''), played: [...S.played].slice(-1000) }));
+    o.say('carry', JSON.stringify({ speed: o.speed ? o.speed() : 1, search: page === 'Library' ? el.find.value : searches.Library || '', played: [...S.played].slice(-1000) }));
     let why = '';
-    try { const r = await o.invoke('tk:rp-open', id); why = typeof r === 'string' ? r.slice(0, 120) : ''; } catch (e) { why = 'This replay can\'t be played'; }
+    try { const r = await o.invoke('tk:rp-open', id, ...(point ? [point] : [])); why = typeof r === 'string' ? r.slice(0, 120) : ''; } catch (e) { why = 'This replay can\'t be played'; }
     S.busy = null;
     if (why && close && !sw.open) setOpen(true);
     if (why) { S.failed.set(id, why.replace(/^This replay (is|can't)/, (m, v) => (v === 'is' ? 'It\'s' : 'Can\'t'))); flash(why); if (S.drawn === id) S.drawn = null; }
@@ -3250,6 +3910,13 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
   /** A click in the panel (its path); true: it was the panel's. */
   function click(way, e) {
     if (!way.includes(host)) return false;
+    const button = way.find(x => x?._momentAction);
+    if (menuKind && !way.includes(amounts) && !way.includes(countOptions.get(menuKind).arrow)) openCounts('');
+    if (button) {
+      if (S.gmenu || S.fmenu) { S.gmenu = S.fmenu = false; render(); }
+      if (!button.disabled) button._momentAction();
+      return true;
+    }
     const a = way.find((x) => x && x.dataset && x.dataset.act), card = way.find((x) => x && x.classList && x.classList.contains('card'));
     const c = card && S.cards && S.cards.find((x) => x.id === card.dataset.id), act = a && a.dataset.act;
     if (act !== 'group' && act !== 'g' && S.gmenu) { S.gmenu = false; render(); }
@@ -3259,7 +3926,7 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
     if (act === 'x') { setOpen(false); return true; }
     if (act === 'group') { S.gmenu = !S.gmenu; render(); return true; }
     if (act === 'filter') { S.fmenu = !S.fmenu; render(); o.changed(); return true; }
-    if (act === 'f') { const k = a.dataset.f; if (k === 'showLeft' || k === 'showZero') { sw[k] = !sw[k]; S.drawn = null; keepSw(); render(); } return true; }
+    if (act === 'f') { const k = a.dataset.f; if (SHOWS.some(([id]) => id === k)) { sw[k] = !sw[k]; S.drawn = null; keepSw(); render(); } return true; }
     if (act === 'g') { sw.group = a.dataset.g; S.gmenu = false; S.drawn = null; keepSw(); render(); el.list.scrollTop = 0; return true; }
     if (act === 'left' && S.pop) { if (S.left.has(S.pop)) S.left.delete(S.pop); else S.left.add(S.pop); popDraw(); return true; }
     if (way.includes(el.pop)) return true;
@@ -3280,6 +3947,10 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
     const a = root.activeElement;
     if (!a || a.tagName !== 'INPUT') return false;
     if (e.type !== 'keydown') return true;
+    if (a.classList.contains('momentNote')) {
+      if (e.code === 'Escape') a.blur();
+      return true;
+    }
     if (a.classList.contains('ed')) {
       const c = S.cards.find((x) => x.id === S.edit);
       if (e.code === 'Escape') { S.edit = null; render(); o.changed(); a.blur && a.blur(); }
@@ -3287,12 +3958,17 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
       return true;
     }
     if (e.code === 'Escape') { if (a.value) { a.value = ''; S.drawn = null; render(); } else a.blur(); return true; }
-    if (/Enter$/.test(e.code)) { const c = view().find(playable); if (c) play(c.id); return true; }
+    if (/Enter$/.test(e.code)) {
+      if (page !== 'Library') el.list.querySelector('.moment:not(:disabled)')?.click();
+      else { const c = view().find(playable); if (c) play(c.id); }
+      return true;
+    }
     if (/^F\d/.test(e.code)) return false;
     return true;
   }
   function setOpen(on) {
     if (o.alone) on = true; // (without a replay there's nothing else: it stays)
+    if (!on) openCounts('');
     if (!on) { if (S.pop) { S.pop = null; el.pop.classList.remove('on'); } S.gmenu = false; S.fmenu = false; if (root.activeElement && root.activeElement.blur) root.activeElement.blur(); }
     if (sw.open !== on) { sw.open = on; keepSw(); }
     host.toggleAttribute('on', on);
@@ -3301,12 +3977,14 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
   }
   /** A press somewhere else: the popup and the group menu close, a note being written is kept. */
   function outside() {
+    openCounts('');
     if (S.edit) { const ed = root.querySelector('.ed'), c = S.cards && S.cards.find((x) => x.id === S.edit); if (ed && c) saveNote(c, ed.value); else { S.edit = null; render(); } }
     if (S.pop) popSet(null);
     if (S.gmenu || S.fmenu) { S.gmenu = false; S.fmenu = false; render(); }
   }
   /** Esc: the popup first, then the group menu, a note being written, the panel. -> was it the panel's? */
   function esc(withPanel = true) {
+    if (menuKind) { openCounts(''); return true; }
     if (S.pop) { popSet(null); return true; }
     if (S.gmenu || S.fmenu) { S.gmenu = false; S.fmenu = false; render(); o.changed(); return true; }
     if (S.edit) { S.edit = null; render(); o.changed(); return true; }
@@ -3321,9 +3999,9 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
     isOpen: () => sw.open,
     toggle: () => setOpen(!sw.open),
     /** The popup, the group menu or a note being written is open (Esc closes those first, a countdown waits). */
-    small: () => !!S.pop || S.gmenu || !!S.fmenu || !!S.edit,
+    small: () => !!menuKind || !!S.pop || S.gmenu || !!S.fmenu || !!S.edit,
     /** Esc would be the panel's (the window doesn't count it towards closing). */
-    wantsEsc: () => !!S.pop || S.gmenu || !!S.fmenu || !!S.edit || (sw.open && !o.alone) || (!!root.activeElement && root.activeElement.tagName === 'INPUT' && !!String(root.activeElement.value || '')),
+    wantsEsc: () => !!menuKind || !!S.pop || S.gmenu || !!S.fmenu || !!S.edit || (sw.open && !o.alone) || (!!root.activeElement && root.activeElement.tagName === 'INPUT' && !!String(root.activeElement.value || '')),
     typing: () => !!root.activeElement && root.activeElement.tagName === 'INPUT',
     /** The playback menu's switches (Autoplay, Repeat, Shuffle). */
     set(k, on) { if (!['auto', 'repeat', 'shuffle'].includes(k)) return; sw[k] = !!on; S.drawn = null; keepSw(); render(); o.changed(); },
@@ -3333,7 +4011,7 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
     edge: () => { const r = host.getBoundingClientRect ? host.getBoundingClientRect() : null; return Math.min(W(), Math.max(0, r && r.width ? r.left : W())); },
     /** Every frame: the playing sign stands while the replay does. */
     tick: () => { const still = !!(o.still && o.still()); if (still !== el.panel.classList.contains('still')) el.panel.classList.toggle('still', still); },
-    state: () => ({ open: sw.open, group: sw.group, auto: sw.auto, repeat: sw.repeat, shuffle: sw.shuffle, showLeft: sw.showLeft, showZero: sw.showZero, fmenu: !!S.fmenu, n: S.cards ? S.cards.length : null, shown: view().map((c) => c.id), next: (nextCard() || {}).id || null, pop: S.pop, armed: S.armed, edit: S.edit, failed: [...S.failed.keys()], flash: S.flash, played: [...S.played] }),
+    state: () => ({ open: sw.open, group: sw.group, auto: sw.auto, repeat: sw.repeat, shuffle: sw.shuffle, showLeft: sw.showLeft, showZero: sw.showZero, showOther: sw.showOther, fmenu: !!S.fmenu, n: S.cards ? S.cards.length : null, shown: view().map((c) => c.id), next: (nextCard() || {}).id || null, pop: S.pop, armed: S.armed, edit: S.edit, failed: [...S.failed.keys()], flash: S.flash, played: [...S.played] }),
   };
 }
 

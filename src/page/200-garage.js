@@ -322,8 +322,27 @@ function plankDrop(p, logo) {
   }, Math.round(dur * hit));
 }
 
+// A manual action or a newer search owns the carousel immediately. The game's
+// own tab click below is synthetic and must be allowed to finish.
+function garageCancel() {
+  if (!hud._paintWait && !hud._gsWait && !hud._centreWait && !hud._centreAgain && !hud._cardFrame) return;
+  clearInterval(hud._paintWait);
+  clearInterval(hud._gsWait);
+  clearInterval(hud._centreWait);
+  clearTimeout(hud._centreAgain);
+  cancelAnimationFrame(hud._cardFrame);
+  hud._paintWait = hud._gsWait = hud._centreWait = hud._centreAgain = hud._cardFrame = 0;
+}
+window.addEventListener('pointerdown', e => { if (e.isTrusted) garageCancel(); }, true);
+window.addEventListener('wheel', e => { if (e.isTrusted) garageCancel(); }, { capture: true, passive: true });
+window.addEventListener('keydown', e => {
+  if (['Escape', 'KeyQ', 'KeyE', 'ArrowLeft', 'ArrowRight'].includes(e.code)) garageCancel();
+}, true);
+window.addEventListener('blur', garageCancel);
+
 /** Opens the Paints view: with the equipped paint (the game's GoToGarageAndSelectItem), else via the tabs. */
 function openPaints() {
+  garageCancel();
   const nav = window.__tkNav, store = lobbyStore();
   const paint = (garageData() || []).find((i) => i.category === 'PAINT' && i.mounted);
   if (paint && nav && nav.garageGo && store) {
@@ -384,9 +403,9 @@ function garageSearch() {
     icon.innerHTML = LINK_ICON;
     box.append(input, icon);
     for (const t of ['mousedown', 'pointerdown', 'click']) box.addEventListener(t, (e) => e.stopPropagation());
-    input.addEventListener('input', () => suggest(box));
+    input.addEventListener('input', () => { garageCancel(); suggest(box); });
     input.addEventListener('focus', () => { if (input.value.trim()) suggest(box); });
-    input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) closeSuggest(); }, 150)); // (not if it has the focus again: the garage takes it a moment while redrawing)
+    input.addEventListener('blur', () => garageBlur(input, '[data-tk-gsuggest]'));
     input._onEscape = () => { if (document.querySelector('[data-tk-gsuggest]')) closeSuggest(); else { input.value = ''; input.blur(); } };
     input._onEnter = () => { const s = document.querySelector('[data-tk-gsuggest]'); if (s && s._pick) s._pick(); };
     input._onKey = (e) => {
@@ -400,6 +419,7 @@ function garageSearch() {
   // (the text stays when going between the turrets and hulls tabs: one search for both)
   const grp = searchCats(cat).join();
   if (box._grp !== grp) { box._grp = grp; box.querySelector('input').value = ''; closeSuggest(); }
+  const changed = box._cat !== cat;
   box._cat = cat;
   const names = { WEAPON: 'turrets and hulls', ARMOR: 'turrets and hulls', RESISTANCE_MODULE: 'protection modules', PAINT: 'paints' };
   const ph = `Search ${names[cat]}`;
@@ -409,9 +429,31 @@ function garageSearch() {
   const anchor = list.closest('.PaintsCollectionComponentStyle-blockPaints') || list;
   const ar = anchor.getBoundingClientRect(), lr = list.getBoundingClientRect();
   const fs = parseFloat(getComputedStyle(list).fontSize) || 16;
-  const h = Math.round(2.2 * fs), w = Math.round(18 * fs);
-  const want = { left: `${Math.round(lr.right - w - fs)}px`, top: `${Math.round(ar.top - h - 0.6 * fs)}px`, width: `${w}px`, height: `${h}px`, fontSize: `${fs}px` };
+  const h = Math.round(2.2 * fs), w = Math.min(innerWidth - 16, Math.round(18 * fs));
+  const left = Math.max(8, Math.min(innerWidth - w - 8, Math.round(lr.right - w - fs)));
+  const top = Math.max(8, Math.min(innerHeight - h - 8, Math.round(ar.top - h - 0.6 * fs)));
+  const want = { left: left + 'px', top: top + 'px', width: w + 'px', height: h + 'px', fontSize: fs + 'px' };
   for (const k in want) if (box.style[k] !== want[k]) box.style[k] = want[k];
+  if (changed && input === document.activeElement && input.value.trim()) suggest(box);
+  else garagePlace(box, document.querySelector('[data-tk-gsuggest]'), false);
+}
+function garageBlur(input, selector) {
+  const pane = document.querySelector(selector);
+  if (pane) setTimeout(() => { if (document.activeElement !== input) pane.remove(); }, 150);
+}
+function garagePlace(box, pane, below) {
+  if (!pane) return;
+  const r = box.getBoundingClientRect();
+  const w = Math.min(innerWidth - 16, Math.max(Math.round(r.width), below ? 300 : 220));
+  const up = Math.floor(r.top - 14), down = Math.floor(innerHeight - r.bottom - 14);
+  if ((below ? down : up) < 120) below = down > up;
+  const style = {
+    width: w + 'px', left: Math.max(8, Math.min(innerWidth - w - 8, Math.round(r.left))) + 'px',
+    top: below ? Math.round(r.bottom + 6) + 'px' : 'auto',
+    bottom: below ? 'auto' : Math.round(innerHeight - r.top + 6) + 'px',
+    maxHeight: Math.max(0, Math.min(below ? down : up, Math.floor(innerHeight * 0.5))) + 'px',
+  };
+  for (const k in style) if (pane.style[k] !== style[k]) pane.style[k] = style[k];
 }
 /*
  * Search in a turret's / hull's AUGMENTS, SKINS and SHOT COLOR (the garage's sub-screen with the grid
@@ -463,7 +505,7 @@ function altSearch() {
     };
     input.addEventListener('input', run);
     input.addEventListener('focus', () => { if (input.value.trim()) altSuggest(box); });
-    input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) altCloseSuggest(); }, 150));
+    input.addEventListener('blur', () => garageBlur(input, '[data-tk-asuggest]'));
     input._onEscape = () => {
       if (document.querySelector('[data-tk-asuggest]')) altCloseSuggest();
       else if (input.value) { input.value = ''; run(); } else input.blur();
@@ -484,7 +526,6 @@ function altSearch() {
   if (box._tab !== tab) { box._tab = tab; input.value = ''; altCloseSuggest(); }
   // (the list follows the field: under it)
   const pane = document.querySelector('[data-tk-asuggest]');
-  if (pane) { const br = box.getBoundingClientRect(); pane.style.left = `${Math.round(br.left)}px`; pane.style.top = `${Math.round(br.bottom + 6)}px`; }
   const ph = tab ? `Search ${tab.toLowerCase()}` : 'Search';
   if (input.placeholder !== ph) input.placeholder = ph;
   // (the cards come and go with the game's redraws: the filter again every pass)
@@ -494,9 +535,14 @@ function altSearch() {
   // left of Q, its middle on the row's, 16em wide (the tab row's text size)
   const qr = q.getBoundingClientRect();
   const fs = parseFloat(getComputedStyle(row).fontSize) || 16;
-  const h = Math.round(2.2 * fs), w = Math.round(16 * fs);
-  const want = { left: `${Math.round(qr.left - w - 1.2 * fs)}px`, top: `${Math.round(qr.top + qr.height / 2 - h / 2)}px`, width: `${w}px`, height: `${h}px`, fontSize: `${fs}px`, borderColor: col };
+  const h = Math.round(2.2 * fs), room = Math.floor(qr.left - 1.2 * fs - 8);
+  const wrap = room < 120;
+  const w = Math.min(innerWidth - 16, Math.round(16 * fs), wrap ? innerWidth : room);
+  const left = wrap ? 8 : room + 8 - w;
+  const y = wrap ? row.getBoundingClientRect().bottom + 6 : qr.top + qr.height / 2 - h / 2;
+  const want = { left: left + 'px', top: Math.max(8, Math.min(innerHeight - h - 8, Math.round(y))) + 'px', width: w + 'px', height: h + 'px', fontSize: fs + 'px', borderColor: col };
   for (const k in want) if (box.style[k] !== want[k]) box.style[k] = want[k];
+  garagePlace(box, pane, true);
 }
 function altCloseSuggest() { document.querySelectorAll('[data-tk-asuggest]').forEach((e) => e.remove()); }
 /*
@@ -574,8 +620,7 @@ function altSuggest(box) {
     .map((x, n) => ({ x, n, r: x.name.toLowerCase().startsWith(q) ? 0 : 1 })).sort((a, b) => a.r - b.r || a.n - b.n).map((h) => h.x);
   const pane = document.createElement('div');
   pane.setAttribute('data-tk-asuggest', '');
-  const br = box.getBoundingClientRect();
-  pane.style.cssText = `position:fixed;z-index:2147482000;left:${Math.round(br.left)}px;width:${Math.round(Math.max(br.width, 300))}px;top:${Math.round(br.bottom + 6)}px;`
+  pane.style.cssText = 'position:fixed;z-index:2147482000;'
     + 'max-height:52vh;overflow-y:auto;box-sizing:border-box;padding:.3em 0;border-radius:.375em;background:rgba(0,25,38,.97);'
     + 'border:1px solid rgba(255,255,255,.12);box-shadow:0 .5em 1.5em rgba(0,0,0,.5);font-family:RubikRegular,sans-serif;font-size:14px;color:#fff;scrollbar-width:thin';
   if (!hits.length) {
@@ -588,6 +633,7 @@ function altSuggest(box) {
   let at = 0;
   // (picked: its whole name in the field, so the grid shows just that card; selected with the game's own click)
   const pick = (h) => {
+    if (!grid.isConnected || !pane.isConnected) { pane.remove(); return; }
     input.value = h.name; input.blur(); altCloseSuggest();
     grid.scrollTop = 0;
     altFilter(grid, h.name);
@@ -625,6 +671,7 @@ function altSuggest(box) {
   pane._pick = () => { if (hits[at]) pick(hits[at]); };
   mark();
   for (const t of ['mousedown', 'pointerdown', 'wheel']) pane.addEventListener(t, (e) => e.stopPropagation());
+  garagePlace(box, pane, true);
   document.body.append(pane);
 }
 /** Cards of `grid` not matching `text` hidden (none: all shown again). -> how many match. */
@@ -690,8 +737,7 @@ function suggest(box) {
     .sort((a, b) => a.r - b.r || a.o - b.o || String(a.i.name).localeCompare(String(b.i.name))).map((x) => x.i);
   const pane = document.createElement('div');
   pane.setAttribute('data-tk-gsuggest', '');
-  const br = box.getBoundingClientRect();
-  pane.style.cssText = `position:fixed;z-index:2147482000;left:${Math.round(br.left)}px;width:${Math.round(br.width)}px;bottom:${Math.round(innerHeight - br.top + 6)}px;`
+  pane.style.cssText = 'position:fixed;z-index:2147482000;'
     + 'max-height:46vh;overflow-y:auto;box-sizing:border-box;padding:.3em 0;border-radius:.375em;background:rgba(0,25,38,.97);'
     + 'border:1px solid rgba(255,255,255,.12);box-shadow:0 .5em 1.5em rgba(0,0,0,.5);font-family:RubikRegular,sans-serif;font-size:14px;color:#fff;scrollbar-width:thin';
   if (!hits.length) {
@@ -704,7 +750,8 @@ function suggest(box) {
   let at = 0;
   const lockedKind = (i) => i.category === 'WEAPON' || i.category === 'ARMOR';
   const pick = (i) => {
-    if (lockedKind(i) && !i.owned) return;
+    if (!pane.isConnected || !box.isConnected || (lockedKind(i) && !i.owned)) return;
+    garageCancel();
     input.value = ''; input.blur(); closeSuggest();
     const viaGame = () => {
       const nav = window.__tkNav, store = lobbyStore();
@@ -718,7 +765,7 @@ function suggest(box) {
       const key = String(i.name).toLowerCase();
       const tabAt = i.category === 'WEAPON' ? 0 : 1;
       const findCard = () => [...document.querySelectorAll('.ListItemsComponentStyle-itemsListContainer .garage-item')]
-        .find((c) => c.textContent.trim().toLowerCase().startsWith(key));
+        .find(c => [c, ...c.querySelectorAll('*')].some(el => el.textContent.trim().toLowerCase() === key));
       if (garageTabIndex() === tabAt) { const card = findCard(); if (card) tapCard(card); else viaGame(); return; }
       const tab = garageTabs()[tabAt];
       if (!tab) { viaGame(); return; }
@@ -730,9 +777,9 @@ function suggest(box) {
       hud._gsWait = setInterval(() => {
         const now = garageTabIndex(), card = now === tabAt && findCard();
         // (gone somewhere else meanwhile: over. It pulled you back there up to 2.5 s later, found by the live test 0.2.25)
-        if (now !== tabAt && (open || now !== from)) { clearInterval(hud._gsWait); return; }
+        if (!box.isConnected || (now !== tabAt && (open || now !== from))) { clearInterval(hud._gsWait); return; }
         open = now === tabAt;
-        if (card) { clearInterval(hud._gsWait); tapCard(card); } else if (Date.now() - started > 2500) { clearInterval(hud._gsWait); viaGame(); }
+        if (card) { clearInterval(hud._gsWait); tapCard(card); } else if (Date.now() - started > 2500) { clearInterval(hud._gsWait); if (open) viaGame(); }
       }, 50);
       return;
     }
@@ -803,6 +850,7 @@ function suggest(box) {
   pane._pick = () => { if (hits[at]) pick(hits[at]); };
   mark();
   for (const t of ['mousedown', 'pointerdown']) pane.addEventListener(t, (e) => e.stopPropagation());
+  garagePlace(box, pane, false);
   document.body.append(pane);
 }
 /**
@@ -814,7 +862,7 @@ function suggest(box) {
  */
 function centreCard(name, item = null) {
   const key = String(name || '').trim().toLowerCase();
-  const path = (u) => { try { return new URL(u, location.href).pathname; } catch (e) { return null; } };
+  const path = (u) => { try { return u ? new URL(u, location.href).pathname : null; } catch (e) { return null; } };
   const pic = item ? path(itemPic(item)) : null;
   if (!key && !pic) return;
   const find = () => [...document.querySelectorAll('.ListItemsComponentStyle-itemsListContainer .garage-item')]
@@ -827,7 +875,7 @@ function centreCard(name, item = null) {
     if (card) {
       clearInterval(hud._centreWait);
       card.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'auto' });
-      setTimeout(() => { const again = find(); if (again) again.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'auto' }); }, 300);
+      hud._centreAgain = setTimeout(() => { const again = find(); if (again) again.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'auto' }); }, 300);
     } else if (Date.now() - started > 2500) clearInterval(hud._centreWait);
   }, 50);
 }
@@ -840,13 +888,15 @@ function centreCard(name, item = null) {
 function pressCard(card) {
   const name = (card.querySelector('.SkinCellStyle-nameDevices') || card).textContent.trim();
   if (hud._pressed && hud._pressed.name === name && Date.now() - hud._pressed.at < 700) return;
-  hud._pressed = { name, at: Date.now() };
-  requestAnimationFrame(() => {
-    if (!card.isConnected) return;
+  garageCancel();
+  hud._cardFrame = requestAnimationFrame(() => {
+    if (!card.isConnected || (card.querySelector('.SkinCellStyle-nameDevices') || card).textContent.trim() !== name) return;
     const r = card.getBoundingClientRect();
     const x = r.left + r.width / 2, y = r.top + r.height / 2;
     const hit = document.elementFromPoint(x, y);
-    const target = hit && card.contains(hit) ? hit : card;
+    if (!hit || !card.contains(hit)) return;
+    hud._pressed = { name, at: Date.now() };
+    const target = hit;
     const o = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, button: 0, view: window };
     const p = { ...o, pointerId: 1, pointerType: 'mouse', isPrimary: true };
     target.dispatchEvent(new PointerEvent('pointerdown', { ...p, buttons: 1 }));
@@ -862,12 +912,19 @@ function pressCard(card) {
  * so one down/up pair goes to what lies at the card's centre once it's scrolled into view.
  */
 function tapCard(card) {
+  if (!card?.isConnected) return;
+  garageCancel();
+  const label = card.textContent, tab = garageTabIndex();
+  if (hud._lastTap?.label === label && hud._lastTap.tab === tab && performance.now() - hud._lastTap.at < 700) return;
   card.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'auto' });
-  requestAnimationFrame(() => {
+  hud._cardFrame = requestAnimationFrame(() => {
+    if (!card.isConnected || card.textContent !== label || garageTabIndex() !== tab) return;
     const r = card.getBoundingClientRect();
     const x = r.left + r.width / 2, y = r.top + r.height / 2;
     const hit = document.elementFromPoint(x, y);
-    const target = hit && (card.contains(hit) || hit.contains(card)) ? hit : card;
+    if (!r.width || !r.height || !hit || !(card.contains(hit) || hit === card.parentElement)) return;
+    hud._lastTap = { label, tab, at: performance.now() };
+    const target = hit;
     const o = { bubbles: true, cancelable: true, composed: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, clientX: x, clientY: y, button: 0 };
     target.dispatchEvent(new PointerEvent('pointerdown', { ...o, buttons: 1 }));
     target.dispatchEvent(new PointerEvent('pointerup', { ...o, buttons: 0 }));
@@ -880,6 +937,7 @@ function linkDiag(msg) {
   ipcRenderer.send('tk:log', `battle link field: ${msg}`);
 }
 function openBattleLink(text, box) {
+  hud._cancelLink?.();
   const input = box.querySelector('input');
   const say = (msg) => { // a short note in the field itself
     input.value = '';
@@ -892,13 +950,14 @@ function openBattleLink(text, box) {
     box._sayTimer = setTimeout(() => { input.placeholder = box._placeholder || 'Battle link'; box.style.borderColor = ''; }, 3000);
   };
   if (!(text || '').trim()) return; // empty: nothing to look for
-  const m = /battle=([0-9a-f]+)/i.exec(text || '') || /^\s*([0-9a-f]{8,16})\s*$/i.exec(text || '');
+  const m = /(?:^|[#/?&])battle=([0-9a-f]{1,16})(?=$|[&#/?\s])/i.exec(text || '') || /^\s*([0-9a-f]{8,16})\s*$/i.exec(text || '');
   if (!m) { say('Not a battle link'); return; }
   const hex = m[1].toLowerCase().replace(/^0+/, '');
+  if (!hex) { say('Not a battle link'); return; }
   const nav = window.__tkNav, store = hud._blOn && hud._blStore ? hud._blStore : lobbyStore();
   if (!nav || !store) { say('The battle list isn’t ready'); return; }
   const find = () => (nav.loaded(store) ? (nav.allBattles(store) || []).find((b) => longHex(b.battle) === hex) : null);
-  const open = (b) => { input.value = ''; input.blur(); goToBattle(store, b); };
+  const open = (b) => { input.value = ''; input.blur(); goToBattle(store, b); blRevealSelected(); };
   // not in the list (private battles never are): the game's own link handling, as when the page is
   // opened with the link (patch battleLink; the server answers)
   const viaGame = () => {
@@ -915,13 +974,28 @@ function openBattleLink(text, box) {
   // the list isn't loaded (after a battle): ask for it, then look again
   try { nav.request(store); } catch (e) { hud.warn('battle list request', e); }
   const started = Date.now();
-  clearInterval(box._wait);
+  const draft = input.value;
+  const cancel = () => {
+    clearInterval(box._wait);
+    input.removeEventListener('input', cancel);
+    window.removeEventListener('pointerdown', outside, true);
+    window.removeEventListener('keydown', leave, true);
+    if (hud._cancelLink === cancel) hud._cancelLink = null;
+  };
+  const outside = e => { if (!box.contains(e.target)) cancel(); };
+  const leave = e => { if (e.key === 'Escape' || !box.contains(e.target)) cancel(); };
+  hud._cancelLink = cancel;
+  input.addEventListener('input', cancel);
+  window.addEventListener('pointerdown', outside, true);
+  window.addEventListener('keydown', leave, true);
   box._wait = setInterval(() => {
+    if (!box.isConnected || input.value !== draft || nav !== window.__tkNav ||
+        store !== (hud._blOn && hud._blStore ? hud._blStore : lobbyStore())) { cancel(); return; }
     if (nav.loaded(store)) {
-      clearInterval(box._wait);
+      cancel();
       const again = find();
       if (again) open(again); else viaGame();
-    } else if (Date.now() - started > 8000) { clearInterval(box._wait); viaGame(); }
+    } else if (Date.now() - started > 8000) { cancel(); viaGame(); }
   }, 150);
 }
 

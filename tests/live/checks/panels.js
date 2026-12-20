@@ -133,6 +133,38 @@ module.exports = async function panels(client) {
     if (presets) expect(cp.presets, 'the PRESETS button in the copy').toBe(true);
     await clickBeside(page);
     await poll(() => screen(page)).toBe('Lobby.Battles.List');
+    await expect(page.locator('#tk-menucopy')).toHaveCount(0);
+    await home(client);
+  });
+
+  await check('Invite friends over a selected lobby battle shows the list and keeps its buttons clear', async () => {
+    await home(client);
+    await page.evaluate(() => { const s = window.__tkTest.store(); s.cas(window.__tkNav.list()); window.__tkNav.request(s); });
+    await poll(() => screen(page)).toBe('Lobby.Battles.List');
+    await expect(page.locator('.ProBattlesComponentStyle-battlesContainer').first()).toBeVisible();
+    await poll(() => page.evaluate(() => window.__tkNav.loaded(window.__tkTest.store()))).toBe(true);
+    // Select a preview only. Never enter the battle or select a recipient.
+    await client.press('Down');
+    const invite = page.locator('.BattleInfoComponentStyle-invite > :last-child:not(:first-child)').first();
+    await expect(invite).toBeVisible();
+    await client.press('i');
+    await poll(() => screen(page)).toBe('Lobby.Battles.List.InviteToBattle');
+    const picker = page.locator('[data-tk-panel="invite"]');
+    await expect(picker).toBeVisible();
+    expect(await copy(page)).toMatchObject({ list: true, menu: false });
+    await poll(() => picker.evaluate(block => {
+      const layer = block.closest('[data-tk-panelov="root"]');
+      const list = block.querySelector('.InvitationWindowsComponentStyle-usersScroll');
+      const back = block.querySelector('.InvitationWindowsComponentStyle-backButton');
+      if (!layer || !list || !back) return false;
+      const b = back.getBoundingClientRect();
+      const bottom = block.getBoundingClientRect().top + parseFloat(block.style.getPropertyValue('--tk-pt')) + parseFloat(block.style.getPropertyValue('--tk-ph'));
+      return getComputedStyle(layer).backdropFilter.includes('blur') && list.getBoundingClientRect().bottom <= b.top + 1 &&
+        b.bottom < bottom && bottom <= innerHeight;
+    })).toBe(true);
+    await picker.locator('.InvitationWindowsComponentStyle-backButton').click();
+    await poll(() => screen(page)).toBe('Lobby.Battles.List');
+    await expect(page.locator('#tk-menucopy')).toHaveCount(0);
     await home(client);
   });
 };

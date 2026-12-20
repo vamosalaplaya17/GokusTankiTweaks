@@ -51,9 +51,9 @@ function panelMeasure() {
 function panelMeasureOne(block) {
   const friends = block.getAttribute('data-tk-panel') === 'friends';
   const pos = getComputedStyle(block).position;
-  if (pos === 'static') block.style.position = 'relative';
+  if (pos === 'static') block.setAttribute('data-tk-relative', '');
   // (the friends list shifted down a little, clear of the tab line: relative, the game's layout stays as it is)
-  if (friends && (pos === 'static' || pos === 'relative') && block.style.top !== '1.1em') block.style.top = '1.1em';
+  block.toggleAttribute('data-tk-lower', friends && (pos === 'static' || pos === 'relative'));
   const b = block.getBoundingClientRect();
   let l = Infinity, t = Infinity, r = -Infinity, bo = -Infinity;
   for (const c of block.children) {
@@ -78,10 +78,13 @@ function panelMeasureOne(block) {
     if (title.lastChild.textContent !== n) title.lastChild.textContent = n;
     const table = block.querySelector(':scope > .TableComponentStyle-table');
     if (table && hr.width) {
-      const cur = parseFloat(table.dataset.tkShift || '0');
+      const cur = parseFloat(block.style.getPropertyValue('--tk-request-x')) || 0;
       const d = Math.round(hr.left - (table.getBoundingClientRect().left - cur));
-      if (d !== cur) { table.style.transform = d ? `translateX(${d}px)` : ''; table.dataset.tkShift = String(d); }
+      if (d !== cur) block.style.setProperty('--tk-request-x', `${d}px`);
     }
+  } else if (friends) {
+    block.querySelector('[data-tk-reqtitle]')?.remove();
+    block.style.removeProperty('--tk-request-x');
   }
   const em = parseFloat(getComputedStyle(block).fontSize) || 16;
   const px = 1.6 * em, py = 1.4 * em;
@@ -115,14 +118,14 @@ function panelMeasureOne(block) {
       for (const x of btns.querySelectorAll('.InvitationWindowsComponentStyle-backButton, .InvitationWindowsComponentStyle-inviteButton')) { const q = x.getBoundingClientRect(); if (q.height) y = Math.max(y, q.bottom); }
       return y === -Infinity ? btns.getBoundingClientRect().bottom : y;
     };
-    btns.style.transform = '';
-    if (users) users.style.maxHeight = '';
+    block.style.removeProperty('--tk-buttons-y');
+    block.style.removeProperty('--tk-users-max');
     const target = maxBottom - px;
     const d = Math.round(low() - target);
     if (d > 0) {
-      if (users) users.style.maxHeight = `${Math.max(80, Math.round(users.getBoundingClientRect().height - d))}px`;
+      if (users) block.style.setProperty('--tk-users-max', `${Math.max(80, Math.round(users.getBoundingClientRect().height - d))}px`);
       const d2 = Math.round(low() - target);
-      if (d2 > 0) btns.style.transform = `translateY(-${d2}px)`;
+      if (d2 > 0) block.style.setProperty('--tk-buttons-y', `${-d2}px`);
     }
     // (the card ends the side gap below the buttons, whatever of the game's reaches lower)
     bo = low();
@@ -133,38 +136,48 @@ function panelMeasureOne(block) {
   const bar = cell && topBarOf(cell);
   const minTop = bar ? bar.getBoundingClientRect().bottom + 0.8 * em : 0;
   const top = Math.max(t - py, minTop);
-  const v = { '--tk-pl': l - px - b.left, '--tk-pt': top - b.top, '--tk-pw': r - l + 2 * px, '--tk-ph': bo - top };
+  const left = Math.max(4, l - px), right = Math.min(innerWidth - 4, r + px);
+  const v = { '--tk-pl': left - b.left, '--tk-pt': top - b.top, '--tk-pw': Math.max(0, right - left), '--tk-ph': Math.max(0, bo - top) };
   for (const [k, n] of Object.entries(v)) { const val = `${Math.round(n)}px`; if (block.style.getPropertyValue(k) !== val) block.style.setProperty(k, val); }
 }
+const PANEL_PARTS = [...PANELS.map(p => p.card), '[data-tk-panel]', '[data-tk-panelov]'].join(',');
 function panelOverlay() {
-  if (settings.settingsOverlay === false) return;
-  try { panelMeasure(); } catch (err) { /* next change */ }
-  for (const p of PANELS) {
-    const block = document.querySelector(p.card);
-    if (!block || block.getAttribute('data-tk-panel') === p.id) continue;
-    block.setAttribute('data-tk-panel', p.id);
-    const chain = [];
-    let root = null;
-    for (let x = block.parentElement; x && x !== document.body && x.id !== 'app-root' && x.id !== 'root'; x = x.parentElement) {
-      chain.push(x);
-      const up = x.parentElement;
-      if (up && (up.id === 'app-root' || up.classList.contains('BattleComponentStyle-canvasContainer'))) { root = x; break; }
+  const active = new Map(), layers = new Map();
+  if (settings.settingsOverlay !== false) for (const p of PANELS) {
+    for (const block of document.querySelectorAll(p.card)) {
+      let root = null;
+      for (let x = block.parentElement; x && !x.matches('body,#root,#app-root,.BattleComponentStyle-canvasContainer'); x = x.parentElement) {
+        layers.set(x, '');
+        root = x;
+      }
+      if (!root) continue;
+      layers.set(root, 'root');
+      active.set(block, { root, id: p.id });
     }
-    for (const x of chain) x.setAttribute('data-tk-panelov', x === root ? 'root' : '');
-    if (!root && chain.length) chain[chain.length - 1].setAttribute('data-tk-panelov', 'root');
-    const overBattle = accInBattle();
-    if (overBattle) {
-      if (root?.parentElement.classList.contains('BattleComponentStyle-canvasContainer')) menuCopyShow('battleList', root);
-      // Only a panel opened directly over the battle needs the live battle as its background.
-      if (!document.getElementById('tk-battlelistcopy')) {
-        try { if (window.__tkBattleFront) window.__tkBattleFront(); if (window.__tkBattleShow) window.__tkBattleShow(); } catch (err) { /* stays */ }
+  }
+  // The game can reuse an outer layer or move the same card between containers.
+  for (const el of document.querySelectorAll('[data-tk-panelov]')) if (!layers.has(el)) el.removeAttribute('data-tk-panelov');
+  for (const [el, role] of layers) if (el.getAttribute('data-tk-panelov') !== role) el.setAttribute('data-tk-panelov', role);
+  for (const block of document.querySelectorAll('[data-tk-panel]')) if (!active.has(block)) {
+    for (const name of ['data-tk-panel', 'data-tk-relative', 'data-tk-lower']) block.removeAttribute(name);
+    block.querySelector('[data-tk-reqtitle]')?.remove();
+    block._tkPanelRoot = null;
+  }
+  for (const [block, { root, id }] of active) {
+    if (block.getAttribute('data-tk-panel') !== id) block.setAttribute('data-tk-panel', id);
+    if (block._tkPanelRoot === root) continue;
+    block._tkPanelRoot = root;
+    // The rendered container is authoritative even while the game store is changing screens.
+    if (root.parentElement.classList.contains('BattleComponentStyle-canvasContainer')) {
+      menuCopyShow('battleList', root);
+      if (!root.parentElement.querySelector(':scope > #tk-battlelistcopy')) {
+        try { window.__tkBattleFront?.(); window.__tkBattleShow?.(); } catch (err) { /* game still loading */ }
       }
     } else menuCopyShow('menu');
   }
-  try { panelMeasure(); } catch (err) { /* next change */ }
+  panelMeasure();
+  battleExtrasPlace();
 }
-
-
 /*
  * The wheel scrolls an open friends list from anywhere on the screen (0.3.4, his wish): the lobby's friends list (FRIENDS
  * and REQUEST), Invite friends (the pause menu's and the battle list's) and the friends list opened from a battle's

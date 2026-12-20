@@ -237,11 +237,11 @@ test('Tab: a countdown after a numeric nickname suffix never changes the name or
   };
   const document = {
     querySelectorAll: () => [td], getElementById: () => css, head: { append(el) { css = el; } },
-    createElement: () => ({ ...attrs(), addEventListener() {}, remove() { changes++; timer = null; } }),
+    createElement: () => ({ ...attrs(), style: { setProperty() {} }, addEventListener() {}, remove() { changes++; timer = null; } }),
   };
   const player = { name: 'Player007', state: 'check', at: now };
   const tabAway = { map: new Map([[1, player]]) };
-  const { tabAwayRows: render } = preloadFns(['AWAY_KICK_S', 'tabAwayRows'], { tabAway, document, Date: { now: () => now } });
+  const { tabAwayRows: render } = preloadFns(['AWAY_KICK_S', 'tabAwayRows'], { tabAway, document, performance: { now: () => now } });
   render();
   assert.ok(tr.hasAttribute('data-tk-away'));
   assert.equal(timer, null);
@@ -250,10 +250,12 @@ test('Tab: a countdown after a numeric nickname suffix never changes the name or
   render(); // MutationObserver immediately sees the inserted span.
   assert.equal(changes, 1);
   assert.match(css.textContent, /content: attr\(data-tk-awayt\)/);
-  for (const [ms, time] of [[0, '1:30'], [1000, '1:29'], [31000, '0:59'], [90000, '0:00']]) {
+  for (const [ms, time] of [[0, '1:30'], [1000, '1:29'], [31000, '0:59'], [75000, '0:15'], [85000, '0:05'], [90000, '0:00']]) {
     now = ms;
     render();
     assert.equal(timer.getAttribute('data-tk-awayt'), time);
+    assert.equal(timer.hasAttribute('data-tk-soon'), ms >= 75000);
+    assert.equal(timer.hasAttribute('data-tk-final'), ms >= 85000);
     assert.equal(td.textContent, '[ABC]Player007');
     assert.equal(changes, 1);
   }
@@ -643,9 +645,43 @@ test('perf (015 perfStep): an error stays in its step, the slow ones are named i
   assert.deepStrictEqual(warned, ['broken']);
 });
 
+test('end screen and history share places, including tied scores and players who left', () => {
+  const { matchPlacing } = preloadFns(['kNum', 'matchPlacing']);
+  const me = { me: true, team: 'TEAM_B', score: 100 };
+  const players = [me, { team: 'TEAM_B', score: 100 }, { team: 'TEAM_B', score: 230 }, { team: 'TEAM_A', score: 180 },
+    { team: 'TEAM_B', score: 130, online: false }, { team: 'TEAM_B', score: 150, gone: true }];
+  assert.deepEqual({ ...matchPlacing(players, me, true) }, { place: 2, of: 3 });
+  assert.deepEqual({ ...matchPlacing(players, me, false) }, { place: 3, of: 4 });
+});
+
+test('end screen: a failed manual save allows a retry, undo waits for confirmation and duplicate clicks are ignored', async () => {
+  const round = { key: 'first', on: false }, endKeepSeen = new Set([round.key]), calls = [], notices = [];
+  let answer;
+  const { endKeepChange } = preloadFns(['endKeepChange'], { endKeepSeen, toast: text => notices.push(text),
+    ipcRenderer: { invoke: (channel, key, action) => { calls.push([key, action]); return new Promise(resolve => { answer = resolve; }); } } });
+  const save = endKeepChange(round);
+  await endKeepChange(round);
+  assert.equal(round.busy, true);
+  answer('gone'); await save;
+  assert.equal(round.on, false);
+  assert.equal(endKeepSeen.has(round.key), false);
+  const retry = endKeepChange(round);
+  answer('later'); await retry;
+  assert.equal(round.on, true);
+  assert.equal(endKeepSeen.has(round.key), true);
+  const undo = endKeepChange(round);
+  answer('gone'); await undo;
+  assert.equal(round.on, true);
+  const again = endKeepChange(round);
+  answer('waits'); await again;
+  assert.equal(round.on, false);
+  assert.equal(notices.length, 2);
+  assert.deepEqual(calls, ['keep', 'keep', 'undo', 'undo'].map(action => ['first', action]));
+});
+
 test('end screen (240 endFit): the rows each team shows, a smaller one lends its room, never fewer than 4 in all', () => {
   const END_ROW = 2.8125, em = 16;
-  let endShot = true;
+  let endShot = true, foot = 0, keep = false;
   const fit = (innerHeight, ...teams) => {
     const { endFit } = preloadFns(['LEGACY_TAB_ROWS', 'legacyTabShare', 'END_ROW', 'SHOT_SIZE', 'endFit'], { innerHeight, settings: { endShot }, getComputedStyle: () => ({ fontSize: em + 'px' }) });
     const bodies = teams.map((n) => {
@@ -653,7 +689,8 @@ test('end screen (240 endFit): the rows each team shows, a smaller one lends its
       return { v, n, toggleAttribute(k, on) { v[k] = on; }, rows: [...Array(n).fill({ id: '' }), { id: 'rowSpace' }], offsetHeight: n * END_ROW * em, style: { getPropertyValue: (k) => v[k] || '', setProperty: (k, x) => { v[k] = x; } } };
     });
     const rows = bodies.reduce((h, b) => h + b.offsetHeight, 0);
-    endFit({ querySelectorAll: () => bodies, offsetHeight: 150 + rows, getBoundingClientRect: () => ({ top: 80 }) });
+    const ownerDocument = { querySelector: q => q === '[data-tk-mystats]' ? { offsetHeight: foot } : keep };
+    endFit({ ownerDocument, querySelectorAll: () => bodies, offsetHeight: 150 + rows, getBoundingClientRect: () => ({ top: 80 }) });
     for (const b of bodies) if (b.n) assert.strictEqual(b.v['data-tk-all'], Number(b.v['--tk-endshow']) >= b.n, 'a bar only when some are out of view');
     return bodies.map((b) => b.v['--tk-endshow'] && Number(b.v['--tk-endshow']));
   };
@@ -671,13 +708,17 @@ test('end screen (240 endFit): the rows each team shows, a smaller one lends its
   const withShot = sum(fit(640, 20, 20));
   endShot = false;
   assert.ok(withShot < sum(fit(640, 20, 20)), 'fewer rows with the button');
+  keep = true;
+  assert.equal(sum(fit(640, 20, 20)), withShot, 'Save replay also needs space without a screenshot button');
+  foot = 134;
+  assert.ok(sum(fit(640, 20, 20)) < withShot, 'a wrapped footer needs more room');
   assert.deepStrictEqual(fit(1080, 20, 20), [6, 6]);
   preloadFns(['LEGACY_TAB_ROWS', 'END_ROW', 'endFit']).endFit(null); // (no end screen: nothing)
 });
 
 test('end screen (240 endShotPlace): the button under the panel and its footer, right edges in line, never out of the window', () => {
   const place = ({ foot = 62, bottom = 500, innerHeight = 1080, look = null, chat = '' } = {}) => {
-    const { endShotPlace } = preloadFns(['SHOT_SIZE', 'endShotPlace', 'endKeepPlace'], { innerHeight, shotCard: null, endUnderChat: () => chat, document: { querySelector: (q) => (foot && q === '[data-tk-mystats]' ? { offsetHeight: foot } : null) } });
+    const { endShotPlace } = preloadFns(['SHOT_SIZE', 'endShotPlace'], { innerHeight, shotCard: null, endUnderChat: () => chat, document: { querySelector: (q) => (foot && q === '[data-tk-mystats]' ? { offsetHeight: foot } : null) } });
     const b = { style: { fontSize: '16px' } };
     endShotPlace({ getBoundingClientRect: () => ({ right: 1200, bottom, width: 1100 }) }, b, look);
     return b.style;
@@ -691,26 +732,29 @@ test('end screen (240 endShotPlace): the button under the panel and its footer, 
   assert.strictEqual(place({ chat: 'inset(1px)' }).clipPath, 'inset(1px)', 'under the chat log');
 });
 
-test('end screen (240 endKeepPlace): Save replay left of the screenshot button on its line, left of its card while that shows, the panel\'s right edge without it', () => {
-  const place = ({ shot = '1158px', card = null, w = 120 } = {}) => {
-    const keep = { offsetWidth: w, style: { fontSize: '16px' } };
-    const els = { '[data-tk-mystats]': { offsetHeight: 62 }, '[data-tk-endshot]': shot ? { style: { left: shot } } : null };
-    const { endKeepPlace } = preloadFns(['SHOT_SIZE', 'endKeepPlace'], { innerHeight: 1080, shotCard: card ? { el: { isConnected: true, style: { left: card } } } : null, endUnderChat: () => '', document: { querySelector: (q) => els[q] || null } });
-    endKeepPlace({ getBoundingClientRect: () => ({ right: 1200, bottom: 500, width: 1100 }) }, keep);
-    return keep.style;
-  };
-  assert.strictEqual(place().left, `${Math.round(1158 - 9.6 - 120)}px`);
-  assert.strictEqual(place().top, `${Math.round(500 + 62 + 9.6)}px`, 'the screenshot button\'s line');
-  assert.strictEqual(place({ card: '1000px' }).left, `${Math.round(1000 - 9.6 - 120)}px`, 'beside the card');
-  assert.strictEqual(place({ shot: null }).left, `${1200 - 120}px`, 'screenshot button off');
+test('end screen keeps Save replay on the right while the screenshot expands to the left', () => {
+  const keep = { offsetWidth: 120, style: { fontSize: '16px' } };
+  const b = { style: { fontSize: '16px' } };
+  const card = { isConnected: true, offsetWidth: 260, offsetHeight: 58, style: {} };
+  const els = { '[data-tk-mystats]': { offsetHeight: 62 }, '[data-tk-endkeep]': keep };
+  const { endShotPlace } = preloadFns(['SHOT_SIZE', 'endShotPlace'], { innerWidth: 1280, innerHeight: 1080,
+    shotCard: { el: card }, endUnderChat: () => '', document: { querySelector: q => els[q] || null } });
+  const table = { getBoundingClientRect: () => ({ right: 1200, bottom: 500, width: 1100 }) };
+  endShotPlace(table, b);
+  assert.equal(keep.style.left, '1080px');
+  assert.equal(keep.style.top, b.style.top);
+  assert.equal(b.style.left, Math.round(1080 - 9.6 - 41.6) + 'px');
+  assert.ok(Math.abs(1280 - parseFloat(card.style.right) - (1080 - 9.6)) < 0.01);
+  keep.offsetWidth = 140;
+  endShotPlace(table, null);
+  assert.equal(keep.style.left, '1060px', 'screenshots off, replay label changed');
 });
-
 test('I on the battle list (330): Invite friends clicked only when the game didn\'t take the key', () => {
   const play = ({ after = 'Lobby.Battles.List', screen = 'Lobby.Battles.List', key = {}, focus = null, usable = true, panel = null } = {}) => {
     let on = null, now = screen, clicks = 0, wait = null, copied = 0;
     const log = [];
     vm.runInNewContext(block('window.addEventListener(', "e.code !== 'KeyI'", '}, true);'), {
-      window: { addEventListener: (_, f) => { on = f; } }, document: { activeElement: focus }, keyWait: null, panel, editLayer: null,
+      window: { addEventListener: (_, f) => { on = f; } }, document: { activeElement: focus }, shortcutFocus: () => focus, keyWait: null, panel, editLayer: null,
       inviteTarget: () => ({ el: { click: () => { clicks++; } } }), copyLinkUsable: () => usable, hud: { warn: (w, e) => { throw e; } },
       battleListCopy: () => { copied++; assert.equal(now, 'Lobby.Battles.List'); },
       lobbyStore: () => ({}), gameScreen: () => now, ipcRenderer: { send: (ch, t) => log.push(t) }, setTimeout: (f) => { wait = f; },
@@ -741,7 +785,9 @@ test('Invite friends: only the invitation half of the battle preview captures th
     assert.ok(capture);
     click = fn;
   } };
-  const { battleListCopy } = preloadFns(['battleListCopy'], { hud, settings, document, menuCopyTake: (...args) => copies.push(args) });
+  let lobby = 0;
+  const { battleListCopy } = preloadFns(['battleListCopy'], { hud, settings, document,
+    menuCopyOnHome: () => { lobby++; }, menuCopyTake: (...args) => copies.push(args) });
   vm.runInNewContext(block('document.addEventListener(', 'BattleInfoComponentStyle-invite > :last-child', '}, true);'),
     { document, hud, battleListCopy });
   const target = { closest: () => true };
@@ -752,6 +798,7 @@ test('Invite friends: only the invitation half of the battle preview captures th
   hud._blOn = false;
   click({ target });
   battleListCopy();
+  assert.equal(lobby, 1, 'a remapped Friends key can open the lobby list without an F press');
   hud._blOn = true;
   settings.settingsOverlay = false;
   click({ target });

@@ -25,15 +25,16 @@ function navMembers(code) {
   if (i < 0) return null;
   const r = code.indexOf('return{', i) + 'return'.length;
   const names = [];
-  let d = 0;
+  let d = 0, start = r + 1;
   for (let j = r; j < code.length; j++) {
     const c = code[j];
+    if (d === 1 && (c === ',' || c === '}')) {
+      const part = code.slice(start, j), sep = part.indexOf(':');
+      if (sep > 0) names.push({ name: part.slice(0, sep), body: part.slice(sep + 1) });
+      start = j + 1;
+    }
     if (c === '{' || c === '(' || c === '[') d++;
     else if (c === '}' || c === ')' || c === ']') { d--; if (d === 0) break; }
-    else if (d === 1 && (code[j - 1] === '{' || code[j - 1] === ',')) {
-      const m = code.slice(j, j + 60).match(/^([\w$]+):(function\([^)]*\)\{[^}]{0,20}\})?/);
-      if (m) names.push({ name: m[1], body: m[2] || '' });
-    }
   }
   return names;
 }
@@ -48,31 +49,54 @@ test('patches on the current game script', async (t) => {
     assert.ok(start >= 0);
     const source = first.code.slice(start + 'window.__tkInviteBattle=null;'.length, first.code.indexOf('}function ', start) + 1);
     const data = source.match(/var tkB=i\.([\w$]+)\(\);[^]*?tkIncoming=window\.__tkInviteBattle=\{from:n,battle:tkB\.([\w$]+),map:tkB\.([\w$]+),/);
-    const callback = source.match(/return function\(t,n\)\{if\(null==n\.([\w$]+)\)return [\w$]+;try\{if\(tkIncoming[^}]+\}\}catch\(tkErr\)\{\}/);
-    assert.ok(data && callback);
-    const received = [];
+    const callback = source.match(/return function\(t,n\)\{if\(null==n\.([\w$]+)\)return ([\w$]+);[^]*?(?=var i,r=function\(t,n,i\))/);
+    const post = source.match(/;t\.([\w$]+)\.cas\(new ([\w$]+)\(tkAttach\((new [\w$]+\(t\.[\w$]+,!0,[^;]*?\))\)\)\),function\(t,n\)\{if\(t\.([\w$]+)===n\)t\.\4=null;n\.([\w$]+)\(\)\}\(([\w$]+)\(\),t\)/);
+    assert.ok(data && callback && post);
+    // Keep the patched callback, dispatch and unsubscribe. Substitute a plain note
+    // for the localized game message and its Yes / No listeners.
+    const received = [], queued = [], owner = {}, notes = new WeakMap();
     const receive = vm.runInNewContext('(function(t,n,i){' + source.slice(source.indexOf('try{var tkB'), source.indexOf('}catch(e){}') + 11)
-      + callback[0] + '}})', { window: { __tkNav: { me: store => store.me },
-        __tkHud: { inviteReceived: (b, name, receiver) => received.push([b.from, b.battle, b.map, name, receiver]) } } });
-    const store = { me: { id: 101 } };
-    const send = id => receive(store, id, { [data[1]]: () => ({ [data[2]]: id + 10, [data[3]]: 'Island' }) });
+      + callback[0] + post[0].replace(post[3], '{}') + '}})', {
+      [callback[2]]: null, [post[2]]: function Action(note) { this.note = note; }, [post[6]]: () => owner,
+      window: { __tkInviteNotes: notes, __tkNav: { me: store => store.me },
+        __tkHud: { inviteReceived: (b, name, receiver) => received.push([b.from, b.battle, b.map, name, receiver]) } },
+    });
+    const store = { me: { id: 101 }, cas: action => queued.push(notes.get(action.note).battle) };
+    const unsubscribed = [];
+    const send = id => {
+      const notify = receive(store, id, { [data[1]]: () => ({ [data[2]]: id + 10, [data[3]]: 'Island' }) });
+      const handler = owner[post[4]] = { [post[1]]: store, [post[5]]: () => unsubscribed.push(id) };
+      return name => notify(handler, { [callback[1]]: name });
+    };
     const a = send(1), b = send(2);
+    a(null);
+    assert.deepEqual(queued, []);
+    a('First');
+    a('Redraw');
+    assert.deepEqual(unsubscribed, [1]);
+    assert.ok(owner[post[4]]);
+    const c = send(3);
     store.me = null;
-    b(null, { [callback[1]]: 'Second' });
-    a(null, { [callback[1]]: 'First' });
-    a(null, { [callback[1]]: 'Redraw' });
-    assert.deepEqual(received, [[2, 12, 'Island', 'Second', 101], [1, 11, 'Island', 'First', 101]]);
+    c('Third');
+    b('Second');
+    b('Redraw');
+    assert.equal(owner[post[4]], null);
+    assert.deepEqual(unsubscribed, [1, 3, 2]);
+    assert.deepEqual(queued, [11, 13, 12]);
+    assert.deepEqual(received, [[1, 11, 'Island', 'First', 101], [3, 13, 'Island', 'Third', 101], [2, 12, 'Island', 'Second', 101]]);
   });
-
   await t.test('fresh copies of a reply cannot restart the popup, but a new invitation re-arms it', () => {
     let now = 0;
     const { invReplyDuplicate } = preloadFns(['invReplies', 'invReplyDuplicate', 'longHex'], { Date: { now: () => now } });
     const ctx = { window: { __tkHud: { inviteReply: invReplyDuplicate } } };
     const mark = first.code.match(/try\{window\.__tkHud&&window\.__tkHud\.inviteReply\(t,null\)\}catch\(tkErr\)\{\}/);
-    const check = first.code.match(/try\{if\(window\.__tkHud&&window\.__tkHud\.inviteReply\(i,r\)\)return ([\w$]+)\}catch\(tkErr\)\{\}/);
+    const check = first.code.match(/var tkShown;var i,r;([\w$]+)\.call\(this,\(i=t,r=n,function\(t\)\{if\(tkShown\)return ([\w$]+);tkShown=true;try\{if\(window\.__tkHud&&window\.__tkHud\.inviteReply\(i,r\)\)return \2\}catch\(tkErr\)\{\}/);
     assert.ok(mark && check);
     const send = vm.runInNewContext('t=>{' + mark[0] + '}', ctx);
-    const display = vm.runInNewContext('(i,r)=>{const ' + check[1] + '=false;' + check[0] + 'return true}', ctx);
+    ctx[check[1]] = function Action(run) { this.run = run; };
+    ctx[check[2]] = false;
+    const Reply = vm.runInNewContext('(function(t,n){' + check[0] + 'return true}))})', ctx);
+    const display = (id, result) => new Reply(id, result).run();
     const id = () => ({ lo: 222, hi: 0 });
     for (const result of ['ACCEPTED', 'REJECTED']) {
       send(id());
@@ -86,6 +110,14 @@ test('patches on the current game script', async (t) => {
       now += 31000;
       assert.equal(display(id(), result), true);
     }
+    assert.equal(display(id(), 'ACCEPTED'), true);
+    assert.equal(display(id(), 'REJECTED'), false);
+    send(id());
+    const action = new Reply(id(), 'ACCEPTED');
+    assert.equal(action.run(), true);
+    now += 31000;
+    send(id());
+    assert.equal(action.run(), false);
     assert.equal(display(id(), 'ACCEPTED'), true);
   });
 
@@ -210,6 +242,53 @@ test('patches on the current game script', async (t) => {
     assert.deepStrictEqual(empty, [], 'empty __tkNav members');
   });
 
+  await t.test('CTF events still reach the clocks when flag messages are muted', () => {
+    const calls = [], hud = {
+      flagEvent: (kind, side) => calls.push([kind, side]),
+      flagText: () => null,
+    };
+    const hooks = [...first.code.matchAll(/\(function\(self,f,tank\)\{try\{var H=window\.__tkHud,rel=([\w$]+)\(([\w$]+)\(self\),f\.([\w$]+)\);[^;]+;H\.flagEvent&&H\.flagEvent\("(\w+)",rel\.k3_1\);[^;]+;if\(!tm\)return;/g)];
+    assert.deepEqual(hooks.map(h => h[4]).sort(), ['dropped', 'returned', 'taken']);
+    for (const [prefix, relation, mode, team, kind] of hooks) {
+      const call = vm.runInNewContext(prefix + '}catch(e){throw e}})', {
+        window: { __tkHud: hud }, [relation]: (m, side) => ({ k3_1: side }), [mode]: () => ({}),
+      });
+      for (const side of [0, 1]) {
+        call({}, { [team]: side }, null);
+        assert.deepEqual(calls.pop(), [kind, side]);
+      }
+    }
+  });
+
+  await t.test('Tab reuses the online roster and checks membership in the specific battle', () => {
+    const members = navMembers(first.code);
+    const source = name => members.find(m => m.name === name).body;
+    const roster = source('awayRoster'), member = source('battleMember');
+    const read = vm.runInNewContext('(' + roster + ')'), listed = vm.runInNewContext('(' + member + ')');
+    const [, stats, users] = roster.match(/S=F\.([\w$]+),U=F\.([\w$]+)/);
+    const [, battle, online, names] = roster.match(/id=S\.([\w$]+),on=U\.([\w$]+),names=U\.([\w$]+)/);
+    const [, iter, has, next, get] = roster.match(/ki=on\.([\w$]+)\(\);ki\.([\w$]+)\(\);\)\{var k=ki\.([\w$]+)\(\);pl\.push\(\{id:k,name:names\.([\w$]+)/);
+    let walks = 0;
+    const set = ids => ({ [iter]() {
+      walks++;
+      let i = 0;
+      return { [has]: () => i < ids.length, [next]: () => ids[i++] };
+    } });
+    const state = { [stats]: { [battle]: 11 }, [users]: { [online]: set([1, 2]), [names]: { [get]: id => 'Player' + id } } };
+    const store = { bas_1: state }, before = read(store);
+    assert.equal(read(store, before), before);
+    assert.equal(walks, 1);
+    state[users][online] = set([1]);
+    assert.deepEqual(Array.from(read(store, before).players, p => p.name), ['Player1']);
+    const [, list, loaded, people, battles, contains] = member.match(/B=s\.bas_1\.([\w$]+);if\(!B\.([\w$]+)\)return null;var us=B\.([\w$]+)\.[\w$]+\(id\);return !!\(us&&B\.([\w$]+)\.[\w$]+\(id\)&&us\.([\w$]+)\(u\)/);
+    state[list] = { [loaded]: false, [people]: { [get]: id => id === 11 && { [contains]: u => u === 2 } }, [battles]: { [get]: () => ({}) } };
+    assert.equal(listed(store, 11, 2), null);
+    state[list][loaded] = true;
+    assert.equal(listed(store, 11, 2), true);
+    assert.equal(listed(store, 11, 1), false);
+    assert.equal(listed(store, 12, 2), false);
+  });
+
   await t.test('every __tkHud hook the patches call exists in preload.js', () => {
     const called = new Set([...first.code.matchAll(/__tkHud\.([A-Za-z_$][\w$]*)/g)].map((m) => m[1]));
     const has = (n) => PRELOAD.includes(`\n  ${n}(`) || PRELOAD.includes(`\n  async ${n}(`) || PRELOAD.includes(`\n  ${n}: `)
@@ -225,7 +304,7 @@ test('patches on the current game script', async (t) => {
       { performance, ipcRenderer: { send: (c, text) => log.push(text) } });
     // asked "on?" / "anything?" (no = the game as it is) or no answer taken: undefined is right
     const NONE = ['accountsInPause', 'barOut', 'battleScreen', 'cam', 'chatColorInt', 'chatFont', 'chatStore', 'createInline', 'ctfBlink', 'devicesCentered', 'dmgOut', 'drawn',
-      'endBodies', 'endChat', 'engineDir', 'flagFormat', 'flagMs', 'flagText', 'gameStore', 'inviteMissing', 'inviteReceived', 'inviteReply', 'keepBattle', 'keepHangar', 'laidOut', 'legacyTeams', 'listFooterOn', 'logoutAsk',
+      'endBodies', 'endChat', 'engineDir', 'flagEvent', 'flagFormat', 'flagMs', 'flagText', 'gameStore', 'inviteMissing', 'inviteReceived', 'inviteReply', 'keepBattle', 'keepHangar', 'laidOut', 'legacyTeams', 'listFooterOn', 'logoutAsk',
       'menuBattle', 'msgMs', 'myAlive', 'myHp', 'mySpawn', 'odCharge', 'onHudCreate', 'onScale', 'openAccountsMid', 'openBattleList', 'pauseKey', 'protTake', 'recAim', 'recCommand', 'recDot', 'recOther', 'recPacket', 'recReload', 'recTank', 'recWho', 'rememberOff',
       'selfExtras', 'selfMenu', 'settingsAction', 'subKeep', 'supCount', 'tabAway', 'titlesOff', 'warn'];
     assert.deepStrictEqual([...called].sort(), [...Object.keys(HOOK_ELSE), ...NONE].sort(), 'a new hook: into HOOK_ELSE (100-hud-runtime.js), or here when undefined is right');
