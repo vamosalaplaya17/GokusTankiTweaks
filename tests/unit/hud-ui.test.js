@@ -57,6 +57,8 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
   });
   afterEach(() => assert.deepEqual(errors, []));
 
+  require('../ui/replay-manager').register(() => page, () => dir);
+
   test('Tab keeps the clock to the right of the options, restores them and handles a centred title', async () => {
     const report = await page.evaluate(() => {
       document.body.insertAdjacentHTML('beforeend', '<section class="BattleTabStatisticComponentStyle-panel" style="width:700px">' +
@@ -1636,7 +1638,9 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
     });
     await checkHudEditor(page, async () => {
       await page.evaluate(() => ui.openMenu('hud'));
-      await page.locator('#tk-hud-ui').getByText('Edit layout', { exact: true }).click({ timeout: 3000 });
+      // Playwright checks stability in its own world, where frames can still
+      // take a second each. Allow another pair of frames after the menu slides in.
+      await page.locator('#tk-hud-ui').getByText('Edit layout', { exact: true }).click({ timeout: 6000 });
     });
   });
 

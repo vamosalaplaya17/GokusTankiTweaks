@@ -329,7 +329,12 @@ const IDS = ['a', 'b', 'c', 'd', 'e'].map((x, i) => `${HEX.slice(0, 15)}${x}-170
 /** The panel with these cards; id = the replay playing (none: the window without one). -> { s (the panel), P: what it asked / said, fire, document, window } */
 async function panel({ cards = IDS.map((id) => card(id)), id = IDS[1], T = {}, alone = false, answer = {}, gone = false } = {}) {
   const D = dom(), P = { asked: [], said: [], timers: [], now: 0 };
-  const invoke = async (ch, ...a) => { P.asked.push([ch, ...a]); if (ch === 'tk:rp-list') return { cards: JSON.parse(JSON.stringify(cards)), limit: 300e6, gone }; return ch in answer ? answer[ch](...a) : ch === 'tk:rp-open' ? '' : true; };
+  const invoke = async (ch, ...a) => {
+    P.asked.push([ch, ...a]);
+    if (ch in answer) return answer[ch](...a);
+    if (ch === 'tk:rp-list') return { cards: JSON.parse(JSON.stringify(cards)), limit: 300e6, gone };
+    return ch === 'tk:rp-open' ? '' : true;
+  };
   const say = (w, t) => P.said.push([w, t]);
   const run = new Function('document', 'window', 'performance', 'MutationObserver', 'setTimeout', `${SRC}\nreturn { shelfMake, shelfAlone };`)(D.document, D.window, { now: () => P.now }, class { observe() {} disconnect() {} }, (f, ms) => P.timers.push([P.now + ms, f]));
   let s;
@@ -376,6 +381,39 @@ test('shelf: old progress is ignored while bookmarks and clips survive without c
     assert.ok(next.remove(id));
     assert.equal(open().watch(id).items.length, 0);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(ud, { recursive: true, force: true }); }
+});
+
+test('a late Library refresh cannot restore a previous account or change its autoplay queue', async () => {
+  const pending = [];
+  const answer = { 'tk:rp-list': () => new Promise(resolve => pending.push(resolve)) };
+  const { s, q } = await panel({ answer, id: IDS[0], T: { shelf: { open: true, showOther: false, auto: true } } });
+  const refresh = s.load();
+  assert.equal(pending.length, 2);
+  pending[1]({ cards: [card(IDS[0]), card(IDS[1], { otherAccount: true }), card(IDS[2])] });
+  await refresh;
+  pending[0]({ cards: [card(IDS[0]), card(IDS[1]), card(IDS[2], { otherAccount: true })] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(s.state().shown, [IDS[0], IDS[2]]);
+  assert.equal(s.state().next, IDS[2]);
+  assert.equal(q('[data-id="' + IDS[1] + '"]'), null);
+});
+
+test('a bookmark write failure preserves the row and allows retry without deleting its replay', async () => {
+  const item = { at: 4000, end: 0, note: 'Try again' };
+  let attempts = 0;
+  const answer = { 'tk:rp-remove-bookmark': () => ++attempts > 1 };
+  const cards = [card(IDS[0], { bookmarks: { from: 0, items: [item] } })];
+  const { s, P, click, q } = await panel({ alone: true, cards, answer });
+  s.click([...s.root.querySelectorAll('.pages button')].find(x => x.textContent === 'Bookmarks').path(), {});
+  await click('.forget');
+  assert.match(q('.flash').textContent, /Could not remove/);
+  assert.match(q('.moment').textContent, /Try again/);
+  assert.ok(!q('.forget').disabled);
+  await click('.forget');
+  assert.equal(attempts, 2);
+  assert.equal(q('.moment'), null);
+  assert.deepEqual(s.state().shown, [IDS[0]]);
+  assert.ok(!P.asked.some(([ch]) => ch === 'tk:rp-del'));
 });
 
 test('Bookmarks opens clips in other replays and removes only the chosen save without scanning events', async () => {

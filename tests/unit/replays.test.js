@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { recorder, BATTLE } = require('./replay-harness.js');
+const { recorder, BATTLE, play, threeRounds } = require('./replay-harness.js');
 const { preloadFns } = require('./preload-fns.js');
 const { load } = require('./sandbox.js');
 const { gameScript } = require('./game-script.js');
@@ -18,14 +18,6 @@ const MOVE_IN = '513e03aef8d44344', MOVE_OUT = '44eb92059fda7def', LOADED = '193
 const bytes = (...x) => Buffer.concat(x.map((y) => (typeof y === 'string' ? Buffer.from(y, 'hex') : Buffer.from(y))));
 const KEY = `${HEX}-1700000000000`, KEY2 = `${HEX}-1700000100000`;
 
-/** A recorder with what it sends to main, and seconds going by. */
-function play(settings) {
-  const sent = [], rec = recorder({ settings, send: (ch, d) => { assert.equal(ch, 'tk:replay-data'); sent.push(d); } });
-  const sec = (n = 1) => { for (let i = 0; i < n; i++) { rec.clock.now += 1000; rec.recTick(); } };
-  /** The records of one file as main would write them. */
-  const file = (key) => R.records(Buffer.concat(sent.filter((d) => d.key === key).map((d) => Buffer.from(d.bytes))));
-  return { rec, sent, sec, file };
-}
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tk-replay-'));
 function shelf(dir, over = {}) {
   const hist = new Map([[KEY, { key: KEY, map: 'Sandbox' }], [KEY2, { key: KEY2 }]]), logs = [];
@@ -149,32 +141,10 @@ test('recorder: Continue splits at the actual start packet regardless of the his
 });
 
 test('Continue round trip: record three rounds, save, reopen and index only each round’s own events', t => {
-  const { tape, FINISH } = require('../../src/replay-tape');
-  const dir = tmp(), store = shelf(dir), battle = {};
+  const { tape } = require('../../src/replay-tape');
+  const { keys, hist, sent } = threeRounds();
+  const dir = tmp(), store = shelf(dir, { entry: key => hist.get(key) });
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const { rec, sec, sent } = play();
-  const keys = [KEY, KEY2, HEX + '-1700000200000'];
-  const command = (obj, method) => rec.packetIn(battle, bytes(obj, method, GUN), [{ obj, method, at: 16 }]);
-  const camera = () => rec.recCam({ x: rec.clock.now, y: 1, z: 2 }, { x: 0, y: 0, z: 0 }, 1);
-  rec.open(battle, ID);
-  rec.packetIn(battle, bytes(BATTLE));
-  for (const [i, key] of keys.entries()) {
-    if (i) command(ID, '78da1f38696374f4');
-    camera();
-    rec.hud._match = { key, id: HEX, start: 1.7e12 + rec.clock.now, result: null };
-    sec();
-    for (let k = 0; k <= i; k++) { command(TANK, KILL); sec(); }
-    camera();
-    sec(125);
-    command(ID, FINISH);
-    rec.hud._match.result = 'win';
-    store.hist.set(key, { key, result: 'win', place: i + 1, of: 4, my: { dealt: 100 + i } });
-    sec();
-    camera();
-    sec(i === 1 ? 30 : 2); // both sides of the recorder's ten-second tail
-  }
-  rec.hud._match = null;
-  sec();
   for (const data of sent) assert.equal(store.data(1, data, {}), true);
   assert.deepEqual(files(dir), keys.map(k => k + '.tkreplay'));
   for (const [i, key] of keys.entries()) {
