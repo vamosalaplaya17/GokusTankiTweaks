@@ -6,6 +6,53 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('events');
 const { load } = require('./sandbox.js');
+const fs = require('node:fs');
+const path = require('node:path');
+
+test('a closed console pipe stops console writes and leaves the file log running', () => {
+  const stdout = new EventEmitter();
+  const s = load('src/main.js', { stdout, expose: ['log', 'logFile', 'consoleMirror'] });
+  try {
+    const broken = Object.assign(new Error('broken pipe'), { code: 'EPIPE' });
+    s.fns.log('before close');
+    stdout.emit('error', broken);
+    s.fns.log('after close');
+    assert.ok(s.logs.some(line => line.includes('before close')));
+    assert.ok(!s.logs.some(line => line.includes('after close')));
+    assert.match(fs.readFileSync(s.fns.logFile(), 'utf8'), /after close/);
+    let attempts = 0;
+    const write = s.fns.consoleMirror(null, () => { attempts++; throw broken; });
+    write('first'); write('again');
+    assert.equal(attempts, 1);
+    assert.throws(() => stdout.emit('error', new Error('other error')), /other error/);
+  } finally { s.cleanup(); }
+});
+
+test('only unpackaged test clients can isolate match history, replays, folder preferences and bookmarks', () => {
+  for (const [packaged, mode, isolated] of [[false, '1', true], [true, '1', false], [false, '0', false]]) {
+    const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'tk-storage-'));
+    const root = path.join(dir, 'scratch');
+    fs.mkdirSync(root);
+    const s = load('src/main.js', { dir, packaged, env: { TK_TEST: mode, TK_TEST_REPLAY_ROOT: root },
+      expose: ['replayRoot', 'replayDir', 'replayDirFile', 'historyFile', 'loadHistory'] });
+    try {
+      const base = isolated ? root : s.paths.userData;
+      assert.equal(s.fns.replayRoot(), base);
+      assert.equal(s.fns.replayDir(), path.join(base, 'replays'));
+      assert.equal(s.fns.replayDirFile(), path.join(base, 'replay-dir.json'));
+      assert.equal(s.fns.historyFile(), path.join(base, 'match-history.json'));
+      const original = Array.from({ length: 300 }, (_, i) => ({ key: 'match' + i, start: 300 - i }));
+      fs.writeFileSync(path.join(s.paths.userData, 'match-history.json'), JSON.stringify(original));
+      assert.equal(s.fns.loadHistory()[0].key, 'match0');
+      s.send('tk:history-put', s.page(), { key: 'reconnected', start: 301 });
+      s.flush();
+      const written = JSON.parse(fs.readFileSync(s.fns.historyFile(), 'utf8'));
+      assert.equal(written.length, 300);
+      assert.equal(written[0].key, 'reconnected');
+      if (isolated) assert.deepEqual(s.read('match-history.json'), original);
+    } finally { s.cleanup(); }
+  }
+});
 
 const SCRIPT = 'https://s.eu.tankionline.com/static/js/main.abc123.js';
 const wait = async (f, what, ms = 8000) => {
@@ -141,6 +188,23 @@ test('a patcher that never ends (a game update): the game unpatched after a whil
     await wait(() => c.answers().length, 'the game goes on');
     assert.deepEqual(c.answers(), ['continueRequest r1']);
     assert.ok(!c.s.logs.some((l) => /main thread/.test(l)));
+  } finally { c.s.cleanup(); }
+});
+
+test('network retries coalesce and cannot interrupt a newer game navigation', async () => {
+  const c = await client();
+  try {
+    const fail = () => c.wc.emit('did-fail-load', {}, -106, 'ERR_INTERNET_DISCONNECTED', 'x', true);
+    fail(); fail();
+    c.wc.emit('did-start-navigation', { isMainFrame: true, url: c.wc.loaded.at(-1) });
+    c.flush();
+    assert.equal(c.wc.loaded.filter(url => url.startsWith('https:')).length, 2);
+    fail();
+    c.nav();
+    const count = c.wc.loaded.length;
+    c.flush();
+    assert.equal(c.wc.loaded.length, count);
+    assert.ok(c.s.logs.some(line => line.includes('game page load failed -106')));
   } finally { c.s.cleanup(); }
 });
 

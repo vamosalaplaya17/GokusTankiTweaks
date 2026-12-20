@@ -44,6 +44,24 @@ test('patches on the current game script', async (t) => {
   t.diagnostic(`game script ${name}${offline ? ' (offline: the newest cached one)' : ''}`);
   const first = applyPatches(code);
 
+  await t.test('automatic start skips the ordinary prompt but never retries an error', () => {
+    const mount = first.code.match(/function\(\)\{this\.props\.runLoader\|\|null!=this\.props\.error\|\|\(1==window\.skipEntranceAnyKey[^{}]+?\)&&([\w$]+)\(this\)\}/);
+    assert.ok(mount, 'the game start component has the error guard');
+    let starts = 0;
+    const window = { skipEntranceAnyKey: true };
+    const run = vm.runInNewContext('(' + mount[0] + ')', { window, [mount[1]]: () => starts++ });
+    run.call({ props: { runLoader: false, error: null } });
+    assert.equal(starts, 1);
+    run.call({ props: { runLoader: true } });
+    for (const enabled of [true, false]) {
+      window.skipEntranceAnyKey = enabled;
+      for (const error of [new Error('ControlChannelDisconnectException'), {}, '']) {
+        run.call({ props: { runLoader: false, error } });
+      }
+    }
+    assert.equal(starts, 1);
+  });
+
   await t.test('overlapping battle invitations keep their own sender and data when names resolve out of order', () => {
     const start = first.code.indexOf('window.__tkInviteBattle=null;function ');
     assert.ok(start >= 0);
@@ -54,12 +72,18 @@ test('patches on the current game script', async (t) => {
     assert.ok(data && callback && post);
     // Keep the patched callback, dispatch and unsubscribe. Substitute a plain note
     // for the localized game message and its Yes / No listeners.
-    const received = [], queued = [], owner = {}, notes = new WeakMap();
+    const received = [], queued = [], owner = {}, notes = new WeakMap(), readers = [];
+    const selector = source.match(/tkReadName=function\(\)\{return ([\w$]+)\(t\)\./);
+    assert.ok(selector, 'late sender lookup reuses the remote user selector');
     const receive = vm.runInNewContext('(function(t,n,i){' + source.slice(source.indexOf('try{var tkB'), source.indexOf('}catch(e){}') + 11)
       + callback[0] + post[0].replace(post[3], '{}') + '}})', {
       [callback[2]]: null, [post[2]]: function Action(note) { this.note = note; }, [post[6]]: () => owner,
+      [selector[1]]: store => ({ [callback[1]]: store.lateName }),
       window: { __tkInviteNotes: notes, __tkNav: { me: store => store.me },
-        __tkHud: { inviteReceived: (b, name, receiver) => received.push([b.from, b.battle, b.map, name, receiver]) } },
+        __tkHud: { inviteReceived(b, name, receiver, readName) {
+          readers.push(readName);
+          received.push([b.from, b.battle, b.map, name, receiver]);
+        } } },
     });
     const store = { me: { id: 101 }, cas: action => queued.push(notes.get(action.note).battle) };
     const unsubscribed = [];
@@ -83,6 +107,8 @@ test('patches on the current game script', async (t) => {
     assert.equal(owner[post[4]], null);
     assert.deepEqual(unsubscribed, [1, 3, 2]);
     assert.deepEqual(queued, [11, 13, 12]);
+    store.lateName = 'Delayed';
+    assert.equal(readers[0](), 'Delayed');
     assert.deepEqual(received, [[1, 11, 'Island', 'First', 101], [3, 13, 'Island', 'Third', 101], [2, 12, 'Island', 'Second', 101]]);
   });
   await t.test('fresh copies of a reply cannot restart the popup, but a new invitation re-arms it', () => {

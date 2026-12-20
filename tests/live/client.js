@@ -23,26 +23,62 @@ async function gamePages(app) {
 // (polled with evaluate, not waitForFunction: the page may reload once while starting (profile bind, skipped start
 // screen), which ends a waitForFunction with an error)
 async function lobbyReady(page, timeout = 120000) {
+  let reloads = 0;
+  const issues = new Set();
+  // Keep only error codes and resource types. URLs and messages can contain
+  // account information, especially during login.
+  const failed = req => {
+    const code = req.failure()?.errorText?.match(/ERR_[A-Z0-9_]+/)?.[0];
+    if (code && code !== 'ERR_ABORTED') issues.add(req.resourceType() + ' ' + code);
+  };
+  const response = res => {
+    if (res.status() >= 400) issues.add(res.request().resourceType() + ' HTTP ' + res.status());
+  };
+  let sockets = 0, closed = 0;
+  const socket = ws => { sockets++; ws.once('close', () => { closed++; }); };
+  const count = () => { reloads++; };
+  page.on('domcontentloaded', count);
+  page.on('requestfailed', failed);
+  page.on('response', response);
+  page.on('websocket', socket);
+  try { await waitForLobby(page, timeout, () => reloads); }
+  catch (err) {
+    console.log('  Main document loads: ' + reloads + ', sockets closed: ' + closed + '/' + sockets + ', request errors: ' + ([...issues].join(', ') || 'none'));
+    throw err;
+  } finally {
+    page.off('domcontentloaded', count);
+    page.off('requestfailed', failed);
+    page.off('response', response);
+    page.off('websocket', socket);
+  }
+}
+async function waitForLobby(page, timeout, reloads) {
   const until = Date.now() + timeout;
   let last = 'not checked';
-  while (Date.now() < until) {
+  while (Date.now() < until && reloads() < 8) {
     try {
       last = await page.evaluate(() => {
         const t = window.__tkTest, nav = window.__tkNav;
         if (!t) return 'no test mode in the page';
+        const text = document.body?.innerText || '';
+        if (/press any/i.test(text) && /connection/i.test(text) && /error/i.test(text)) return 'game connection error';
         if (!nav || !window.__tkHud) return 'game not patched / loaded yet';
         const me = t.me();
         if (!me || !me.name) return 'not logged in yet';
+        if (t.inBattle()) return 'game reconnected to a battle';
         const play = document.querySelector('.MainScreenComponentStyle-playButtonContainer');
         return play && play.getBoundingClientRect().width > 0 ? 'ok' : 'main menu not shown';
       });
       if (last === 'ok') return;
+      if (last === 'game connection error' || last === 'game reconnected to a battle') break;
     } catch (e) { last = `page busy (${String(e.message).split('\n')[0]})`; }
     await new Promise((r) => setTimeout(r, 500));
   }
   const shot = path.join(ROOT, 'test-results', `start-failed-${Date.now()}.png`);
-  try { fs.mkdirSync(path.dirname(shot), { recursive: true }); fs.writeFileSync(shot, await page.screenshot()); } catch (e) { /* closed */ }
-  throw new Error(`lobby not reached in ${timeout / 1000} s: ${last} (screenshot ${shot})`);
+  try { fs.mkdirSync(path.dirname(shot), { recursive: true }); fs.writeFileSync(shot, await page.screenshot({ timeout: 3000 })); } catch (e) { /* closed */ }
+  const reason = reloads() >= 8 ? 'repeated document reloads' : last === 'game connection error' ? 'connection failed'
+    : last === 'game reconnected to a battle' ? 'stopped before sending input' : 'timeout';
+  throw new Error(`lobby not reached (${reason}): ${last} (screenshot ${shot})`);
 }
 
 /*
@@ -84,8 +120,16 @@ function logSince(file, from) {
 let current = null; // (the running client, for check()'s screenshots)
 
 const test = base.extend({
-  client: [async ({}, use) => {
+  replayRoot: [async ({}, use) => {
+    // Lobby checks also create and discard a pending replay. Never mix that
+    // operation with the player's unanswered Manual recordings.
+    const root = fs.mkdtempSync(path.join(require('os').tmpdir(), 'tk-live-replays-'));
+    try { await use(root); } finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }); }
+  }, { scope: 'worker' }],
+  client: [async ({ replayRoot }, use, worker) => {
     const env = { ...process.env, TK_TEST: '1' };
+    if (replayRoot) env.TK_TEST_REPLAY_ROOT = replayRoot;
+    else delete env.TK_TEST_REPLAY_ROOT;
     delete env.ELECTRON_RUN_AS_NODE; // (set in a shell, it makes electron a plain node)
     let app, kept = null;
     try {
@@ -99,33 +143,52 @@ const test = base.extend({
     const until = Date.now() + 60000;
     while (!main && Date.now() < until) { main = (await gamePages(app))[0] || null; if (!main) await new Promise((r) => setTimeout(r, 300)); }
     if (!main) throw new Error('no game window within 60 s');
-    await lobbyReady(main);
-    await clearPopups(main);
+    if (replayRoot) main.on('websocket', (ws) => {
+      for (const event of ['close', 'socketerror']) ws.on(event, () => {
+        if (current?.monitorBattle) console.log(`  ${new Date().toISOString()} game socket ${event}`);
+      });
+    });
+    try {
+      await lobbyReady(main);
+      await clearPopups(main);
+    } catch (err) {
+      await app.close().catch(() => {});
+      throw err;
+    }
     // (the log is emptied when the first window sets up: everything after is this run's)
     // (F1..F12 through Electron: main's before-input-event handles F8 / F2 / F9 ...; other keys into the page through
     // Playwright: Electron's sendInputEvent gives letters no `code` (KeyF), which the page's key settings compare)
     const viaPage = (key, mods = []) => main.keyboard.press([...mods.map((m) => ({ control: 'Control', shift: 'Shift', alt: 'Alt' })[m]), key].join('+'));
-    const client = { app, page: main, logFile, logFrom: 0, lobbyReady, gamePages: () => gamePages(app), log: () => logSince(logFile, client.logFrom),
+    const client = { app, page: main, replayRoot, logFile, logFrom: 0, lobbyReady, gamePages: () => gamePages(app), log: () => logSince(logFile, client.logFrom),
       press: (key, mods, who = null) => (!who && !/^F\d+$/.test(key) ? viaPage(key === 'Down' ? 'ArrowDown' : key === 'Up' ? 'ArrowUp' : key, mods) : press(app, who, key, mods)) };
+    client.privateInvite = worker.project.metadata.privateInvite === true;
     current = client;
     // (client.keepFiles(true) before a group changes your settings, (false) once it has put them back: a run whose window was closed in
     // between (2026-12-07) left its own settings and preset behind; then the files as they were are written back)
     const dir = await app.evaluate(({ app: a }) => a.getPath('userData'));
-    client.keepFiles = (on) => { kept = on ? ['profiles.json', 'match-history.json'].map((f) => path.join(dir, f)).filter((f) => fs.existsSync(f)).map((f) => [f, fs.readFileSync(f)]) : null; };
-    await use(client);
-    await app.close().catch(() => {});
-    if (kept) { for (const [f, data] of kept) fs.writeFileSync(f, data); console.log('  (the run ended before it put your settings back: profiles and match history restored from its copy)'); }
+    const profiles = path.join(dir, 'profiles.json');
+    client.keepFiles = (on) => { kept = on && fs.existsSync(profiles) ? fs.readFileSync(profiles) : null; };
+    try { await use(client); } finally {
+      current = null;
+      await app.close().catch(() => {});
+      if (kept) { fs.writeFileSync(profiles, kept); console.log('  (the run ended before it put your settings back: profiles restored from backup)'); }
+    }
   }, { scope: 'worker', timeout: 180000 }],
 });
 
 
 /**
  * One check as a step of the test: a failure is recorded (the test fails at its end) with a screenshot of every game
- * window, and the next check runs on the same client (no new login).
+ * window. Private battle runs stop on the first failure, lobby groups can continue.
  */
 async function check(name, fn) {
+  if (current?.interrupted) throw current.interrupted;
   await test.step(name, async () => {
     try { await fn(); } catch (e) {
+      if (current?.failFast) {
+        console.log('  Stopped at: ' + name);
+        throw e;
+      }
       expect.soft(String(e.message || e).split('\n').slice(0, 40).join('\n'), name).toBe('ok');
       const pages = current ? await current.gamePages() : [];
       // (also as files: test-results/shots/<check> <n>.png)
@@ -140,6 +203,7 @@ async function check(name, fn) {
       }
     }
   });
+  if (current?.interrupted) throw current.interrupted;
 }
 
 /** The game screen's name (Lobby.Home, Lobby.Battles.List, Lobby.Friends.List ...). */

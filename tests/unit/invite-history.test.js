@@ -214,6 +214,24 @@ test('History saves while the lobby changes, and retries a late profile bind onl
   assert.equal(writes.length, 3);
 });
 
+test('empty sender at dispatch resolves after dismissal, independently of newer invitations', async () => {
+  const writes = [], hud = {}, store = {};
+  let account = 170, attempts = 0;
+  const { invRemember } = preloadFns(['invAccount', 'invRemember', 'longHex', 'invBattleHex', 'MODE_SHORT', 'modeShort'], {
+    hud, invHistory: {}, lobbyStore: () => store, window: { __tkNav: { me: () => ({ id: account }) } },
+    ipcRenderer: { invoke: async (_, key, row) => { writes.push([key, row.battle, row.name]); return true; } },
+    setTimeout: fn => setImmediate(fn),
+  });
+  const first = invRemember({ battle: 100 }, '', 170, () => ++attempts > 1 ? 'First' : '');
+  await invRemember({ battle: 101 }, 'Second', 170);
+  await first;
+  await invRemember({ battle: 102 }, ' ', 170, () => '');
+  const switching = invRemember({ battle: 103 }, '', 170, () => 'Wrong account');
+  account = 187;
+  await switching;
+  assert.deepEqual(writes, [['aa', '65', 'Second'], ['aa', '64', 'First'], ['aa', '66', 'Unknown player']]);
+});
+
 test('opening History cannot replace a newer read with a stale empty result', async () => {
   const reads = [], view = { isConnected: true }, h = { account: 'aa', view };
   const { invHistoryRead } = preloadFns(['invHistoryRead'], {

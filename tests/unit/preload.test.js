@@ -10,6 +10,30 @@ const path = require('path');
 const vm = require('vm');
 const { preloadFns, block, PRELOAD_LINES, whereCode } = require('./preload-fns.js');
 
+test('start fallback permits one skip across reloads until success or a later visit', () => {
+  const data = new Map();
+  const storage = { getItem: k => data.get(k), setItem: (k, v) => data.set(k, v), removeItem: k => data.delete(k) };
+  let now = 0;
+  function load(sessionStorage = storage, on = true) {
+    const hud = {}, window = {};
+    preloadFns(['installStartSkip'], { window, hud, sessionStorage, Date: { now: () => now } }).installStartSkip();
+    window.skipEntranceAnyKey = on;
+    return { ask: () => window.skipEntranceAnyKey, ready: hud._skipReset };
+  }
+  assert.equal(load(storage, false).ask(), false);
+  assert.equal(load().ask(), true);
+  const reloaded = load();
+  assert.equal(reloaded.ask(), false);
+  assert.equal(reloaded.ask(), false);
+  const blockedStorage = load(null);
+  assert.deepEqual(Array.from({ length: 3 }, blockedStorage.ask), [true, false, false]);
+  reloaded.ready();
+  assert.equal(data.size, 0);
+  assert.equal(load().ask(), true);
+  now += 60001;
+  assert.equal(load().ask(), true);
+});
+
 test('battle log records garage changes and one exit check per window without item IDs', () => {
   const logs = [], later = [], items = [{ category: 'WEAPON', mounted: true, id: 101 }, { category: 'ARMOR', mounted: true, id: 102 }];
   const page = () => preloadFns(['battleTrace', 'directBattleExit', 'battleGear', 'longHex'], {
@@ -773,6 +797,34 @@ test('I on the battle list (330): Invite friends clicked only when the game didn
   assert.deepStrictEqual(play({ focus: { tagName: 'INPUT' } }), [0, 0], 'typing');
   assert.deepStrictEqual(play({ panel: {} }), [0, 0], 'F8 open');
   assert.deepStrictEqual(play({ usable: false }), [0, 0], 'the button greyed or covered');
+});
+
+test('Esc from Friends restores a missing battle card only on the same live list', () => {
+  function back({ selected, gone, changed, input, screen = 'Lobby.Battles.List', inBattle = true } = {}) {
+    const actions = [], later = [];
+    const screenWatch = { input: 1 };
+    let loaded = false;
+    const store = { cas: a => actions.push(a) };
+    const nav = { back: () => 'back', loaded: () => loaded, hasBattle: () => !gone, allBattles: () => [{ battle: 1 }, { battle: 2 }],
+      selected: (_, id) => id === selected, select: id => id };
+    const copy = { shadowRoot: { firstElementChild: { _tkSelection: { store, id: 1 } } } };
+    const { backFromPanel } = preloadFns(['backFromPanel'], {
+      document: { getElementById: () => copy }, lobbyStore: () => changed ? {} : store,
+      accInBattle: () => inBattle, gameScreen: () => screen, setTimeout: fn => later.push(fn),
+      blRevealSelected: () => actions.push('reveal'), screenWatch, performance,
+    });
+    backFromPanel(store, nav);
+    later.shift()();
+    assert.deepEqual(actions, ['back']);
+    loaded = true;
+    if (input) screenWatch.input++;
+    later.forEach(fn => fn());
+    return actions;
+  }
+  assert.deepEqual(back(), ['back', 1, 'reveal']);
+  for (const opts of [{ selected: 1 }, { selected: 2 }, { input: true }, { gone: true }, { changed: true }, { inBattle: false }, { screen: 'Battle' }]) {
+    assert.deepEqual(back(opts), ['back']);
+  }
 });
 
 test('Invite friends: only the invitation half of the battle preview captures the list, never a direct pause invitation', () => {

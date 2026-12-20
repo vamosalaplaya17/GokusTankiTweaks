@@ -732,6 +732,39 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
     });
   }
 
+  test('Friends keeps the battle card through the blurred snapshot and Esc back to the list', async () => {
+    await page.evaluate(panelScene);
+    await page.evaluate(async () => {
+      const battle = screenLayer(appRoot, '');
+      battle.className = 'BattleComponentStyle-canvasContainer';
+      const list = screenLayer(battle, '<div class="ProBattlesComponentStyle-battlesContainer"></div>');
+      const current = { name: 'Lobby.Battles.List' };
+      let selected = 7;
+      window.actions = [];
+      window.__tkNav = { inBattle: () => true, loaded: () => true, allBattles: () => [{ battle: 5 }, { battle: 7 }],
+        selected: (_, id) => id === selected, hasBattle: (_, id) => id === 7, select: id => id, back: () => 'back' };
+      ui.hud._store = { bas_1: { screen: { current, toString: () => 'Screen(current=...)' } }, cas(action) {
+        actions.push(action);
+        if (action === 'back') {
+          current.name = 'Lobby.Battles.List';
+          layer.replaceWith(list);
+          ui.hud._blOn = true;
+        } else selected = action;
+      } };
+      ui.hud._blOn = true;
+      ui.battleListCopy();
+      list.remove();
+      selected = null;
+      current.name = 'Lobby.Friends.List';
+      ui.hud._blOn = false;
+      const layer = screenLayer(battle, window.friends);
+      await frame();
+    });
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => window.actions.length === 2, null, { timeout: 2500 });
+    assert.deepEqual(await page.evaluate(() => window.actions), ['back', 7]);
+  });
+
   test('battle Settings blurs the battle once, keeps the clock behind the panel and restores it on close', async () => {
     await page.evaluate(panelScene);
     const report = await page.evaluate(async () => {
@@ -1845,10 +1878,12 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
     await panel.getByText('Multi-hit', { exact: true }).hover();
     assert.equal(await panel.locator('.amounts.open').count(), 0);
     const hit = panel.getByRole('button', { name: 'Multi-hit counts' });
-    await hit.hover({ timeout: 5000 });
+    // Hidden Electron can take a second per animation frame on Windows. Use
+    // Playwright's normal action timeout here as for the streak menu below.
+    await hit.hover();
     assert.equal(await panel.locator('.amounts.open').count(), 0);
     await hit.click();
-    await menu.locator('button').last().hover({ timeout: 5000 });
+    await menu.locator('button').last().hover();
     assert.equal((await first.boundingBox()).y, before.y);
     const check = menu.getByRole('checkbox', { name: '2 tanks' });
     assert.ok(await check.isChecked());

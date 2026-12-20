@@ -27,6 +27,9 @@
     "test:live": "playwright test -c tests/live",
     "pretest:battle": "node scripts/build-preload.js",
     "test:battle": "playwright test -c tests/live/battle.config.js",
+    "pretest:battle:invite": "node scripts/build-preload.js",
+    "test:battle:invite": "playwright test -c tests/live/invite.config.js",
+    "test:packaged": "node tests/packaged.js",
     "icon": "electron scripts/make-icon.js",
     "predist": "node scripts/build-preload.js",
     "dist": "npm run icon && electron-builder --win --publish never && node scripts/checksums.js",
@@ -80,9 +83,11 @@
     }
   },
   "devDependencies": {
+    "@electron/asar": "3.4.1",
     "@playwright/test": "1.65.1",
     "electron": "^45.6.1",
-    "electron-builder": "^26.18.0"
+    "electron-builder": "^26.18.0",
+    "js-yaml": "4.3.2"
   },
   "dependencies": {
     "electron-updater": "^6.8.11"

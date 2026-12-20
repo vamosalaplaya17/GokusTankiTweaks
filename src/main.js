@@ -22,6 +22,23 @@ const replayWindow = require('./replay-window');
 const replayScripts = require('./replay-script');
 const { setImmediate: yieldToGame } = require('node:timers/promises');
 const replayShelf = require('./replay-shelf');
+const TEST_MODE = process.env.TK_TEST === '1' && !app.isPackaged;
+
+// A launcher may close its output pipe while Electron is still running. Keep the
+// file log working whether the console write fails immediately or asynchronously.
+function consoleMirror(out, print) {
+  let closed = false;
+  function failed(err) {
+    if (err.code !== 'EPIPE' && err.code !== 'ERR_STREAM_DESTROYED') throw err;
+    closed = true;
+  }
+  out?.on('error', failed);
+  return (line) => {
+    if (closed || out?.destroyed) return;
+    try { print('[hud]', line); } catch (err) { failed(err); }
+  };
+}
+const printLog = consoleMirror(process.stdout, console.log);
 
 // Same address the official client loads (EU servers).
 // (The TK_* environment variables only exist for the automated test.)
@@ -529,11 +546,11 @@ if (!settings.vsync) app.commandLine.appendSwitch('disable-frame-rate-limit');
 // hud-log.txt next to the settings: what happened with the game script on each
 // load. Started fresh every launch, so it stays small; the session before is kept as hud-log-previous.txt (0.2.19: a
 // restart to get something working again wiped what had happened). The live tests (TK_TEST) write hud-log-test.txt.
-const logFile = () => path.join(app.getPath('userData'), process.env.TK_TEST === '1' && !app.isPackaged ? 'hud-log-test.txt' : 'hud-log.txt');
+const logFile = () => path.join(app.getPath('userData'), TEST_MODE ? 'hud-log-test.txt' : 'hud-log.txt');
 function log(...parts) {
   const line = `${new Date().toISOString()}  ${parts.map((p) => (typeof p === 'string' ? p : JSON.stringify(p))).join(' ')}\n`;
-  console.log('[hud]', line.trim());
   try { fs.appendFileSync(logFile(), line); } catch {}
+  printLog(line.trim());
 }
 
 // ------------------------------------------------------------ script patching
@@ -1083,17 +1100,24 @@ function createWindow(acc = null) {
   const loadGame = () => { if (!win.isDestroyed() && !contents.isDestroyed()) contents.loadURL(gameUrl(settingsFor(contents))).catch(() => {}); }; // (a failed load: did-fail-load)
 
   // No internet / server down: show a note and retry.
+  let retry, offlinePage;
+  contents.on('did-start-navigation', (nav) => {
+    if (nav.isMainFrame && !nav.isSameDocument && nav.url !== offlinePage) clearTimeout(retry);
+  });
   contents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
     if (!isMainFrame || code === -3) return; // -3 = navigation aborted, harmless
+    clearTimeout(retry);
+    log('game page load failed', code, 'retrying in 5 s');
     const page = `data:text/html;charset=utf-8,${encodeURIComponent(
       `<body style="background:#001926;color:#cfe3ef;font:16px sans-serif;display:grid;place-items:center;height:100vh;margin:0">
        <div>Can't reach Tanki Online (${desc}). Retrying in 5 seconds…</div></body>`)}`;
-    contents.loadURL(page).catch(() => {});
-    setTimeout(loadGame, 5000);
+    offlinePage = page;
+    if (url !== page) contents.loadURL(page).catch(() => {});
+    retry = setTimeout(loadGame, 5000);
   });
 
   interceptGameScript(contents)
-    .catch((err) => console.error('[hud] interception setup failed:', err))
+    .catch((err) => log('interception setup failed:', String(err)))
     .finally(loadGame);
   return win;
 }
@@ -1556,11 +1580,16 @@ function isMenuKey(input, s = settings, id = 0) {
 // (match-history.json next to the settings). The page sends a battle again while it goes on
 // (same key: replaced) and once more at its end.
 const HISTORY_MAX = 300;
-const historyFile = () => path.join(app.getPath('userData'), 'match-history.json');
+// A test login can automatically reconnect before the lobby fixture runs.
+// Seed from the user's history but keep every test write in the scratch folder.
+const testReplayRoot = TEST_MODE && path.isAbsolute(process.env.TK_TEST_REPLAY_ROOT || '') && process.env.TK_TEST_REPLAY_ROOT;
+const replayRoot = () => testReplayRoot || app.getPath('userData');
+const historyFile = () => path.join(replayRoot(), 'match-history.json');
 let history = null;
 function loadHistory() {
   if (history) return history;
-  history = disk.read(historyFile(), Array.isArray) || [];
+  history = disk.read(historyFile(), Array.isArray) ||
+    (testReplayRoot && disk.read(path.join(app.getPath('userData'), 'match-history.json'), Array.isArray)) || [];
   return history;
 }
 const historyWrites = deferredSave('match history', 500, () => disk.write(historyFile(), JSON.stringify(history), { bak: true, sync: false }));
@@ -1631,8 +1660,8 @@ const replayModeOf = (s) => (['never', 'manual', 'always'].includes(s && s.repla
 // profile (2026-12-10, his "i guess one could" use different ones: an account with 100 MB trimmed what another kept Unlimited); before it's set: the first profile asked)
 const REPLAY_MAX = { 100: 100e6, 300: 300e6, 1000: 1e9, 0: 0 };
 const replayMaxIs = (v) => typeof v === 'string' && Object.prototype.hasOwnProperty.call(REPLAY_MAX, v);
-const replayDirFile = () => path.join(app.getPath('userData'), 'replay-dir.json');
-const replayDirDefault = () => path.join(app.getPath('userData'), 'replays');
+const replayDirFile = () => path.join(replayRoot(), 'replay-dir.json');
+const replayDirDefault = () => path.join(replayRoot(), 'replays');
 let replayKeep = null; // { dir: '' (the default one) or a path, max: null (not set yet) / '100' / '300' / '1000' / '0' }
 function replayKeepNow() {
   if (!replayKeep) {
@@ -1699,7 +1728,7 @@ const replays = replayFiles.store({
  * The replay manager (stage 6, replay-shelf.js): the panel in the replay window, its list, favourites, notes, map pictures. The window's messages
  * (replay-window.js) end here; a replay is named by its file's name, never a path.
  */
-const shelfList = replayShelf.shelf({ store: replays, userData: () => app.getPath('userData'), log: (...parts) => log(...parts), script: (name) => scriptState(name) });
+const shelfList = replayShelf.shelf({ store: replays, userData: replayRoot, log: (...parts) => log(...parts), script: (name) => scriptState(name) });
 const scriptSeen = new Map(), scriptAsking = new Map(); // (a game version's script: 'ok' / 'gone' on the game's server, asked once a session)
 let scriptSignNow = null; // (worked out once: the list asks for every card, 300 cards = the whole patcher hashed 300 times in one go)
 const scriptSign = () => scriptSignNow || (scriptSignNow = require('crypto').createHash('sha1').update(patcherCode()).digest('hex').slice(0, 12));
@@ -2181,7 +2210,6 @@ ipcMain.on('tk:version', (event) => { event.returnValue = require('../package.js
  * Test mode (source only, env TK_TEST=1; never in an installed build): the live tests (tests/live, Playwright) drive the
  * client. The page gets window.__tkTest (preload asks here), the tests' main-process side reads global.__tkTest.
  */
-const TEST_MODE = process.env.TK_TEST === '1' && !app.isPackaged;
 ipcMain.on('tk:test-mode', (event) => { event.returnValue = TEST_MODE && fromGame(event); });
 if (TEST_MODE) global.__tkTest = { patchReports, logFile, dataDir: () => app.getPath('userData') };
 ipcMain.on('tk:log', (event, ...parts) => {

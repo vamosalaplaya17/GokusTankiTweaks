@@ -154,7 +154,7 @@ for (const type of ['keydown', 'keyup']) {
 
 const hud = {
   inviteReply(player, response) { return invReplyDuplicate(player, response, invAccount() || hud._profKey || ''); },
-  inviteReceived(ib, name, receiver) { invRemember(ib, name, receiver).catch(e => hud.warn('invitation history', e)); },
+  inviteReceived(ib, name, receiver, readName) { invRemember(ib, name, receiver, readName).catch(e => hud.warn('invitation history', e)); },
   inviteMissing() { invMissing(); },
   scale: 1,          // the game's UI scale (learned from the patched setter)
   scaleKnown: false,

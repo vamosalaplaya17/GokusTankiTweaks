@@ -257,6 +257,29 @@ function escCloseTarget() {
   if (/^Lobby\.(Friends|Clans|SelfClans)\./.test(gameScreen(lobbyStore()))) return 'screen';
   return null;
 }
+function backFromPanel(store, nav) {
+  const copy = document.getElementById('tk-battlelistcopy');
+  const pick = copy?.shadowRoot?.firstElementChild?._tkSelection;
+  store.cas(nav.back());
+  if (!pick || pick.store !== store) return;
+  // Only Esc back to this same list. Never navigate, join or replace a new selection.
+  const input = screenWatch.input, until = performance.now() + 2000;
+  const restore = () => {
+    try {
+      if (screenWatch.input !== input || lobbyStore() !== store || !accInBattle() || gameScreen(store) !== 'Lobby.Battles.List') return;
+      if (!nav.loaded(store)) {
+        if (performance.now() < until) setTimeout(restore, 100);
+        return;
+      }
+      if (!nav.hasBattle(store, pick.id) || nav.selected(store, pick.id)) return;
+      const battles = nav.allBattles(store);
+      if (!battles || battles.some(b => nav.selected(store, b.battle))) return;
+      store.cas(nav.select(pick.id));
+      blRevealSelected();
+    } catch (e) { hud.warn('battle list selection', e); }
+  };
+  setTimeout(restore, 0);
+}
 function escClose(kind) {
   if (kind === 'news') {
     const F = window.__tkFooterF, it = (window.__tkFooter || [])[0];
@@ -272,7 +295,7 @@ function escClose(kind) {
   if (kind === 'screen') {
     const nav = window.__tkNav, store = lobbyStore();
     if (!nav || !store) return false;
-    try { store.cas(nav.back()); return true; } catch (e) { return false; }
+    try { backFromPanel(store, nav); return true; } catch (e) { return false; }
   }
   return false;
 }

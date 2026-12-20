@@ -72,12 +72,25 @@ function invBattleHex(id) {
   const hex = longHex(id);
   return hex?.startsWith('-') ? BigInt.asUintN(64, -BigInt(`0x${hex.slice(1)}`)).toString(16) : hex;
 }
-async function invRemember(ib, name, receiver) {
+async function invRemember(ib, name, receiver, readName) {
   if (hud._accBusy || window.__tkRpSkip) return;
   const account = longHex(receiver) || invAccount(), battle = invBattleHex(ib.battle);
-  if (!account || !battle || !name) {
-    ipcRenderer.send('tk:log', 'invitation history: missing ' + (!account ? 'account' : !battle ? 'battle ID' : 'sender'));
+  if (!account || !battle) {
+    ipcRenderer.send('tk:log', 'invitation history: missing ' + (!account ? 'account' : 'battle ID'));
     return;
+  }
+  // The game can post the notification before the friend's UID arrives.
+  // Wait only on this sender. Never take the name from a later popup.
+  name = String(name || '').trim();
+  if (!name) {
+    for (const delay of [100, 250, 500, 1000, 2000]) {
+      if (!readName) break;
+      await new Promise(resolve => setTimeout(resolve, delay));
+      if (invAccount() !== account) return;
+      try { name = String(readName() || '').trim(); } catch { continue; }
+      if (name) break;
+    }
+    if (!name) name = 'Unknown player';
   }
   const entry = { at: ib.at, battle, name: String(name), map: String(ib.map || ''), mode: modeShort(String(ib.mode || '').toUpperCase()), priv: ib.priv };
   if (ib.pro && !/\([^()]*\)\s*$/.test(entry.map)) entry.map += ' (PRO battle)';

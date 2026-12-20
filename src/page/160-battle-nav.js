@@ -510,25 +510,35 @@ function longHex(v) {
 const FR_INVITE = '.InvitationWindowsComponentStyle-onlineContainer';
 const FR_BOX = `.FriendListComponentStyle-blockOnline, ${FR_INVITE}`;
 /*
- * "Press any button to start": the game skips it while window.skipEntranceAnyKey is set (main.js adds the
- * URL flag), asked every time that screen shows. With the servers down it fails, shows the screen again,
- * skips again: endlessly. The flag says "skip" for the first 3 times only, then the screen waits for a key
- * as without the flag. Back to 3 once the main menu is reached (the next disconnect gets its 3 tries).
+ * The startError patch keeps the game's automatic start away from error
+ * screens. If an update breaks that patch, allow only one skip per launch
+ * attempt, even when the game reloads the entire page.
  */
-(() => {
-  let val, asks = 0;
+function installStartSkip() {
+  const key = 'tk-start-skips';
+  let val, used = false;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key));
+    const age = Date.now() - saved?.at;
+    used = age >= 0 && age < 60000;
+  } catch (e) { /* storage unavailable: still limit attempts within this document */ }
   Object.defineProperty(window, 'skipEntranceAnyKey', {
     configurable: true,
     get() {
-      if (!val) return val;
-      asks++;
-      if (asks === 4) ipcRenderer.send('tk:log', 'start screen: skipped 3 times without getting in, waiting for a key now');
-      return asks <= 3 ? val : false;
+      if (!val || used) return false;
+      used = true;
+      try { sessionStorage.setItem(key, JSON.stringify({ at: Date.now() })); } catch (e) { /* local guard */ }
+      return val;
     },
     set(v) { val = v; },
   });
-  hud._skipReset = () => { asks = 0; };
-})();
+  hud._skipReset = () => {
+    if (!used) return;
+    used = false;
+    try { sessionStorage.removeItem(key); } catch (e) { /* local counter */ }
+  };
+}
+installStartSkip();
 /*
  * The game's own "Exit the game" box before a log out shows unless window.noLogoutConfirmation is set (a URL flag, read
  * each time the top bar is built). With the account switcher on, the client's own question (logoutAsk) always asks
@@ -554,8 +564,8 @@ function accNow() {
   return hud._accMe || null;
 }
 function friendsTick() {
-  // (in the main menu: the start screen's 3 automatic tries are back for the next disconnect)
-  if (hud._skipReset && document.querySelector(`.${MS}playButtonContainer`)) hud._skipReset();
+  // F5 can reconnect directly into battle without showing the main menu.
+  if (hud._skipReset && document.querySelector(`.${MS}playButtonContainer, .BattleHudComponentStyle-hudContainer`)) hud._skipReset();
   try { matchTick(); } catch (e) { hud.warn('match history', e); }
   try { recTick(); } catch (e) { hud.warn('replay', e); }
   perfStep('friend battles', friendPanelTick);

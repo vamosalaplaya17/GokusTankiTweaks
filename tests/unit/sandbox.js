@@ -90,7 +90,7 @@ function load(file, opts = {}) {
     clear = (t) => { if (t) t.off = true; };
   }
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^TK_/.test(k))), ...(opts.env || {}) };
-  const proc = new Proxy(process, { get: (t, k) => (k === 'env' ? env : k === 'on' || k === 'once' || k === 'exit' ? () => {} : typeof t[k] === 'function' ? t[k].bind(t) : t[k]) });
+  const proc = new Proxy(process, { get: (t, k) => (k === 'env' ? env : k === 'stdout' ? opts.stdout : k === 'on' || k === 'once' || k === 'exit' ? () => {} : typeof t[k] === 'function' ? t[k].bind(t) : t[k]) });
   const abs = path.join(ROOT, file);
   const realRequire = createRequire(abs);
   const req = (r) => {

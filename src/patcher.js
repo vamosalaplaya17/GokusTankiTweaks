@@ -215,6 +215,14 @@ let layoutField = null;  // BattleSettings field for "centered interface"
 
 const PATCHES = [
   {
+    id: 'startError',
+    label: 'Wait for input on the connection error screen',
+    // The start prompt and fatal error share a component. On an error the
+    // automatic start handler reloads the page. Leave manual input alone.
+    find: /this\.props\.runLoader\|\|\(1==window\.skipEntranceAnyKey\|\|/g,
+    replace: 'this.props.runLoader||null!=this.props.error||(1==window.skipEntranceAnyKey||',
+  },
+  {
     id: 'radarCentered',
     label: 'Radar position/size (centered interface)',
     // Game: anchor bottom-center, offset (300, -20), size 120x120
@@ -2847,9 +2855,13 @@ const FRIEND_MENU_PATCHES = [{
     const end = start + post.index + post[0].indexOf(cleanup);
     const at = start + ready.index + ready[0].indexOf(';var i,r=') + 1;
     // Capture the original account and associate the actual queued object before dispatch can render it.
-    const snapshot = 'var tkReceiver,tkIncoming,tkHandled;try{tkReceiver=window.__tkNav.me(t).id}catch(tkErr){}tkIncoming=';
+    // The first remote user record may contain an empty UID. Reuse this
+    // invitation's own selector on the original store, even after dismissal.
+    const selector = /null==i\?null:i\.[\w$]+\)\}\);this\.[\w$]+=new [\w$]+\(([\w$]+),/.exec(head.slice(0, ready.index));
+    const readName = selector ? 'function(){return ' + selector[1] + '(t).' + ready[1] + '}' : 'null';
+    const snapshot = 'var tkReceiver,tkIncoming,tkHandled,tkReadName=' + readName + ';try{tkReceiver=window.__tkNav.me(t).id}catch(tkErr){}tkIncoming=';
     const call = `if(tkHandled)return ${ready[2]};tkHandled=true;function tkAttach(note){window.__tkInviteNotes.set(note,tkIncoming);return note}`
-      + `try{if(tkIncoming&&window.__tkHud)window.__tkHud.inviteReceived(tkIncoming,n.${ready[1]},tkReceiver)}catch(tkErr){}`;
+      + `try{if(tkIncoming&&window.__tkHud)window.__tkHud.inviteReceived(tkIncoming,n.${ready[1]},tkReceiver,tkReadName)}catch(tkErr){}`;
     // The game keeps only the latest waiter in a shared slot. A slow name lookup must
     // unsubscribe its own listener, even if another invite arrived during dispatch.
     const release = `function(t,n){if(t.${slot}===n)t.${slot}=null;n.${stop}()}(${owner}(),t)`;

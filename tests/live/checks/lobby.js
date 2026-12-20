@@ -63,6 +63,7 @@ module.exports = async function lobby(client) {
   // (Manual: a recording nobody answered yet. A made-up one in the replays folder, its battle in no match history; Discard only: nothing of it stays)
   await check('replays, Manual: the notice in the lobby asks about a recording that waits; Discard throws it away', async () => {
     expect(replayDir, 'the folder from F8').toBeTruthy();
+    expect(path.resolve(replayDir)).toBe(path.join(client.replayRoot, 'replays'));
     const file = path.join(replayDir, '7aaaaaaaaaaaaaa1-1700000000000.tkpending');
     fs.mkdirSync(replayDir, { recursive: true });
     fs.writeFileSync(file, 'test');

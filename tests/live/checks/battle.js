@@ -1,12 +1,14 @@
 /*
- * In a battle (his wish 2026-12-06; only with npm run test:battle): a PRIVATE battle of 1 player per team, 1 minute, no
+ * npm run test:battle creates one PRIVATE battle of 1 player per team, 1 minute, no
  * supplies, made through a preset card of the client. Only you are ever in it: before every check the battle must be the
  * test's own ("TKTEST <id>") with you as its only player, else the rest is skipped and the battle left. The tank isn't driven:
- * a touch of W now and then (the game pauses you after 1 minute without moving and kicks after 2). Nothing is bought,
+ * one tap of W after joining, no periodic movement while waiting for results. Nothing is bought,
  * equipped or used up. Alfa first (Tab, Legacy Team Colors, V, chat: a stay of 10 s+, shorter ones aren't in the match history), out with the client's leave button, back in as
  * Bravo: everything else (Tab, F8, editor, pause menu, the battle list over the battle) while the round runs, then its
  * end (end screen, screenshot, match history). A new check that works in either team belongs into Bravo: that minute runs anyway.
- * Put back at the end: your presets, settings, match history, clipboard.
+ * test:battle:invite extends the round to two minutes for F5. The second account
+ * declines one invitation in the lobby and never joins. Put back at the end:
+ * your presets, settings, match history, clipboard.
  */
 const fs = require('fs');
 const os = require('os');
@@ -15,14 +17,55 @@ const { expect, poll, check, home, screen, clip } = require('../client.js');
 const { tab: settingsTab } = require('./settings.js');
 const { install: fakeInstall } = require('../../../scripts/fake-players.js');
 const { checkHudEditor } = require('../../ui/hud-editor.js');
+const invitation = require('./private-invite');
 
 const HUD = '.BattleHudComponentStyle-hudContainer';
 const TAB = 'BattleTabStatisticComponentStyle-';
 const KILLS = '.BattleKillBoardComponentStyle-tableContainer';
-const ROUND_MIN = 1; // (the shortest; most checks run while it does)
+
+// A reload can put the player straight back in the round. During teardown
+// only leave this run's private battle, once per document, then wait for lobby.
+function exitPrivateRound(name) {
+  const t = window.__tkTest;
+  const text = window.document?.body?.innerText || '';
+  if (/ControlChannelDisconnectException/i.test(text) || (/press any/i.test(text) && /connection/i.test(text) && /error/i.test(text))) return 'disconnected';
+  if (!t?.me()?.key) return false;
+  if (!t.inBattle()) return /^Lobby\./.test(t.screen());
+  const s = t.snap();
+  if (!s || s.mm || s.custom !== name || !s.players?.some(p => p.me)) return false;
+  if (window.__tkLeavingRound !== name && (window.__tkHud?._store || window.__tkHud?._blStore)) {
+    window.__tkLeavingRound = name;
+    t.leave();
+  }
+  return false;
+}
+
+// Check each completed stay as soon as possible. An unexpected reload during
+// Bravo must not hide a missing Alfa segment or a broken F5 recording.
+async function recordingsFor(root, count, key) {
+  const R = require('../../../src/replays.js'), dir = path.join(root, 'replays');
+  const finished = () => (fs.existsSync(dir) ? fs.readdirSync(dir) : [])
+    .filter(f => f.endsWith(R.EXT) && R.NAME.test(f.slice(0, -R.EXT.length)))
+    .map(f => path.join(dir, f)).filter(f => R.metaOf(f).meta.entry);
+  await poll(() => finished().length, { timeout: 20000, message: 'finished replay files including any F5 segment' }).toBe(count);
+  const recorded = finished().map(file => R.read(fs.readFileSync(file)));
+  if (key) expect(recorded.filter(r => r.meta.entry.key === key), 'both F5 segments').toHaveLength(2);
+  for (const r of recorded) {
+    expect(r.cut, 'complete replay frames').toBe(false);
+    const l = R.records(r.raw);
+    expect(r.meta.script).toMatch(/^main\.[0-9a-f]+\.js$/);
+    expect(l[0].data.length).toBeGreaterThanOrEqual(33);
+    expect(l[0].data.subarray(1, 33).every((x) => x === 0), 'the session hash').toBe(true);
+    for (const [kind, what] of [[0, 'packets in'], [1, 'packets out'], [2, 'commands'], [3, 'camera']]) expect(l.filter((x) => x.kind === kind).length, what).toBeGreaterThan(3);
+    for (const [kind, what] of [[4, 'the own tank'], [5, 'the zoom']]) expect(l.filter((x) => x.kind === kind).length, what).toBeGreaterThan(0);
+  }
+  return recorded;
+}
 
 module.exports = async function battle(client) {
   const { page, app } = client;
+  client.failFast = true;
+  const ROUND_MIN = client.privateInvite ? 2 : 1; // Allow time for the intentional F5.
   const NAME = `TKTEST ${Date.now().toString(36)}`;
   const ui = page.locator('#tk-hud-ui');
   const search = ui.getByPlaceholder('Search', { exact: true });
@@ -34,7 +77,7 @@ module.exports = async function battle(client) {
   const inBattle = () => T(() => window.__tkTest.inBattle());
   const blur = () => T(() => { if (document.activeElement) document.activeElement.blur(); });
   const card = page.locator('.BattleInfoComponentStyle-blockCard').filter({ hasText: NAME }).first();
-  let stop = '', moved = 0, joined = 0;
+  let stop = '', joined = 0, attemptedJoin = false;
   const only = process.env.TK_CHECK ? new RegExp(process.env.TK_CHECK, 'i') : null; // (while writing one: the battle, then only the checks named so)
 
   /** Still the test's own battle with nobody else in it? */
@@ -45,16 +88,15 @@ module.exports = async function battle(client) {
     const others = (s.players || []).filter((p) => !p.me).map((p) => p.name);
     return others.length ? `somebody else is in the battle (${others.length})` : '';
   }
-  /** A touch of W when the last one is a while ago (only with the battle itself in front). */
-  async function alive(max = 30000) {
-    if (Date.now() - moved < max) return;
+  /** One movement sample for the distance check, only in our private battle. */
+  async function tapAfterJoining() {
+    if (await alone()) return;
     const s = await state();
     if (s.pause || s.list || s.edit) return;
     await blur();
     await page.keyboard.down('w');
     await page.waitForTimeout(40);
     await page.keyboard.up('w');
-    moved = Date.now();
   }
   /** One check inside the battle. */
   const wanted = (name) => !only || only.test(name);
@@ -62,8 +104,8 @@ module.exports = async function battle(client) {
     if (stop) throw new Error(`skipped: ${stop}`);
     stop = await alone();
     if (stop) throw new Error(stop);
-    await alive();
-    try { await fn(); } finally { await toFront(); }
+    await fn();
+    if (!client.interrupted) await toFront();
   });
   /** Back to the battle itself, whatever a check left open (never on the end screen: Esc leaves the battle there). */
   async function toFront() {
@@ -91,15 +133,16 @@ module.exports = async function battle(client) {
     await expect(card).toBeVisible({ timeout: 15000 });
     // (what the game really asks the server for, for the message when the team is another one)
     await T(() => { const st = window.__tkTest.store(); window.__tkFights = []; if (st.__tkFightLog) return; st.__tkFightLog = true; const was = st.cas; st.cas = function (a) { const t = String(a); if (t.startsWith('Fight(')) window.__tkFights.push(t); return was.apply(this, arguments); }; });
+    attemptedJoin = true;
     await page.getByText(new RegExp(`^join team ${team}$`, 'i')).first().click();
     for (let i = 0, up = 0; i < tabs && up < 8; i++) { if (await page.locator(HUD).count()) up++; await page.keyboard.down('Tab'); await page.waitForTimeout(120); await page.keyboard.up('Tab'); await page.waitForTimeout(80); }
     await poll(inBattle, { timeout: 40000 }).toBe(true);
     await expect(page.locator(HUD).first()).toBeVisible({ timeout: 60000 });
     await poll(async () => ((await snap()) || {}).custom, { timeout: 15000 }).toBe(NAME);
     await poll(async () => ((await snap()).players || []).filter((p) => p.me).map((p) => p.team), { timeout: 15000, message: `the team; asked for: ${await T(() => window.__tkFights.join(' | '))}` }).toEqual([team === 'alfa' ? 'TEAM_A' : 'TEAM_B']);
-    moved = 0;
     joined = Date.now();
     await page.waitForTimeout(1500); // (the tank appears)
+    await tapAfterJoining();
   }
   const tabDown = async () => { await blur(); await page.keyboard.down('Tab'); await expect(page.locator(`td.${TAB}nicknameCell`).first()).toBeVisible(); await page.waitForTimeout(400); };
   const tabUp = async () => { await page.keyboard.up('Tab'); await expect(page.locator(`td.${TAB}nicknameCell`)).toHaveCount(0); };
@@ -159,15 +202,27 @@ module.exports = async function battle(client) {
   const mine = (keep.set.battlePresets || []).filter((p) => !/^TKTEST /.test(String(p.label || '')));
   const RUN = { custom: true, battleTimer: true, tabHide: {}, tabSides: true, legacyTeams: false, battleList: true, endScreen: true, endShot: true, matchHistory: true, replays: true, copyButtons: true, numberKeys: true };
   if (wanted('Friends from the battle list') || wanted('Invite friends from the battle list')) Object.assign(RUN, { settingsOverlay: true, friendsKey: { code: 'KeyF' } });
-  if (only) RUN.replayMode = 'never'; // Focused runs skip the replay check.
+  if (!client.replayRoot) throw new Error('The battle test needs an isolated replay folder');
+  if (client.privateInvite && only) throw new Error('The invitation test requires a full private run');
+  const pair = client.privateInvite ? await invitation.prepare(client) : null;
+  if (pair) RUN.inviteBox = true;
+  Object.assign(RUN, { replayMode: only ? 'never' : 'always', replaySaveLeft: true, replaySaveZero: true });
   const hadClip = await clip.read(client);
   const shots = path.join(__dirname, '..', '..', '..', 'test-results'); // (looked at by hand)
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-battle-'));
   const pictures = await app.evaluate(({ app: a }, d) => { const was = a.getPath('pictures'); a.setPath('pictures', d); return was; }, tmp);
   client.keepFiles(true);
-  await T((o) => window.__tkTest.setSome(o), RUN);
-
+  // A new document loses the test hooks and the battle state. Don't keep sending
+  // keys to the replacement page or report every remaining step as a UI failure.
+  let expectReload = false, resumedKey = null;
+  const interrupted = () => {
+    if (expectReload) { expectReload = false; return; }
+    client.interrupted = new Error('Game page reloaded during the private battle test at ' + new Date().toISOString());
+  };
+  client.monitorBattle = true;
+  page.on('domcontentloaded', interrupted);
   try {
+    await T((o) => window.__tkTest.setSome(o), RUN);
     await check('a preset card creates the private battle, Join team Alfa', async () => {
       await home(client);
       await T(() => window.__tkTest.store().cas(window.__tkNav.list()));
@@ -194,7 +249,7 @@ module.exports = async function battle(client) {
       await panel.locator('.tkp-card').first().click();
       await expect(panel).toHaveCount(0);
       await join('alfa');
-    }).catch((e) => { stop = String(e.message); });
+    });
     if (!(await inBattle())) throw new Error('not in the test battle');
 
     await inside('the battle: built by the patched script, the client\'s number keys stay out of it', async () => {
@@ -204,6 +259,53 @@ module.exports = async function battle(client) {
       expect(await T(() => window.__tkTest.numKeys()), '1-5 are the supplies here').toEqual([]);
       // nothing of the lobby's client parts over the battle
       expect(await T(() => [...document.querySelectorAll('[data-tk-playrow], [data-tk-menulink], [data-tk-presetbtn], [data-tk-lfstrip], [data-tk-gbar]')].filter((x) => x.getClientRects().length && getComputedStyle(x).visibility !== 'hidden').length)).toBe(0);
+    });
+
+    if (pair) await inside('one private invite to a saved friend, decline, history and reply expiry', async () => {
+      try {
+        await pauseMenu();
+        await client.press('f');
+        await invitation.exchange(client, pair, NAME);
+      } finally {
+        await pair.other.close().catch(() => {});
+        await page.bringToFront();
+      }
+    });
+
+    if (pair) await inside('F5 returns to Alfa with the same battle clock and history entry', async () => {
+      const readClock = () => T(() => {
+        const h = window.__tkHud, m = h?._match, t = h?._bt;
+        if (!m || !t || m.result || t.done) return null;
+        return { key: m.key, start: t.start, elapsed: t.elapsed + performance.now() - t.anchor };
+      });
+      const before = await readClock();
+      expect(before?.key).toBeTruthy();
+      // Wait until main has received the regular 15 s history update.
+      await poll(async () => (await T(() => window.__tkTest.history())).some(x => x.key === before.key), { timeout: 20000 }).toBe(true);
+      if (client.interrupted) throw client.interrupted;
+      expect(await alone()).toBe('');
+      const at = Date.now();
+      console.log('  Pressing F5 once after the first history save');
+      expectReload = true;
+      try {
+        await Promise.all([page.waitForEvent('domcontentloaded', { timeout: 30000 }), client.press('F5')]);
+        await page.waitForFunction(({ name, key }) => {
+          const t = window.__tkTest, s = t?.snap();
+          return t?.me()?.key === key && s?.custom === name && !s.done && !s.mm &&
+            s.players?.some(p => p.me && p.team === 'TEAM_A') && window.__tkHud?._match && window.__tkHud._bt;
+        }, { name: NAME, key: pair.me.key }, { timeout: Math.max(1000, 90000 - (Date.now() - at)) });
+      } catch (error) {
+        client.interrupted = new Error('F5 did not return to the private battle: ' + error.message);
+        throw client.interrupted;
+      } finally { expectReload = false; }
+      expect(await alone()).toBe('');
+      const after = await readClock();
+      expect(after.key === before.key, 'the same history key').toBe(true);
+      expect(after.start, 'the original battle clock').toBe(before.start);
+      expect(after.elapsed).toBeGreaterThan(before.elapsed);
+      expect(Date.now() - at).toBeLessThan(90000);
+      resumedKey = before.key;
+      console.log('  F5 reconnected in ' + (Date.now() - at) + ' ms with clock and history intact');
     });
 
     await inside('Tab: the timer counts up, the K/D column (also the empty team\'s title), the titles over their columns', async () => {
@@ -283,7 +385,7 @@ module.exports = async function battle(client) {
       await page.locator(`${HUD} .BattleChatComponentStyle-rootDesktop .-flexStartAlignEnd > .-flexCenterAlignCenter`).first().click();
       const row = page.locator('.ChatComponentStyle-messageRow').filter({ hasText: text }).first();
       await expect(row).toBeVisible();
-      await row.hover();
+      await row.hover({ timeout: 5000 });
       await ui.locator('.copylayer .copy.near').first().click();
       await poll(() => clip.read(client)).toBe(text);
       await page.locator('.ChatComponentStyle-closeArea').click({ position: { x: 900, y: 400 } }); // (the game's own way: a click beside it)
@@ -303,6 +405,11 @@ module.exports = async function battle(client) {
       await T(() => window.__tkTest.setSome({ legacyTeams: true, tabHide: { device: true, defence: true } }));
       await join('bravo', 45);
       await T((o) => window.__tkTest.setSome(o), { legacyTeams: false, tabHide: {} });
+    });
+
+    if (resumedKey) await check('both Alfa recordings survived F5 and leaving the battle', async () => {
+      await recordingsFor(client.replayRoot, 2, resumedKey);
+      console.log('  Verified both completed Alfa segments');
     });
 
     await inside('Tab in Bravo with "Bravo on the right": your table on the right', async () => {
@@ -364,7 +471,7 @@ module.exports = async function battle(client) {
       await expect(ui.locator('.panel')).toBeHidden();
     });
 
-    // Spend part of Bravo's existing minute on the editor. No extra join or round.
+    // Spend part of Bravo's round on the editor. No extra join or round.
     await inside('HUD editor: single drag, group HTML with radar and scoreboard, undo and redo', () =>
       checkHudEditor(page, async () => {
         await client.press('F8');
@@ -455,7 +562,10 @@ module.exports = async function battle(client) {
       await poll(async () => (await state()).list, { timeout: 4000 }).toBe(true);
       await poll(() => screen(page)).toBe('Lobby.Battles.List');
       await expect(page.locator('.ProBattlesComponentStyle-battlesContainer').first()).toBeVisible({ timeout: 5000 });
-      await expect(card).toBeVisible({ timeout: 5000 });
+      try { await expect(card).toBeVisible({ timeout: 5000 }); } catch (err) {
+        await page.screenshot({ path: path.join(shots, `missing battle after ${name} ${via}.png`) }).catch(() => {});
+        throw err;
+      }
       await client.press('Escape');
       await poll(() => screen(page)).toBe('Battle');
       await expect(page.locator(HUD).first()).toBeVisible();
@@ -514,10 +624,12 @@ module.exports = async function battle(client) {
       const until = Date.now() + (ROUND_MIN * 60 + 30) * 1000;
       for (;;) {
         const s = await snap();
-        if (!s) throw new Error('out of the battle before the round ended');
+        if (!s) {
+          client.interrupted = new Error('Out of the battle before the round ended, results checks stopped');
+          throw client.interrupted;
+        }
         if (s.done) break;
         if (Date.now() > until) throw new Error('the round didn\'t end');
-        await alive();
         await page.waitForTimeout(500);
       }
       await expect(page.locator(KILLS)).toBeVisible({ timeout: 15000 });
@@ -659,21 +771,11 @@ module.exports = async function battle(client) {
       expect(fs.statSync(path.join(dir, files[0])).size).toBeGreaterThan(100000);
     });
 
-    // (runs after the battle's end; its replays go with their match history entries when that's put back)
-    if (!only) await check('replays: one file per stay, whole, with its match history entry, nothing of the session in it', async () => {
+    // Only finished files belonging to this run count. Pending Manual saves don't.
+    if (!only) await check('replays: one file per connection, two history entries, no session hash', async () => {
       if (stop) throw new Error(`skipped: ${stop}`);
-      const R = require('../../../src/replays.js'), where = path.join(await app.evaluate(({ app: a }) => a.getPath('userData')), 'replays');
-      const had = new Set(keep.hist.map((x) => x.key));
-      const mineNow = () => (fs.existsSync(where) ? fs.readdirSync(where) : []).filter((f) => !had.has(f.replace(/(~\d+)?\.tkreplay$/, '')));
-      const read = () => mineNow().map((f) => R.read(fs.readFileSync(path.join(where, f)))).filter((r) => r.meta.entry);
-      await poll(() => read().length, { timeout: 20000, message: 'finished replays (the second one 10 s after the results)' }).toBe(2);
-      for (const r of read()) {
-        const l = R.records(r.raw);
-        expect(r.meta.script).toMatch(/^main\.[0-9a-f]+\.js$/);
-        expect(l[0].data.subarray(1, 33).every((x) => x === 0), 'the session hash').toBe(true);
-        for (const [kind, what] of [[0, 'packets in'], [1, 'packets out'], [2, 'commands'], [3, 'camera']]) expect(l.filter((x) => x.kind === kind).length, what).toBeGreaterThan(3);
-        for (const [kind, what] of [[4, 'the own tank'], [5, 'the zoom']]) expect(l.filter((x) => x.kind === kind).length, what).toBeGreaterThan(0);
-      }
+      const recorded = await recordingsFor(client.replayRoot, resumedKey ? 3 : 2, resumedKey);
+      expect(new Set(recorded.map((r) => r.meta.entry.key)).size, 'one distinct match per stay').toBe(2);
     });
 
     if (!only) await check('after the battle: nothing left of it, the match history has both, the perf line is in the log', async () => {
@@ -697,16 +799,34 @@ module.exports = async function battle(client) {
       expect(stores, 'game stores kept after two battles').toBeLessThanOrEqual(2);
     });
   } finally {
-    if (await inBattle()) { await T(() => window.__tkTest.leave()); await poll(inBattle, { timeout: 15000 }).toBe(false).catch(() => {}); }
-    await T((l) => window.__tkTest.setPresets(l), mine);
-    const back = Object.fromEntries(Object.keys(RUN).map((k) => [k, keep.set[k]]));
-    await T((o) => window.__tkTest.setSome(o), { ...back, presets: keep.set.presets });
-    await page.waitForTimeout(1500); // (the last battle's entry is in)
-    await T((l) => window.__tkTest.historySet(l), keep.hist);
-    client.keepFiles(false);
-    await clip.write(client, hadClip);
-    await app.evaluate(({ app: a }, d) => a.setPath('pictures', d), pictures);
-    fs.rmSync(tmp, { recursive: true, force: true });
+    try {
+      if (attemptedJoin && !page.isClosed()) {
+        let exit;
+        await poll(async () => {
+          exit = await T(exitPrivateRound, NAME).catch(() => false);
+          return exit !== false;
+        }, { timeout: 90000, intervals: [250, 500, 1000], message: 'leaving the private battle' }).toBe(true);
+        if (exit === 'disconnected') {
+          console.log('  Disconnected before lobby, no automatic retry');
+          client.interrupted ||= new Error('Disconnected before returning to the lobby');
+        } else console.log('  Confirmed lobby before closing the client');
+      }
+      if (!client.interrupted) {
+        await T((l) => window.__tkTest.setPresets(l), mine);
+        const back = Object.fromEntries(Object.keys(RUN).map((k) => [k, keep.set[k]]));
+        await T((o) => window.__tkTest.setSome(o), { ...back, presets: keep.set.presets });
+        await page.waitForTimeout(1500); // (the last battle's entry is in)
+        await T((l) => window.__tkTest.historySet(l), keep.hist);
+        if (!client.interrupted) client.keepFiles(false);
+      }
+    } finally {
+      page.off('domcontentloaded', interrupted);
+      client.monitorBattle = false;
+      try { await clip.write(client, hadClip); } finally {
+        try { await app.evaluate(({ app: a }, d) => a.setPath('pictures', d), pictures); }
+        finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+      }
+    }
   }
   await check('nothing froze in the battle, no endless loop', async () => {
     expect(client.log().filter((l) => /frozen|endless loop|stood still|crash log written/.test(l))).toEqual([]);
@@ -719,3 +839,4 @@ module.exports = async function battle(client) {
     await poll(async () => (await T(() => window.__tkTest.history())).map((x) => x.key)).toEqual(keep.hist.map((x) => x.key));
   });
 };
+module.exports.exitPrivateRound = exitPrivateRound;

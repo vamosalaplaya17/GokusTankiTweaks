@@ -8,6 +8,39 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { expect, poll, check, home, screen } = require('../client.js');
+const recordings = require('../../../src/replays');
+
+// Keep the real folder read-only. Only copy a completed replay that is in
+// this account's visible history, then let the worker remove the entire copy.
+async function copyReplay(client) {
+  const { page, replayRoot } = client;
+  const data = await client.app.evaluate(() => global.__tkTest.dataDir());
+  const prefs = path.join(data, 'replay-dir.json');
+  const folder = fs.existsSync(prefs) && JSON.parse(fs.readFileSync(prefs, 'utf8')).dir;
+  const source = folder || path.join(data, 'replays');
+  const { owner, keys } = await page.evaluate(async () => {
+    const t = window.__tkTest, owner = t.me().key, s = t.settings();
+    const keys = (await t.history()).filter(e => e.acc === owner && e.result && e.end - e.start > 10000 &&
+      (s.histShowLeft !== false || e.result !== 'left') &&
+      (s.histShowZero !== false || Number(e.players?.find(p => p.me)?.score) !== 0)).map(e => e.key);
+    return { owner, keys };
+  });
+  for (const key of keys) {
+    if (!recordings.KEY.test(key)) continue;
+    const name = key + recordings.EXT, from = path.join(source, name);
+    if (!fs.existsSync(from)) continue;
+    let recording;
+    try { recording = recordings.metaOf(from); } catch { continue; }
+    const { meta, cut } = recording;
+    if (cut || meta.entry?.key !== key || recordings.ownerOf(meta) !== owner) continue;
+    const target = path.join(replayRoot, 'replays');
+    fs.mkdirSync(target, { recursive: true });
+    fs.copyFileSync(from, path.join(target, name), fs.constants.COPYFILE_EXCL);
+    console.log('  Copied one completed recording for the playback check');
+    return true;
+  }
+  return false;
+}
 
 /** On the battle list, loaded. */
 async function toList(client) {
@@ -261,12 +294,12 @@ module.exports = async function look(client) {
   await check('match history: ▶ Replay plays the battle in a window of its own, Esc twice closes it, the game goes on', async () => {
     if ((await page.evaluate(() => window.__tkTest.settings().matchHistory)) === false) return;
     await home(client);
+    if (!(await copyReplay(client))) { console.log('  (no completed recording available for this account)'); return; }
     await page.evaluate(() => document.activeElement && document.activeElement.blur());
     await client.press('m');
     const hist = page.locator('[data-tk-hist]:not([data-closing])'), play = hist.locator('button.tkh-play').first();
     await expect(hist).toBeVisible();
-    await page.waitForTimeout(500);
-    if (!(await play.count())) { console.log('  (no replay of this account: not checked)'); await client.press('m'); return; }
+    await expect(play).toBeVisible();
     const inWin = (js) => client.app.evaluate(async ({ BrowserWindow }, code) => {
       const w = BrowserWindow.getAllWindows().find((x) => /^Replay/.test(x.getTitle()));
       return w ? w.webContents.executeJavaScript(code).catch(() => null) : 'closed';

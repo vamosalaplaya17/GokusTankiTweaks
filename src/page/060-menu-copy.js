@@ -65,6 +65,18 @@ function menuCopyTake(kind = 'menu', from = null) {
   app.id = 'app-root';
   app.append(copy);
   wrap.append(app);
+  // Friends can clear the selected card while switching between List and Requests.
+  // Tie the selection to this snapshot so it cannot survive the panel that used it.
+  if (kind === 'battleList') {
+    const nav = window.__tkNav;
+    if (nav?.selected && nav.allBattles) {
+      try {
+        const store = lobbyStore();
+        const pick = store && nav.allBattles(store)?.find(b => nav.selected(store, b.battle));
+        if (pick) wrap._tkSelection = { store, id: pick.battle };
+      } catch (e) { /* the list can disappear while opening the panel */ }
+    }
+  }
   // (the client's own main menu parts lie outside the game's screen, fixed on the page: the visible ones copied too)
   // (not the TWEAKED board: it hangs on the logo, which is in the top bar, not copied)
   // (and the battle list's PRESETS button, his find)

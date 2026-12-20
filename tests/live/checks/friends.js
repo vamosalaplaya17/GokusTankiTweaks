@@ -3,7 +3,7 @@
  * The game stops listening 60 s after the friends list closes; unpatched, a friend who went offline after that still
  * showed ONLINE for ~30 s when the list opened again. ~3 minutes (two 65 s waits). TK_TEST_ALT=<name> picks the account.
  */
-const { expect, poll, check, home, screen, lobbyReady } = require('../client.js');
+const { expect, poll, check, home, screen, lobbyReady, clearPopups } = require('../client.js');
 
 const WAIT = 65000; // (past the game's 60 s unsubscribe)
 const SEARCH = '.FriendListComponentStyle-containerFriends .SearchInputComponentStyle-searchInput input, .FriendListComponentStyle-containerFriends input.SearchInputComponentStyle-searchInput';
@@ -35,41 +35,68 @@ async function closeFriends(client) {
   await poll(() => screen(client.page)).toBe('Lobby.Home');
 }
 
+async function savedFriend(client) {
+  const { page } = client;
+  const me = await page.evaluate(() => window.__tkTest.me());
+  const accounts = (await page.evaluate(() => window.__tkTest.accounts())).filter((a) => a.saved && a.key !== me.key && !a.elsewhere
+    && (!process.env.TK_TEST_ALT || a.name.toLowerCase() === process.env.TK_TEST_ALT.toLowerCase()));
+  await openFriends(client);
+  await expect(page.locator(SEARCH).first(), 'the friends list\'s search field').toBeVisible();
+  try {
+    for (const a of accounts) {
+      await search(page, a.name);
+      if (await poll(() => status(page, a.key), { timeout: 2000 }).toBe('OFFLINE').then(() => true, () => false)) return a;
+    }
+    throw new Error('No offline saved friend account available');
+  } finally { await closeFriends(client); }
+}
+
+async function openSavedFriend(client, alt) {
+  const { app, page } = client;
+  const [other, result] = await Promise.all([
+    app.waitForEvent('window', { timeout: 60000 }),
+    page.evaluate(k => window.__tkTest.openAccount(k), alt.key),
+  ]);
+  expect(result).toBe('opened');
+  await lobbyReady(other);
+  await clearPopups(other);
+  expect(await other.evaluate(k => window.__tkTest.me()?.key === k && !window.__tkTest.inBattle(), alt.key)).toBe(true);
+  return other;
+}
+
 module.exports = async function friends(client) {
   const { page, app } = client;
   let alt = null;
-
-  await check('a second saved account that is your friend', async () => {
-    const me = await page.evaluate(() => window.__tkTest.me());
-    const accounts = (await page.evaluate(() => window.__tkTest.accounts())).filter((a) => a.saved && a.key !== me.key && !a.elsewhere
-      && (!process.env.TK_TEST_ALT || a.name.toLowerCase() === process.env.TK_TEST_ALT.toLowerCase()));
-    await openFriends(client);
-    await expect(page.locator(SEARCH).first(), 'the friends list\'s search field').toBeVisible();
-    for (const a of accounts) {
-      await search(page, a.name);
-      // (the row may follow the search a moment later)
-      if (await poll(() => status(page, a.key), { timeout: 1500 }).not.toBeNull().then(() => true, () => false)) { alt = a; break; }
-    }
-    expect(alt, `none of the ${accounts.length} other saved account(s) is in your friends list (or TK_TEST_ALT not found)`).toBeTruthy();
-    expect(await status(page, alt.key), `${alt.name} must be offline at the start`).toBe('OFFLINE');
-    await closeFriends(client);
-  });
+  await check('a second saved account that is your friend', async () => { alt = await savedFriend(client); });
   if (!alt) return;
 
   let altPage = null;
-  await check(`${alt.name} logs in (own window): ONLINE in the friends list`, async () => {
+  await check('saved friend logs in in its own window and shows ONLINE', async () => {
     await page.waitForTimeout(WAIT);
-    const opened = app.waitForEvent('window', { timeout: 60000 });
-    expect(await page.evaluate((k) => window.__tkTest.openAccount(k), alt.key)).toBe('opened');
-    altPage = await opened;
-    await lobbyReady(altPage);
+    altPage = await openSavedFriend(client, alt);
     await openFriends(client, alt.name);
     await poll(() => status(page, alt.key), { timeout: 10000 }).toBe('ONLINE');
     await closeFriends(client);
   });
   if (!altPage) return;
 
-  await check(`${alt.name} closed after the list was closed > 60 s: OFFLINE at once`, async () => {
+  await check('Invitation History survives reopening Friends and stays local to the active window', async () => {
+    await openFriends(client);
+    const tab = page.locator('[data-tk-invtab]');
+    const history = page.locator('[data-tk-invhistory]');
+    for (let i = 0; i < 2; i++) {
+      await tab.click();
+      await expect(history).toHaveCount(1);
+      await expect(history).toBeVisible();
+      await expect(altPage.locator('[data-tk-invhistory]')).toHaveCount(0);
+      await client.press('e');
+      await expect(history).toHaveCount(0);
+      await closeFriends(client);
+      if (!i) await openFriends(client);
+    }
+  });
+
+  await check('saved friend closed after the list was closed > 60 s: OFFLINE at once', async () => {
     await page.waitForTimeout(WAIT);
     await app.evaluate(({ BrowserWindow }, name) => { const w = BrowserWindow.getAllWindows().find((x) => x.__tkAcc === name); if (w) w.close(); }, alt.name);
     await page.waitForTimeout(3000);
@@ -77,7 +104,9 @@ module.exports = async function friends(client) {
     await openFriends(client, alt.name);
     // (unpatched: ONLINE for ~30 s; patched: the offline came while the list was closed)
     await poll(() => status(page, alt.key), { timeout: 5000 }).toBe('OFFLINE');
-    console.log(`  ${alt.name} OFFLINE ${((Date.now() - t0) / 1000).toFixed(1)} s after opening the list`);
+    console.log(`  Saved friend OFFLINE ${((Date.now() - t0) / 1000).toFixed(1)} s after opening the list`);
     await closeFriends(client);
   });
 };
+module.exports.savedFriend = savedFriend;
+module.exports.openSavedFriend = openSavedFriend;
