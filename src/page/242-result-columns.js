@@ -10,24 +10,36 @@ const RESULT_EXTRAS = { device: 'Turret', defence: 'Hull', modules: 'Protection'
 function resultTableCss() {
   const box = '[data-tk-results]', col = RESULT_COL;
   const row = `${box} :is(tr, [data-tk-head2])`;
+  const head = `${box} :is(thead tr, [data-tk-head2])`;
   const layout = [
     ['score', 5.6], ['kd', 3.7, col.kills], ['kd', 3.7, col.deaths], ['kdr', 4.8], ['gs', 5.6],
     ['device', 4.3], ['defence', 4.3], ['modules', 10.5], ['crystals', 6], ['stars', 4.5],
   ];
   const show = Object.fromEntries(RESULT_OPTIONS.map(it => [it.result, resultOptionOn(it)]));
+  // Reserve room for each value, then share spare space between the columns
+  // actually present in this mode. The same flex bases apply to both headers.
   const rules = layout.map(([key, width, cell = col[key] || '.tk-result-' + key], i) => {
-    const style = show[key] ? `order: ${i + 1}; flex: 0 0 ${width}em !important;` : 'display: none !important;';
+    const style = show[key] ? `order: ${i + 1}; flex: 1 0 ${width}em !important;` : 'display: none !important;';
     return `${row} > ${cell} { ${style} }`;
   });
   return `
 ${row} > :is(th,td,[class*="BattleKillBoardComponentStyle-col"],.tk-result-cell) {
   box-sizing: border-box; min-width: 0; white-space: nowrap; font-variant-numeric: tabular-nums;
 }
-${row} > :is(${col.name},${col.proName}) { flex: 1 1 0 !important; overflow: hidden; }
+${row} > :is(${col.name},${col.proName}) { flex: 2 1 17em !important; overflow: hidden; }
 ${rules.join('\n')}
+/* Center the labels over the numbers. Keep the sort arrows beside the
+   label without counting them towards its width. */
+${head} > :not(:first-child) > :first-child { margin-inline: 0 !important; }
+${head} > :not(:first-child) > .TableComponentStyle-commonSort {
+  width: .75em !important; margin-inline: .35em -1.1em !important;
+}
+${head} > :not(.TableComponentStyle-activeHeaderColumn, :hover) > .TableComponentStyle-commonSort { opacity: .48; }
+${box} td:is(${col.score},${col.gs},${col.crystals}) { box-shadow: inset 1px 0 #ffffff1a; }
+${box} tbody tr#selfUserBg { box-shadow: inset .22em 0 #adff65, inset 0 0 0 1px #adff65b8 !important; }
 ${box} td${col.score} span { color: #ffda82; }
 html:not([data-tk-legacyend]) ${box} td${col.gs} [class*="GearScoreStyle-gs_"] {
-  -webkit-text-fill-color: color-mix(in srgb, currentColor 70%, white);
+  -webkit-text-fill-color: color-mix(in srgb, currentColor 52%, white);
 }
 ${box} td[data-tk-ratio="positive"] span { color: #79f1bf; }
 ${box} td[data-tk-ratio="negative"] span { color: #ffa299; }

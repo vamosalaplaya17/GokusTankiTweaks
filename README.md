@@ -102,7 +102,7 @@ The first time, log in to the game as usual. The client keeps its own login, sep
 Each release includes SHA-256 checksums for both executables in the release notes and in `SHA256SUMS.txt`. To verify your download, open PowerShell in your Downloads folder and run the following command using the name of the file you downloaded.
 
 ```
-Get-FileHash .\GokusTankiTweaks-Setup-0.3.9.exe
+Get-FileHash .\GokusTankiTweaks-Setup-0.3.10.exe
 ```
 
 Compare the displayed `Hash` with the checksum for that file in the release. Uppercase and lowercase letters are equivalent. If the values differ, don't run the file.

@@ -20,8 +20,7 @@ html[data-tk-legacyhead="red"] .BattleKillBoardComponentStyle-tableContainer tab
 html[data-tk-legacyhead="blue"] .BattleKillBoardComponentStyle-tableContainer table thead tr { ${bar('blue')} }
 ${K} table thead tr, ${K} [data-tk-head2] { border-radius: .25rem; }
 ${B} #teamRowSpace { height: 4em !important; align-items: flex-end !important; }
-${K} [data-tk-head2] { margin-bottom: .45em; }
-${K} [data-tk-head2] { display: flex; justify-content: space-between; flex: 1 1 auto; height: 2.5em; }
+${K} [data-tk-head2] { display: flex; justify-content: space-between; flex: 1 1 0; min-width: 0; height: 2.5em; margin-bottom: .45em; }
 ${K} [data-tk-head2="red"] { ${bar('red')} }
 ${K} [data-tk-head2="blue"] { ${bar('blue')} }
 ${K} [data-tk-head2] > div { display: flex; align-items: center; justify-content: center; height: 2.5em; cursor: pointer; background: none !important; }

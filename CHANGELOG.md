@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.10
+
+### Fixed
+
+- **Battle results** now spread the stats across the scoreboard when equipment columns are hidden or unavailable. Headings line up with the numbers, and a green outline marks your row.
+- With **Legacy Team Colors** on, the second team’s headings stay aligned and the crystal sort arrows stay visible.
+
 ## 0.3.9
 
 ### New

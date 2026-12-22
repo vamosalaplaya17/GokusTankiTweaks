@@ -2,6 +2,40 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
 exports.register = getPage => {
+  test('Results share the space left by missing equipment and center labels beside sort arrows', async () => {
+    const report = await getPage().evaluate(() => {
+      const col = 'BattleKillBoardComponentStyle-col';
+      const cells = (tag, values) => values.map((value, i) =>
+        `<${tag} class="${col}${i ? i + 1 : '1WithOutStar'}"><span>${value}</span>` +
+        (tag === 'th' ? '<div class="TableComponentStyle-commonSort">↕</div>' : '') + `</${tag}>`).join('');
+      const player = cells('td', ['[Test] LongPlayerName', '9 001', 717, 46, 40, '1.15', '2 357']);
+      document.body.innerHTML = `<style>body{font:9.6px Arial}table,thead,tbody{display:block}
+        tr{display:flex;width:71.25em;height:2.5em}td,th{display:flex;align-items:center;justify-content:center}
+        th>span{margin-left:.75em}.TableComponentStyle-commonSort{width:.65em;margin:0 .65em}</style>
+        <div class="BattleKillBoardComponentStyle-tableContainer"><table>
+        <thead><tr>${cells('th', ['Nickname', 'GS', 'Score', 'K', 'D', 'K/D', '◆'])}</tr></thead>
+        <tbody><tr id="selfUserBg">${player}</tr></tbody><tbody><tr id="teamRowSpace"></tr></tbody>
+        <tbody><tr id="enemyCommand">${player}</tr></tbody></table></div>`;
+      window.__tkTeamSide = () => -1;
+      ui.myStatsPanel();
+      const row = document.querySelector('#selfUserBg'), rect = el => el.getBoundingClientRect();
+      const mid = el => rect(el).x + rect(el).width / 2;
+      const headingsFit = head => [...row.cells].slice(1).every(cell => {
+        const label = head.querySelector('.' + cell.className + ' > span');
+        const arrows = rect(label.nextElementSibling);
+        return Math.abs(mid(label) - mid(cell)) < 1 && arrows.left > rect(label).right && arrows.right <= rect(cell).right;
+      });
+      const standard = headingsFit(document.querySelector('thead tr'));
+      window.__tkTeamSide = () => 1;
+      ui.myStatsPanel();
+      return {
+        balanced: rect(row.cells[0]).width < rect(row).width * .38 && row.cells[0].scrollWidth <= row.cells[0].clientWidth,
+        standard, legacy: headingsFit(document.querySelector('[data-tk-head2]')),
+      };
+    });
+    assert.deepEqual(report, { balanced: true, standard: true, legacy: true });
+  });
+
   test('Results align 10 000 GS, sortable headers, modules and rewards across sorting and sync changes', async () => {
     const report = await getPage().evaluate(() => {
       const k = 'BattleKillBoardComponentStyle-', c = k + 'col';

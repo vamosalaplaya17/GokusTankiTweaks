@@ -242,6 +242,8 @@ module.exports = async function profiles(client) {
       const hud = {
         ...mine, custom: true, preset: pid, odFormat: mine.odFormat === 'sec' ? 'mmss' : 'sec', toolbar: { x: 0.37, y: 21 },
         presets: { ...(mine.presets || {}), [pid]: { name: `TKTEST ${id} HUD`, base: 'centered', hidden: { fps: true, btnTab: true },
+          tab: { tabHide: { device: true }, battleTimer: false, tabSides: true, tabAway: false,
+            resultColumns: { sync: false, crystals: false, hidden: { gs: true } } },
           layout: { radar: { tx: 40.5, ty: -12.25, s: 1.3, px: 0.2, py: 0.8, W: 1920, H: 1080, S0: 1 }, score: { tx: -15, ty: 30, s: 0.85 },
             chat: { tx: 5, ty: -60, px: 0.01, py: 0.9, W: 1920, H: 1080, R0: 16, fol: { chatHistory: { x: 18, yb: 880.5, ex: 20, ey: 950 } } } },
           radar: { x: 0.3, y: 0.6, size: 1.2, W: 1920, H: 1080, qx: 12.5, qy: 34.5, S0: 1 } } },
