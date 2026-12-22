@@ -66,7 +66,8 @@ const ELEMENTS = [
   { id: 'killFeed', label: 'Kill feed', hint: 'kills, supplies used', canvas: true, resizable: false, visibility: true, patches: ['battleLog', 'killFeed'] },
   // Overdrive charge circle. Box = everything drawn through its anchor.
   { id: 'overdrive', label: 'Overdrive', canvas: true, union: true, live: true, patches: ['overdriveAnchor'],
-    sub: [{ choice: 'odFormat', label: 'Shows', options: [['pct', '%'], ['mmss', '1:23'], ['sec', '83s']] }] },
+    sub: [{ choice: 'odFormat', label: 'Overdrive display', hint: 'Show charge or a timer estimating the minutes and seconds left until ready.',
+      options: [['pct', '%'], ['mmss', '1:23'], ['sec', '83s']], patches: ['overdriveAnchor', 'overdriveText', 'overdriveCharge'], requireAll: true }] },
   // Nuclear + weapon/hull device (alteration) buttons: bottom left in the normal interface.
   // (also grenade / flag buttons when you have them). Normal interface only; in the centered one they're part of the supply bar.
   // Centered interface: only the alteration buttons (the game leaves them out there; off by default, can be turned on).
@@ -104,20 +105,6 @@ const ICONS = {
   accounts: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6"/><path d="M16 6.5h5M19 4.5l2 2-2 2M21 13h-5M18 11l-2 2 2 2"/>',
   note: '<path d="M9 18V5.5l11-2V16"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/>',
 };
-/*
- * Columns of the Tab statistics table (after the nickname): header cell by
- * position, row cells by the game's own class names. GS shares its place
- * with the level (in modes that show levels instead).
- */
-const TAB_COLS = [
-  { id: 'gs', n: 2, cells: ['gsCell', 'levelsCell'], label: 'GS', hint: 'gear score' },
-  { id: 'device', n: 3, cells: ['deviceCell'], label: 'Turret alteration' },
-  { id: 'defence', n: 4, cells: ['defenceCell'], label: 'Hull alteration' },
-  { id: 'score', n: 5, cells: ['scoreCell'], label: 'Score' },
-  { id: 'kd', n: 6, cells: ['dlCell'], label: 'Kills / deaths' },
-  // (the client's own column, after the game's: tabKdTick)
-  { id: 'kdr', client: true, label: 'K/D', hint: 'kills ÷ deaths' },
-];
 /** Seconds a flag message stays (F8 > Battle messages); taken/dropped default to 2, returned to 4. */
 const FLAG_SEC_DEFAULT = { taken: 2, dropped: 2, returned: 4, captured: 4 };
 function flagSec(kind) {
@@ -127,6 +114,7 @@ function flagSec(kind) {
 }
 const MENU_SECTIONS = [
   { title: 'Battle', icon: 'battle', items: ['score', 'radar', 'fund', 'overdrive', 'killFeed', 'messages'] },
+  { title: 'Tab statistics', icon: 'tab', keywords: 'scoreboard', always: true, items: [...TAB_OPTIONS, ...RESULT_OPTIONS] },
   { title: 'Chat', icon: 'chat', always: true, items: [{ game: 'showChat', label: 'Show chat', hint: 'same as the game setting', sub: [
     { chatLook: 'color', label: 'Text colour' }, { chatLook: 'size', label: 'Text size' }, { chatLook: 'line', label: 'Line spacing' }, { chatLook: 'font', label: 'Font' },
     { chatLook: 'time', label: 'Shown for' }, // (line length: the chat history's right edge in the HUD editor, his call)
@@ -150,12 +138,6 @@ const MENU_AREAS = [
       { feature: 'endScreen', label: 'See-through end screen', hint: 'the battlefield stays visible behind the results, the battle chat stays usable; your damage, health, distance and supplies used under the table', patches: ['myStats', 'endChat', 'mySupplies'] },
       { feature: 'endCamera', label: 'Look around on the end screen', hint: 'hold Alt, click the battlefield, move the mouse (wheel: closer / further)', patches: ['endCamera'] },
       { feature: 'endShot', label: 'Screenshot button', hint: 'under the results: saves a picture to Pictures › Goku’s Tanki Tweaks' },
-    ] },
-    { title: 'Tab statistics', icon: 'tab', items: [
-      { feature: 'battleTimer', label: 'Battle timer', hint: 'in the Tab statistics, right of the battle’s name: counts up from when you join, starts again with the next round', patches: ['battleList'] },
-      { feature: 'tabAway', label: 'Disconnected players in Tab', hint: 'Keep disconnected players greyed out in Tab while they hold a spot in a listed PRO battle. The timer estimates how long they have to reconnect.', patches: ['tabAway', 'battleList'] },
-      { feature: 'tabSides', label: 'Bravo on the right', hint: 'in team Bravo your table on the right, Alfa’s on the left', patches: ['battleList'] },
-      ...TAB_COLS.map((c) => ({ tab: c.id, label: c.label, hint: c.hint })),
     ] },
     { title: 'Replays', icon: 'extras', items: [
       { choice: 'replayMode', label: 'Record battles', hint: 'from the next battle you join; needs the match history', patches: ['replayRec'], options: [['never', 'Never'], ['manual', 'Manual'], ['always', 'Always']] },
@@ -183,7 +165,7 @@ const MENU_AREAS = [
       { feature: 'escCancel', label: 'Esc ends a battle search', hint: 'on the main menu while the game searches a battle (also in fullscreen, instead of leaving it)' },
       { feature: 'battleLink', label: 'Battle link field', hint: 'paste a battle link (main menu or battle list), Enter opens it; private battles too', patches: ['battleList', 'gameStore', 'battleLink'] },
       { feature: 'matchHistory', label: 'Match history', hint: 'records your battles; entry in the main menu', patches: ['battleList', 'gameStore'] },
-      { feature: 'tweakedBanner', label: 'TWEAKED board', hint: 'on the game’s logo; drops in after the client starts or F5' },
+      { feature: 'tweakedBanner', label: 'TWEAKED board', hint: 'Click the board on the lobby logo to open or close this menu. It drops in at startup or after F5.' },
     ] },
     { title: 'Top bar', icon: 'screen', items: [
       { feature: 'topClock', label: 'Clock in the top bar', hint: 'the time and date, left of the fullscreen button' },

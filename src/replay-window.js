@@ -17,7 +17,7 @@ const os = require('os');
 const path = require('path');
 const replays = require('./replays');
 const disk = require('./disk');
-const { tape, maxPeople } = require('./replay-tape');
+const { loadReplay } = require('./replay-load');
 const { moments } = require('./replay-events');
 const video = require('./replay-video');
 
@@ -72,10 +72,11 @@ const SWITCH = {
 };
 let shelfSet = SWITCH.shelf({}), volume = 100, editing = false, spotifyOpen = false;
 /*
- * From one replay to the next in this window (the manager, Autoplay), not kept on the disk: the replay's speed, what's typed in the panel's search, the
+ * From one replay to the next in this window (the manager, Autoplay), not kept on the disk: the replay's speed, the library search and battle type, the
  * replays Shuffle has played (none twice until all were), where the list was scrolled to.
  */
 const CARRY = (o) => ({ speed: Number.isFinite(Number(o && o.speed)) && Number(o.speed) >= 0.1 && Number(o.speed) <= 2 ? Number(o.speed) : 1, search: typeof (o && o.search) === 'string' ? o.search.slice(0, 40) : '',
+  category: typeof o?.category === 'string' ? o.category.slice(0, 40) : '',
   played: Array.isArray(o && o.played) ? o.played.filter((x) => replays.NAME.test(String(x))).slice(0, 2000) : [], scroll: Number.isFinite(Number(o && o.scroll)) ? Math.max(0, Math.min(1e6, Number(o.scroll))) : 0 });
 let carry = CARRY({});
 const viewFile = () => path.join(app.getPath('userData'), 'replay-view.json');
@@ -103,6 +104,7 @@ let ctx = null; // (what the window was opened with: log, icon, game, client, sc
 let cur = null; // (what plays: { about, meta, tape, client, job, id (its file's name) }; none: { alone: true, say (a text where the replay would be) })
 let loads = 0, plays = false, escOn = false, asked = 0; // (escOn: Esc is the page's: a menu, the popup or the panel open, the mouse turns the view; asked: when the first Esc was pressed)
 let sealed = null, videoSession = null;
+let opening = 0;
 const ANY = { 'access-control-allow-origin': '*' };
 
 /** The game's page, asked for ahead (it takes ~1 s to answer) and used for PAGE_FOR: the game's files in it are there longer than that. */
@@ -165,7 +167,7 @@ const NOTE = (text) => `data:text/html;charset=utf-8,${encodeURIComponent(`<body
 const NOT_HERE = { replays: false, matchHistory: false, spotify: false, accounts: false, battlePresetsOn: false, endCamera: false, endShot: false, muteAway: false, flashAway: false };
 /*
  * The HUD the battle was played with (his wish 2026-12-10: "the recorder can save the HUD that was used in the battle"; he can have several presets and profiles):
- * main.js writes it into a new file's first meta (hud: { custom, preset (its id), data (that preset) }); here it takes the place of the window's own one.
+ * main.js writes it into a new file's first meta (hud: { custom, preset (its id), data (that preset), tab }); here it takes the place of the window's own one.
  * Older files (none): the HUD set now. A file can come from someone else: only plain values go through (numbers, true / false, short strings without
  * anything that could end a CSS rule or a tag), at most 4 deep, 300 keys each.
  */
@@ -182,6 +184,10 @@ const hudPlain = (v, d = 0) => {
 function hudOf(meta, settings) {
   const h = meta && meta.hud;
   if (!h || typeof h !== 'object' || typeof h.custom !== 'boolean') return settings;
+  // Tab choices apply even with a stock HUD. Older files inherit the
+  // viewer's choices independently of whether a layout was recorded.
+  const tab = replays.tabSettings(h.tab);
+  if (tab) settings = { ...settings, ...tab };
   if (!h.custom) return { ...settings, custom: false };
   const id = typeof h.preset === 'string' && /^[\w-]{1,40}$/.test(h.preset) && !['__proto__', 'constructor', 'prototype'].includes(h.preset) ? h.preset : null, data = hudPlain(h.data);
   if (!id || !data) return settings;
@@ -207,32 +213,41 @@ function replayRoster(players) {
  * kept: the manager, Autoplay); the window's own messages stay. -> '' or why not (shown to the player).
  */
 async function open(o) {
-  let r, t, list;
-  try { r = replays.read(o.bytes); list = replays.records(r.raw, r.cut || !r.meta.end); t = tape(list, r.meta); } catch (err) {
+  const request = ++opening;
+  let r;
+  try {
+    r = await loadReplay(o.bytes, name => {
+      if (request !== opening) return;
+      prepare();
+      o.warm?.(name);
+    }, o.log);
+  } catch (err) {
+    if (request !== opening) return '';
     o.log('replay window: not a file it can play:', String((err && err.message) || err));
     return err && err.message === 'another version' ? 'This replay is from another version of the client' : 'This replay file is damaged';
   }
-  const name = String(r.meta.script || '');
+  if (request !== opening) return '';
+  const name = String(r.meta.script || ''), t = r.tape;
   if (!SCRIPT.test(name)) return 'This replay can\'t be played';
   // (from the manager: a game version that's gone is said before the window lets go of what plays now)
-  if (o.check) { const why = await o.check(name); if (why) return why; if (!win || win.isDestroyed()) return ''; } // (closed while the game's server was asked: no new window for it)
+  if (o.check) { const why = await o.check(name); if (request !== opening || !win || win.isDestroyed()) return ''; if (why) return why; }
   readView();
   const ses = seal();
   prepare();
-  const code = o.script(name);
-  job = { tape: t, game: o.game || {}, log: o.log, code };
+  const code = o.script(name), previous = job;
+  code.catch(() => {}); // (heard below)
+  try { await ses.clearStorageData(); } catch { /* as it is */ }
+  if (job !== previous || request !== opening) return ''; // (another one was asked for meanwhile)
+  // Keep the current player intact until the new selection is ready.
+  const mine = job = { tape: t, game: o.game || {}, log: o.log, code };
   ctx = { ...o, bytes: null }; // (not the file itself: it's read, and would stay in memory as long as the window)
   o.log('replay window:', t.rail.says);
   if (t.trim) o.log('replay window:', t.trim);
-  const mine = job;
-  code.catch(() => {}); // (heard below)
-  try { await ses.clearStorageData(); } catch { /* as it is */ }
-  if (job !== mine) return ''; // (another one was asked for meanwhile)
   const e = r.meta.entry && typeof r.meta.entry === 'object' ? r.meta.entry : {};
   // (the loading screen's: which battle)
   const text = (x) => (typeof x === 'string' ? x.trim().slice(0, 40) : ''), start = [e.start, r.meta.start].find((x) => Number.isFinite(x) && x > 0);
   const id = (/^([0-9a-f]{8,16})-/.exec(String(r.meta.key)) || [])[1];
-  const people = e.mode && e.mode !== 'DM' && e.teamMode !== false ? maxPeople(list, text(e.map)) : 0, type = e.formatId === 'NO_FORMAT' ? '' : text(e.formatName);
+  const people = r.people, type = e.formatId === 'NO_FORMAT' ? '' : text(e.formatName);
   const MODE = { AS: 'ASL', RUGBY: 'RGB', TUTORIAL: '', HOLIDAY: '' }; // (only its own words: a file's mode "constructor" would be a function, which can't be sent to the page)
   const about = { map: text(e.map), mode: (typeof e.mode === 'string' && Object.prototype.hasOwnProperty.call(MODE, e.mode) ? MODE[e.mode] : null) ?? text(e.mode), size: people ? `${people}v${people}` : '',
     type: e.mm ? 'Matchmaking' : type === 'PRO battles' ? 'PRO battle' : type, at: start || 0,
@@ -285,24 +300,28 @@ function spotifyPanelSource(client) {
   return end > start ? code.slice(start, end) : '';
 }
 function replayHud(cl, meta) {
-  return cl ? { code: cl.code, settings: { ...hudOf(meta, cl.settings), ...NOT_HERE }, version: cl.version } : null;
+  const viewer = cl && { ...cl.settings, ...replays.hudTabSettings(cl.settings) };
+  const client = cl ? { code: cl.code, settings: { ...hudOf(meta, viewer), ...NOT_HERE }, version: cl.version } : null;
+  return { client, legacy: !!client?.settings.legacyTeams };
 }
 
 async function prepareVideo(source, o, id, display) {
   const bytes = o.shelf.file(id);
   if (!bytes) throw new Error('Replay no longer available');
-  const r = replays.read(bytes);
+  const r = await loadReplay(bytes, name => {
+    if (!source.ending) { prepare(); o.warm?.(name); }
+  }, o.log);
+  if (source.ending) return {};
   const name = String(r.meta.script || '');
   if (!SCRIPT.test(name)) throw new Error('Unsupported game version');
-  const t = tape(replays.records(r.raw, r.cut || !r.meta.end), r.meta);
   const ses = seal(true);
   prepare();
   await ses.clearStorageData();
   if (source.ending) return {};
   source.code = await o.script(name);
   return { session: ses, url: URL_, font: o.client?.font,
-    data: { id, tape: t, game: o.game || {}, client: replayHud(o.client, r.meta), see: display, volume: 100,
-      legacy: !!o.client?.settings?.legacyTeams, ram: { all: os.totalmem(), free: os.freemem() } } };
+    data: { id, tape: r.tape, game: o.game || {}, ...replayHud(o.client, r.meta), see: display, volume: 100,
+      ram: { all: os.totalmem(), free: os.freemem() } } };
 }
 
 /** The replay window (made once; the next replay plays in it). */
@@ -329,15 +348,14 @@ function windowFor(o, title) {
   });
   const me = win, wc = win.webContents, log = (...a) => (job || o).log(...a);
   wc.ipc.on('tk:rp-tape', (ev) => {
-    const base = { flying, see, marks, shelf: shelfSet, volume, carry, legacy: !!(ctx && ctx.client && ctx.client.settings && ctx.client.settings.legacyTeams), ram: { all: os.totalmem(), free: os.freemem() } };
+    const base = { flying, see, marks, shelf: shelfSet, volume, carry, ram: { all: os.totalmem(), free: os.freemem() } };
     base.exportState = video.state();
     base.exportOptions = exportOptions;
     base.exportProfiles = video.profiles;
     if (ctx && ctx.spotifyInput) base.spotifyUI = spotifyPanelSource(ctx.client);
-    if (!cur || cur.alone) { ev.returnValue = { ...base, alone: true, say: (cur && cur.say) || '' }; return; }
-    const cl = cur.client;
+    if (!cur || cur.alone) { ev.returnValue = { ...base, legacy: !!ctx?.client?.settings?.legacyTeams, alone: true, say: (cur && cur.say) || '' }; return; }
     Object.assign(base, { moments: cur.moments, startAt: cur.startAt, watch: ctx?.shelf?.watch?.(cur.id) });
-    ev.returnValue = { ...base, id: cur.id, roster: cur.roster.map(p => p.name), about: cur.about, tape: cur.tape, game: cur.job.game, client: replayHud(cl, cur.meta) };
+    ev.returnValue = { ...base, id: cur.id, roster: cur.roster.map(p => p.name), about: cur.about, tape: cur.tape, game: cur.job.game, ...replayHud(cur.client, cur.meta) };
   });
   wc.ipc.handle('tk:rp-player', (ev, id, action, index) => {
     if (ev.senderFrame !== wc.mainFrame || !cur || cur.alone || cur.job !== job || cur.id !== id || !ctx?.players) return null;
@@ -381,7 +399,21 @@ function windowFor(o, title) {
       remember: value => { exportOptions = value; keepView(log); } });
   });
   wc.ipc.handle('tk:rp-export-cancel', ev => { if (ev.senderFrame === wc.mainFrame) video.cancel(wc); });
-  wc.ipc.handle('tk:rp-list', async () => { if (!S()) return { cards: [], limit: 0 }; const l = await S().list(); return Array.isArray(l) ? { cards: l, limit: S().limit || 0, gone: !!(S().gone && S().gone()) } : l; }); // (limit: the opener's replayMax, for the panel's foot)
+  wc.ipc.handle('tk:rp-export-open', (ev, id) => ev.senderFrame === wc.mainFrame && video.openSaved(wc, id));
+  wc.ipc.handle('tk:rp-list', async () => {
+    const shelf = S(), request = opening;
+    if (!shelf) return { cards: [], limit: 0 };
+    const cards = await shelf.list();
+    if (!Array.isArray(cards)) return cards;
+    // Reuse the manager's sorted metadata to prepare one local game build
+    // while browsing. Refreshes and playback must not evict the selected one.
+    if (cur?.alone && !cur.warmed && request === opening && shelf === S()) {
+      cur.warmed = true;
+      const first = cards.find(c => !c.why && c.script);
+      if (first) ctx.warm?.(first.script);
+    }
+    return { cards, limit: shelf.limit || 0, gone: !!shelf.gone?.() };
+  });
   wc.ipc.handle('tk:rp-events', (ev, x) => ev.senderFrame === wc.mainFrame && named(x) ? S()?.events?.(x) : null);
   wc.ipc.handle('tk:rp-watch', (ev, x, data) => ev.senderFrame === wc.mainFrame && named(x) && cur?.id === x && !!S()?.watch?.(x, data));
   wc.ipc.handle('tk:rp-remove-bookmark', (ev, x, item) => ev.senderFrame === wc.mainFrame && named(x) && cur?.id !== x && !!S()?.removeBookmark?.(x, item));
@@ -438,7 +470,7 @@ function windowFor(o, title) {
     const from = ctx?.from;
     if (win === me && me.isFocused() && from && !from.isDestroyed() && from.isVisible() && !from.isMinimized()) from.focus();
   });
-  me.on('closed', () => { clearTimeout(fallback); video.cancel(wc); if (win === me) { win = null; job = null; cur = null; carry = CARRY({}); } });
+  me.on('closed', () => { clearTimeout(fallback); video.cancel(wc); if (win === me) { opening++; win = null; job = null; cur = null; carry = CARRY({}); } });
   return win;
 }
 /** The page without a replay: only the manager (replay-page.js builds its panel); fonts and pictures as the page asks. */
@@ -451,7 +483,7 @@ module.exports = {
   is: (x) => video.is(x) || (!!win && !win.isDestroyed() && (x === win || x === win.webContents)),
   focusedSpotify: () => win && !win.isDestroyed() && win.isFocused() && ctx && ctx.spotifyInput ? { from: ctx.from, target: win.webContents } : null,
   closeSpotify: () => { if (spotifyOpen && win && !win.isDestroyed()) win.webContents.send('tk:spotify-close'); },
-  close: () => { if (win && !win.isDestroyed()) win.close(); },
+  close: () => { opening++; if (win && !win.isDestroyed()) win.close(); },
   /** Replays were deleted or added elsewhere (the match history): the manager's list anew. */
   changed: () => { if (win && !win.isDestroyed()) win.webContents.send('tk:rp-changed'); },
   /** The kept switches (tests); with an argument: set as the page would. */

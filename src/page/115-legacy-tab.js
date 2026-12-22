@@ -1,14 +1,13 @@
 /*
  * Legacy Team Colors in Tab (0.2.25, his wish): the teams one below the other like in Flash, ALFA's on top in red, BRAVO's below
- * in blue, whichever team you're in. Everything else is the game's: the rows (height, gaps, rounded corners, dividers,
- * the two tints, GS colours), title strip, options, timer, augments (his call after seeing Flash-like rows: "styled the same
- * as the new rows"). The title row stands once, over both teams; the panel is half as wide.
+ * in blue, whichever team you're in. Use the same column layout and styling as the side-by-side teams.
+ * The title row stands once, over both teams; the panel is half as wide.
  * The game's two tables (yours = blueTeamTableContainer, first; the other = redTeamTableContainer; a flex row) are only
  * turned into a column, ordered and, in ALFA, their tints swapped: html[data-tk-legacytab] = your colour. The rows of
  * both teams together get about half the window's height (LEGACY_TAB_ROWS; his find: 10 v 10 filled the whole screen): 12 rows
  * at the usual 16:9 / 16:10 / 21:9, whatever the size (the game's em grows with the window), more in a tall window. With more
  * players each team scrolls on its own (legacyTabShare: 6 and 6, a smaller team lends its room) and opens at the top (his call).
- * (The lower table's title row lies under the upper one's, hidden but there: tabFitTick measures the widths on it.)
+ * (The lower table's title row lies under the upper one, hidden but there.)
  * Not in DM, not as a spectator, nor with the switch off: the game's Tab.
  */
 const LEGACY_TAB_GAP = 3.4; // (em of the window kept free above and below the panel: the score at the bottom stays in view)
@@ -23,11 +22,11 @@ function legacyTabCss() {
 ${red} ${other} table tbody { ${tint('0, 212, 255')} }
 ${blue} ${mine} { order: 2 !important; }
 ${blue} ${other} { order: 1 !important; }
-${on} ${S}containerInsideTeams { width: 40.2em !important; max-height: calc(100vh - ${LEGACY_TAB_GAP}em) !important; }
+${on} ${S}containerInsideTeams { width: calc(40.2em + var(--tk-modules, 0em)) !important; max-height: calc(100vh - ${LEGACY_TAB_GAP}em) !important; }
 ${on} ${S}containerInsideTeams ${S}tablesContainer { flex-direction: column !important; align-items: flex-start !important; justify-content: flex-start !important; width: 100% !important; }
 ${T} table { display: block !important; margin-top: 0 !important; padding: 0 0 .3em .5em !important; }
 ${blue} ${other} table, ${red} ${mine} table { padding-bottom: 1.2em !important; }
-${T} table tbody { display: block; width: 38.5em; max-height: calc(2.813em * var(--tk-tabshow, 99)); overflow: hidden auto; overscroll-behavior: contain;
+${T} table tbody { display: block; width: calc(38.5em + var(--tk-modules, 0em)); max-height: calc(2.813em * var(--tk-tabshow, 99)); overflow: hidden auto; overscroll-behavior: contain;
   margin: 0 0 -2px -2px; padding: 0 0 2px 2px; }
 ${T} table tbody[data-tk-all] { max-height: none; overflow: hidden; }
 ${T} table tbody::-webkit-scrollbar { width: .35em; }
@@ -73,7 +72,9 @@ function legacyTabTick() {
       bodies[k].toggleAttribute('data-tk-all', n >= bodies[k].rows.length); // (everybody in view: no bar, 240 endFit)
     });
   }
-  // (the battle's name ends before the options: the strip is half as wide as the game's)
+  // The clock grid reserves the icons' column automatically. Only the
+  // game's original strip with the timer disabled needs a measured limit.
+  if (box.hasAttribute('data-tk-tab-clock')) return;
   const icons = box.querySelector('.BattleTabStatisticComponentStyle-commonContainerIconOptions');
   const r = icons && icons.getBoundingClientRect();
   if (r && r.width) set('--tk-tabname', `${Math.max(60, Math.round(r.left - box.getBoundingClientRect().left - 22))}px`);

@@ -16,8 +16,8 @@ function battle() {
       return x.members.has(id);
     },
   };
-  Object.assign(x, preloadFns(['tabAway', 'longHex', 'AWAY_KICK_S', 'awayStart', 'awayTick'], {
-    tabWasOpen: false, settings: x.settings, window: { __tkNav: nav }, lobbyStore: () => ({}),
+  Object.assign(x, preloadFns(['activeTab', 'cur', 'tabAway', 'longHex', 'AWAY_KICK_S', 'awayStart', 'awayTick'], {
+    tabWasOpen: false, settings: x.settings, PROFILE: {}, window: { __tkNav: nav }, lobbyStore: () => ({}),
     performance: { now: () => x.ms }, awayAsk: () => x.asks++,
     awayGrace: { learn: ms => x.learns.push(ms), ms: () => 500 },
     tabAwayRows: () => x.draws++,
@@ -89,7 +89,8 @@ test('Tab hides an unconfirmed drop, accepts a late list and expires on the orig
 
 test('Tab never carries a timer into another battle, matchmaking, results or a disabled setting', () => {
   for (const change of [x => x.roster = { ...x.roster, battle: 22 }, x => x.roster = { ...x.roster, mm: true },
-    x => x.roster = null, x => x.settings.tabAway = false, x => x.roster = { ...x.roster, done: true }]) {
+    x => x.roster = null, x => x.settings.tabAway = false, x => x.roster = { ...x.roster, done: true },
+    x => Object.assign(x.settings, { custom: true, preset: 'mine', presets: { mine: { tab: { tabAway: false } } } })]) {
     const x = battle();
     x.set(1);
     x.tick(100);

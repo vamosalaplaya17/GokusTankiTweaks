@@ -295,9 +295,9 @@ test('shelf: the folder can\'t be read (a chosen one on a drive that\'s gone): s
 });
 
 test('replay window: closed while the next replay is being opened from the manager: no new window for it; open still: it plays in the same one', async () => {
-  const wins = [];
+  const wins = [], handlers = {};
   class Win {
-    constructor(options) { this.options = options; this.on_ = {}; this.dead = false; this.webContents = { ipc: { on() {}, handle() {} }, setWindowOpenHandler() {}, on() {}, send() {}, setAudioMuted() {}, loadURL: async () => {}, insertCSS: async () => {} }; wins.push(this); }
+    constructor(options) { this.options = options; this.on_ = {}; this.dead = false; this.webContents = { ipc: { on() {}, handle(key, fn) { handlers[key] = fn; } }, setWindowOpenHandler() {}, on() {}, send() {}, setAudioMuted() {}, loadURL: async () => {}, insertCSS: async () => {} }; wins.push(this); }
     once(n, f) { this.on(n, f); }
     isVisible() { return !!this.shown; }
     show() { this.shown = true; }
@@ -309,14 +309,25 @@ test('replay window: closed while the next replay is being opened from the manag
     close() { this.on_.close?.(); this.dead = true; if (this.on_.closed) this.on_.closed(); }
   }
   const ses = { protocol: { handle() {} }, webRequest: { onBeforeRequest() {} }, setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, on() {}, clearStorageData: async () => {}, fetch: async () => ({ ok: false, status: 500, text: async () => '', headers: { get: () => null } }) };
+  let release;
   const { exports: W, cleanup } = load('src/replay-window.js', { electron: { BrowserWindow: Win, session: { fromPartition: () => ses } },
-    stubs: { './replays': { NAME: R.NAME, read: () => ({ meta: { script: 'main.01e07fd1.js', key: `${HEX}-1700000000000` }, raw: Buffer.alloc(0), cut: false }), records: () => [] },
-      './replay-tape': { tape: () => ({ rail: { says: '' }, end: 1000, from: 0, ms: [], camMs: [] }), maxPeople: () => 0 } } });
+    stubs: { './replay-load': { loadReplay: async (bytes, ready) => {
+      ready('main.01e07fd1.js');
+      if (bytes[0]) await new Promise(resolve => { release = resolve; });
+      return { meta: { script: 'main.01e07fd1.js', key: `${HEX}-1700000000000` }, tape: { rail: { says: '' }, end: 1000, from: 0, ms: [], camMs: [] }, people: 0 };
+    } } } });
   let returns = 0;
   const from = { isDestroyed: () => false, isVisible: () => true, isMinimized: () => false, focus: () => returns++,
     getBounds: () => ({ x: 0, y: 0, width: 1920, height: 1080 }) };
   const o = { from, log: () => {}, script: async () => 'code', game: {}, client: null, shelf: { picOk: () => false } };
-  assert.equal(W.openShelf(o), '');
+  const browsing = [], cards = [{ script: 'main.00000000.js', why: 'Damaged' }, { script: 'main.aaaaaaaa.js' }, { script: 'main.bbbbbbbb.js' }];
+  assert.equal(W.openShelf({ ...o, warm: name => browsing.push(name), shelf: { ...o.shelf, list: async () => cards } }), '');
+  assert.deepEqual((await handlers['tk:rp-list']()).cards, cards);
+  await handlers['tk:rp-list']();
+  assert.deepEqual(browsing, ['main.aaaaaaaa.js'], 'prepares only the newest playable card once while browsing');
+  const warmed = [];
+  const pending = W.open({ ...o, bytes: Buffer.from([1]), warm: name => warmed.push(name), script: () => assert.fail('superseded') });
+  assert.deepEqual(warmed, ['main.01e07fd1.js'], 'prepares the requested build while the tape is still being made');
   assert.equal(wins.length, 1);
   const { options } = wins[0];
   assert.equal(options.show, false);
@@ -327,6 +338,8 @@ test('replay window: closed while the next replay is being opened from the manag
   assert.ok(wins[0].isVisible() && W.is(wins[0]) && W.is(wins[0].webContents));
   wins[0].minimized = true;
   assert.equal(await W.open({ ...o, bytes: Buffer.alloc(1), id: `${HEX}-1700000000000`, check: async () => '' }), '');
+  release();
+  assert.equal(await pending, '', 'the older request cannot replace the newer replay');
   assert.equal(wins.length, 1, 'the next replay in the same window');
   assert.ok(wins[0].isMinimized() && !wins[0].focused, 'autoplay never steals focus');
   assert.equal(await W.open({ ...o, bytes: Buffer.alloc(1), id: `${HEX}-1700000000000` }), '');
@@ -338,7 +351,11 @@ test('replay window: closed while the next replay is being opened from the manag
   // (from the match history, no window: one is made)
   assert.equal(await W.open({ ...o, bytes: Buffer.alloc(1), id: `${HEX}-1700000000000` }), '');
   assert.equal(wins.length, 2);
+  const closing = W.open({ ...o, bytes: Buffer.from([1]) });
   W.close();
+  release();
+  assert.equal(await closing, '');
+  assert.equal(wins.length, 2, 'a late decode never reopens a closed player');
   wins[1].on_['ready-to-show']();
   assert.ok(wins[1].dead && !wins[1].isVisible(), 'late ready event cannot reopen a closed replay');
   assert.equal(returns, 1, 'closing a background player never steals focus');
@@ -526,6 +543,33 @@ test('MP4 settings apply to both the replay and saved clips, without starting pl
   assert.ok(!P.asked.some(([ch]) => ch === 'tk:rp-open' || ch === 'tk:rp-del'));
 });
 
+test('MP4 completion offers Open file only on success and a late response leaves the next export alone', async () => {
+  let complete;
+  const { s, q, click, P, later } = await panel({ answer: {
+    'tk:rp-export-open': () => new Promise(resolve => { complete = resolve; }),
+  } });
+  const open = q('.videoState .openFile');
+  for (const state of [{ text: 'Preparing MP4…' }, { text: 'Export cancelled', done: true }, { text: 'Could not save MP4', done: true }]) {
+    s.videoState(state);
+    assert.ok(open.hidden);
+  }
+  s.videoState({ text: 'MP4 saved', done: true, openId: 'first' });
+  assert.ok(!open.hidden && q('.videoState .cancel').hidden && q('.videoState progress').hidden);
+  await click('.openFile');
+  assert.ok(open.disabled);
+  assert.deepEqual(P.asked.at(-1), ['tk:rp-export-open', 'first']);
+  s.videoState({ text: 'Exporting clip', percent: 42 });
+  complete(false);
+  await new Promise(resolve => setImmediate(resolve));
+  later(12000);
+  assert.equal(q('.videoState b').textContent, 'Exporting clip · 42%');
+  assert.ok(!q('.videoState').hidden && !q('.videoState .cancel').hidden && open.hidden);
+  s.videoState({ text: 'MP4 saved', done: true, openId: 'second' });
+  assert.ok(!open.disabled);
+  later(11000);
+  assert.ok(q('.videoState').hidden);
+});
+
 test('export sheet handles unavailable encoders, Escape and dismissal without starting an export', async () => {
   const { s, q, click, P, window } = await panel({ T: { ...exportData, exportOptions: { ...exportData.exportOptions, encoder: 'HEVC' } } });
   window.AudioEncoder = { isConfigSupported: async ({ codec }) => ({ supported: codec === 'mp4a.40.2' }) };
@@ -693,7 +737,7 @@ test('panel: kept open or closed, groups and search; the playing card pale with 
   // another card: carried over (speed, search, what was played), then the window opens it
   await click(`.card[data-id="${IDS[4]}"] .txt`);
   const carry = P.said.find(([w]) => w === 'carry');
-  assert.deepEqual(JSON.parse(carry[1]), { speed: 1.5, search: 'snip', played: [IDS[0], IDS[1]] });
+  assert.deepEqual(JSON.parse(carry[1]), { speed: 1.5, search: 'snip', category: '', played: [IDS[0], IDS[1]] });
   assert.deepEqual(P.asked.find((a) => a[0] === 'tk:rp-open'), ['tk:rp-open', IDS[4]]);
   assert.equal(s.isOpen(), false, 'selecting another recording closes the R panel');
   s.toggle();
@@ -878,6 +922,65 @@ test('shelf switches account without stale card flags, unidentified files stay v
     assert.equal(s.nextCard().id, old);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+test('battle types follow Match History, narrow the playback queue and keep the footer on the whole library', async () => {
+  const cards = [
+    card(IDS[0], { type: 'PRO battle', fav: true }),
+    card(IDS[1], { type: '', result: 'left' }),
+    card(IDS[2], { result: 'left' }),
+    card(IDS[3], { type: 'Matchmaking' }),
+    card(IDS[4], { fav: true }),
+  ];
+  const { s, q, click, P } = await panel({ cards, id: IDS[0], T: { shelf: { open: true, auto: true } } });
+  const open = '[data-act=category]';
+  await click(open);
+  assert.deepEqual(s.root.querySelectorAll('[data-act=cat]').map(x => [x.dataset.category, x.querySelector('u').textContent]),
+    [['', '5'], ['Matchmaking', '1'], ['Railgun Master', '2'], ['PRO battles', '1'], ['Other', '1']]);
+  assert.equal(s.small(), true);
+  assert.equal(s.esc(), true);
+  assert.ok(q('.typeMenu').hidden && s.isOpen());
+  await click(open);
+  const railgun = s.root.querySelectorAll('[data-act=cat]').find(x => x.dataset.category === 'Railgun Master');
+  s.click(railgun.path());
+  assert.deepEqual(s.state().shown, [IDS[2], IDS[4]]);
+  assert.equal(s.nextCard().id, IDS[2]);
+  await click('[data-act=filter]');
+  assert.equal(q('[data-f="showLeft"] u').textContent, '1');
+  await click('[data-f="showLeft"]');
+  assert.equal(s.nextCard().id, IDS[4]);
+  assert.equal(q('.used span').textContent, '5 replays · 5 MB of 300 MB');
+  await click(open);
+  assert.equal(s.state().fmenu, false);
+  assert.equal(q('[data-act=cat][aria-pressed=true] u').textContent, '2');
+  await click('[data-act=group]');
+  assert.ok(q('.typeMenu').hidden);
+  await click('[data-g=fav]');
+  await click(open);
+  assert.equal(q('[data-category=""] u').textContent, '2');
+  s.outside();
+  assert.ok(q('.typeMenu').hidden);
+  await s.play(IDS[4]);
+  const carry = JSON.parse(P.said.find(([k]) => k === 'carry')[1]);
+  assert.equal(carry.category, 'Railgun Master');
+  const next = await panel({ cards, id: IDS[4], T: { carry, shelf: { auto: true } } });
+  assert.equal(next.s.nextCard().id, IDS[2]);
+});
+
+test('the last replay of a type disappears on refresh, including older files without a format', async () => {
+  const cards = [card(IDS[0], { type: '' }), card(IDS[1], { type: '<b>Test</b>' })];
+  const { s, q, click } = await panel({ cards, alone: true });
+  await click('[data-act=category]');
+  assert.equal(q('.typeMenu b'), null);
+  await click('[data-category="Other"]');
+  assert.deepEqual(s.state().shown, [IDS[0]]);
+  cards.shift();
+  await s.load();
+  assert.equal(s.state().category, '');
+  assert.equal(q('.used span').textContent, '1 replay · 1 MB of 300 MB');
+  cards.pop();
+  await s.load();
+  assert.equal(q('.used span').textContent, '0 replays · 0 MB of 300 MB');
+});
+
 test('panel: the filter: battles you left and battles with score 0 shown or not, kept; the playing one always shows; its counts', async () => {
   const cards = [card(IDS[0], { result: 'left' }), card(IDS[1], { result: 'left', mine: { score: 0, kills: 0, deaths: 0 } }), card(IDS[2], { result: '' }), card(IDS[3], { mine: { score: 0, kills: 0, deaths: 1 } }), card(IDS[4])];
   const { s, P, q, click } = await panel({ cards, id: IDS[1], T: { shelf: { open: true } } });

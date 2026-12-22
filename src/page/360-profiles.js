@@ -76,7 +76,7 @@ function accCapture() {
 function takeClientSettings(s) {
   for (const k of Object.keys(s)) settings[k] = s[k];
   normalizePresets(); // (plain objects again: these settings may lack presets, or carry odd ones)
-  applyCss();
+  refreshTab();
 }
 /*
  * Logging in on the game's password form (0.2.15, his wish: one loading screen instead of two): when the login is about

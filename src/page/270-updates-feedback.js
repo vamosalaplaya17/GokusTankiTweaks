@@ -591,6 +591,7 @@ setInterval(() => { if (assetsOpen || document.querySelector('[data-tk-assets]')
 
 function closeMenu() {
   menuSeq++;
+  menuOpening = false;
   fontPop?.close();
   if (panel) panel.remove();
   panel = null;

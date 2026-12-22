@@ -14,6 +14,7 @@ function library(root) {
   for (const [i, key] of keys.entries()) {
     Object.assign(hist.get(key), {
       acc: 'a1', map: 'Sandbox', mode: 'CTF', teams: { A: i + 1, B: 0 },
+      mm: i === 0, formatName: i === 1 ? 'Railgun Master' : 'PRO battles',
       players: [
         { name: 'Ace', me: true, team: 'TEAM_A', score: 100 + i, kills: i + 1, deaths: i },
         { name: 'Rival' + i, team: 'TEAM_B', score: 10 },
@@ -42,6 +43,7 @@ exports.register = (getPage, getDir) => {
           case 'tk:rp-list': return { cards: await api.list(8, 'a1') };
           case 'tk:rp-events': scanned.push(args[0]); return api.events(args[0]);
           case 'tk:rp-open': opened.push(args); return '';
+          case 'tk:rp-export-open': return args.length === 1 && args[0] === 'saved';
           case 'tk:rp-star': return api.star(...args);
           case 'tk:rp-note': return api.note(...args);
           case 'tk:rp-remove-bookmark': return api.removeBookmark(...args);
@@ -73,6 +75,60 @@ exports.register = (getPage, getDir) => {
       await shown(card(0));
     }
 
+    test('MP4 saved places Open file on the right, closes on success and reports a missing video', async () => {
+      await start();
+      const notice = panel.locator('.videoState');
+      const open = notice.getByRole('button', { name: 'Open file' });
+      const saved = openId => page.evaluate(openId => window.__tkReplay.shelf().videoState({ text: 'MP4 saved', done: true, openId }), openId);
+      await saved('saved');
+      await shown(open);
+      assert.ok(await notice.evaluate(row => {
+        const label = row.querySelector('b').getBoundingClientRect();
+        const button = row.querySelector('.openFile').getBoundingClientRect();
+        const box = row.getBoundingClientRect();
+        return button.left > label.left + box.width / 2 && button.right <= box.right &&
+          button.top >= box.top && button.bottom <= box.bottom && button.top <= label.top && button.bottom >= label.bottom;
+      }));
+      await press(open);
+      await notice.waitFor({ state: 'hidden', timeout: 5000 });
+      await saved('missing');
+      await press(open);
+      await shown(notice.getByText('Could not open the saved MP4'));
+      assert.equal(await open.count(), 0);
+      assert.deepEqual(opened, []);
+    });
+
+    test('Replay battle type picker filters cards, bookmarks and event scans, leaving storage totals intact', async () => {
+      for (const id of data.keys) assert.ok(api.watch(id, { from: 0, items: [{ at: 1000, note: 'Opening' }] }));
+      await start();
+      const picker = panel.locator('[data-act=category]'), menu = panel.locator('.typeMenu');
+      const used = panel.locator('.used');
+      assert.equal(await used.textContent(), '3 replays · 1 MB');
+      await press(picker);
+      await shown(menu);
+      assert.deepEqual(await menu.locator('button').allTextContents(), ['All battles3', 'Matchmaking1', 'PRO battles1', 'Railgun Master1']);
+      await page.keyboard.press('Escape');
+      assert.equal(await menu.isVisible(), false);
+      await press(picker);
+      await press(menu.getByText('Railgun Master'));
+      assert.equal(await picker.textContent(), 'Railgun Master');
+      assert.deepEqual(await panel.locator('.card').evaluateAll(rows => rows.map(x => x.dataset.id)), [data.keys[1]]);
+      await search().fill('Rival2');
+      assert.equal(await panel.locator('.card').count(), 0);
+      await search().fill('');
+      await tab('Bookmarks');
+      assert.equal(await panel.locator('.saved').count(), 1);
+      assert.deepEqual(scanned, []);
+      await tab('Events');
+      await shown(panel.locator('.event').first());
+      assert.deepEqual(scanned, [data.keys[1]]);
+      assert.equal(await used.textContent(), '3 replays · 1 MB');
+      await tab('Library');
+      await press(picker);
+      await press(menu.getByText('All battles'));
+      assert.equal(await panel.locator('.card').count(), 3);
+    });
+
     test('Replay menus keep the full panel, tabs and playback controls in place across long and empty lists', async () => {
       const items = Array.from({ length: 30 }, (_, i) => ({
         at: 135000 + i * 100, end: 144000 + i * 100, note: i ? 'Bridge' : 'A'.repeat(100),
@@ -83,7 +139,7 @@ exports.register = (getPage, getDir) => {
         const root = host.shadowRoot, box = root.querySelector('.panel');
         const layout = Array.from(root.querySelectorAll('.pages button,.foot'), node =>
           [node.offsetLeft, node.offsetTop, node.offsetWidth, node.offsetHeight]);
-        const overflow = [...root.querySelectorAll('.list,.head,.scope,.pages button,.entry,.at,.mp4,.forget')]
+        const overflow = [...root.querySelectorAll('.list,.head,.top,.shelfTitle,.scope,.pages button,.entry,.at,.mp4,.forget,.foot')]
           .filter(node => node.scrollWidth > node.clientWidth + 1).map(node => node.className);
         return { width: box.offsetWidth, height: box.offsetHeight, layout, overflow };
       });
@@ -147,6 +203,7 @@ exports.register = (getPage, getDir) => {
       assert.equal(await card(1).locator('.armed').textContent(), 'Sure?');
       await action(1, 'bin');
       await shown(panel.locator('.empty'));
+      assert.equal(await panel.locator('.used').textContent(), '2 replays · 1 MB');
       assert.deepEqual((await data.reopen().list()).map(c => c.id), [data.keys[2], data.keys[0]]);
       assert.deepEqual(data.reopen().favKeys(), []);
       assert.deepEqual([...data.hist.keys()], data.keys);

@@ -105,6 +105,7 @@ function savePayload() {
       garageTabNames: settings.garageTabNames || null,
       garageTools: settings.garageTools !== false,
       tabHide: settings.tabHide,
+      resultColumns: settings.resultColumns,
       flagMessages: settings.flagMessages !== false,
       flagSec: settings.flagSec || null,
       ctfBlink: settings.ctfBlink !== false,

@@ -71,6 +71,8 @@ const UI_CSS = `
   .msearch { display: flex; align-items: center; gap: 8px; height: 34px; margin: 0 0 10px; padding: 0 5px 0 10px; box-sizing: border-box; cursor: text;
     border-radius: 9px; background: rgba(0,0,0,.25); border: 1px solid var(--line); transition: border-color .12s; }
   .msearch:focus-within { border-color: rgba(46,168,255,.6); }
+  .page-home > .msearch { flex: none; margin: 12px 14px 0; }
+  .page-home > .body > .quicknav:first-child { margin-top: 0; }
   .msearch svg { flex: none; width: 15px; height: 15px; stroke: #8fb2c6; stroke-width: 2.2; fill: none; }
   .msearch input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: #fff; font: inherit; font-size: 12.5px; }
   .msearch input::placeholder { color: var(--muted); }
@@ -208,6 +210,10 @@ const UI_CSS = `
   .card { border-radius: 11px; background: rgba(255,255,255,.03); border: 1px solid var(--line); overflow: hidden; }
   .row { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 6px 10px; cursor: pointer; user-select: none; transition: background .12s; }
   .row + .row, .row + .group, .group + .row { border-top: 1px solid rgba(140,200,240,.07); }
+  .card > .row[data-result-option="sync"] { border-top-color: rgba(140,200,240,.28); }
+  .card > .row[data-result-option]:not([data-result-option="sync"]) { padding-left: 32px; }
+  .card > .row[data-result-option].off { display: none; }
+  .review .row[data-result-option].off .lbl::after { content: ' · Linked to Tab'; }
   .row:hover { background: rgba(255,255,255,.045); }
   .row .lbl { flex: 1; min-width: 0; }
   .quicknav { display:flex; flex-wrap:wrap; gap:5px; margin:9px 0; align-items:center }

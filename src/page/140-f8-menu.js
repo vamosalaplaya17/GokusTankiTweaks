@@ -12,6 +12,11 @@ const svg = (inner, vb = '0 0 24 24') => {
  */
 let menuHudAt = 0;
 let menuSeq = 0; // (openMenu waits for the patch report: a close meanwhile wins)
+let menuOpening = false;
+function toggleMenu() {
+  if (panel || menuOpening) closeMenu();
+  else openMenu('home');
+}
 setInterval(() => {
   if (!panel) return;
   const there = hudThere();
@@ -27,10 +32,12 @@ async function openMenu(page) {
   ensureHost();
   releaseMouse();
   const seq = ++menuSeq;
+  menuOpening = true;
   let report = [];
   try { report = await ipcRenderer.invoke('tk:patch-report'); } catch { report = []; }
   if (seq !== menuSeq) return; // (closed or opened again meanwhile)
-  patchReport = report;
+  menuOpening = false;
+  patchReport = Array.isArray(report) ? report : [];
   const again = !!panel;
   const searchHad = !!(panel && root && root.activeElement && root.activeElement.closest && root.activeElement.closest('.msearch'));
   const cameFrom = panel ? panel._page : null;
@@ -294,13 +301,43 @@ async function openMenu(page) {
   };
 
   // Client features (work with or without the custom interface).
+  const updateResults = () => {
+    for (const row of root.querySelectorAll('[data-result-option]')) {
+      const it = RESULT_OPTIONS.find(x => x.result === row.dataset.resultOption);
+      const box = row.querySelector('input');
+      box.disabled = it.result !== 'sync' && activeTab().resultColumns?.sync !== false;
+      box.checked = resultOptionOn(it);
+      row.classList.toggle('off', box.disabled);
+    }
+  };
+  const resultRow = it => {
+    const box = h('input', { type: 'checkbox' });
+    const label = h('span', { class: 'lbl' }, it.result === 'sync' ? it.label : 'Results · ' + it.label);
+    if (it.hint) label.append(h('small', {}, it.hint));
+    const row = h('label', { class: 'row', 'data-result-option': it.result }, box, label);
+    box.addEventListener('change', () => {
+      setResultOption(it, box.checked);
+      updateResults(); refreshTab(); save();
+    });
+    return row;
+  };
+  const usable = (it) => !it.patches || (it.requireAll
+    ? it.patches.every(id => patchReport.some(p => p.id === id && p.ok))
+    : patchReport.some(p => it.patches.includes(p.id) && p.ok));
   const featureRow = (it) => {
     const box = h('input', { type: 'checkbox' });
-    const available = !it.patches || patchReport.some((p) => it.patches.includes(p.id) && p.ok);
-    box.checked = settings[it.feature] !== false;
+    const available = usable(it);
+    const tab = TAB_OPTIONS.includes(it);
+    box.checked = tab ? tabOptionOn(it) : settings[it.feature] !== false;
     box.disabled = !available;
     box.addEventListener('change', () => {
       if (it.feature === 'legacyTeams' && legacyTeamsAsk(box)) return;
+      if (tab) {
+        setTabOption(it, box.checked);
+        updateResults();
+        refreshTab(); save();
+        return;
+      }
       settings[it.feature] = box.checked; applyCss(); save();
       if (it.feature === 'spotify' && !box.checked) closeSpotify();
       if (it.feature === 'legacyTeams') legacyTeamsLive();
@@ -312,19 +349,6 @@ async function openMenu(page) {
     const row = h('label', { class: 'row' + (available ? '' : ' na') + (it.always ? ' always' : '') }, box, lbl);
     if (!available) row.append(h('span', { class: 'tag' }, 'unavailable'));
     return row;
-  };
-
-  // A column of the Tab statistics table (client setting).
-  const tabRow = (it) => {
-    const box = h('input', { type: 'checkbox' });
-    box.checked = !settings.tabHide[it.tab];
-    box.addEventListener('change', () => {
-      if (box.checked) delete settings.tabHide[it.tab]; else settings.tabHide[it.tab] = true;
-      applyCss(); save();
-    });
-    const lbl = h('span', { class: 'lbl' }, it.label);
-    if (it.hint) lbl.append(h('small', {}, it.hint));
-    return h('label', { class: 'row' }, box, lbl);
   };
 
   // How long a flag message stays: 1-5 seconds (client setting).
@@ -424,7 +448,7 @@ async function openMenu(page) {
     // (the replays' size limit is their folder's, the same in every profile: main.js keeps it; shown as main has it, told when chosen)
     const ofMain = it.choice === 'replayMax';
     const cur0 = it.choice === 'replayMode' ? recMode() : ofMain ? '' : settings[it.choice] || it.options[0][0];
-    const available = !it.patches || patchReport.some((p) => it.patches.includes(p.id) && p.ok);
+    const available = usable(it);
     const segs = h('span', { class: 'minisegs' });
     if (ofMain) ipcRenderer.invoke('tk:replay-dir').then((r) => { if (r && r.max && !segs.querySelector('.active')) for (const x of segs.children) x.classList.toggle('active', x.dataset.v === r.max); }).catch(() => {});
     for (const [val, text] of it.options) {
@@ -435,9 +459,9 @@ async function openMenu(page) {
         e.preventDefault();
         if (ofMain) ipcRenderer.invoke('tk:replay-max', val).catch(() => {});
         settings[it.choice] = val;
+          if (it.choice === 'odFormat') hud.odRefresh();
         for (const x of segs.children) x.classList.toggle('active', x === b);
         save();
-        hud.odRefresh(true);
         if (it.choice === 'bgDim') bgPicDraw();
         root.querySelectorAll(`[data-show="${it.choice}"]`).forEach((d) => { d.hidden = d.dataset.showIs !== val; });
       });
@@ -546,20 +570,25 @@ async function openMenu(page) {
   editBtn.append(svg('<path d="M5 9l-3 3 3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/>'), 'Edit layout');
   editBtn.disabled = !on;
 
-  const closeX = h('button', { class: 'x', onclick: closeMenu }, '×');
+  const closeX = h('button', { class: 'x', 'aria-label': 'Close settings', onclick: closeMenu }, '×');
   const logo = h('span', { class: 'logo' });
   logo.append(svg('<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 10h4M7 14h7"/>'));
   const base = baseOf();
 
   const itemRow = (it) => showIf(it, menuTrack(it, itemRow0(it)));
-  const itemRow0 = (it) => (typeof it === 'string' ? row(byId[it]) : it.chatLook ? chatLookRow(it) : it.slider ? sliderRow(it) : it.note ? h('div', { class: 'areanote' }, it.note) : it.feature ? featureRow(it) : it.tab ? tabRow(it) : it.bgPick ? bgPickRow(it) : it.replayInfo ? replayInfoRow(it) : it.replayDir ? replayDirRow(it) : it.choice ? choiceRow(it) : it.game ? gameRow(it) : group(it));
+  const itemRow0 = (it) => (typeof it === 'string' ? row(byId[it]) : it.chatLook ? chatLookRow(it) : it.slider ? sliderRow(it) : it.note ? h('div', { class: 'areanote' }, it.note) : it.result ? resultRow(it) : it.feature || it.tab ? featureRow(it) : it.bgPick ? bgPickRow(it) : it.replayInfo ? replayInfoRow(it) : it.replayDir ? replayDirRow(it) : it.choice ? choiceRow(it) : it.game ? gameRow(it) : group(it));
   const section = (sec, key) => {
-    const collapsed = !!settings.menuUi.collapsed[key];
+    const collapsed = settings.menuUi.collapsed[key];
     const head = h('h2', {});
     const arrow = h('span', { class: 'secchev' });
     arrow.append(svg('<path d="M6 9l6 6 6-6"/>'));
     head.append(svg(ICONS[sec.icon]), h('span', { class: 'sectitle' }, sec.title), h('span', { class: 'spacer' }), arrow);
     const items = sec.items.map(itemRow);
+    if (sec.icon === 'tab') {
+      items.unshift(h('div', { class: 'areanote' }, on
+        ? `Saved with “${cur().name}”. Switching HUDs also switches these settings.`
+        : 'These choices apply to the standard interface. Enable the custom battle interface to set them per HUD.'));
+    }
     const el = h('div', { class: 'sec' + (on || sec.always ? '' : ' off') + (collapsed ? ' collapsed' : '') },
       head, h('div', { class: 'seckids' }, h('div', {}, h('div', { class: 'card' }, ...items))));
     head.addEventListener('click', () => {
@@ -576,7 +605,6 @@ async function openMenu(page) {
   for (const a of MENU_AREAS) PAGES[a.id] = a.title;
   if (!PAGES[menuPage]) menuPage = 'home';
   const area = MENU_AREAS.find((a) => a.id === menuPage);
-  const usable = (it) => !it.patches || patchReport.some((p) => it.patches.includes(p.id) && p.ok);
   const tile = (p, icon, title, sub, warn = false) => {
     const b = h('button', { class: 'tile' + (warn ? ' warn' : '') });
     const ic = h('span', { class: 'tico' });
@@ -594,7 +622,7 @@ async function openMenu(page) {
     const sub = feats.length === 1 ? (na ? 'unavailable' : onN ? 'On' : 'Off') : `${onN} of ${feats.length} on${na ? ` · ${na} unavailable` : ''}`;
     return tile(a.id, a.icon, a.title, sub, !!na);
   };
-  let body, foot, hudTile = null;
+  let body, foot, search, hudTile = null;
   if (menuPage === 'hud') {
     body = [
       h('label', { class: 'master' + (on ? ' on' : '') }, h('span', { class: 't' },
@@ -636,15 +664,15 @@ async function openMenu(page) {
     // the search: the rows of every page whose words (label, hint, section) hold all typed words, grouped by page and
     // section, usable right there
     const found = h('div', { class: 'found' });
-    const input = h('input', { type: 'text', spellcheck: 'false', placeholder: 'Search' });
+    const input = h('input', { type: 'text', spellcheck: 'false', placeholder: 'Search', 'aria-label': 'Search settings' });
     input.value = menuSearch;
-    const clear = h('button', { class: 'msclear' }, '×');
-    const search = h('label', { class: 'msearch' }, svg(ICONS.search), input, clear);
+    const clear = h('button', { class: 'msclear', 'aria-label': 'Clear search' }, '×');
+    search = h('label', { class: 'msearch' }, svg(ICONS.search), input, clear);
     const hay = (it, sec) => {
       const el = typeof it === 'string' ? byId[it] : null;
       const parts = el ? [el.label, el.hint, el.labelCentered, el.hintCentered, ...(el.sub || []).flatMap((x) => [x.label, x.hint])]
         : it.group ? [it.group, ...it.items.flatMap((id) => [byId[id].label, byId[id].hint])] : [it.label, it.hint, it.note];
-      return [...parts, sec.title].filter(Boolean).join(' ').toLowerCase();
+      return [...parts, sec.title, sec.keywords, it.result && 'results end screen sync'].filter(Boolean).join(' ').toLowerCase();
     };
     const draw = () => {
       const words = menuSearch.toLowerCase().split(/\s+/).filter(Boolean);
@@ -657,21 +685,28 @@ async function openMenu(page) {
       for (const p of pages) {
         for (const sec of p.sections) {
           const hits = sec.items.filter((it) => { const t = hay(it, sec); return words.every((w) => t.includes(w)); });
+          const result = hits.findIndex(it => it.result);
+          if (result >= 0 && hits[result].result !== 'sync') hits.splice(result, 0, RESULT_OPTIONS[0]);
           if (hits.length) out.push(section({ ...sec, title: sec.title === p.title ? p.title : `${p.title} · ${sec.title}`, items: hits }, `search:${p.id}:${sec.title}`));
         }
       }
       found.replaceChildren(...(out.length ? out : [h('div', { class: 'msnone' }, 'Nothing found')]));
+      updateResults();
     };
-    input.addEventListener('input', () => { menuSearch = input.value; draw(); });
-    clear.addEventListener('click', (e) => { e.preventDefault(); menuSearch = ''; input.value = ''; draw(); input.focus(); });
+    input.addEventListener('input', () => {
+      menuSearch = input.value;
+      draw();
+      panel.querySelector('.body').scrollTop = 0;
+    });
+    clear.addEventListener('click', (e) => { e.preventDefault(); input.value = ''; input.dispatchEvent(new Event('input')); input.focus(); });
     draw();
-    body = [search, h('div', { class: 'quicknav' }, ...['changed', 'stars', 'recent', 'preview'].map((p, i) =>
+    body = [h('div', { class: 'quicknav' }, ...['changed', 'stars', 'recent', 'preview'].map((p, i) =>
       h('button', { onclick: () => go(p) }, ['Changed', '★ Favorites', 'Recent', 'HUD preview'][i]))), tiles, fb, found];
     menuFocus = input;
     foot = [statusLine(), updateLine()];
   }
   foot = foot.filter(Boolean);
-  const back = h('button', { class: 'x back' });
+  const back = h('button', { class: 'x back', 'aria-label': 'Back to settings overview' });
   back.append(svg('<path d="M15 6l-6 6 6 6"/>'));
   back.addEventListener('click', (e) => { e.preventDefault(); go('home'); });
   const head = menuPage === 'home'
@@ -682,10 +717,12 @@ async function openMenu(page) {
     h('h1', {},
       h('span', { class: 'grip' }, '⠿'), ...head,
       h('span', { class: 'spacer' }), h('kbd', {}, menuKeyText()), closeX),
+    search || '',
     h('div', { class: 'body' }, ...body),
     foot.length ? h('div', { class: 'foot' }, ...foot) : '');
   if (again) panel.classList.add('again'); // redrawn after a click: no pop-in
   root.append(panel);
+  updateResults();
   panel.querySelector('.body').scrollTop = scroll;
   panel.querySelector('.body').addEventListener('scroll', e => {
     if (fontPop && e.target.contains(fontPop.row)) fontPop.close();

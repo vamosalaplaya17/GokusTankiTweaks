@@ -77,11 +77,33 @@ async function output(file) {
         try { await pending; } finally { await handle.close(); }
         if (save) {
           if (head.toString('ascii', 4, 8) !== 'ftyp' || !head.includes('vide') || !head.includes('soun') || !head.includes('moof')) throw new Error('No video frames or audio');
+          const stat = await fs.lstat(tmp, { bigint: true });
           await fs.rename(tmp, file);
+          return { file, stat };
         }
       } finally { await fs.unlink(tmp).catch(() => {}); }
     },
   };
+}
+
+// Only the manager that saved the video gets a short-lived, single-use ID.
+// The path stays in main. Reject a file replaced while the notice was visible.
+const saved = new WeakMap();
+function offerOpen(owner, result) {
+  const id = randomUUID();
+  saved.set(owner, { ...result, id, expires: Date.now() + 15000 });
+  return id;
+}
+async function openSaved(owner, id) {
+  const item = saved.get(owner);
+  if (!item || item.id !== id) return false;
+  saved.delete(owner);
+  if (Date.now() > item.expires || !/\.mp4$/i.test(item.file)) return false;
+  try {
+    const now = await fs.lstat(item.file, { bigint: true });
+    if (!now.isFile() || now.dev !== item.stat.dev || now.ino !== item.stat.ino || now.size !== item.stat.size || owner.isDestroyed()) return false;
+    return await require('electron').shell.openPath(item.file) === '';
+  } catch { return false; }
 }
 
 let active = null;
@@ -101,8 +123,8 @@ async function start({ owner, id, clip, options, remember, prepare, log }) {
   const { app, dialog, BrowserWindow } = require('electron');
   const job = active = { owner, log };
   let writer, timer;
-  const update = (text, percent = null, done = false) => {
-    job.state = { text, percent, done };
+  const update = (text, percent = null, done = false, openId = null) => {
+    job.state = { text, percent, done, openId };
     if (!owner.isDestroyed()) owner.send('tk:rp-video-state', job.state);
   };
   async function finish(text, save = false) {
@@ -110,12 +132,13 @@ async function start({ owner, id, clip, options, remember, prepare, log }) {
     job.ending = true;
     clearTimeout(timer);
     if (job.win && !job.win.isDestroyed()) job.win.webContents.setAudioMuted(true);
-    try { await writer?.finish(save); }
+    let result;
+    try { result = await writer?.finish(save); }
     catch (err) { log('replay export:', String(err)); text = 'Could not save MP4'; }
     if (job.win && !job.win.isDestroyed()) job.win.destroy();
     if (active === job) {
       active = null;
-      update(text, null, true);
+      update(text, null, true, result && !owner.isDestroyed() ? offerOpen(owner, result) : null);
     }
   }
   const fail = err => {
@@ -138,6 +161,7 @@ async function start({ owner, id, clip, options, remember, prepare, log }) {
     if (job.ending) return '';
     if (result.canceled || !result.filePath) { active = null; return null; }
     if (!/\.mp4$/i.test(result.filePath)) { active = null; return 'Choose an .mp4 file'; }
+    saved.delete(owner);
     remember?.(settings(options));
     update('Preparing MP4…');
     timeout();
@@ -195,4 +219,4 @@ async function start({ owner, id, clip, options, remember, prepare, log }) {
 }
 
 function cancel(owner) { if (active?.owner === owner) active.cancel(); }
-module.exports = { profiles, settings, format, range, playback, output, start, cancel, state, is, allowed, capture, source: () => active };
+module.exports = { profiles, settings, format, range, playback, output, start, cancel, openSaved, state, is, allowed, capture, source: () => active };

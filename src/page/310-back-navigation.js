@@ -150,6 +150,7 @@ function hookScreens(store) {
   store.__tkScreenHook = true;
 }
 (function screenStep() {
+  if (window.__tkRpSkip) return;
   try {
     const nav = window.__tkNav, store = nav ? lobbyStore() : null;
     if (store) {

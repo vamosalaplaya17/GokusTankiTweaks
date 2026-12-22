@@ -294,7 +294,12 @@ function invHistoryTabs() {
     h.tab = h.card = null;
   }
   const card = document.querySelector(FRIEND_LISTS);
-  if (!card) return;
+  if (!card) {
+    // Its :has() rules hide siblings of History. Once the panel closes,
+    // leaving them active makes unrelated lobby changes restyle the page.
+    document.getElementById('tk-invhistory-css')?.remove();
+    return;
+  }
   h.picker = card.matches(INVW_BLOCK);
   const tabs = h.picker ? card.querySelector('.InvitationWindowsComponentStyle-header')
     : document.querySelector('.MenuComponentStyle-battleTitleCommunity .MenuComponentStyle-mainMenuItem')?.parentElement;

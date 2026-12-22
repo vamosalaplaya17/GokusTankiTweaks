@@ -2,26 +2,32 @@
 
 An unofficial desktop client for [Tanki Online](https://tankionline.com) with a battle HUD you can rearrange, replays of your battles, and a set of quality-of-life tweaks for the lobby, the battle list, the garage and more.
 
+[Download for Windows](https://github.com/vamosalaplaya17/GokusTankiTweaks/releases/latest) · [What's new](CHANGELOG.md)
+
 It loads the official game and changes a few things on the way. The game itself, your account and the battles stay exactly as they are.
 
 > **Read this first.** This is a fan project, not made or supported by Tanki Online. Modifying the game client is against the game's license agreement (EULA §7.2), even though nothing here changes gameplay or gives an advantage. Use it at your own risk. Please don't post links to it in the game chat (game rule 3.7).
 
 ## Features
 
-Everything can be switched on and off in the **F8 menu**: Battle HUD (while you're in a battle), In battle, Main menu, Battle list, Garage, Players & accounts, Music, General. Its search finds any setting by name or description.
+Press **F8** or click **TWEAKED** on the lobby logo to open or close settings. Search by name or description. The search field stays visible as you scroll. Press **Esc** to clear a search, then **Esc** again to close the menu. Drag the title bar to move the menu or double-click it to restore its default position.
+
+The **F8 menu** groups settings under Battle HUD (during a battle), In battle, Main menu, Battle list, Garage, Players & accounts, Music and General.
 
 **Battle HUD**
 - In the editor, Ctrl+click to select multiple elements. Use **Align** for alignment and spacing, or **Tips** for shortcuts and notices. Esc closes an open popup first.
 - Hide, move and resize HUD elements: radar, team score, battle fund, kill feed, overdrive, supplies, nuclear / alteration buttons, chat and more, with snapping to the screen's centre lines.
 - Start from the game's *Normal* or *Centered* layout, save your own presets and share them as a code.
-- Overdrive time left as `1:23` or `83s` instead of %.
-- Tab statistics: choose its columns, a K/D column; a battle timer (how long you've been in the battle) next to the battle's options. Friends are yellow in both teams. A player who lost the connection (F5, window closed) stays in the list, greyed out, with the time until the game removes him; players who really leave disappear as usual (greyed out at once, gone as soon as it's clear).
+- **Overdrive display** shows charge as a percentage or an estimated countdown such as `1:23` or `83s`. The timer holds at one second until the game confirms readiness.
+- **Tab statistics** uses a charcoal panel with a darker header. Each HUD preset has its own choices under **F8 → Battle HUD → Tab statistics**. Nicknames stay visible. Score, kills/deaths, K/D ratio, gear score, turret, hull, protections and the totals below the teams each have a separate switch. Hover over the equipment icons to see augment names. The header timer shows time since you joined the round. Friends are yellow. In listed PRO battles, disconnected players can stay greyed out with an estimated time to reconnect.
+- **Use Tab settings for results** is on by default. Results follow the same columns and protection totals, plus crystals and any stars earned. Turn it off under **Tab statistics** to choose separate results columns for this HUD. Turning it back on keeps your custom choices for later. In a replay, press **F8** to change these settings just for that playback.
 - **V** hides the whole battle HUD (the dot in the middle of the screen, the kill feed and the battle messages too) for clean screenshots and videos; V again brings it back, and so does leaving the battle.
 - CTF: flag taken / dropped / returned messages with the game's flag icons, a stronger flag blink, flag return timers. Both stay visible behind the pause menu and the settings, darkened or blurred along with the battle.
 - Copy buttons in the battle chat log (e.g. to paste into a translator).
 - Adjust the position, duration, line count, colour, size and spacing of battle chat history. Click the font name to search and preview Windows fonts and over a hundred free web fonts in a floating list.
 - **Legacy Team Colors** (off by default): like in the Flash game, Alfa is red and Bravo blue, whichever team you're in: tanks, names, flags, radar, mines, chat, score, and in Tab and on the end screen Alfa on top, Bravo below.
 - A **see-through end screen**: the battlefield stays visible behind the results and the battle chat stays usable, with a strip on top (map, mode, result with your team's score in blue, duration) and your own stats as the panel's footer: damage dealt, damage taken, health restored, multi-hits (shots that hit two or more enemies at once), distance driven, and the supplies you used (with the game's supply icons). The GS numbers line up on their last digit. Kills / deaths are called K, D and K/D. **Look around**: hold Alt, click the battlefield and move the mouse to turn the camera around your tank (wheel: closer / further); "Reset camera" brings the game's view back. With many players each team scrolls on its own. The camera button saves a **screenshot** to Pictures › Goku's Tanki Tweaks. It centers the results and stats, zooms in by up to 25% and leaves out the camera and Save replay buttons. Click the preview to open the folder.
+- If a **server restart** ends your battle, the camera and **Save replay** buttons stay clickable next to the countdown. The screenshot leaves out the restart notice. Save replay appears for battles recorded in Manual mode.
 - Your own name in Tab can be clicked like everyone else's (Copy name, Profile).
 - **No camera jumps** (F8 › In battle › Mouse, on by default): with mouse controls and mouse acceleration on, the game's camera sometimes jumps far to one side by itself, more often with a high mouse polling rate. The client takes those jumps out before the game sees them.
 
@@ -36,6 +42,7 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD (while you'
 - Quick buttons in place of PLAY (Quick battle, Pro battles, Modes, event) and a favourite in one click.
 - Battle list: a map column, the fund at the end, sorting, arrow-key navigation, the mouse wheel anywhere on the screen (a long list scrolls; with Ctrl, or a short list, it goes battle by battle), friends shown per team. Match history, garage, friends and clan buttons next to the create button, folded behind a small tab (click it to slide them out). The battle's "View list" is on L, and Ctrl+C copies its link. Back from a screen opened over the list (a player's clan, the garage, friends ...) takes you back to the list, not to the main menu.
 - **F** opens your friends list (main menu and battle list), **G** the garage and **M** the match history (both too); **Esc** closes the news, the lobby chat, the friends list and the clan page.
+- **Clan pages** keep Home or the battle list blurred behind Info, Members and Requests. Click outside the panel to return to the same screen.
 - A battle link field: paste a link, press Enter, and the battle opens (private ones too).
 - **Clan pages** open over the battle list, including during a battle. Switch between Info and Members, then click outside the panel or go back to return to the list.
 - The battle list from the pause menu, to switch battles without going back to the lobby first. It opens on your battle; Esc takes you back. Its bottom bar (leave, back to the battle, the time until the AFK kick) can be dragged elsewhere by its grip (double-click the grip to put it back). Taken out of a battle (AFK kick, the battle closing) while another screen was over it (friends list, settings, garage ...): the battle list opens on that battle, with the game's message.
@@ -65,12 +72,15 @@ Everything can be switched on and off in the **F8 menu**: Battle HUD (while you'
 - **Highlights** on the timeline: marks for the kills, deaths, kill streaks and multi-hits of whoever you watch, and for everybody's flags, gold boxes and the round's end. Click one to jump to 3 seconds before it, Up / Down for the previous / next, the star button chooses the kinds.
 - **Name plates and bars** as the watched player would see them, with switches for HP bars, reload bars and draw distance per team. In Railgun Master battles without supplies the replay works out the enemies' HP exactly (the game never sends it) and their Railguns' reload bars; in other battles enemies' HP stays unknown.
 - **Show radar** uses the watched player's radar in player view and the spectator radar in free flight. Radar dots keep each team's colours.
-- **The replay manager**: REPLAYS in the main menu, or R in a replay: all your replays, newest first, each with map, score, length, result, date, your score and K/D. Choosing another replay closes the R panel when playback starts. The players' table, a star for favourites (with a note) and a bin are on each card. Search by map, mode, type, note, player or clan. The filter can hide battles you left, battles with a score of 0 and recordings from other accounts. Untick **Other accounts** to focus on the account that opened the manager. The playing replay and older recordings without account information still pass this filter. All accounts share the folder and storage limit. The cogwheel has Autoplay (the next replay after a 5 second countdown), Repeat and Shuffle.
+- Open the **Tab menu** with **F8** or the replay bar’s gear. New recordings remember your HUD layout and Tab choices at the start of the round. Older files use your current profile for any missing choices. Change columns, protection totals, the timer or team order even while paused. **Reset** restores the starting choices. Changes apply only to the current playback session.
+- **The replay manager** opens from REPLAYS in the main menu or R during playback. Each replay card shows the map, score, length, result, date, your score and K/D. Open the players’ table, star a favourite, add a note or delete a replay from its card. Choosing another replay closes the R panel when playback starts.
+- **All battles** beside REPLAYS lists battle types and their counts in the selected group. Pick one to filter Library, Events, Bookmarks and Autoplay. The selection follows you between recordings until you close the window. The footer shows the total number and size of saved replays across accounts, even while filtering.
+- Search by map, mode, type, note, player or clan. The filter can hide battles you left, battles with a score of 0 and recordings from other accounts. Untick **Other accounts** to focus on the account that opened the manager. The playing replay and older recordings without account information still pass this filter. All accounts share the folder and storage limit. The cogwheel has Autoplay (the next replay after a 5 second countdown), Repeat and Shuffle.
 - **Events** finds kill streaks (up to four seconds between kills), multi-hits (several opponents hit by one shot) and gold pickups. Choose **Only mine** for your own plays. Click a category name to show its events. Click its arrow to open or close the count checkboxes. All hit counts and streak lengths start enabled. During playback, click **Moments** beside the Replays title. Click it again to return to your previous tab. Hover over a bar to preview the play and see when playback will start. Click to follow the featured player from up to three seconds before the action. Watch highlights or pick a **Flag run** to follow the carriers from pickup to capture.
 - Press **Alt+B** while recording a battle to set a bookmark. A short notice shows its number and time. Numbers continue across battles and accounts. In Manual mode, **Save replay** shows how many bookmarks you set in that round. If you leave early, **Keep the replay?** shows the count for the replays it offers to save. Keep the replay to keep its bookmarks. Change the shortcut in **Controls → Tanki Tweaks → Replay bookmark**.
 - Click a purple bookmark on the timeline to jump to that moment. You can also save bookmarks and clips in **Moments**. Open **Bookmarks** to search across replays by name or map. Click × to remove one while keeping the recording. Clips play from the original recording. Star it to protect it from automatic cleanup.
 - **Export MP4** from a replay in **Library** or a saved clip in **Bookmarks**. Choose a player for a full replay. A clip uses the camera you saved with it. Set the HP bars, reload bars, radar and other display options in the replay before exporting. The timeline stays out of the video.
-- Exports default to **1080p, H.264, 60 fps, Ultra**. Choose 720p, 1080p, 1440p or 2160p, H.264 or HEVC, and 24, 30 or 60 fps where supported. The MP4 uses a constant frame rate and AAC audio. Once saved, the video plays independently of the original replay.
+- Exports default to **1080p, H.264, 60 fps, Ultra**. Choose 720p, 1080p, 1440p or 2160p, H.264 or HEVC, and 24, 30 or 60 fps where supported. The MP4 uses a constant frame rate and AAC audio. Click **Open file** on the **MP4 saved** notification to play it in your default video player. The video works independently of the original replay.
 - Other players' tanks drive smoothly although the game only gets their position a few times a second; recordings made with this version also keep how your game showed their hulls and turrets. Not in a replay yet: your own shots with Hammer, Isida, Tesla, Magnum and some of Striker's, Scorpion's and Gauss'; overdrives and control points as highlights.
 
 **Music**
@@ -92,7 +102,7 @@ The first time, log in to the game as usual. The client keeps its own login, sep
 Each release includes SHA-256 checksums for both executables in the release notes and in `SHA256SUMS.txt`. To verify your download, open PowerShell in your Downloads folder and run the following command using the name of the file you downloaded.
 
 ```
-Get-FileHash .\GokusTankiTweaks-Setup-0.3.8.exe
+Get-FileHash .\GokusTankiTweaks-Setup-0.3.9.exe
 ```
 
 Compare the displayed `Hash` with the checksum for that file in the release. Uppercase and lowercase letters are equivalent. If the values differ, don't run the file.
@@ -159,6 +169,7 @@ The client's keys (F8 to Ctrl+C in the table) can be changed in the game's Setti
 | W A S D, left Ctrl / left Shift | Spectator flight, up / down |
 | Q / E | Behind another player: camera up / down |
 | Tab | Click a nickname for Copy name, Profile or View clan. Click beside the name to follow that player. |
+| F8 | Open or close the replay’s Tab menu |
 | R | The replay manager |
 | V | Hide / show the HUD |
 | F11 | Fullscreen |
@@ -171,7 +182,9 @@ Friends on the account that opened the replay appear in yellow on Tab and the re
 1. In a battle, press F8, open **Battle HUD** and switch on **Custom battle interface**, then pick a preset (*Normal* or *Centered*).
 2. Click **Edit layout**.
 3. Click an element to select it, drag it to move it, drag a corner square to resize it. Near the screen's centre lines it snaps.
-4. *Reset selected* puts one element back, *Reset preset* the whole layout.
+4. *Reset selected* puts one element back. The preset's **Reset** button restores its layout and Tab choices.
+
+To switch scoreboards with **Alt+H**, select your matchmaking HUD and use **+ → Copy this one** to create a Railgun Master preset. In **Tab statistics**, turn off **Turret and augment**, **Hull and augment**, **Protection modules** and **Protection totals** for Railgun Master. Leave those four on for matchmaking. Click the wheel icon beside each preset in the dropdown. Tap **Alt+H** to cycle or hold it to pick a HUD. With the custom interface off, the standard interface keeps its own Tab settings.
 
 Some options (own HP bar, nicknames, teammates' HP bars) can only *hide* things: the client never shows anything the game itself hides. Enemy HP bars stay hidden.
 
@@ -271,6 +284,7 @@ The client writes a crash log and, after a crash of the game page, loads the gam
 | `src/updater.js` | Looks for new versions and installs them |
 | `src/disk.js` | Reads and writes the client's own files, with a backup of the settings, profiles and match history |
 | `src/replays.js`, `src/replay-shelf.js` | Replay files: writing and reading them, the size limit, the folder; the replay manager's list, favourites and notes |
+| `src/replay-load.js` | Prepares the selected recording for playback or MP4 export in a background worker |
 | `src/replay-window.js`, `src/replay-tape.js`, `src/replay-page.js`, `src/replay-script.js` | The replay window (sealed), a file made ready to play, the script that plays it inside the game's page (a made-up server, the bar, the views), and the game script patched for replays, kept on the disk |
 | `src/freeze.js`, `src/crash.js` | Notice a frozen game, write the crash logs |
 | `scripts/uninstall.nsh` | The uninstaller's page (keep or remove your data) |

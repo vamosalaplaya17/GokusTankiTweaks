@@ -76,7 +76,7 @@ function chatBtnGhost() {
 // second, 3 whole passes each, for as long as Tab was held)
 for (const type of ['keydown', 'keyup']) {
   window.addEventListener(type, (e) => {
-    if (e.code !== 'Tab' || e.repeat || settings.battleTimer === false || !hud._bt) return;
+    if (e.code !== 'Tab' || e.repeat || activeTab().battleTimer === false || !hud._bt) return;
     const run = () => { try { tabTimerDraw(); } catch (err) { /* next tick */ } };
     requestAnimationFrame(() => { run(); requestAnimationFrame(run); });
     setTimeout(run, 60);

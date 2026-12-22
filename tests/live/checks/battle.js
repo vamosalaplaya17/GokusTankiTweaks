@@ -163,17 +163,25 @@ module.exports = async function battle(client) {
             return { rows, n: rows.length, top: r.top, end: r.bottom, more: body.offsetWidth > body.clientWidth, shown: Math.round(r.height / (rows[0].offsetHeight * 1.125)), me: rows.filter((r) => r.classList.contains(`${c}selectedRowBackGround`)).length,
               hue: [...new Set(rows.map((r) => { const m = /rgba?\((\d+), (\d+), (\d+)/.exec(getComputedStyle(r).backgroundColor); return +m[1] > +m[3] ? 'red' : 'blue'; }))].join() }; };
           const [up, low] = [block('blue'), block('red')].sort((a, b) => a.top - b.top);
-          const mid = (r) => [...r.cells].filter((x) => x.getBoundingClientRect().width > 0).map((x) => { const b = x.getBoundingClientRect(); return b.left + b.width / 2; });
+          const mid = r => {
+            const xs = [...r.cells].map(x => x.getBoundingClientRect()).filter(b => b.width > 0).map(b => b.left + b.width / 2);
+            const after = getComputedStyle(r, '::after');
+            if (after.content === '"Protection"') xs.push(r.getBoundingClientRect().right - parseFloat(after.width) / 2);
+            return xs.sort((a, b) => a - b);
+          };
           const heads = [...box.querySelectorAll('thead tr')].filter((x) => getComputedStyle(x).visibility === 'visible');
           const off = heads.length ? mid(heads[0]).map((x, i) => Math.abs(x - mid(up.rows[0])[i])) : [99];
-          const name = box.querySelector(`.${c}header pre > span`).getBoundingClientRect(), timer = document.getElementById('tk-battletimer').getBoundingClientRect(), icons = box.querySelector(`.${c}commonContainerIconOptions`).getBoundingClientRect();
+          const header = box.querySelector(`.${c}header`).getBoundingClientRect();
+          const name = box.querySelector(`.${c}header pre > span`).getBoundingClientRect(), timer = box.querySelector('#tk-battletimer').getBoundingClientRect(), icons = box.querySelector(`.${c}commonContainerIconOptions`).getBoundingClientRect();
           return { n: [up.n, low.n], me: up.me ? 'top' : low.me ? 'bottom' : '', hues: `${up.hue}/${low.hue}`, below: low.top > up.end, heads: heads.length, lined: off.every((x) => x <= 3),
-            teamScroll: [up.more, low.more], even: Math.abs(up.shown - low.shown) <= 1 || !up.more, row: (() => { const e = parseFloat(getComputedStyle(box).fontSize), a = up.rows[0].getBoundingClientRect(), b = up.rows[1].getBoundingClientRect(); return [(b.height / e).toFixed(1), ((b.top - a.bottom) / e).toFixed(1), getComputedStyle(up.rows[0].querySelector(`.${c}scoreCell`)).borderLeftStyle]; })(),
-            inWindow: p.top >= 0 && p.bottom <= innerHeight && up.rows[0].getBoundingClientRect().right <= p.right, scrolls: scroll.scrollHeight > scroll.clientHeight + 1, strip: name.right <= icons.left && icons.right <= timer.left && timer.left - icons.right < 40 && timer.right <= p.right && timer.top >= p.top && timer.bottom < up.top,
+            teamScroll: [up.more, low.more], even: Math.abs(up.shown - low.shown) <= 1 || !up.more, row: (() => { const e = parseFloat(getComputedStyle(box).fontSize), a = up.rows[0].getBoundingClientRect(), b = up.rows[1].getBoundingClientRect(); return [(b.height / e).toFixed(1), ((b.top - a.bottom) / e).toFixed(1), getComputedStyle(up.rows[0].querySelector(`.${c}scoreCell`)).boxShadow.includes('inset')]; })(),
+            inWindow: p.top >= 0 && p.bottom <= innerHeight && up.rows[0].getBoundingClientRect().right <= p.right, scrolls: scroll.scrollHeight > scroll.clientHeight + 1,
+            strip: name.left >= header.left && name.right <= icons.left && icons.right <= timer.left && timer.left - icons.right < 40 &&
+              timer.right <= header.right && [name, icons, timer].every(r => r.top >= header.top && r.bottom <= header.bottom),
             gs: new Set([...box.querySelectorAll(`.${c}gsCell > span`)].map((x) => getComputedStyle(x).color)).size > 1 };
         }, TAB);
         await poll(look).toEqual({ n: team === 'alfa' ? [mates + 1, foes] : [foes, mates + 1], me: team === 'alfa' ? 'top' : 'bottom', hues: 'red/blue', below: true, heads: 1, lined: true,
-          teamScroll: many ? [true, true] : [false, false], even: true, row: ['2.5', '0.3', 'solid'], inWindow: true, scrolls: false, strip: true, gs: true }); // (gs: the game's colours)
+          teamScroll: many ? [true, true] : [false, false], even: true, row: ['2.5', '0.3', true], inWindow: true, scrolls: false, strip: true, gs: true }); // (gs: the game's colours)
         await page.screenshot({ path: path.join(shots, `legacy tab ${team} ${mates + 1} v ${foes}.png`) });
         if (!many) continue;
         // the wheel over a team scrolls that one to its last player, the other stays
@@ -200,7 +208,12 @@ module.exports = async function battle(client) {
   const keep = await T(() => { const s = window.__tkTest.settings(); return { set: s, hist: null }; });
   keep.hist = await T(() => window.__tkTest.history());
   const mine = (keep.set.battlePresets || []).filter((p) => !/^TKTEST /.test(String(p.label || '')));
-  const RUN = { custom: true, battleTimer: true, tabHide: {}, tabSides: true, legacyTeams: false, battleList: true, endScreen: true, endShot: true, matchHistory: true, replays: true, copyButtons: true, numberKeys: true };
+  const withTab = (tabHide = {}) => {
+    const presets = structuredClone(keep.set.presets);
+    Object.assign(presets[keep.set.preset].tab, { battleTimer: true, tabHide, tabSides: true });
+    return presets;
+  };
+  const RUN = { custom: true, presets: withTab(), legacyTeams: false, battleList: true, endScreen: true, endShot: true, matchHistory: true, replays: true, copyButtons: true, numberKeys: true };
   if (wanted('Friends from the battle list') || wanted('Invite friends from the battle list')) Object.assign(RUN, { settingsOverlay: true, friendsKey: { code: 'KeyF' } });
   if (!client.replayRoot) throw new Error('The battle test needs an isolated replay folder');
   if (client.privateInvite && only) throw new Error('The invitation test requires a full private run');
@@ -321,7 +334,14 @@ module.exports = async function battle(client) {
         const cols = await T((c) => {
           const td = document.querySelector(`td.${c}nicknameCell`), table = td.closest('table');
           const head = [...table.rows].find((r) => r.querySelector('th'));
-          const mid = (r) => [...r.cells].filter((x) => x.getBoundingClientRect().width > 0).map((x) => { const b = x.getBoundingClientRect(); return Math.round(b.left + b.width / 2); });
+          // Compare in visual order. Protection has a generated heading at the right edge.
+          const mid = (r) => {
+            const xs = [...r.cells].map(x => x.getBoundingClientRect()).filter(b => b.width > 0)
+              .map(b => Math.round(b.left + b.width / 2));
+            const after = getComputedStyle(r, '::after');
+            if (after.content === '"Protection"') xs.push(Math.round(r.getBoundingClientRect().right - parseFloat(after.width) / 2));
+            return xs.sort((a, b) => a - b);
+          };
           // (every table's titles, from its own left edge: the other team has no players, its K/D title is there too)
           const all = [...document.querySelectorAll(`[class*="${c}"][class*="TableContainer"] table`)].map((t) => {
             const h = [...t.rows].find((r) => r.querySelector('th'));
@@ -402,9 +422,9 @@ module.exports = async function battle(client) {
       await poll(() => screen(page), { timeout: 10000 }).toBe('Lobby.Battles.List');
       await expect(ui.locator('.tk-blbar')).toHaveCount(0);
       // (with the columns hidden and Legacy Team Colors on, Tab pressed all the way in)
-      await T(() => window.__tkTest.setSome({ legacyTeams: true, tabHide: { device: true, defence: true } }));
+      await T(o => window.__tkTest.setSome(o), { legacyTeams: true, presets: withTab({ device: true, defence: true }) });
       await join('bravo', 45);
-      await T((o) => window.__tkTest.setSome(o), { legacyTeams: false, tabHide: {} });
+      await T(o => window.__tkTest.setSome(o), { legacyTeams: false, presets: withTab() });
     });
 
     if (resumedKey) await check('both Alfa recordings survived F5 and leaving the battle', async () => {
@@ -814,7 +834,7 @@ module.exports = async function battle(client) {
       if (!client.interrupted) {
         await T((l) => window.__tkTest.setPresets(l), mine);
         const back = Object.fromEntries(Object.keys(RUN).map((k) => [k, keep.set[k]]));
-        await T((o) => window.__tkTest.setSome(o), { ...back, presets: keep.set.presets });
+        await T((o) => window.__tkTest.setSome(o), back);
         await page.waitForTimeout(1500); // (the last battle's entry is in)
         await T((l) => window.__tkTest.historySet(l), keep.hist);
         if (!client.interrupted) client.keepFiles(false);
@@ -834,7 +854,6 @@ module.exports = async function battle(client) {
   await check('your presets, settings and match history as they were', async () => {
     const now = await T(() => window.__tkTest.settings());
     for (const k of Object.keys(RUN)) expect(now[k], k).toEqual(keep.set[k]);
-    expect(now.presets).toEqual(keep.set.presets);
     expect((now.battlePresets || []).length).toBe(mine.length);
     await poll(async () => (await T(() => window.__tkTest.history())).map((x) => x.key)).toEqual(keep.hist.map((x) => x.key));
   });

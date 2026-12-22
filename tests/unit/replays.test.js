@@ -158,6 +158,32 @@ test('Continue round trip: record three rounds, save, reopen and index only each
     assert.deepEqual(Array.from(replay.marks.ms, ms => ms - replay.from), [127000 + i * 1000]);
   }
 });
+test('opening a replay prepares the selected build and transfers the complete tape, including a later round', async t => {
+  const { loadReplay } = require('../../src/replay-load');
+  const { tape } = require('../../src/replay-tape');
+  const { keys, hist, sent } = threeRounds();
+  const dir = tmp(), store = shelf(dir, { entry: key => hist.get(key) });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const script = 'main.01e07fd1.js', logs = [], warmed = [];
+  for (const data of sent) store.data(1, data, { script });
+  const read = b => loadReplay(b, name => warmed.push(name), msg => logs.push(msg));
+  const bytes = fs.readFileSync(path.join(dir, keys[2] + '.tkreplay'));
+  const file = R.read(bytes);
+  const result = await read(bytes);
+  assert.deepEqual(result.meta, file.meta);
+  assert.deepEqual(result.tape, tape(R.records(file.raw), file.meta));
+  assert.deepEqual(warmed, [script]);
+  const invalid = Buffer.from(bytes);
+  invalid[8]++;
+  await assert.rejects(read(invalid), /another version/);
+  await assert.rejects(read(bytes.subarray(0, 3)), /not a replay/);
+  assert.deepEqual(warmed, [script]);
+  assert.deepEqual(logs, [], 'worker healthy, no main-thread fallback');
+  const noWarm = await loadReplay(bytes, () => { throw Error('cache failed'); }, msg => logs.push(msg));
+  assert.deepEqual(noWarm, result, 'an unavailable cache must not stop playback');
+  assert.deepEqual(logs, ['replay: could not prepare the game in advance']);
+});
+
 test('Continue keeps history and recording aligned through missing results polls and an empty roster', () => {
   const { rec, sent, sec } = play(), battle = {}, saved = [];
   const snap = { battle: { lo: 0xfef60001 | 0, hi: 0x2aaaaaba }, players: [{ id: 1, me: true }], done: false };

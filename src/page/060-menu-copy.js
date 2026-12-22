@@ -44,7 +44,11 @@ function menuCopyTake(kind = 'menu', from = null) {
   // (from: an element of the screen to copy (the battle list); else the main menu)
   const play = from || document.querySelector(`.${MS}playButtonContainer`);
   // Only coalesce presses on the same screen. Home and the battle list can be visited in one burst.
-  if (menuCopy.node && play === menuCopy.source && kind === menuCopy.kind && Date.now() - menuCopy.at < 300) return;
+  if (menuCopy.node && play === menuCopy.source && Date.now() - menuCopy.at < 300) {
+    // Pointerdown already captured this screen before the Clan click.
+    if (kind === 'clan' && menuCopy.kind === 'menu') menuCopy.kind = kind;
+    if (kind === menuCopy.kind) return;
+  }
   forgetMenuCopy();
   const scr = play && play.closest(kind === 'battleList' ? '.BattleComponentStyle-canvasContainer > div' : '#app-root > div');
   if (!scr) return;
@@ -98,6 +102,7 @@ function menuCopyTake(kind = 'menu', from = null) {
   }
   menuCopy.node = wrap;
   menuCopy.source = play;
+  menuCopy.fromList = !!from;
   menuCopy.expire = setTimeout(forgetMenuCopy, 10000);
   menuCopy.scroll = scroll;
   menuCopy.at = Date.now();
@@ -184,7 +189,10 @@ function waitForClanLoader() {
 // forwards its click to the real footer button.
 document.addEventListener('click', (e) => {
   const clan = e.target.closest?.('.FooterComponentStyle-clanButton');
-  if (clan && !clan.closest('[data-tk-lfstrip]')) waitForClanLoader();
+  if (clan && !clan.closest('[data-tk-lfstrip]')) {
+    menuCopyOnHome(true, 'clan');
+    waitForClanLoader();
+  }
   if (hud._blOn && e.target.closest?.('.BattleInfoComponentStyle-invite > :last-child:not(:first-child)')) battleListCopy();
 }, true);
 document.addEventListener('pointerdown', (e) => {
@@ -197,14 +205,14 @@ document.addEventListener('pointerdown', (e) => {
 // 0.3 s)
 // (also the battle list (0.2.19, his wish: the friends list opened there (F, or the strip's friends icon) shows the battle
 // list behind it))
-function menuCopyOnHome(blOk = true) {
-  if (accInBattle()) return;
+function menuCopyOnHome(blOk = true, kind = 'menu') {
+  if (settings.settingsOverlay === false || accInBattle()) return;
   let g = '';
   try { g = gameScreen(lobbyStore()); } catch (err) { return; }
-  if (g === 'Lobby.Home') { try { menuCopyTake('menu'); } catch (err) { hud.warn('settings: main menu copy', err); } return; }
+  if (g === 'Lobby.Home') { try { menuCopyTake(kind); } catch (err) { hud.warn('settings: main menu copy', err); } return; }
   if (g !== 'Lobby.Battles.List' || !blOk) return;
   const any = document.querySelector('.ProBattlesComponentStyle-battlesContainer, .ProBattlesComponentStyle-scrollBattlePick, [data-tk-lfstrip]');
-  if (any) { try { menuCopyTake('menu', any); } catch (err) { hud.warn('friends: battle list copy', err); } }
+  if (any) { try { menuCopyTake(kind, any); } catch (err) { hud.warn('friends: battle list copy', err); } }
 }
 // (on window: the game takes its keys (F) before the document hears them. Keys on the battle list: only F (the friends
 // list; another key there (arrow keys through the battles) isn't worth a copy))
@@ -228,7 +236,10 @@ new MutationObserver(records => {
   try { menuOrderChanges(records); } catch (e) { /* keep the game's order */ }
   try { if (!document.getElementById('tk-darkbg')) darkBg(); } catch (err) { /* next change */ }
   try { bgPicPlace(); } catch (err) { /* the tick */ } // (with the battle list itself, before it's drawn)
-  try { if (settings.chatLogCard !== false && !document.getElementById('tk-chatcard')) chatLogCard(); } catch (err) { /* next change */ }
+  try {
+    markChatLog();
+    if (settings.chatLogCard !== false && !document.getElementById('tk-chatcard')) chatLogCard();
+  } catch (err) { /* next change */ }
   const behind = document.getElementById('tk-battlelistcopy');
   const menu = document.getElementById('tk-menucopy');
   const options = document.querySelector(SET_BLOCK);
@@ -246,7 +257,19 @@ new MutationObserver(records => {
       canvas.insertBefore(clanCopy, layer || null);
     }
   } else if (behind && !behind.parentElement?.querySelector(FRIEND_LISTS)) behind.remove();
-  if (menu && !options && !document.querySelector(FRIEND_LISTS)) menu.remove();
+  // The lobby router replaces Home or the list. Keep the same snapshot
+  // through Info, Members and Requests while the game remounts the header.
+  const lobbyClan = menu?.getAttribute('data-tk-for') === 'clan';
+  if (lobbyClan || (menuCopy.kind === 'clan' && menuCopy.node)) {
+    const app = document.getElementById('app-root');
+    if (app && clanPanel(gameScreen(lobbyStore())) && !accInBattle()) {
+      if (lobbyClan || menuCopyShow('clan')) app.toggleAttribute('data-tk-clan-open', true);
+    } else if (lobbyClan) {
+      app?.removeAttribute('data-tk-clan-open');
+      menu.remove();
+    }
+  }
+  if (menu && !lobbyClan && !options && !document.querySelector(FRIEND_LISTS)) menu.remove();
   // Drop an unconsumed list when returning to the battle, after the new panel has had a chance to use it.
   if (menuCopy.kind === 'battleList' && menuCopy.node && !hud._blOn && !hud._blClan && document.querySelector('.BattleHudComponentStyle-hudContainer')) forgetMenuCopy();
   // (the battle extras under a panel / the settings / the pause menu the moment it shows, before it's drawn: from the 150 ms
@@ -268,7 +291,7 @@ document.addEventListener('click', (e) => {
   if (e.button !== 0 || !e.target.closest || e.defaultPrevented) return;
   const card = document.querySelector('.ClanInfoComponentStyle-containerParametersClan, .FriendListComponentStyle-containerMembers');
   if (!card || !e.target.contains(card) || card.closest('[inert]') || !card.firstElementChild) return;
-  if (!/^Lobby\.Clans\.(Info|Members)$/.test(gameScreen(lobbyStore())) || document.querySelector('#modal-root')?.innerText.trim()) return;
+  if (!clanPanel(gameScreen(lobbyStore())) || document.querySelector('#modal-root')?.innerText.trim()) return;
   const first = card.firstElementChild.getBoundingClientRect(), last = card.lastElementChild.getBoundingClientRect();
   const pad = -parseFloat(getComputedStyle(card, '::after').marginLeft) || 0;
   if (!first.width || e.clientY < first.top - pad) return;

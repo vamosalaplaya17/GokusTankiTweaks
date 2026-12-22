@@ -11,6 +11,15 @@
 const CHAT_EMOTE_DY = 4.5, CHAT_ICON_DY = -1.5;
 const CHAT_FADE = 0.35; // seconds the battle chat history takes to fade out (patch chatTime)
 const CHAT_CARD = 'body:has(.BattleComponentStyle-canvasContainer) .ChatComponentStyle-chatWindow:not(:has(input, textarea, .ChatComponentStyle-upMenu, .ChatComponentStyle-sendButton))';
+// In Chromium a :has() followed by a universal descendant selector can restyle
+// the whole document for each label added anywhere, even outside a battle.
+// Check the chat window itself when its contents change, before paint.
+const CHAT_LOG = 'body .ChatComponentStyle-chatWindow[data-tk-chatlog]';
+function markChatLog() {
+  for (const win of document.getElementsByClassName('ChatComponentStyle-chatWindow')) {
+    win.toggleAttribute('data-tk-chatlog', win.matches(CHAT_CARD));
+  }
+}
 function chatLogCard() {
   if (!document.documentElement) return;
   const on = settings.chatLogCard !== false;
@@ -18,7 +27,7 @@ function chatLogCard() {
   if (!on || document.getElementById('tk-chatcard')) return;
   const st = document.createElement('style');
   st.id = 'tk-chatcard';
-  const w = `html[data-tk-chatcard] ${CHAT_CARD}`;
+  const w = `html[data-tk-chatcard] ${CHAT_LOG}`;
   st.textContent = `${w} { margin: .6em !important; background: rgba(14, 17, 20, .97) !important; border: 1px solid rgba(255, 255, 255, .08) !important;
   border-radius: .9em !important; box-shadow: 0 1.5em 4.5em rgba(0, 0, 0, .55) !important; box-sizing: border-box;
   min-width: min(37.5em, 100% - 1.2em) !important;
@@ -67,9 +76,9 @@ function chatLookCss() {
     // boxes too)
     z !== 1 && `${CHAT_IN} > input, ${CHAT_IN} > span { font-size: ${+(1.25 * z).toFixed(4)}em !important; } ${CHAT_IN} > input { padding-top: 0 !important; padding-bottom: 0 !important; }`,
     ...(settings.chatLookLog !== true ? [] : [
-      c && `${CHAT_CARD} .ChatComponentStyle-message { color: ${c} !important; }`,
-      f && `${CHAT_CARD} .ChatComponentStyle-messageRow, ${CHAT_CARD} .ChatComponentStyle-messageRow * { font-family: ${f} !important; font-synthesis:none; }`,
-      z !== 1 && `${CHAT_CARD} .ChatComponentStyle-messageRow { font-size: ${Math.round(z * 100)}% !important; }`,
+      c && `${CHAT_LOG} .ChatComponentStyle-message { color: ${c} !important; }`,
+      f && `${CHAT_LOG} .ChatComponentStyle-messageRow, ${CHAT_LOG} .ChatComponentStyle-messageRow * { font-family: ${f} !important; font-synthesis:none; }`,
+      z !== 1 && `${CHAT_LOG} .ChatComponentStyle-messageRow { font-size: ${Math.round(z * 100)}% !important; }`,
     ]),
   ].filter(Boolean).join('\n');
   if (!css) { if (st) st.remove(); return; }
@@ -222,6 +231,11 @@ const PANELS = [
   { id: 'friends', card: '.FriendListComponentStyle-containerFriends', screen: (g) => /^Lobby\.Friends\./.test(g) },
 ];
 const panelScreen = (g) => !!g && PANELS.some((p) => p.screen(g));
+// Own clans also have Requests. It reuses the Members container.
+const clanPanel = name => /^Lobby\.Clans\.(Info|Members|Requests)$/.test(name);
+// In a battle the copy sits beside the clan screen. In the lobby it sits
+// behind #app-root, like the Home or battle list copy behind Friends.
+const CLAN_LAYER = ':is(#tk-battlelistcopy[data-tk-clan-open] + div, #app-root[data-tk-clan-open] > div)';
 const SETOV_CSS = `
 html[data-tk-setov] #app-root > div:has(${SET_BLOCK}) { background: transparent !important; }
 html[data-tk-setov] body:has(${SET_BLOCK}) #tk-setbg { display: block; }
@@ -262,19 +276,21 @@ html[data-tk-setov] body:has([data-tk-panel]):not(:has(.BattleComponentStyle-can
 /* Keep the list above the battle canvas. Isolate the preview and tabs so they can't paint over the panel. */
 #tk-battlelistcopy { display: none; position: absolute; inset: 0; isolation: isolate; overflow: hidden; background: #000; pointer-events: none; }
 html[data-tk-setov] .BattleComponentStyle-canvasContainer:has([data-tk-panel]) > #tk-battlelistcopy,
-html[data-tk-setov] #tk-battlelistcopy[data-tk-for="clan"] { display: block; }
+html[data-tk-setov] :is(#tk-battlelistcopy, #tk-menucopy)[data-tk-for="clan"] { display: block; }
+html[data-tk-setov] #root:has(> #app-root[data-tk-clan-open]) { isolation: isolate; }
+html[data-tk-setov] #app-root[data-tk-clan-open] > canvas:not(#tankPreviewCanvas) { z-index: -1 !important; }
 /* Keep the snapshot laid out for scroll restoration. Hide it while the real list is visible. */
 .BattleComponentStyle-canvasContainer:has(.ProBattlesComponentStyle-battlesContainer, .ProBattlesComponentStyle-scrollBattlePick) > #tk-battlelistcopy[data-tk-for="clan"] { visibility: hidden; }
-html[data-tk-setov] #tk-battlelistcopy[data-tk-clan-open] + div:has(.BreadcrumbsComponentStyle-headerContainer) {
+html[data-tk-setov] ${CLAN_LAYER}:has(.BreadcrumbsComponentStyle-headerContainer) {
   background: transparent !important; backdrop-filter: blur(.75em) brightness(.55) saturate(.9);
 }
 /* The game changes only Info's outer margin on short screens. Members
    also adds a second margin above its search row. */
-html[data-tk-setov] #tk-battlelistcopy[data-tk-clan-open] + div
+html[data-tk-setov] ${CLAN_LAYER}
   :is(.ClanInfoComponentStyle-horizontalWrapperClan, .FriendListComponentStyle-containerMembers) {
   margin-top: .625em !important;
 }
-html[data-tk-setov] #tk-battlelistcopy[data-tk-clan-open] + div
+html[data-tk-setov] ${CLAN_LAYER}
   :is(.ClanInfoComponentStyle-containerParametersClan, .FriendListComponentStyle-containerMembers) {
   --tk-clan-pad: .7em;
   position: relative; isolation: isolate;
@@ -291,7 +307,7 @@ html[data-tk-setov] #tk-battlelistcopy[data-tk-clan-open] + div
 }
 /* The native Members table extends 1.125em past the search row for its
    scrollbar. Reserve that space inside the card and keep column edges aligned. */
-html[data-tk-setov] #tk-battlelistcopy[data-tk-clan-open] + div
+html[data-tk-setov] ${CLAN_LAYER}
   .FriendListComponentStyle-containerMembers > .TableComponentStyle-table {
   & > .TableComponentStyle-tBody { width: 71.25em !important; }
   & > thead, & > thead > tr, & > tbody tr { width: calc(71.25em - 1.125em) !important; }

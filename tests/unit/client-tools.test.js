@@ -115,22 +115,6 @@ test('copying a layout preserves the source and canvas pin, and scales older off
   assert.equal(src.layout.b.W, 1000);
 });
 
-test('overdrive rolling median agrees with a full sort through replacements and resets', () => {
-  let now = 0;
-  const od = { units: [], charge: null }, hud = { _od: od, odServer() {} };
-  const code = fs.readFileSync(require.resolve('../../src/page/100-hud-runtime.js'), 'utf8').match(/  odCharge\(charge, rate\) \{[\s\S]*?\n  \},/)[0];
-  const charge = new Function('hud', 'performance', 'return ({' + code + '}).odCharge')(hud, { now: () => now });
-  for (let i = 0; i < 500; i++) {
-    now += 5 + i % 9;
-    if (i === 230) od.units = [];
-    charge((i % 90) * .05, 1);
-    if (od.units.length < 10) continue;
-    const a = od.units.slice().sort((x, y) => x - y);
-    assert.deepEqual(od.sorted, a);
-    assert.equal(od.unit, a[a.length >> 1]);
-  }
-});
-
 test('editor undo and redo treat a gesture as one change and invalidate redo on a new edit', () => {
   const preset = { layout: {}, radar: null }, settings = { chatWidth: 1 };
   const { layoutTools: x, layoutCommit, layoutSnapshot, layoutUndo } = preloadFns(

@@ -504,6 +504,7 @@ button.tkh-chip:hover, button.tkh-chip.on { border-color: rgba(255,255,255,.25);
 .tkh-empty { padding: 60px 20px; text-align: center; color: rgba(255,255,255,.5); }
 /* (the rows out of sight aren't laid out or painted: up to 300 of them; as high as one that was: histFit) */
 .tkh-item { margin-top: 8px; content-visibility: auto; contain-intrinsic-height: auto var(--tkh-h, 66px); }
+.tkh-item:empty { height:var(--tkh-h, 66px) }
 .tkh-item:first-child { margin-top: 0; }
 .tkh-card { position: relative; border-radius: 9px; overflow: hidden; background: #ffffff0f;
   border: 1px solid rgba(255,255,255,.06); transition: background .12s, border-color .12s; }
@@ -741,6 +742,7 @@ function openHistory() {
 }
 function closeHistory() {
   hud._histOpen = false;
+  stopHistoryRows();
   invMenuClose();
   // (a quick fade out, then gone; it takes no clicks meanwhile)
   document.querySelectorAll('[data-tk-hist]').forEach((e) => {
@@ -957,14 +959,48 @@ function renderHistory() {
     histPopRender();
   }
   const top = list.scrollTop;
+  stopHistoryRows();
   list.textContent = '';
   if (hud._histStats && all.length) { list.append(historyReport(all)); return; }
   if (!shown.length) {
     list.innerHTML = `<div class="tkh-empty">${q != null ? (q ? 'This battle isn’t in your match history.' : 'Not a battle link.') : all.length ? 'All battles here are hidden by your filters.' : 'No battles yet: every battle you play from now on shows up here.'}</div>`;
     return;
   }
-  for (const e of shown) { try { list.append(historyRow(e)); } catch (err) { hud.warn('match history row', err); } } // (a damaged entry: the others still show)
-  list.scrollTop = top;
+  // Keep the full scrollbar and filter/delete counts. Build the controls only
+  // for the first screen and as each row approaches it, including after a jump.
+  const rows = document.createDocumentFragment(), pending = new Map();
+  const first = Math.max(0, Math.floor(top / ((list._tkHigh || 66) + 8)) - 2);
+  const count = Math.ceil(innerHeight / (hud._histS || 1) / 66) + 4;
+  const fill = (item, entry) => {
+    try { historyRow(entry, item); }
+    catch (err) { item.remove(); hud.warn('match history row', err); }
+  };
+  for (const [i, e] of shown.entries()) {
+    const item = document.createElement('div');
+    item.className = 'tkh-item';
+    rows.append(item);
+    if ((i >= first && i < first + count) || hud._histExpanded.has(e.key)) fill(item, e);
+    else pending.set(item, e);
+  }
+  list.append(rows);
+  if (top) list.scrollTop = top;
+  if (!pending.size) return;
+  histNear = new IntersectionObserver((entries, observer) => {
+    if (observer !== histNear) return;
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting || !pending.has(target)) continue;
+      observer.unobserve(target);
+      fill(target, pending.get(target));
+      pending.delete(target);
+    }
+  }, { root: list, rootMargin: '400px 0px' });
+  for (const item of pending.keys()) histNear.observe(item);
+}
+let histNear = null;
+function stopHistoryRows() {
+  histFit.disconnect();
+  histNear?.disconnect();
+  histNear = null;
 }
 /** "Island", the format ("Railgun Master") and the battle's own name when it isn't just the map's. */
 function histType(e) {
@@ -984,7 +1020,7 @@ const histFit = new ResizeObserver((all) => {
   requestAnimationFrame(() => list.style.setProperty('--tkh-h', `${high}px`));
 });
 const HIST_DAY = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' }), HIST_HOUR = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
-function historyRow(e) {
+function historyRow(e, item) {
   const card = document.createElement('div');
   card.className = 'tkh-card';
   const look = resultLook(e);
@@ -1049,8 +1085,6 @@ function historyRow(e) {
   });
   card.append(row);
   // The bin stays in the same spot when armed and when the scoreboard opens.
-  const item = document.createElement('div');
-  item.className = 'tkh-item';
   const del = document.createElement('button');
   del.type = 'button';
   del.className = 'tkh-del';
@@ -1090,7 +1124,6 @@ function historyRow(e) {
   histFit.observe(row);
   item.append(card);
   if (hud._histExpanded.has(e.key)) expand();
-  return item;
 }
 /**
  * A battle just opened: the list scrolls (quickly, 0.18 s) so all of it and the next entry show, but never

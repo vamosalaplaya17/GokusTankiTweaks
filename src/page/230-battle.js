@@ -470,29 +470,12 @@ function paintFlagTimer(side, st, now) {
  * its time also goes to the end screen's strip (Duration).
  */
 function battleTimerEl() {
-  let el = document.getElementById('tk-battletimer');
-  if (el) return el;
-  if (!document.getElementById('tk-battletimer-css')) {
-    const st = document.createElement('style');
-    st.id = 'tk-battletimer-css';
-    // (plain white, no background; font, size, weight and shadow taken from the Tab statistics' title each time,
-    // see battleTimer. Numbers that don't jiggle)
-    st.textContent = `
-#tk-battletimer{position:fixed;left:0;top:0;z-index:2147482990;pointer-events:none;display:none;align-items:center;gap:.3em;
-  white-space:nowrap;color:#fff;font-family:'RubikRegular','Rubik','Segoe UI',Arial,sans-serif;font-weight:700;line-height:1.2;
-  font-variant-numeric:tabular-nums}
-#tk-battletimer.on{display:flex}
-#tk-battletimer svg{width:.82em;height:.82em;flex:none;transform:translateY(-.03em)}
-#tk-battletimer.done .num{color:rgba(255,255,255,.6)}
-#tk-battletimer.preview{opacity:.8}`;
-    (document.head || document.documentElement).append(st);
-  }
-  el = document.createElement('div');
+  const el = document.createElement('div');
   el.id = 'tk-battletimer';
+  el.className = 'on';
   // (a clock as bold as the text, then the time)
   el.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">'
     + '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span class="num">0:00</span>';
-  (document.body || document.documentElement).append(el);
   return el;
 }
 /*
@@ -600,138 +583,24 @@ function battleTimer() {
 // Opening or closing Tab only needs a display update. Keep stat sampling,
 // persistence and flag painting on their own schedules.
 function tabTimerDraw() {
-  const on = settings.battleTimer !== false;
   const t = hud._bt;
+  const panel = t && activeTab().battleTimer !== false
+    ? document.querySelector('.BattleTabStatisticComponentStyle-header')?.parentElement : null;
   let el = document.getElementById('tk-battletimer');
-  const tt = t ? tabTitle() : null;
-  try { if (tt) tabIconsCss(); } catch (e) { hud.warn('tab icons', e); }
-  const tab = on ? tt : null;
-  // (no Tab / timer off: the option icons and the title the client moved aside get their place back)
-  const unshift = (x) => {
-    if (x && x._icons && x._icons.style.translate) x._icons.style.translate = '';
-    if (x && x._title && x._title.style.translate) x._title.style.translate = '';
-  };
-  if (!tab) { if (el) { el.classList.remove('on'); unshift(el); } return; }
-  el = battleTimerEl();
+  if (el && el.parentElement !== panel) {
+    el.parentElement?.removeAttribute('data-tk-tab-clock');
+    el.remove();
+  }
+  if (!panel) return;
+  if (!el) el = battleTimerEl();
   const text = battleTimeText(t);
   const num = el.lastChild;
   if (num.textContent !== text) num.firstChild.data = text;
   el.classList.toggle('done', !!t.done);
-  const cs = getComputedStyle(tab.leaf);
-  const look = { fontSize: cs.fontSize, fontFamily: cs.fontFamily, fontWeight: cs.fontWeight, letterSpacing: cs.letterSpacing, textShadow: cs.textShadow };
-  for (const k in look) if (el.style[k] !== look[k]) el.style[k] = look[k];
-  el.classList.add('on');
-  // The title's row: the game shows the battle's option icons at its right end (not inside the row: found by probing the
-  // screen along the title's line from the name to the right; their block = the topmost element there that doesn't hold
-  // the title). His choice: the timer RIGHT of them: the block is moved left by the timer's width and a gap, the timer
-  // takes the end where they stopped, centred on them. Without icons: the row's end, centred on the title. Probed again
-  // only when the title moves (once per Tab opening).
-  // (matchmaking: the game centres the title in its row (no creator's name, no option icons) and the timer sat on it: there
-  // the title goes left, level with the table's text, the timer right, level with its end (his wish, 0.2.14). Measured
-  // where the game puts it: the client's shift taken off)
-  const tblk = tab.leaf.parentElement && tab.leaf.parentElement !== tab.row ? tab.leaf.parentElement : tab.leaf;
-  if (el._title && el._title !== tblk && el._title.style.translate) el._title.style.translate = '';
-  el._title = tblk;
-  const tShift = parseFloat(tblk.style.translate) || 0;
-  const lr0 = tab.leaf.getBoundingClientRect(), rr = tab.row.getBoundingClientRect();
-  const lr = { left: lr0.left - tShift, right: lr0.right - tShift, top: lr0.top, height: lr0.height };
-  const pad = lr.left - rr.left;
-  const centred = pad > 24 && Math.abs(pad - (rr.right - lr.right)) < 6;
-  const probeKey = `${Math.round(lr.right)}|${Math.round(lr.top)}|${Math.round(rr.right)}`;
-  if (el._probeKey !== probeKey || (el._icons && !el._icons.isConnected)) {
-    el._probeKey = probeKey;
-    unshift(el);
-    el._icons = null;
-    const y = lr.top + lr.height / 2;
-    for (let x = Math.round(lr.right + 8); x < rr.right; x += 3) {
-      const hit = document.elementFromPoint(x, y);
-      if (!hit || el.contains(hit) || hit.contains(tab.leaf)) continue; // (the panel / row behind the title)
-      // (something not of the Tab over it, e.g. the F8 menu: taken for the icons, the timer went to its right end, the
-      // screen's edge, and the menu was moved aside. Probed again once it's gone, 0.2.14)
-      if (!tab.panel.contains(hit)) { el._probeKey = ''; break; }
-      let blk = hit;
-      while (blk.parentElement && !blk.parentElement.contains(tab.leaf)) blk = blk.parentElement;
-      el._icons = blk;
-      el._iconHit = hit; // (an icon itself: its middle is the line's)
-      break;
-    }
+  if (el.parentElement !== panel) {
+    panel.setAttribute('data-tk-tab-clock', '');
+    panel.append(el);
   }
-  const gap = Math.max(10, Math.round(pad * 0.6));
-  let right = rr.right - pad, mid = lr.top + lr.height / 2;
-  let tWant = '';
-  if (centred && !el._icons && tab.table) {
-    const tr = tab.table.getBoundingClientRect();
-    const cells = tab.table.querySelectorAll('tr:first-child > :is(th, td)');
-    const inL = cells.length ? parseFloat(getComputedStyle(cells[0]).paddingLeft) || 0 : 0;
-    const inR = cells.length ? parseFloat(getComputedStyle(cells[cells.length - 1]).paddingRight) || 0 : 0;
-    if (tr.width > (lr.right - lr.left) * 1.5) {
-      tWant = `${Math.round(tr.left + inL - lr.left)}px 0`;
-      right = tr.right - inR;
-    }
-  }
-  if (tblk.style.translate !== tWant) tblk.style.translate = tWant;
-  if (el._icons) {
-    const shift = Math.round(el.offsetWidth + gap);
-    const tr = `-${shift}px 0`;
-    const was = parseFloat(el._icons.style.translate) || 0;
-    const ir = el._icons.getBoundingClientRect();
-    right = ir.right - was; // (where the icons ended before being moved)
-    const hr = el._iconHit && el._iconHit.isConnected ? el._iconHit.getBoundingClientRect() : ir;
-    mid = hr.top + hr.height / 2;
-    if (el._icons.style.translate !== tr) el._icons.style.translate = tr;
-  }
-  const left = `${Math.round(right - el.offsetWidth)}px`;
-  const top = `${Math.round(mid - el.offsetHeight / 2)}px`;
-  if (el.style.left !== left) el.style.left = left;
-  if (el.style.top !== top) el.style.top = top;
-}
-/*
- * The Tab title is the game's own (the name the battle's creator gave it). 0.1.214-0.2.0 added the battle's type
- * ("Scope CTF (PRO battles)"); dropped in 0.2.1, his choice: with names that have brackets of their own it read oddly.
- * Only the battle option icons' colour is set here.
- */
-function tabIconsCss() {
-  // (the battle's option icons: the game's own style gives them its blue-grey, white under the mouse; something of
-  // the game's icon classes painted them white all the time: his choice, the blue-grey)
-  if (!document.getElementById('tk-tabicons-css')) {
-    const st = document.createElement('style');
-    st.id = 'tk-tabicons-css';
-    st.textContent = '.BattleTabStatisticComponentStyle-colorIconBattleOptions { background-color: rgb(191, 213, 255) !important; }'
-      + ' .BattleTabStatisticComponentStyle-colorIconBattleOptions:hover { background-color: #fff !important; }';
-    document.head.appendChild(st);
-  }
-}
-/**
- * The Tab statistics' title (the battle's name above the table): { leaf, row }, null while Tab isn't open.
- * The panel is the biggest BattleTabStatisticComponentStyle element on screen; its title the first text above
- * the table; its row the game's strip (else the title's first ancestor well wider than it).
- */
-function tabTitle() {
-  const cached = hud._tabTitle;
-  if (cached?.leaf.isConnected && cached.table?.isConnected && cached.panel.contains(cached.table)
-    && cached.row.contains(cached.leaf) && cached.leaf.getClientRects().length && getComputedStyle(cached.panel).visibility !== 'hidden') return cached;
-  hud._tabTitle = null;
-  if (!document.querySelector('[class*="BattleTabStatisticComponentStyle-"]')) return null;
-  let panel = null, area = 0;
-  for (const p of document.querySelectorAll('[class*="BattleTabStatisticComponentStyle-"]')) {
-    const r = p.getBoundingClientRect();
-    if (r.width * r.height > area && getComputedStyle(p).visibility !== 'hidden') { area = r.width * r.height; panel = p; }
-  }
-  if (!panel || area < 5000) return null;
-  const table = panel.querySelector('table');
-  const tt = table ? table.getBoundingClientRect().top : Infinity;
-  const leaf = [...panel.querySelectorAll('*')].find((x) => {
-    if (x.children.length || x.textContent.trim().length < 2 || x.closest('table')) return false;
-    const r = x.getBoundingClientRect();
-    return r.width > 0 && r.bottom <= tt + 1;
-  });
-  if (!leaf) return null;
-  const lw = leaf.getBoundingClientRect().width;
-  // (the game's title strip; by width only without it: in Legacy Team Colors' narrow Tab a long name is most of the strip)
-  const strip = leaf.closest('.BattleTabStatisticComponentStyle-header');
-  let row = strip || leaf.parentElement;
-  while (!strip && row && row !== panel && row.getBoundingClientRect().width < lw * 2.5) row = row.parentElement;
-  return hud._tabTitle = { leaf, row: row || panel, table, panel };
 }
 /*
  * Your stats of the round (hud._my): damage dealt (patch myStats -> __tkHud.dmgOut) and distance driven

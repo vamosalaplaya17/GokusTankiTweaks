@@ -338,9 +338,11 @@ function presetButton() {
   // (a window of the game over the create button: gone. A layer over the whole page (the lobby chat's grey, which closes
   // the chat on a click; a see-through notice): it stays like the create button under it, greyed, and the click goes
   // to that layer. It used to go away with the chat / news open)
-  const cover = hud._presetOpen ? 'free' : coverAt(cell, r);
+  const at = hud._presetOpen ? null : coverTarget(r);
+  const cover = coverAt(cell, r, at);
   if (cover === 'hidden') { if (btn) btn.remove(); return; }
-  const layer = !hud._presetOpen && !freeAt(cell, r);
+  // The chat's click-away layer leaves the button visible, but owns the click.
+  const layer = !freeAt(cell, r, at);
   if (!btn) {
     btn = document.createElement('div');
     btn.setAttribute('data-tk-presetbtn', '');
@@ -421,19 +423,31 @@ function presetButton() {
     const p = `${Math.round(shift * 2)}px`;
     if (btn.style.paddingTop !== p) btn.style.paddingTop = p;
   }
-  presetFollow();
+  hud._presetAnchor = { btn, cell, rect: r, covered: layer };
+  if (!hud._presetRaf) hud._presetRaf = requestAnimationFrame(followPreset);
 }
 /*
  * The button checked every frame while it's there: the news window slides in without a DOM change or an animationend, so
  * the button stayed over it until the next tick (0.2.9). Ends when the button goes (covered: a page change brings it back).
  */
-function presetFollow() {
-  if (hud._presetRaf) return;
-  hud._presetRaf = requestAnimationFrame(() => {
-    hud._presetRaf = 0;
-    if (!document.querySelector('[data-tk-presetbtn]')) return;
-    try { presetButton(); } catch (e) { hud.warn('battle presets', e); }
-  });
+function followPreset() {
+  hud._presetRaf = 0;
+  const { btn, cell, rect, covered } = hud._presetAnchor;
+  if (!btn.isConnected) { hud._presetAnchor = null; return; }
+  try {
+    // Keep tracking moving overlays between list updates. A stationary,
+    // unobstructed cell doesn't need the key, fonts and padding measured again.
+    if (!covered && cell.isConnected) {
+      const r = cell.getBoundingClientRect();
+      if (r.left === rect.left && r.top === rect.top && r.width === rect.width && r.height === rect.height &&
+          (hud._presetOpen || freeAt(cell, r))) {
+        hud._presetRaf = requestAnimationFrame(followPreset);
+        return;
+      }
+    }
+    hud._presetAnchor = null;
+    presetButton();
+  } catch (e) { hud.warn('battle presets', e); }
 }
 /*
  * Number keys (0.2.5, his design; setting numberKeys): 1-5 in the main menu (Quick battle, Pro battles, Modes, the event,

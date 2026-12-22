@@ -73,7 +73,14 @@ function garageBar() {
   const shifted = document.querySelector('[data-tk-gshift]');
   // the game's own bar at the top: invisible (still there, the copy clicks its tabs)
   let hide = document.getElementById('tk-gbar-css');
-  if (settings.garageTools !== false && !hide) {
+  if (shifted) { shifted.style.translate = ''; shifted.removeAttribute('data-tk-gshift'); } // (0.1.97's way)
+  if ((!garagePanel && (!menu || !list)) || settings.garageTools === false) {
+    if (bar) bar.remove();
+    // Keep the broad :has() rule for the protection slots out of the lobby.
+    if (hide) hide.remove();
+    return;
+  }
+  if (!hide) {
     hide = document.createElement('style');
     hide.id = 'tk-gbar-css';
     // (the lift is a rule, so a newly shown carousel is up there right away, no jump)
@@ -89,11 +96,6 @@ function garageBar() {
       + ' body:has([data-tk-gbar]) .PaintsCollectionComponentStyle-blockPaints .-appearFromBottom,'
       + ' body:has([data-tk-gbar]) .ListItemsComponentStyle-itemsListContainer.-appearFromBottom { animation: none !important; }';
     document.head.append(hide);
-  } else if (settings.garageTools === false && hide) hide.remove();
-  if (shifted) { shifted.style.translate = ''; shifted.removeAttribute('data-tk-gshift'); } // (0.1.97's way)
-  if ((!garagePanel && (!menu || !list)) || settings.garageTools === false) {
-    if (bar) bar.remove();
-    return;
   }
   const items = garageTabs();
   const names = items.length ? items.map(t => t.textContent.trim()) :
@@ -236,7 +238,7 @@ function paintBoxFollow() {
  * "TWEAKED" board over the game's logo on the main menu (0.2.11, his idea and sketch; setting tweakedBanner): a rough piece
  * of wood (PLANK_SVG) with the word carved in yellow, tilted up to the right over the logo's right part (plankLogo). When the
  * main menu is the first screen after the client starts or F5 it falls straight down into place once the main menu has
- * settled, bounces a little, and the logo shakes as it lands. Grows under the mouse, a click opens the F8 menu. Kept on the logo every frame (the header
+ * settled, bounces a little, and the logo shakes as it lands. Grows under the mouse, a click toggles the F8 menu. Kept on the logo every frame (the header
  * slides in); gone under a game window, dimmed under a see-through layer (coverAt).
  */
 const PLANK_TILT = -24;
@@ -279,7 +281,11 @@ function tweakedPlank() {
   let p = document.querySelector('[data-tk-plank]');
   const cover = r && r.width > 20 ? coverAt(logo, r) : 'hidden';
   if (!hud._plankDone && accInBattle()) hud._plankDone = true; // (a battle came first)
-  if (cover === 'hidden') { if (p) p.remove(); hud._plankSince = 0; return; }
+  if (cover === 'hidden') {
+    if (p) { p.remove(); if (panel) fitMenu(panel); }
+    hud._plankSince = 0;
+    return;
+  }
   const dropped = !!hud._plankDone;
   if (!p) {
     // (the first time: only once the main menu stood still for a moment, so the fall is seen)
@@ -292,11 +298,9 @@ function tweakedPlank() {
     }
     p = document.createElement('div');
     p.setAttribute('data-tk-plank', '');
-    // (under the mouse it grows a little, smoothly; a click opens the F8 menu: 0.2.11, his wish)
     // (0.2.11, his wish after the first look: a rough piece of wood like a sign board (his picture), not a neat plank, not
     // cartoony: an SVG board with broken edges, grain, a knot, a crack and two nails; the letters burnt-in yellow on top)
     p.style.cssText = 'position:fixed;z-index:2147480000;box-sizing:border-box;display:flex;align-items:center;justify-content:center;cursor:pointer;'
-      + 'scale:1;transition:scale .2s ease-out,filter .2s ease-out;'
       + `rotate:${PLANK_TILT}deg;`
       // (a carved sign's letters: Rockwell Extra Bold, a heavy slab serif (on his PC), Georgia if it's missing)
       + 'color:rgb(242,192,24);font-family:"Rockwell Extra Bold",Rockwell,Georgia,serif;font-weight:800;letter-spacing:.06em;'
@@ -308,26 +312,22 @@ function tweakedPlank() {
     p.innerHTML = `${PLANK_SVG}<span style="position:relative;translate:0 -.07em;`
       + 'text-shadow:0 -.05em 0 rgba(38,19,4,.95),.03em -.03em .01em rgba(38,19,4,.7),0 .05em 0 rgba(255,226,168,.4),0 0 .12em rgba(60,30,6,.55)">'
       + `${letters}</span>`;
-    p.addEventListener('mouseenter', () => { p.style.scale = '1.1'; p.style.filter = 'brightness(1.12)'; });
-    p.addEventListener('mouseleave', () => { p.style.scale = '1'; p.style.filter = ''; });
     for (const t of ['mousedown', 'pointerdown', 'mouseup', 'pointerup']) p.addEventListener(t, (e) => e.stopPropagation());
     p.addEventListener('click', (e) => {
       e.preventDefault(); e.stopPropagation();
-      if (editLayer) return;
-      if (panel) closeMenu(); else openMenu('home');
+      if (!editLayer && !p.inert) toggleMenu();
     });
     document.body.append(p);
     plankPlace(p, logo);
     plankFollow(p, logo);
+    if (panel) fitMenu(panel);
     if (!dropped) {
       hud._plankDone = true;
       plankDrop(p, logo);
     }
   }
   p._logo = logo;
-  if (p.inert !== (cover === 'loading')) p.inert = cover === 'loading';
-  const op = cover === 'dim' ? '.35' : '';
-  if (p.style.opacity !== op) p.style.opacity = op;
+  coverLook(p, cover);
 }
 /** The plank on the logo: over its right part, its size from the logo's (the game scales its header). */
 function plankPlace(p, logo) {

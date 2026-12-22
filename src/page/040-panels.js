@@ -10,7 +10,8 @@
  * battle's own layer, right before the panel's layer, without their high stacking order: they're then part of what's
  * behind the panel, blurred by it and covered by its card as the battle itself. Closed: back on the page as before.
  */
-const BATTLE_EXTRAS = '.tk-ctf-blink, .tk-flagtimer, #tk-battletimer';
+// An inline Tab clock already shares the scoreboard's layer and must stay there.
+const BATTLE_EXTRAS = '.tk-ctf-blink, .tk-flagtimer, #tk-battletimer:not([data-tk-tab-clock] > *)';
 function battleExtrasPlace() {
   const els = document.querySelectorAll(BATTLE_EXTRAS);
   if (!els.length) return;

@@ -123,7 +123,20 @@ function records(raw, cut = false) {
   let at = 0, ms = 0;
   const had = { 3: [0, 0, 0, 0, 0, 0], 4: [0, 0, 0, 0, 0, 0, 0, 0, 0], 5: [0], 6: [0], 7: [0, 0, 0], 8: [0], 10: [0, 0, 0, 0, 0, 0], 11: [0, 0, 0, 0] };
   const who = []; // (kind 9: the tanks by their number, { id, had })
-  const next = (l) => l.map((x) => { const z = num(); return x + (z % 2 ? -(z + 1) / 2 : z / 2); }), differ = (kind) => had[kind] = next(had[kind]);
+  // Only the integer deltas carry over to the next frame. Keep one running
+  // array per tank and decode directly into the returned pose.
+  const next = (l) => {
+    for (let i = 0; i < l.length; i++) {
+      const z = num();
+      l[i] += z % 2 ? -(z + 1) / 2 : z / 2;
+    }
+    return l;
+  };
+  const tank = (kind, v) => ({
+    kind, ms, pos: [v[0] / 4, v[1] / 4, v[2] / 4],
+    quat: [v[3] / 10000, v[4] / 10000, v[5] / 10000, v[6] / 10000],
+    turret: [v[7] / 4000, v[8] / 4000],
+  });
   const take = (n) => { if (at + n > raw.length) throw END; const b = raw.subarray(at, at + n); at += n; return b; };
   // (one byte: read where it is, not through a piece of the file made for it; a 34-minute recording has 3 million of them)
   const byte = () => { if (at >= raw.length) throw END; return raw[at++]; };
@@ -133,20 +146,21 @@ function records(raw, cut = false) {
       const kind = byte(); ms += num();
       if (kind < 2) { const bits = num(), len = num(), map = take((bits + 7) >> 3); out.push({ kind, ms, bits, map, data: take(len) }); }
       else if (kind === 2) out.push({ kind, ms, obj: take(8).toString('hex'), method: take(8).toString('hex'), at: num() });
-      else if (kind === 3) { const v = differ(3); out.push({ kind, ms, pos: v.slice(0, 3).map((x) => x / 2), rot: v.slice(3).map((x) => x / 4000) }); }
-      else if (kind === 4) { const v = differ(4); out.push({ kind, ms, pos: v.slice(0, 3).map((x) => x / 4), quat: v.slice(3, 7).map((x) => x / 10000), turret: v.slice(7).map((x) => x / 4000) }); }
-      else if (kind === 5) out.push({ kind, ms, fov: differ(5)[0] / 10000 });
-      else if (kind === 6) out.push({ kind, ms, fill: differ(6)[0] / 1000 });
-      else if (kind === 7) { const v = differ(7); out.push({ kind, ms, aim: [v[0] / 20000, v[1] / 20000, v[2]] }); }
-      else if (kind === 8) out.push({ kind, ms, dot: differ(8)[0] / 10000 });
-      else if (kind === 10) out.push({ kind, ms, user: differ(10) }); // (your XP, rank, the rank's lowest / highest XP, premium, normalized rank)
-      else if (kind === 11) out.push({ kind, ms, fps: differ(11) }); // (your FPS, ping, their colours)
+      else if (kind === 3) { const v = next(had[3]); out.push({ kind, ms, pos: [v[0] / 2, v[1] / 2, v[2] / 2], rot: [v[3] / 4000, v[4] / 4000, v[5] / 4000] }); }
+      else if (kind === 4) out.push(tank(kind, next(had[4])));
+      else if (kind === 5) out.push({ kind, ms, fov: next(had[5])[0] / 10000 });
+      else if (kind === 6) out.push({ kind, ms, fill: next(had[6])[0] / 1000 });
+      else if (kind === 7) { const v = next(had[7]); out.push({ kind, ms, aim: [v[0] / 20000, v[1] / 20000, v[2]] }); }
+      else if (kind === 8) out.push({ kind, ms, dot: next(had[8])[0] / 10000 });
+      else if (kind === 10) out.push({ kind, ms, user: next(had[10]).slice() }); // (your XP, rank, the rank's lowest / highest XP, premium, normalized rank)
+      else if (kind === 11) out.push({ kind, ms, fps: next(had[11]).slice() }); // (your FPS, ping, their colours)
       else if (kind === 9) {
         const n = num();
         if (n > who.length || n > 4095) throw new Error('damaged');
         if (n === who.length) who.push({ id: take(8).toString('hex'), had: [0, 0, 0, 0, 0, 0, 0, 0, 0] });
-        const o = who[n], v = o.had = next(o.had);
-        out.push({ kind, ms, id: o.id, pos: v.slice(0, 3).map((x) => x / 4), quat: v.slice(3, 7).map((x) => x / 10000), turret: v.slice(7).map((x) => x / 4000) });
+        const o = who[n], pose = tank(kind, next(o.had));
+        pose.id = o.id;
+        out.push(pose);
       }
       else throw new Error('damaged');
     }
@@ -453,4 +467,45 @@ function bookmarksOf(meta) {
     Number.isSafeInteger(x?.n) && x.n > 0 && Number.isInteger(x.elapsed) && x.elapsed >= 0 && x.elapsed <= 86400000);
 }
 
-module.exports = { read, records, metaOf, ownerOf, bookmarksOf, store, EXT, PEND, VERSION, SLICE, NAME, KEY };
+// Shared by the recorder and the player. A replay may supply these display
+// choices only. An empty tabHide means all columns were visible.
+function tabSettings(source) {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return null;
+  const tab = {};
+  for (const key of ['battleTimer', 'tabSides', 'legacyTeams']) {
+    if (typeof source[key] === 'boolean') tab[key] = source[key];
+  }
+  const plain = o => !!o && typeof o === 'object' && !Array.isArray(o);
+  const columns = hidden => {
+    const out = {};
+    for (const key of ['score', 'kd', 'kdr', 'gs', 'device', 'defence', 'modules', 'totals']) {
+      if (hidden[key] === true) out[key] = true;
+    }
+    return out;
+  };
+  if (plain(source.tabHide)) tab.tabHide = columns(source.tabHide);
+  const results = source.resultColumns;
+  if (plain(results)) {
+    tab.resultColumns = {};
+    for (const key of ['sync', 'crystals', 'stars']) if (results[key] === false) tab.resultColumns[key] = false;
+    if (plain(results.hidden)) tab.resultColumns.hidden = columns(results.hidden);
+  }
+  return Object.keys(tab).length ? tab : null;
+}
+
+// Resolve the selected HUD before recording, or before replacing the
+// viewer's layout with a replay's. Team colors still belong to the profile.
+function hudTabSettings(settings) {
+  const base = tabSettings(settings);
+  if (!settings?.custom || !settings.presets || !Object.hasOwn(settings.presets, settings.preset)) return base;
+  const tab = tabSettings(settings.presets[settings.preset]?.tab);
+  if (!tab) return base;
+  delete tab.legacyTeams;
+  const out = { ...base, ...tab };
+  // An empty selection on the custom HUD means it follows Tab, even if the
+  // standard interface was configured to show different columns.
+  if (base?.resultColumns && !tab.resultColumns) out.resultColumns = {};
+  return out;
+}
+
+module.exports = { read, records, metaOf, ownerOf, bookmarksOf, tabSettings, hudTabSettings, store, EXT, PEND, VERSION, SLICE, NAME, KEY };

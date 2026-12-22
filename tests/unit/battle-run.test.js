@@ -94,9 +94,10 @@ test('a document reload during battle setup preserves the backup and restores th
     app: { getPath: () => pictures, setPath: (_, dir) => { pictures = dir; } },
     clipboard: { readText: () => text, writeText: value => { text = value; } },
   }, arg) };
+  const saved = { replayMode: 'manual', preset: 'mine', presets: { mine: { tab: { tabHide: { device: true }, battleTimer: false } } } };
   page.evaluate = async (_, options) => {
     calls++;
-    if (calls === 1) return { set: { replayMode: 'manual' } };
+    if (calls === 1) return { set: saved };
     if (calls === 2) return [];
     assert.equal(calls, 3, 'no actions on the replacement page');
     mode = options;
@@ -109,6 +110,8 @@ test('a document reload during battle setup preserves the backup and restores th
   await assert.rejects(battle(client), /test document gone/);
   assert.match(client.interrupted.message, /reloaded/);
   assert.equal(mode.replayMode, process.env.TK_CHECK ? 'never' : 'always');
+  assert.deepEqual(mode.presets.mine.tab, { tabHide: {}, battleTimer: true, tabSides: true });
+  assert.deepEqual(saved.presets.mine.tab, { tabHide: { device: true }, battleTimer: false });
   assert.ok(mode.replaySaveLeft && mode.replaySaveZero);
   assert.equal(backup, true);
   assert.equal(text, 'original text');

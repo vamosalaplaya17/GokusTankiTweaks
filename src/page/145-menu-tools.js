@@ -4,7 +4,14 @@ function menuSetting(it) {
     const off = byId[it].centeredOff && baseOf() === 'centered';
     return ['hud.' + it, off ? cur().hidden[it] === false : !cur().hidden[it], !off];
   }
-  if (it.tab) return ['tab.' + it.tab, !settings.tabHide[it.tab], true];
+  if (TAB_OPTIONS.includes(it)) {
+    const key = it.tab ? 'tab.' + it.tab : it.feature;
+    return [key, tabOptionOn(it), it.tab ? true : PROFILE.defaults?.[key]];
+  }
+  if (it.result) {
+    const value = resultOptionOn(it);
+    return ['results.' + it.result, value, it.result !== 'sync' && activeTab().resultColumns?.sync !== false ? value : true];
+  }
   if (it.slider) return ['flag.' + it.slider, flagSec(it.slider), FLAG_SEC_DEFAULT[it.slider]];
   const key = it.feature || it.choice || (it.chatLook && 'chat' + it.chatLook[0].toUpperCase() + it.chatLook.slice(1));
   if (key) return [key, settings[key], PROFILE.defaults?.[key]];
@@ -18,7 +25,7 @@ function menuTrack(it, node) {
   const spec = menuSetting(it);
   if (!spec) return node;
   const [id] = spec, stars = menuList('stars');
-  const star = h('button', { type: 'button', class: 'qstar', 'aria-label': 'Favorite ' + (byId[it]?.label || it.label) });
+  const star = h('button', { type: 'button', class: 'qstar', 'aria-label': 'Favorite ' + (it.result ? 'results ' : '') + (byId[it]?.label || it.label) });
   const paint = () => {
     star.setAttribute('aria-pressed', String(stars.includes(id)));
     star.textContent = stars.includes(id) ? '★' : '☆';

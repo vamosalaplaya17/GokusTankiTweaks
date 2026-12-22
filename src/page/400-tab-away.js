@@ -37,7 +37,7 @@ function awayStart(id, p, now) {
 // Tab can redraw before the roster tick. Start the same check here so the row
 // never disappears and comes back, and never restart it on the next tick.
 hud.tabAway = (id) => {
-  if (settings.tabAway === false) return false;
+  if (activeTab().tabAway === false) return false;
   const k = longHex(id);
   let a = tabAway.map.get(k);
   if (!a && tabAway.prev?.has(k)) {
@@ -56,7 +56,7 @@ function awayAsk(nav, store) {
   } catch (e) { hud.warn('tab away: battle list', e); }
 }
 function awayTick() {
-  const nav = window.__tkNav, store = settings.tabAway !== false && nav && lobbyStore();
+  const nav = window.__tkNav, store = activeTab().tabAway !== false && nav && lobbyStore();
   let s = null;
   if (store && nav.inBattle?.(store)) {
     try { s = nav.awayRoster(store, tabAway.roster); }

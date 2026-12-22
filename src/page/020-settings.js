@@ -61,12 +61,12 @@ function writeGamePrefs(game, key) {
  *   off -> the game is untouched: nothing hidden, nothing moved, the game's own
  *          "battle interface in the center" option works as usual.
  *   on  -> one of two presets applies. Each preset starts from one of the game's
- *          layouts and keeps its own hides, positions and radar:
+ *          layouts and keeps its own hides, positions, radar and Tab settings:
  *            presets.normal   – the normal interface (radar top-left, bars at the bottom)
  *            presets.centered – the centered interface (bars on the tank)
  *          The game's center option is then decided by the preset.
  */
-const emptyPreset = () => ({ hidden: {}, layout: {}, radar: null });
+const emptyPreset = () => ({ hidden: {}, layout: {}, radar: null, tab: presetTab() });
 const VANILLA = Object.freeze({ hidden: Object.freeze({}), layout: Object.freeze({}), radar: null });
 /*
  * Canvas parts of the HUD hidden right now: hidden in the preset, or (with the see-through end screen) while
@@ -180,10 +180,12 @@ function normalizePresets() {
     settings.custom = !!(Object.keys(hidden).length || Object.keys(layout).length || radar.normal || radar.centered);
     settings.preset = radar.centered && !radar.normal ? 'centered' : 'normal';
   }
-  for (const k of Object.keys(BUILTIN)) settings.presets[k] = { ...emptyPreset(), ...(isObj(settings.presets[k]) ? settings.presets[k] : {}) };
+  for (const k of Object.keys(BUILTIN)) if (!isObj(settings.presets[k])) settings.presets[k] = {};
   for (const [k, pr] of Object.entries(settings.presets)) {
     if (!isObj(pr)) { delete settings.presets[k]; continue; }
-    settings.presets[k] = { ...emptyPreset(), ...pr };
+    // Older layouts shared their profile's Tab settings. Give each its
+    // own copy before the first edit, including the two built-in layouts.
+    settings.presets[k] = { ...pr, tab: presetTab(isObj(pr.tab) ? pr.tab : settings) };
     const p = settings.presets[k];
     if (!isObj(p.hidden)) p.hidden = {};
     if (!isObj(p.layout)) p.layout = {};
@@ -198,14 +200,13 @@ function normalizePresets() {
   if (typeof settings.preset !== 'string' || !Object.prototype.hasOwnProperty.call(settings.presets, settings.preset)) settings.preset = 'normal';
   const ui = isObj(settings.menuUi) ? settings.menuUi : {};
   settings.menuUi = { ...ui, collapsed: isObj(ui.collapsed) ? ui.collapsed : {}, open: isObj(ui.open) ? ui.open : {} };
-  // Tab statistics columns the player turned off ({ gs, device, defence, score, kd })
+  // The standard interface and replay windows use the top-level map.
   if (!isObj(settings.tabHide)) settings.tabHide = {};
+  settings.resultColumns = resultPreferences(settings.resultColumns);
   if (!Array.isArray(settings.menuKeys)) settings.menuKeys = [{ code: 'F8' }, null, null];
   settings.menuKeys = [settings.menuKeys.find(Boolean) || null, null, null]; // one key
 }
 normalizePresets();
-if (settings.tabAlterations === false) { settings.tabHide.device = true; settings.tabHide.defence = true; }
-delete settings.tabAlterations;
 settings.custom = !!settings.custom;
 
 /** What the game should show right now (read-only): the active preset, or vanilla. */

@@ -28,7 +28,7 @@ async function pipeBytes(bytes, stream, limit = 200000) {
 }
 
 async function encodePreset(p) {
-  const data = { n: p.name, b: p.base === 'centered' ? 'centered' : 'normal', h: p.hidden || {}, l: p.layout || {}, r: p.radar || null };
+  const data = { n: p.name, b: p.base === 'centered' ? 'centered' : 'normal', h: p.hidden || {}, l: p.layout || {}, r: p.radar || null, t: presetTab(p.tab) };
   const json = JSON.stringify(data, (k, v) => (typeof v === 'number' ? Math.round(v * 10000) / 10000 : v));
   const z = await pipeBytes(new TextEncoder().encode(json), new CompressionStream('deflate-raw'));
   let bin = '';
@@ -77,6 +77,7 @@ async function decodePreset(text) {
   }
   const r = cleanValue(data.r, 2);
   out.radar = r && typeof r === 'object' ? r : null;
+  out.tab = presetTab(isObj(data.t) ? data.t : settings);
   delete out.hidden.chat;
   delete out.hidden.chatHistory;
   return out;
@@ -399,8 +400,16 @@ function makeMenuDraggable(p) {
 const MENU_TOP = 64;
 function fitMenu(p) {
   if (!p || !p.isConnected || p.classList.contains('dragging')) return;
+  // Keep the lobby toggle reachable on long pages. The list can scroll
+  // inside the panel. Dragging the menu still gives the full window back.
+  const board = !settings.menu && document.querySelector('[data-tk-plank]');
+  const y = board
+    ? Math.min(Math.floor(innerHeight / 4), Math.max(MENU_TOP, Math.ceil(board.getBoundingClientRect().bottom) + 6))
+    : settings.menu?.y ?? MENU_TOP;
+  const limit = board ? `${innerHeight - y - 8}px` : '';
+  if (p.style.maxHeight !== limit) p.style.maxHeight = limit;
   const r = p.getBoundingClientRect();
-  const top = Math.round(Math.max(8, Math.min(settings.menu ? settings.menu.y : MENU_TOP, innerHeight - r.height - 8)));
+  const top = Math.round(Math.max(8, Math.min(y, innerHeight - r.height - 8)));
   if (p.style.top !== `${top}px`) p.style.top = `${top}px`;
   if (settings.menu) {
     const left = Math.round(Math.max(0, Math.min(settings.menu.x, innerWidth - r.width)));
@@ -411,7 +420,7 @@ window.addEventListener('resize', () => { if (panel) fitMenu(panel); });
 
 /** After switching custom on/off or changing preset: apply everything now. */
 function applyAll() {
-  applyCss();
+  refreshTab();
   for (const el of ELEMENTS) if (el.visibility) hud.applyVisibility(el.id);
   hud.requestRebuild(); // also re-reads the centered/normal choice
   lockGameToggle();

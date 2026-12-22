@@ -5,8 +5,11 @@
  */
 function myStatsPanel() {
   const on = settings.endScreen !== false;
+  // The Tab observer calls this before the results' first paint. The :has()
+  // rules for HUD descendants are costly even on pages with no results.
+  const endHide = on && !!document.querySelector(RESULTS_SEL);
   let css = document.getElementById('tk-endscreen-css');
-  if (on && !css) {
+  if (endHide && !css) {
     css = document.createElement('style');
     css.id = 'tk-endscreen-css';
     // (the battle behind it stops being drawn when the results come; when the countdown runs out the game
@@ -22,7 +25,7 @@ function myStatsPanel() {
     css.textContent = `${see}, ${see} > div { background-color: transparent !important; background-image: none !important; }
 ${root} .BattleKillBoardComponentStyle-tableContainer { height: auto !important; min-height: 0 !important; max-height: none !important; overflow: visible !important;
   align-self: flex-start !important; flex: 0 0 auto !important;
-  background: rgba(3,14,22,.8) !important; border-radius: .6em !important; padding: 4.6em .8em .6em !important; box-shadow: 0 .6em 2em rgba(0,0,0,.45) !important; }
+  background: rgba(14,17,20,.97) !important; border-radius: .6em !important; padding: 4.6em .8em .6em !important; box-shadow: 0 .6em 2em rgba(0,0,0,.45) !important; }
 ${root} .BattleKillBoardComponentStyle-tableContainer table, ${root} .BattleKillBoardComponentStyle-tableContainer thead { height: auto !important; min-height: 0 !important; max-height: none !important; overflow: visible !important; }
 /* (the table over the panel's full width: the game kept room on the right for its scroll bar, so the rows
    sat off-centre) */
@@ -78,10 +81,14 @@ html:not([data-tk-endsolid]) .BattleComponentStyle-canvasContainer:has(.BattleKi
 /* (the client's own end screen parts go in the same frame as the game's results table: the timer that removes them
    came up to a tick later, e.g. leaving before the next round) */
 body:not(:has(.BattleKillBoardComponentStyle-tableContainer)) :is([data-tk-mystats], [data-tk-endbar], [data-tk-camreset], [data-tk-endshot], [data-tk-endkeep], [data-tk-shotnote]) { display: none !important; }
+/* The fixed header and footer sit outside the game's shaded modal layer. */
+html[data-tk-endhalt]:not([data-tk-taking-shot]) :is([data-tk-mystats], [data-tk-endbar]) { filter: brightness(.5) !important; }
+html[data-tk-endhalt]:not([data-tk-taking-shot]) [data-tk-mystats][data-tk-covered] { visibility: hidden !important; }
+html[data-tk-endhalt] [data-tk-camreset] { visibility: hidden !important; }
 /* (GS: digits of one width where the font has them; the numbers' right edges are lined up by gsAlign()) */
 .BattleKillBoardComponentStyle-col2 > span[class*="GearScoreStyle-"] { font-variant-numeric: tabular-nums; }`;
     (document.head || document.documentElement).append(css);
-  } else if (!on && css) css.remove();
+  } else if (!endHide && css) css.remove();
   // the countdown on the "next" button: from its last second on the game's own look
   const cd = document.querySelector('.BattleResultNavigationComponentStyle-buttonWithTimer');
   const secs = cd ? parseInt(cd.textContent.replace(/\D+/g, ''), 10) : NaN;
@@ -93,12 +100,18 @@ body:not(:has(.BattleKillBoardComponentStyle-tableContainer)) :is([data-tk-mysta
   // (the game's own results look from here on: the hidden HUD (its key) comes back, all of it, for the next round)
   if (solid && hud._allHidden) hudToggleAll(false);
   let box = document.querySelector('[data-tk-mystats]');
-  const table = on && !solid && document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
+  const results = document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
+  hud._endHalt = results && endHaltNotice();
+  const halt = !!hud._endHalt;
+  if (halt !== docEl.hasAttribute('data-tk-endhalt')) docEl.toggleAttribute('data-tk-endhalt', halt);
+  if (halt && orbitTurning()) orbitPause();
+  const table = on && !solid && results;
+  if (results) { try { resultTableUpdate(results); } catch (e) { hud.warn('result columns', e); } }
   // the HUD's canvas parts (radar, scoreboard, supplies ...) away while the results are up (hidNow); the radar,
   // scoreboard and fund are only laid out when the HUD is built: one rebuild as the results come
-  const endHide = on && !!document.querySelector(RESULTS_SEL);
   if (endHide !== !!hud._endHide) {
     hud._endHide = endHide;
+    applyCss();
     try { hud.applyVisibility('ownBars'); } catch (e) { /* not there */ }
     // (and again when they go: the next round may keep this HUD, its radar / scoreboard laid out hidden)
     try { hud.requestRebuild(); } catch (e) { hud.warn('end screen rebuild', e); }
@@ -122,7 +135,7 @@ body:not(:has(.BattleKillBoardComponentStyle-tableContainer)) :is([data-tk-mysta
     // (the results panel's footer: right under it, as wide, the same glass, a thin line between; the panel's bottom
     // corners square while it's there: html[data-tk-mystatson])
     box.style.cssText = 'position:fixed;z-index:2147480000;display:flex;align-items:center;justify-content:center;box-sizing:border-box;padding:.75em 1.6em;'
-      + 'border-radius:0 0 .6em .6em;background:rgba(3,14,22,.8);border-top:1px solid rgba(191,213,255,.14);box-shadow:0 .9em 2em rgba(0,0,0,.45);color:#fff;pointer-events:none;'
+      + 'border-radius:0 0 .6em .6em;background:rgba(14,17,20,.97);border-top:1px solid rgba(191,213,255,.14);box-shadow:0 .9em 2em rgba(0,0,0,.45);color:#fff;pointer-events:none;'
       + 'font-family:BaseFontMedium,FallbackFontMedium,RubikRegular,sans-serif;white-space:nowrap';
     document.body.append(box);
   }
@@ -162,7 +175,13 @@ function endFooterFollow(box) {
   const table = box._table;
   if (!table || !table.isConnected) return;
   const r = table.getBoundingClientRect();
-  const clip = endUnderChat({ left: r.left, right: r.right, width: r.width, top: r.bottom, bottom: r.bottom + box.offsetHeight });
+  const footer = { left: r.left, right: r.right, width: r.width, top: r.bottom, bottom: r.bottom + box.offsetHeight };
+  const clip = endUnderChat(footer);
+  // The fixed stats strip can cross the countdown on short scoreboards.
+  const notice = hud._endHalt?.getBoundingClientRect();
+  const covered = !!notice && footer.top < notice.bottom && footer.bottom > notice.top
+    && footer.left < notice.right && footer.right > notice.left;
+  if (covered !== box.hasAttribute('data-tk-covered')) box.toggleAttribute('data-tk-covered', covered);
   let op = 1, filter = '';
   for (let n = table; n && n !== document.body && n.nodeType === 1; n = n.parentElement) {
     const cs = getComputedStyle(n);
@@ -176,7 +195,7 @@ function endFooterFollow(box) {
   if (box.style.clipPath !== clip) box.style.clipPath = clip;
   if (box.style.opacity !== o) box.style.opacity = o;
   if (box.style.filter !== filter) box.style.filter = filter;
-  endShotPlace(table, undefined, { opacity: o, filter });
+  endShotPlace(table, undefined, { opacity: o, filter }, notice);
 }
 /** clip-path for a client part of the end screen so the battle chat log (a game window drawn over the results) stays on
  * top of it: the side the chat log covers cut away; '' = nothing over it. */
@@ -337,7 +356,7 @@ function endBoxCorners(el) {
 const ORBIT_SPEED = 0.005; // radians per mouse pixel
 function orbitAllowed() {
   return settings.endCamera !== false && settings.endScreen !== false && Array.isArray(window.__tkVec) && endScreenUp()
-    && !document.documentElement.hasAttribute('data-tk-endsolid');
+    && !document.documentElement.hasAttribute('data-tk-endsolid') && !document.documentElement.hasAttribute('data-tk-endhalt');
 }
 /** Turning starts (Alt + click): a new orbit, or the kept one turns on. */
 function orbitStart() {
@@ -567,10 +586,15 @@ function endBar(show) {
   // (a part with something of the game over it, e.g. a friend's invitation box, goes unseen until it's gone: the strip
   // sits above the whole page, its duration stood on the invitation, 0.2.16, his find)
   const panel = table.closest('.BattleComponentStyle-canvasContainer > div') || table;
+  const shade = hud._endHalt?.parentElement;
   for (const part of bar.children) {
     const pr = part.getBoundingClientRect();
     const pts = [[0.5, 0.5], [0.05, 0.1], [0.95, 0.1], [0.05, 0.9], [0.95, 0.9]];
-    const hid = !!pr.width && pts.some(([x, y]) => !freeAt(panel, { left: pr.left + pr.width * x, top: pr.top + pr.height * y, width: 0, height: 0 }));
+    const hid = !!pr.width && pts.some(([x, y]) => {
+      const point = { left: pr.left + pr.width * x, top: pr.top + pr.height * y, width: 0, height: 0 };
+      const at = coverTarget(point);
+      return at !== shade && !freeAt(panel, point, at);
+    });
     const v = hid ? 'hidden' : '';
     if (part.style.visibility !== v) part.style.visibility = v;
   }
@@ -583,6 +607,12 @@ function endBar(show) {
  * A div, not a button: a focused button would take Space, the end screen's Continue.
  */
 const SHOT_SIZE = 2.6, SHOT_GAP = 0.6; // (em)
+// A server halt can finish a battle and leave its results behind a blocking
+// countdown. Only this specific notice should get the two local save actions.
+function endHaltNotice() {
+  const alert = document.querySelector('#modal-root .ServerHaltAlertComponentStyle-container');
+  return alert?.getClientRects().length && getComputedStyle(alert).visibility !== 'hidden' ? alert : null;
+}
 const SHOT_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round">'
   + '<path d="M4 7h3l1.4-2.3A1.4 1.4 0 0 1 9.6 4h4.8a1.4 1.4 0 0 1 1.2.7L17 7h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/>'
   + '<circle cx="12" cy="13" r="4"/><circle cx="18.7" cy="10" r="1" stroke="none" fill="#91ff5b"/></svg>';
@@ -594,18 +624,18 @@ function endActionStyle() {
   (document.head || document.documentElement).append(css);
 }
 function endShotButton() {
-  try { endKeepButton(); } catch (e) { hud.warn('end screen save replay', e); }
+  const halt = !!hud._endHalt;
+  const results = (halt || !document.documentElement.hasAttribute('data-tk-endsolid')) && document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
+  const table = results && results.getBoundingClientRect().width ? results : null;
+  const fs = table && Math.max(halt ? 13 : 0, parseFloat(getComputedStyle(table).fontSize) || 16);
+  try { endKeepButton(table, halt, fs); } catch (e) { hud.warn('end screen save replay', e); }
   let b = document.querySelector('[data-tk-endshot]');
-  // (gone in the last second like the client's other parts, 0.3.1 his find: the game's own black results then)
-  const table = !document.documentElement.hasAttribute('data-tk-endsolid') && document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
-  const r = table && table.getBoundingClientRect();
-  if (!r || !r.width || settings.endShot === false) {
+  if (!table || settings.endShot === false) {
     if (b) { b.remove(); shotCardGone(); }
-    if (r && r.width) endShotPlace(table, null);
+    if (table) endShotPlace(table, null);
     return;
   }
   const fresh = !b;
-  const fs = parseFloat(getComputedStyle(table).fontSize) || 16;
   if (!b) {
     endActionStyle();
     b = document.createElement('div');
@@ -613,7 +643,7 @@ function endShotButton() {
     b.setAttribute('role', 'button');
     b.setAttribute('aria-label', 'Take screenshot');
     b.innerHTML = SHOT_ICON;
-    for (const type of ['pointerdown', 'mousedown', 'mouseup']) b.addEventListener(type, (e) => e.stopPropagation());
+    for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup']) b.addEventListener(type, (e) => e.stopPropagation());
     b.addEventListener('click', (e) => { e.stopPropagation(); endShotTake(b); });
     floatTip(b, () => (b._busy ? '' : 'Take screenshot')); // (his wish)
     document.body.append(b);
@@ -625,29 +655,41 @@ function endShotButton() {
   if (foot && foot._table) endFooterFollow(foot);
 }
 /** Lay out the actions from the right edge of the footer. The screenshot card grows to the left without moving Save replay. */
-function endShotPlace(table, b = document.querySelector('[data-tk-endshot]'), look = null) {
+function endShotPlace(table, b = document.querySelector('[data-tk-endshot]'), look = null, notice = hud._endHalt?.getBoundingClientRect()) {
   const keep = document.querySelector('[data-tk-endkeep]');
   if (!b && !keep) return;
   const r = table.getBoundingClientRect();
   if (!r.width) return;
   const fs = parseFloat((keep || b).style.fontSize) || 16, size = SHOT_SIZE * fs;
   const foot = document.querySelector('[data-tk-mystats]');
-  const top = Math.round(Math.min(r.bottom + (foot ? foot.offsetHeight : 0) + SHOT_GAP * fs, innerHeight - size - 4));
-  const fade = look || (foot ? {} : { opacity: '', filter: '' });
+  const gap = SHOT_GAP * fs, keepWidth = keep?.offsetWidth || 0;
+  let edge = r.right, top = r.bottom + (foot ? foot.offsetHeight : 0) + gap;
+  if (notice) {
+    // Center the available buttons immediately below the message and timer.
+    // A notice near the bottom leaves more room above it.
+    const width = keepWidth + (b ? size : 0) + (keep && b ? gap : 0);
+    edge = Math.min(innerWidth - 4, Math.max(width + 4, notice.left + (notice.width + width) / 2));
+    top = notice.bottom + gap;
+    if (top + (b ? 3.6 * fs : size) > innerHeight - 4) top = notice.top - gap - size;
+  }
+  top = Math.round(Math.max(4, Math.min(top, innerHeight - size - 4)));
+  const fade = notice ? { opacity: '', filter: '' } : look || (foot ? {} : { opacity: '', filter: '' });
+  const clip = rect => notice ? '' : endUnderChat(rect);
   const place = (el, right, width) => {
     const left = Math.round(right - width);
-    const want = { left: `${left}px`, top: `${top}px`, clipPath: endUnderChat({ left, right: left + width, width, top, bottom: top + size }), ...fade };
+    const want = { left: `${left}px`, top: `${top}px`, clipPath: clip({ left, right: left + width, width, top, bottom: top + size }), ...fade };
     for (const k in want) if (el.style[k] !== want[k]) el.style[k] = want[k];
     return left;
   };
-  const right = keep ? place(keep, r.right, keep.offsetWidth) - SHOT_GAP * fs : r.right;
+  const right = keep ? place(keep, edge, keepWidth) - gap : edge;
   if (!b) return;
   place(b, right, size);
   const c = shotCard && shotCard.el;
   if (!c || !c.isConnected) return;
   // Keep the right edge fixed even as the thumbnail loads and changes the card's width.
-  const w = c.offsetWidth, h = c.offsetHeight, ct = Math.min(top, Math.round(innerHeight - h - 4));
-  const at = { fontSize: `${fs}px`, right: `${innerWidth - right}px`, top: `${ct}px`, clipPath: endUnderChat({ left: right - w, right, width: w, top: ct, bottom: ct + h }) };
+  const w = c.offsetWidth, h = c.offsetHeight;
+  const ct = Math.min(notice && top < notice.top ? Math.round(top + size - h) : top, Math.round(innerHeight - h - 4));
+  const at = { fontSize: `${fs}px`, right: `${innerWidth - right}px`, top: `${ct}px`, clipPath: clip({ left: right - w, right, width: w, top: ct, bottom: ct + h }) };
   if ('filter' in fade) at.filter = fade.filter;
   if ('opacity' in fade && !shotCard.going) at.opacity = fade.opacity;
   for (const k in at) if (c.style[k] !== at[k]) c.style[k] = at[k];
@@ -677,6 +719,10 @@ function endShotName() {
 let shotCard = null; // { el, over, going } (over: the mouse is on it, it stays)
 const SHOT_CSS = BOOKMARK_COUNT_CSS + `
 html[data-tk-taking-shot] :is([data-tk-endshot], [data-tk-endkeep], .tk-ftip) { visibility: hidden !important; }
+/* Leave the modal in place to catch input and keep its timer running. */
+html[data-tk-taking-shot] #modal-root > :has(.ServerHaltAlertComponentStyle-container) { opacity: 0 !important; transition: none !important; }
+html[data-tk-taking-shot][data-tk-endhalt] [data-tk-endbar] > * { visibility: visible !important; }
+html[data-tk-endhalt] :is([data-tk-endshot], [data-tk-endkeep], [data-tk-shotnote]) { z-index: 2147480001; }
 [data-tk-endshot], [data-tk-endkeep] {
   position: fixed; z-index: 2147480000; box-sizing: border-box; height: ${SHOT_SIZE}em; display: flex;
   align-items: center; justify-content: center; border-radius: .6em; color: #eef4ff; cursor: pointer; user-select: none;
@@ -732,7 +778,7 @@ function shotCardShow(b, thumb) {
   if (thumb) { const img = new Image(); img.draggable = false; img.src = thumb; img.onload = () => { const table = document.querySelector('.BattleKillBoardComponentStyle-tableContainer'); if (table) endShotPlace(table, b); }; el.insertBefore(img, t); }
   else el.style.paddingLeft = '1em';
   const card = shotCard = { el, over: false };
-  for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click']) el.addEventListener(type, (e) => e.stopPropagation());
+  for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click']) el.addEventListener(type, (e) => e.stopPropagation());
   el.addEventListener('mouseenter', () => { card.over = true; });
   el.addEventListener('mouseleave', () => { card.over = false; });
   document.body.append(el);
@@ -746,7 +792,12 @@ async function endShotTake(b) {
   if (b._busy) return;
   b._busy = true;
   let card = null;
-  shotTaken = (thumb) => { shotTaken = null; if (b.isConnected) card = shotCardShow(b, thumb); };
+  shotTaken = (thumb) => {
+    shotTaken = null;
+    // The image is captured. Bring the countdown back even if writing the PNG takes a while.
+    document.documentElement.removeAttribute('data-tk-taking-shot');
+    if (b.isConnected) card = shotCardShow(b, thumb);
+  };
   // Hide even a Save button added or replaced while we wait for the clean frame.
   document.querySelectorAll('.tk-ftip').forEach((x) => x.remove());
   b.style.visibility = 'hidden';
@@ -810,13 +861,14 @@ async function endKeepChange(round) {
   if (saving) endKeepSeen.delete(round.key);
   toast(saving ? 'Could not save the replay. Try again.' : 'Could not undo the replay save.', 4000);
 }
-function endKeepButton() {
+function endKeepButton(table, halt, fs) {
   let b = document.querySelector('[data-tk-endkeep]');
-  const m = hud._match;
-  const table = recMode() === 'manual' && m && m.result && recKeys.has(m.key) && !document.documentElement.hasAttribute('data-tk-endsolid')
-    && document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
-  const r = table && table.getBoundingClientRect();
-  if (!r || !r.width) { b?.remove(); return; }
+  // A disconnect can clear match history while its scoreboard is still up.
+  // Only reuse a recording already identified on this exact results table.
+  const m = hud._match || (halt && table?._tkRecordedRound);
+  // The forced result can arrive just before the history tick fills in m.result.
+  if (!table || recMode() !== 'manual' || !m || (!m.result && !halt) || !recKeys.has(m.key)) { b?.remove(); return; }
+  if (table._tkRecordedRound !== m) table._tkRecordedRound = m;
   if (endKeepWas.key !== m.key) {
     endKeepWas = { key: m.key, on: false };
     endKeepSeen.add(m.key);
@@ -838,7 +890,7 @@ function endKeepButton() {
       b.querySelector('.i').innerHTML = on ? KEPT_ICON : KEEP_NOTE_ICON;
       b.querySelector('.t').textContent = round.busy ? (on ? 'Undoing…' : 'Saving…') : on ? 'Replay saved' : 'Save replay';
     };
-    for (const type of ['pointerdown', 'mousedown', 'mouseup']) b.addEventListener(type, (e) => e.stopPropagation());
+    for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup']) b.addEventListener(type, (e) => e.stopPropagation());
     b.addEventListener('click', async (e) => {
       e.stopPropagation();
       if (round.busy || round !== endKeepWas) return;
@@ -852,7 +904,6 @@ function endKeepButton() {
     document.body.append(b);
   }
   replayBookmarkBadge(b, m._bookmarks);
-  const fs = parseFloat(getComputedStyle(table).fontSize) || 16;
   if (b.style.fontSize !== `${fs}px`) b.style.fontSize = `${fs}px`;
 }
 /*

@@ -47,7 +47,8 @@ let listTickQueued = false, listFullFrame = false;
 const listDecorations = '[data-tk-ft],[data-tk-col],[data-tk-gsuggest],[data-tk-asuggest],[data-tk-toast],[data-tk-clock],#tk-hud-ui';
 function listDecoration(m) {
   const el = m.target.nodeType === 1 ? m.target : m.target.parentElement;
-  return !!el?.closest(listDecorations) || (m.type === 'childList' &&
+  // Opening or closing History affects the footer. Its rows and hover effects don't.
+  return !!el?.closest(listDecorations + ',[data-tk-hist]') || (m.type === 'childList' &&
     [...m.addedNodes, ...m.removedNodes].every(n => n.nodeType === 1 && n.matches(listDecorations)));
 }
 function watchList() {
@@ -96,7 +97,11 @@ function watchList() {
   }).observe(document.body, { childList: true, subtree: true });
   // (the window resizing changes no element, nor do the game's slide-in animations: follow them
   // too, so the client's parts land where they belong)
-  const soon = () => { listFullFrame = true; queue(); };
+  const soon = (e) => {
+    if (e.target?.closest?.('[data-tk-hist]')) return;
+    listFullFrame = true;
+    queue();
+  };
   window.addEventListener('resize', soon);
   document.addEventListener('fullscreenchange', soon);
   document.fonts?.addEventListener('loadingdone', soon);
@@ -198,10 +203,8 @@ const CLIENT_PARTS = '[data-tk-plank],[data-tk-lfstrip],[data-tk-colline],[data-
  * restart notice: the client's parts dim along, like the game's own); 'hidden' (a window over it)
  * or 'loading' (the lobby is still visible, with clicks and shortcuts blocked).
  */
-function coverAt(el, r) {
-  if (freeAt(el, r)) return 'free';
-  const at = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2).find((x) => !x.closest(CLIENT_PARTS) && x.tagName !== 'CANVAS');
-  if (!at) return 'free';
+function coverAt(el, r, at = coverTarget(r)) {
+  if (freeAt(el, r, at)) return 'free';
   if (hud._clanLoader?.contains(at)) return 'loading';
   // (a layer: the covering element or one of its parents spans the screen with a see-through background)
   for (let x = at, i = 0; x && x !== document.body && i < 6; x = x.parentElement, i++) {
@@ -232,11 +235,18 @@ function coverLook(part, kind) {
   if (part.style.filter !== fl) part.style.filter = fl;
   if (part.style.pointerEvents !== pe) part.style.pointerEvents = pe;
 }
-function freeAt(el, r) {
+function coverTarget(r) {
+  // The topmost element normally answers the question. Walking the entire
+  // paint stack is expensive on a long battle list, especially every frame.
+  const x = r.left + r.width / 2, y = r.top + r.height / 2;
+  const first = document.elementFromPoint(x, y);
+  if (!first || (first.tagName !== 'CANVAS' && !first.closest(CLIENT_PARTS))) return first;
   // (3D views are background: behind the hidden PLAY there's only the hangar's. Which one is the battle's
   // can't be told reliably by its classes: whether a battle covers the lobby is asked by meaning where
   // needed, see presetButton)
-  const at = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2).find((x) => !x.closest(CLIENT_PARTS) && x.tagName !== 'CANVAS');
+  return document.elementsFromPoint(x, y).find(el => el.tagName !== 'CANVAS' && !el.closest(CLIENT_PARTS)) || null;
+}
+function freeAt(el, r, at = coverTarget(r)) {
   return !at || el.contains(at) || at.contains(el);
 }
 function menuLinkBox() {

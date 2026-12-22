@@ -14,6 +14,7 @@ function topBarOf(el) {
   return null;
 }
 function accFullscreenCell() {
+  if (window.__tkRpSkip) return null;
   if (hud._accCell && hud._accCell.isConnected && hud._accCell.getBoundingClientRect().height > 0) return hud._accCell;
   hud._accCell = null;
   // (quick: by the classes the cell had when it was last found, no 250 ms wait. After leaving a battle the buttons came

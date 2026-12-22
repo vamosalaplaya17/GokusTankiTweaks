@@ -742,7 +742,7 @@ test('end screen (240 endFit): the rows each team shows, a smaller one lends its
 
 test('end screen (240 endShotPlace): the button under the panel and its footer, right edges in line, never out of the window', () => {
   const place = ({ foot = 62, bottom = 500, innerHeight = 1080, look = null, chat = '' } = {}) => {
-    const { endShotPlace } = preloadFns(['SHOT_SIZE', 'endShotPlace'], { innerHeight, shotCard: null, endUnderChat: () => chat, document: { querySelector: (q) => (foot && q === '[data-tk-mystats]' ? { offsetHeight: foot } : null) } });
+    const { endShotPlace } = preloadFns(['SHOT_SIZE', 'endShotPlace'], { hud: {}, innerHeight, shotCard: null, endUnderChat: () => chat, document: { querySelector: (q) => (foot && q === '[data-tk-mystats]' ? { offsetHeight: foot } : null) } });
     const b = { style: { fontSize: '16px' } };
     endShotPlace({ getBoundingClientRect: () => ({ right: 1200, bottom, width: 1100 }) }, b, look);
     return b.style;
@@ -761,7 +761,7 @@ test('end screen keeps Save replay on the right while the screenshot expands to 
   const b = { style: { fontSize: '16px' } };
   const card = { isConnected: true, offsetWidth: 260, offsetHeight: 58, style: {} };
   const els = { '[data-tk-mystats]': { offsetHeight: 62 }, '[data-tk-endkeep]': keep };
-  const { endShotPlace } = preloadFns(['SHOT_SIZE', 'endShotPlace'], { innerWidth: 1280, innerHeight: 1080,
+  const { endShotPlace } = preloadFns(['SHOT_SIZE', 'endShotPlace'], { hud: {}, innerWidth: 1280, innerHeight: 1080,
     shotCard: { el: card }, endUnderChat: () => '', document: { querySelector: q => els[q] || null } });
   const table = { getBoundingClientRect: () => ({ right: 1200, bottom: 500, width: 1100 }) };
   endShotPlace(table, b);

@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const video = require('../../src/replay-video');
+const { load } = require('./sandbox');
 
 test('MP4 export defaults to high profile 1080p60 and only uses approved settings from the page or disk', () => {
   const defaults = { height: 1080, fps: 60, encoder: 'H.264', quality: 2 };
@@ -140,7 +141,7 @@ test('MP4 chunks are written in order, and failed or cancelled exports never rep
     await assert.rejects(a.finish(true), /No video frames/);
     const b = await video.output(dest);
     const pending = b.write(Buffer.from('partial'));
-    await b.finish(false);
+    assert.equal(await b.finish(false), undefined);
     await pending;
     assert.equal(await fs.readFile(dest, 'utf8'), 'original');
     const c = await video.output(dest);
@@ -149,4 +150,47 @@ test('MP4 chunks are written in order, and failed or cancelled exports never rep
     assert.equal(await fs.readFile(dest, 'utf8'), '0000ftypmoovvidesounmoofmdat');
     assert.deepEqual(await fs.readdir(dir), ['game.mp4']);
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test('Open file is limited to the owning replay frame and its latest saved MP4, once', async () => {
+  const opened = [], handlers = {};
+  const owner = { mainFrame: {}, isDestroyed: () => false, on() {}, setWindowOpenHandler() {},
+    ipc: { on() {}, handle(channel, fn) { handlers[channel] = fn; } } };
+  class Win { webContents = owner; on() {} once() {} }
+  let time = 0, error = '';
+  const s = load('src/replay-video.js', {
+    expose: ['offerOpen'], globals: { Date: { now: () => time } },
+    electron: { BrowserWindow: Win, shell: { openPath: async file => { opened.push(file); return error; } } },
+  });
+  try {
+    const w = load('src/replay-window.js', { fake: s.fake, dir: s.dir, expose: ['windowFor'], stubs: { './replay-video': s.exports } });
+    w.fns.windowFor({}, 'Replay');
+    const open = (id, frame = owner.mainFrame) => handlers['tk:rp-export-open']({ senderFrame: frame }, id);
+    const dest = path.join(s.dir, 'Round 1.MP4');
+    const output = await s.exports.output(dest);
+    await output.write(Buffer.from('0000ftypmoovvidesounmoofmdat'));
+    const result = await output.finish(true);
+    const offer = () => s.fns.offerOpen(owner, result);
+    const old = offer(), current = offer();
+    assert.equal(await open(dest), false);
+    assert.equal(await open(old), false);
+    assert.equal(await open(current, {}), false);
+    assert.equal(await s.exports.openSaved({}, current), false);
+    assert.deepEqual(opened, []);
+    assert.equal(await open(current), true);
+    assert.equal(await open(current), false);
+    assert.deepEqual(opened, [dest]);
+    error = 'No player registered';
+    assert.equal(await open(offer()), false);
+    const expired = offer();
+    time += 30000;
+    assert.equal(await open(expired), false);
+    const replaced = offer();
+    await fs.rename(dest, path.join(s.dir, 'moved.mp4'));
+    await fs.writeFile(dest, '0000ftypmoovvidesounmoofmdat');
+    assert.equal(await open(replaced), false);
+    await fs.unlink(dest);
+    assert.equal(await open(offer()), false);
+    assert.deepEqual(opened, [dest, dest]);
+  } finally { s.cleanup(); }
 });

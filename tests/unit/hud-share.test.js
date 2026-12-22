@@ -13,6 +13,7 @@ const { preloadFns, PRELOAD_LINES } = require('./preload-fns.js');
 const STUBS = { './spotify': { register() {}, watch() {} }, './updater': { register() {}, start() {} } };
 const main = () => load('src/main.js', { expose: ['exportCode', 'importCode', 'withCode', 'DEFAULT_SETTINGS'], stubs: STUBS });
 const HUD_KEYS = ['custom', 'preset', 'presets', 'odFormat', 'toolbar', 'hudWheel'];
+const PRESET_FNS = ['TAB_COLS', 'TAB_OPTIONS', 'resultPreferences', 'presetTab', 'isObj', 'emptyPreset', 'BUILTIN', 'normalizePresets'];
 
 /** The HUD's element ids, from preload's ELEMENTS list. */
 const IDS = (() => {
@@ -30,6 +31,8 @@ const entry = (i, id) => ({
 function preset(name, base, n) {
   return {
     name, base,
+    tab: { tabHide: n % 2 ? { modules: true, totals: true, device: true, defence: true } : {},
+      tabSides: n % 2 === 0, battleTimer: n % 3 !== 0, tabAway: n % 2 === 0 },
     // (not the chat box / history: their visibility is the game's "Show chat", the page drops those two)
     hidden: Object.fromEntries(IDS.filter((id, i) => (i + n) % 3 === 0 && !/^chat(History)?$/.test(id)).map((id) => [id, true])),
     layout: Object.fromEntries(IDS.map((id, i) => [id, entry(i + n, id)])),
@@ -72,9 +75,28 @@ test('a HUD with everything set: through a code into another profile, exactly th
 test('the page takes the imported HUD as it is (its check of presets changes nothing)', () => {
   const hud = bigHud();
   const settings = structuredClone(hud);
-  const { normalizePresets } = preloadFns(['isObj', 'emptyPreset', 'BUILTIN', 'normalizePresets'], { settings });
+  const { normalizePresets } = preloadFns(PRESET_FNS, { settings });
   normalizePresets();
   assert.deepEqual(JSON.parse(JSON.stringify(hudOf(settings))), hud);
+});
+
+test('older HUDs each take an independent copy of the previous Tab choices, including the stock HUD', () => {
+  const settings = { custom: true, preset: 'mine', presets: { mine: { name: 'Mine' }, centered: { tab: { tabHide: {} } } },
+    tabHide: { modules: true, device: true }, tabSides: true, tabAway: false, battleTimer: false };
+  const { normalizePresets, activeTab, emptyPreset } = preloadFns([...PRESET_FNS, 'cur', 'activeTab'], { settings, PROFILE: {} });
+  normalizePresets();
+  const before = { tabHide: { modules: true, device: true }, tabSides: true, tabAway: false, battleTimer: false };
+  assert.deepEqual(structuredClone(activeTab()), before);
+  delete activeTab().tabHide.modules;
+  activeTab().battleTimer = true;
+  normalizePresets();
+  assert.deepEqual(structuredClone(activeTab().tabHide), { device: true });
+  assert.equal(activeTab().battleTimer, true);
+  assert.deepEqual(structuredClone(settings.presets.normal.tab), before);
+  assert.deepEqual(structuredClone(settings.presets.centered.tab), structuredClone(emptyPreset().tab));
+  settings.custom = false;
+  assert.equal(activeTab(), settings);
+  assert.deepEqual(activeTab().tabHide, before.tabHide);
 });
 
 test('size limits: 40 own HUD presets (every element laid out) and 100 battle presets fit whole in one code', () => {

@@ -66,6 +66,22 @@ test('a late score limit lays out both progress bars in the last viewport withou
   assert.equal(patch.apply(code.replace('this.view', 'null')).matches, 0);
 });
 
+test('background lobby changes only the normal frame interval and fails closed on a changed limiter', () => {
+  const patch = ALL_PATCHES().find(p => p.id === 'lobbyFps');
+  const src = 'var a=0,dt=away?other().rate:time(1/prefs.frames),min=time(prefs.sync?0:-1/60);if(dt)return [dt,min]';
+  const patched = patch.apply(src);
+  assert.equal(patched.matches, 1);
+  const run = new Function('window', 'away', 'prefs', 'other', 'time', patched.code);
+  const cap = { __tkHud: { lobbyFps: () => 30 } };
+  const interval = (w, away) => run(w, away, { frames: 144, sync: true }, () => ({ rate: 1/10 }), x => x);
+  assert.deepEqual(interval({}, false), [1/144, 0]);
+  assert.deepEqual(interval(cap, false), [1/30, 0]);
+  assert.deepEqual(interval(cap, true), [1/10, 0]);
+  assert.equal(patch.apply(src.replace('prefs.sync', 'different.sync')).matches, 0);
+  assert.equal(patch.apply(patched.code).matches, 0);
+  assert.equal(patch.apply(src + src).matches, 2);
+});
+
 test('patches on the current game script', async (t) => {
   const { name, code, offline } = await gameScript();
   t.diagnostic(`game script ${name}${offline ? ' (offline: the newest cached one)' : ''}`);
@@ -385,6 +401,44 @@ test('patches on the current game script', async (t) => {
         assert.deepEqual(calls.pop(), [kind, side]);
       }
     }
+  });
+
+  await t.test('results read available equipment for every stats row only on demand', () => {
+    const members = navMembers(first.code);
+    const source = name => members.find(m => m.name === name).body;
+    const body = source('endEquipment'), scope = {}, read = vm.runInNewContext('(' + body + ')', scope);
+    const slot = source('matchSnap').match(/U=F\.([\w$]+)/)[1];
+    const start = code.indexOf('return"BattleUsers(');
+    const fields = Object.fromEntries([...code.slice(start, code.indexOf('"}', start)).matchAll(/(\w+)="\+(?:[\w$]+\()?this\.([\w$]+)/g)]
+      .map(m => [m[1], m[2]]));
+    for (const field of [fields.tankInfo, fields.tankResistance]) assert.ok(field && !source('matchSnap').includes('U.' + field));
+    const [, entries, iter, has, next, key] = body.match(/pi=U\.[\w$]+\.([\w$]+)\(\)\.([\w$]+)\(\);pi\.([\w$]+)\(\);\)\{var p=pi\.([\w$]+)\(\);var k=p\.([\w$]+)/);
+    const get = source('awayRoster').match(/name:names\.([\w$]+)/)[1];
+    const ids = [{ toString: () => '9223372036854775806' }, 2, 3];
+    const users = {}, store = { bas_1: { [slot]: users } };
+    assert.deepEqual(read(null), []);
+    assert.deepEqual(read(store), []);
+    const list = rows => ({ [iter]() {
+      let i = 0;
+      return { [has]: () => i < rows.length, [next]: () => rows[i++] };
+    } });
+    const [, type, amount, resolver, method] = body.match(/type:String\(m\.([\w$]+)\),amount:m\.([\w$]+),icon:([\w$]+)\.([\w$]+)\(m\./);
+    const modules = list([{ [type]: 'RAILGUN_RESISTANCE', [amount]: 46 }]);
+    modules.toString = () => 'modules';
+    const tank = { toString: () => 'tank' };
+    users[fields.stats] = { [entries]: () => list(ids.map(id => ({ [key]: () => id }))) };
+    users[fields.tankInfo] = { [get]: id => id === ids[0] ? tank : null };
+    users[fields.tankResistance] = { [get]: id => id === 2 ? modules : null };
+    // Both base-ID decisions and default-device lookups come from Tab.
+    const icons = [...body.matchAll(/row\.(weapon|hull)Icon=\(([^;]+)\);row\.\w+DeviceIcon=([^}]+)/g)];
+    assert.deepEqual(icons.map(m => m[1]), ['weapon', 'hull']);
+    for (const [, , base, device] of icons) assert.ok(code.includes(base) && code.includes(device));
+    // Missing renderers leave the player IDs and all other rows intact.
+    assert.deepEqual(Array.from(read(store), p => ({ ...p })), [
+      { id: '9223372036854775806' }, { id: '2' }, { id: '3' },
+    ]);
+    scope[resolver] = { [method]: type => type + '.svg' };
+    assert.deepEqual(read(store)[1].modules, [{ type: 'RAILGUN_RESISTANCE', amount: 46, icon: 'RAILGUN_RESISTANCE.svg' }]);
   });
 
   await t.test('Tab reuses the online roster and checks membership in the specific battle', () => {

@@ -647,7 +647,7 @@ const SCORE_PATCHES = [
       const found = [...code.matchAll(re)];
       if (found.length !== 1) return { matches: found.length };
       const m = found[0];
-      const rep = `${m[1]}t.${m[2]}.${m[3]}(window.__tkHud?window.__tkHud.odText(i,t,${JSON.stringify(m[2])}):i+"%")`;
+      const rep = `${m[1]}t.${m[2]}.${m[3]}(window.__tkHud?window.__tkHud.odText(i,t,"${m[2]}","${m[3]}"):i+"%")`;
       return { matches: 1, code: code.slice(0, m.index) + rep + code.slice(m.index + m[0].length) };
     },
   },
@@ -764,18 +764,25 @@ const SCORE_PATCHES = [
   },
   {
     id: 'overdriveCharge',
-    label: 'Overdrive exact time',
-    // The overdrive keeps its charge and a charge rate (set per turret by the
-    // server) and adds rate x frame time every frame. Report both, so the
-    // client can show the exact time left.
+    label: 'Overdrive charge rate',
+    // The frame step adds ultimateChargePercentPerSec x seconds (capped at 99).
+    // Mark the server's charge event separately. A frame or HUD rebuild can
+    // also yield an integer, and a real update may repeat the current charge.
     apply(code) {
-      const mam = /var i=t\.([\w$]+)\+n;([\w$]+)\(t,[\w$]+\(i,99\)\)\}\}\(this,[\w$]+\(this\.([\w$]+),n\)\)/.exec(code);
-      if (!mam) return { matches: 0 };
-      const [, charge, fn, rate] = mam;
+      if (!code.includes('"ultimateChargePercentPerSec"')) return { matches: 0 };
+      const steps = [...code.matchAll(/var i=t\.([\w$]+)\+n;([\w$]+)\(t,[\w$]+\(i,99\)\)\}\}\(this,[\w$]+\(this\.([\w$]+),n\)\)/g)];
+      if (steps.length !== 1) return { matches: steps.length };
+      const [, charge, fn, rate] = steps[0];
       const head = `function ${fn}(t,n){t.${charge}=n,`;
       const n = code.split(head).length - 1;
       if (n !== 1) return { matches: n };
-      return { matches: 1, code: code.replace(head, `function ${fn}(t,n){window.__tkHud&&window.__tkHud.odCharge(n,t.${rate}),t.${charge}=n,`) };
+      const at = steps[0].index;
+      const before = code.slice(Math.max(0, at - 4096), at);
+      const events = [...before.matchAll(new RegExp('return ' + fn.replace(/\$/g, '\\$') + '\\(t,n\\.[\\w$]+\\),', 'g'))];
+      if (events.length !== 1) return { matches: events.length };
+      const event = events[0][0], start = at - before.length + events[0].index;
+      code = code.slice(0, start) + event.slice(0, -2) + ',!0),' + code.slice(start + event.length);
+      return { matches: 1, code: code.replace(head, () => `function ${fn}(t,n,tkServer){window.__tkHud&&window.__tkHud.odCharge(n,t.${rate},tkServer),t.${charge}=n,`) };
     },
   },
   {
@@ -1347,6 +1354,42 @@ function garagePresetApi(code, { N, esc, one, keyNear, iter, hasNext, next, entr
   };
 }
 
+// Tab and the screen router share a module. Reuse Tab's own base-ID choices
+// and image getters there, including its default device. No hardcoded asset
+// hashes, garage access or need to have opened Tab before the battle ended.
+function endEquipmentIcons(code, { N, esc, one, loop }) {
+  const fields = name => {
+    const start = code.indexOf(`"${name} ["`);
+    if (start < 0) return {};
+    const body = code.slice(start, start + 500).split('"]"}')[0];
+    return Object.fromEntries([...body.matchAll(/"(\w+) = "\+(?:[\w$]+\()?this\.([\w$]+)/g)].map(m => [m[1], m[2]]));
+  };
+  const { resistanceProperty: type, resistanceInPercent: amount } = fields('TankResistance');
+  if (!type || !amount) return '';
+  const icon = one(`"url\\("\\+(${N}\\.${N})\\(${N}\\.${esc(type)}\\)\\+"\\)"`);
+  if (!icon) return '';
+  const tab = code.slice(icon.index, icon.index + 8000);
+  const tank = fields('TankInfoCC');
+  const part = name => {
+    const base = tank[name + 'BaseId'], device = tank[name + 'DeviceId'];
+    if (!base || !device) return '';
+    // Tab's local variable names can change even between two builds with
+    // identical game data. Capture each binding and verify its repeated uses.
+    const choice = test => `${N}\\(${test},${N}\\(\\)\\.${N}\\)\\?${N}\\(\\):`;
+    const image = new RegExp(`\\.${esc(base)};null==(?<item>${N})\\|\\|${N}\\(${N},new ${N}\\(${N}\\(\\((?<expr>(?<out>${N})=`
+      + choice(`(?<test>${N})=\\k<item>`) + `(?:${choice('\\k<test>')})+${N}\\(\\),${N}\\.${N}\\(\\k<out>\\))\\)\\)\\)\\)`, 'g');
+    const aug = new RegExp(`\\.${esc(device)};${N}\\(${N},new ${N}\\(${N}\\((?<expr>${N}\\(null==(?<id>${N})\\?new ${N}\\(-1,-1\\):\\k<id>\\))\\)\\)\\)`, 'g');
+    const images = [...tab.matchAll(image)], augs = [...tab.matchAll(aug)];
+    if (images.length !== 1 || augs.length !== 1) return '';
+    const { item, out, test, expr } = images[0].groups, { id, expr: deviceExpr } = augs[0].groups;
+    if (new Set([item, out, test, id, 'row']).size !== 5) return '';
+    return `if(a&&a.${base}!=null){try{(function(${item},${id}){var ${test},${out};row.${name}Device=String(${id});`
+      + `row.${name}Icon=(${expr});row.${name}DeviceIcon=${deviceExpr}})(a.${base},a.${device})}catch(_){}}`;
+  };
+  return part('weapon') + part('hull')
+    + `if(b){try{var mods=[];${loop('m', 'b', `mods.push({type:String(m.${type}),amount:m.${amount},icon:${icon[1]}(m.${type})});`)}row.modules=mods}catch(_){}}`;
+}
+
 /*
  * The current battle for the match history (window.__tkNav.matchSnap(store)): BattleStatistics (map,
  * mode, format, team scores, limit), BattleUsers (per player: name, clan, rank, team, GS and the
@@ -1399,9 +1442,19 @@ function matchApi(code, { N, esc, all, one, iter, hasNext, next, enumName, entri
     ? `garageScores:function(s){var u=s.bas_1.${slotMe};return u&&u.${Me.isUserPropertiesLoaded}?{total:u.${Me.gearScore},WEAPON:u.${Me.weaponGS},ARMOR:u.${Me.hullGS},`
       + `DRONE:u.${Me.droneGS},BAZOOKA:u.${Me.bazookaGS},modules:u.${Me.resistanceGS}}:null},`
     : '';
+  // The results board lacks Tab's equipment. Only resolve it on request,
+  // walking the full stats map (including players who left), never matchSnap.
+  const equipmentApi = U.tankInfo && U.tankResistance
+    ? `endEquipment:function(s){var F=s&&s.bas_1,U=F&&F.${slotU},out=[];if(!U||!U.${stats})return out;`
+      + `var t=U.${U.tankInfo},r=U.${U.tankResistance};`
+      + loop('p', `U.${stats}.${entries}()`, `var k=p.${key}(),a=t&&t.${get}(k),b=r&&r.${get}(k);`
+        + 'var row={id:String(k)};out.push(row);'
+        + endEquipmentIcons(code, { N, esc, one, loop }))
+      + 'return out},'
+    : '';
   // The online set and name map are replaced on roster changes. Reuse the
   // snapshot across score, clock and damage updates (including with Tab shut).
-  return meApi + gearApi + `awayRoster:function(s,r){var F=s.bas_1,S=F.${slotS},U=F.${slotU},W=F.${slotR};`
+  return meApi + gearApi + equipmentApi + `awayRoster:function(s,r){var F=s.bas_1,S=F.${slotS},U=F.${slotU},W=F.${slotR};`
     + `if(!S||!U||S.${isMM}||null==S.${S.battleId}||W&&W.${R.hasBattleResult})return null;`
     + `var id=S.${S.battleId},on=U.${U.onlineUsers},names=U.${uids};if(r&&r.battle===id&&r.on===on&&r.names===names)return r;`
     + `var pl=[];${loop('k', 'on', `pl.push({id:k,name:names.${get}(k)})`)}return{battle:id,on:on,names:names,players:pl}},`
@@ -3123,6 +3176,20 @@ const FRIEND_MENU_PATCHES = [{
     return { matches: 1, code: code.slice(0, at) + `if(window.__tkHud&&window.__tkHud.subKeep&&window.__tkHud.subKeep(${t}))return;` + code.slice(at) };
   },
 }, {
+  // The game's normal frame interval is 1 / settings.fps. Leave its away
+  // interval, timing accumulator and requestAnimationFrame loop untouched.
+  id: 'lobbyFps',
+  label: 'Reduce lobby rendering behind replays',
+  apply(code) {
+    const re = /,[\w$]+=[\w$]+\?[\w$]+\(\)\.[\w$]+:(?<time>[\w$]+)\(1\/(?<fps>(?<settings>[\w$]+)\.[\w$]+)\),[\w$]+=\k<time>\(\k<settings>\.[\w$]+\?0:-1\/60\);if\(/g;
+    const hits = [...code.matchAll(re)];
+    if (hits.length !== 1) return { matches: hits.length };
+    const { fps } = hits[0].groups;
+    const at = hits[0].index + hits[0][0].indexOf('1/') + 2;
+    const rate = `(window.__tkHud&&window.__tkHud.lobbyFps?window.__tkHud.lobbyFps(${fps}):${fps})`;
+    return { matches: 1, code: code.slice(0, at) + rate + code.slice(at + fps.length) };
+  },
+}, {
   /*
    * Darker background (0.2.19, his wish: "i don't really like that blue"): the game's blue gradient behind the lobby's
    * screens (battle list, settings, garage ...) is one fixed text, used by about a dozen of its styles. Its two colours
@@ -4489,6 +4556,34 @@ const REPLAY_PATCHES = [{
     return { matches: 1, code: code.slice(0, at) + code.slice(l[0].index + l[0][0].length) };
   },
 }, {
+  // The active and passive emote handlers wait for the sprite and sound,
+  // but the next handler (hide passive) runs immediately. Guard the tank's
+  // delayed delivery only. The active emote's chat message stays independent.
+  id: 'replayEmote',
+  optional: true,
+  apply(code) {
+    const data = [...code.matchAll(/"EmojiData \[";return[^;]{0,80}"displayDurationMs = "\+this\.([\w$]+)\.toString\(\)/g)];
+    if (data.length !== 1) return { matches: data.length, missing: 'emoji duration' };
+    const W = '[\\w$]+';
+    const pattern = new RegExp(
+      '(?<active>(?<load>' + W + ')\\(0,(?<assets>' + W + ')\\(0,n\\),\\(r=' + W + ',e=t,u=n,s=this,function\\(\\)\\{return r\\.' + W + '\\(' + W + '\\(e\\.(?<id>' + W + ')\\(\\),u\\)\\),)' +
+      '(?<showA>(?<post>' + W + ')\\(s,e,new ' + W + '\\(s\\.(?<distance>' + W + '),u\\)\\))' +
+      '(?<between>,(?<unit>' + W + ')\\}\\)\\)\\},(?<proto>' + W + '\\(' + W + '\\))\\.' + W + '=function\\(t,n\\)\\{if\\(!this\\.[^;]{1,90}\\)return \\k<unit>;var i,r,e;)' +
+      '(?<passive>\\k<load>\\(0,\\k<assets>\\(0,n\\),\\(i=this,r=t,e=n,function\\(\\)\\{return )' +
+      '(?<showP>\\k<post>\\(i,r,new ' + W + '\\(i\\.\\k<distance>,e\\)\\))' +
+      '(?<hide>,\\k<unit>\\}\\)\\)\\},\\k<proto>\\.' + W + '=function\\(t\\)\\{)(?=\\k<post>\\(this,t,' + W + '\\)\\})', 'g');
+    const hits = [...code.matchAll(pattern)];
+    if (hits.length !== 1) return { matches: hits.length };
+    const { active, id, showA, between, passive, showP, hide } = hits[0].groups;
+    const hook = 'window.__tkRpEmote';
+    const begin = flag => `var tkShow=${hook}&&${hook}(t.${id}(),n.${data[0][1]},${flag});`;
+    const check = '(!tkShow||tkShow())&&';
+    const replacement = begin('false') + active + check + showA + between + begin('true') + passive + check + showP + hide +
+      `${hook}&&${hook}(t.${id}());`;
+    const at = hits[0].index;
+    return { matches: 1, code: code.slice(0, at) + replacement + code.slice(at + hits[0][0].length) };
+  },
+}, {
   /*
    * The kill feed (canvas HUD element "ActionLog") was empty after every jump back: its number of lines is 0 until it's laid out the first time, and what it draws
    * first throws away every line above that number. A battle built again runs undrawn to the jump's place: all the kills fed on the way went at the first picture.
@@ -4689,7 +4784,7 @@ function replayScript(original) {
     }
     return { code, failed, slow, why, hud: !skip.includes('all') };
   };
-  const full = build(['replayRec', 'recTank', 'recWho', 'recReload', 'recAim', 'recDot']);
+  const full = build(['replayRec', 'recTank', 'recWho', 'recReload', 'recAim', 'recDot', 'lobbyFps']);
   return full.failed.length ? build(['all']) : full;
 }
 

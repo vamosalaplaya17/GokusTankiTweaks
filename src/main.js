@@ -62,7 +62,7 @@ const DEFAULT_SETTINGS = {
   vsync: true,
   custom: false,          // "Custom battle interface" switch (off = game untouched)
   preset: 'normal',       // id of the active preset ('normal', 'centered' or one of your own)
-  presets: null,          // { id: P }, P = { name, base: 'normal'|'centered', hidden: {id: true}, layout: {id: {...}}, radar }
+  presets: null,          // { id: P }, P = { name, base: 'normal'|'centered', hidden: {id: true}, layout: {id: {...}}, radar, tab }
   toolbar: null,          // editor toolbar position { x, y }, null = top center
   menu: null,             // F8 menu position { x, y }, null = centered
   copyButtons: true,      // copy buttons next to chat log messages
@@ -139,7 +139,8 @@ const DEFAULT_SETTINGS = {
   accListH: null,        // the account switcher's list height, dragged at its bottom edge (px; 0.2.18)
   blBarPos: null,        // where the in-battle battle list's bottom bar was dragged to ({ x, y } of the window, its centre; 0.2.18)
   skipStart: true,       // skip the "press any button to start" screen (next start)
-  tabHide: {},            // Tab statistics columns turned off: { gs, device, defence, score, kd, kdr (the client's K/D) }
+  tabHide: {},            // Standard interface and starting values for older HUDs. Custom HUDs have their own tab settings.
+  resultColumns: {},      // Follow Tab and show rewards unless this HUD has custom results.
   flagMessages: true,     // battle messages when a flag is taken, dropped or returned
   flagSec: null,          // seconds each flag message stays ({ taken, dropped, returned }, 1-5)
   ctfBlink: true,         // CTF score: number and box blink along with the flag
@@ -161,9 +162,19 @@ const DEFAULT_SETTINGS = {
 
 const settingsFile = () => path.join(app.getPath('userData'), 'hud-settings.json');
 
+// Read the old combined augment switch before defaults supply tabHide.
+// An existing map, even {}, records newer choices. Drop the old switch
+// here so merging later page saves cannot bring it back on the next load.
+function migrateTabSettings(client) {
+  if (!client || !Object.hasOwn(client, 'tabAlterations')) return client;
+  const { tabAlterations, ...out } = client;
+  if (tabAlterations === false && !Object.hasOwn(out, 'tabHide')) out.tabHide = { device: true, defence: true };
+  return out;
+}
+
 function loadSettings() {
   const saved = disk.read(settingsFile(), (d) => !!d && typeof d === 'object' && !Array.isArray(d));
-  return { ...structuredClone(DEFAULT_SETTINGS), ...(saved || {}) };
+  return { ...structuredClone(DEFAULT_SETTINGS), ...migrateTabSettings(saved) };
 }
 
 let settings = null;
@@ -224,7 +235,7 @@ const LEARNT_KEYS = ['playTiles', 'listTabs', 'modeNames', 'garageTabNames', 'me
 let profiles = null;
 const profileAcks = new Map();
 const freshClient = (c) => {
-  const out = { ...structuredClone(DEFAULT_SETTINGS), ...structuredClone(c || {}) };
+  const out = { ...structuredClone(DEFAULT_SETTINGS), ...structuredClone(migrateTabSettings(c || {})) };
   for (const k of DEVICE_KEYS) delete out[k];
   return out;
 };
@@ -381,7 +392,9 @@ function partsOf(p) {
   const c = p.client || {}, g = Object.keys(p.game || {});
   // (HUD layouts: your own presets, and Normal / Centered only once changed: they're always there)
   const used = (id, x) => !['normal', 'centered'].includes(id)
-    || !!(x && ((x.hidden && Object.values(x.hidden).some(Boolean)) || (x.layout && Object.keys(x.layout).length) || x.radar));
+    || !!(x && ((x.hidden && Object.values(x.hidden).some(Boolean)) || (x.layout && Object.keys(x.layout).length) || x.radar))
+    || Object.values(x?.tab?.tabHide || {}).some(Boolean) || Object.keys(x?.tab?.resultColumns || {}).length > 0
+    || x?.tab?.battleTimer === false || x?.tab?.tabSides === true || x?.tab?.tabAway === false;
   return SHARE_PARTS.map((x) => ({
     id: x.id, label: x.label,
     n: x.id === 'hud' ? Object.entries(c.presets || {}).filter(([id, v]) => used(id, v)).length : x.id === 'battlePresets' ? (c.battlePresets || []).length
@@ -431,7 +444,7 @@ function importCode(code) {
     : PART_IDS.filter((x) => !(x in GAME_GROUPS) || Object.keys(game).some((k) => gamePart(k) === x));
   if (!parts.length) return 'That profile code is empty';
   const name = String(d.name || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40) || 'Imported';
-  return { name, parts, client: cleanCodeClient(d.client), game };
+  return { name, parts, client: cleanCodeClient(migrateTabSettings(d.client)), game };
 }
 /*
  * A code's client settings (codes come from other people; 0.1.235): only settings the client has (DEFAULT_SETTINGS,
@@ -1017,9 +1030,11 @@ function createWindow(acc = null) {
     log(`made-up players: ${require('../scripts/fake-players.js').sizes(process.argv.slice(1)).join(' v ')}`);
   }
   contents.on('did-finish-load', () => {
+    if (win.isDestroyed()) return;
+    const focused = BrowserWindow.getFocusedWindow();
+    syncReplayFocus(win, !!focused && replayWindow.is(focused), true);
     if (!keepFs) return;
     keepFs = false;
-    if (win.isDestroyed()) return;
     if (!win.isFullScreen()) win.setFullScreen(true);
     // (the element the game had in fullscreen, noted by preload.js; the page itself if unknown)
     contents.executeJavaScript(`(() => { const s = sessionStorage.getItem('tk-fs-el');
@@ -1778,10 +1793,15 @@ const replayShelfApi = {
   gone: () => replayDirGone(),
 };
 const replayLimit = new Map(); // (webContents id -> bytes, its settings' as the recording began)
-/** The HUD a battle is played with, for its replay (replay-window.js hudOf): custom on / off, the active preset's id and the preset itself (~1 KB). */
+/** Keep the active HUD preset and Tab choices from the start of this round. */
 function hudNow(s) {
   const p = s && s.presets && typeof s.preset === 'string' && Object.prototype.hasOwnProperty.call(s.presets, s.preset) ? s.presets[s.preset] : null;
-  return s && s.custom && p ? { custom: true, preset: s.preset, data: p } : { custom: false };
+  const hud = s && s.custom && p ? { custom: true, preset: s.preset, data: { ...p } } : { custom: false };
+  // Keep the existing replay format, with only the playback switches in hud.tab.
+  if (hud.custom) delete hud.data.tab;
+  const tab = replayFiles.hudTabSettings(s);
+  if (tab) hud.tab = tab;
+  return hud;
 }
 ipcMain.on('tk:replay-data', (e, d) => {
   if (!fromGame(e)) return;
@@ -1883,7 +1903,10 @@ ipcMain.handle('tk:replay-keys', (e, shown) => {
 /** The match history is open: what takes long when a replay opens is made ready (the newest one's game script, the game's page). */
 function replayReady() {
   try {
-    const name = replayFiles.read(fs.readFileSync(replays.newest())).meta.script;
+    // History only needs the game build. Unpack the battle when Play is pressed.
+    const file = replays.newest();
+    if (!file) return;
+    const name = replayFiles.metaOf(file).meta.script;
     if (!replayWindow.SCRIPT.test(String(name))) return;
     replayWindow.prepare();
     replayCode.code(name).catch(() => {}); // (said when it's played)
@@ -1928,6 +1951,9 @@ const replayCtx = (wc) => {
   return { log, from: BrowserWindow.fromWebContents(wc), spotifyInput: replaySpotifyInput, spotifyAction: spotify.replayAction,
     players: (action, players) => replayPlayers(wc, action, players),
     icon: keptIcon(), game: replayGame(wc), script: replayCode.code, client: replayClient(wc),
+    // Load or patch the selected local build while its tape is being prepared.
+    // A missing build still goes through the manager's availability check.
+    warm: name => { if (replayCode.archived(name)) replayCode.code(name).catch(() => {}); },
     shelf: { ...replayShelfApi, list: () => shelfList.list(8, account), get limit() { return REPLAY_MAX[replayKeepNow().max]; } } }; // (as it is when the list is asked for: F8 may change it while the window is open)
 };
 // The main menu's REPLAYS (stage 6): the replay window with the manager's panel, no replay yet
@@ -2307,13 +2333,23 @@ ipcMain.on('tk:attention', (e, what) => {
  * counts as the game window it was opened from (the last one in front).
  */
 let frontGame = null;
+// A reloaded page starts with its normal frame limit. Only tell it about
+// a focused replay or a change back to the regular lobby.
+function syncReplayFocus(w, on, loaded = false) {
+  if (loaded) w.__tkReplayFront = false;
+  if (!!w.__tkReplayFront === on) return;
+  w.webContents.send('tk:replay-front', on);
+  w.__tkReplayFront = on;
+}
 function awayMute() {
   const focused = BrowserWindow.getFocusedWindow();
   const isGame = (w) => !!w && !w.isDestroyed() && partOfWc.has(w.webContents.id);
   if (isGame(focused)) frontGame = focused;
-  const front = isGame(focused) ? focused : focused && !replayWindow.is(focused) ? frontGame : null; // (a replay has sound of its own)
+  const replayFront = !!focused && replayWindow.is(focused);
+  const front = isGame(focused) ? focused : focused && !replayFront ? frontGame : null; // (a replay has sound of its own)
   for (const w of BrowserWindow.getAllWindows()) {
     if (!isGame(w)) continue;
+    syncReplayFocus(w, replayFront);
     const mute = settingsFor(w.webContents).muteAway === true && w !== front;
     if (w.webContents.isAudioMuted() !== mute) { w.webContents.setAudioMuted(mute); log(`sound ${mute ? 'muted' : 'on'}${w.__tkAcc ? ` (${w.__tkAcc})` : ''}`); }
   }

@@ -540,6 +540,53 @@ test('import from the main account: refused without one / on itself / without it
   } finally { s.cleanup(); }
 });
 
+test('legacy Tab switches migrate per profile and showing both augments survives a save and reload', () => {
+  const list = [
+    { id: '1', client: { tabAlterations: false } },
+    { id: '2', client: { tabAlterations: false, tabHide: {} } },
+    { id: '3', client: { tabAlterations: false, tabHide: { device: true, totals: true } } },
+    { id: '4', client: { tabAlterations: true } },
+  ];
+  const s = main({ files: { 'profiles.json': { last: KEY, accounts: { [KEY]: { active: '1', list } } } } });
+  let saved;
+  try {
+    const pg = s.page(1);
+    const start = s.send('tk:settings-get', pg, { hash: null, game: {} });
+    assert.deepEqual(start.settings.tabHide, { device: true, defence: true });
+    assert.ok(!('tabAlterations' in start.settings));
+    s.send('tk:settings-set', pg, { tabHide: {} }, { key: KEY, pid: '1' });
+    saved = s.saved();
+    const clients = saved.accounts[KEY].list.map(p => p.client);
+    assert.deepEqual(clients.map(c => c.tabHide), [{}, {}, { device: true, totals: true }, {}]);
+    assert.ok(clients.every(c => !('tabAlterations' in c)));
+  } finally { s.cleanup(); }
+  const next = main({ files: { 'profiles.json': saved } });
+  try {
+    const start = next.send('tk:settings-get', next.page(1), { hash: null, game: {} });
+    assert.equal(start.pid, '1');
+    assert.deepEqual(start.settings.tabHide, {});
+    assert.ok(!('tabAlterations' in start.settings));
+  } finally { next.cleanup(); }
+});
+
+test('legacy Tab settings from the device and profile codes respect newer column choices', () => {
+  const s = main({ files: { 'hud-settings.json': { tabAlterations: false } } });
+  try {
+    const pg = s.page(1);
+    const start = s.send('tk:settings-get', pg, { hash: null, game: {} });
+    assert.deepEqual(start.settings.tabHide, { device: true, defence: true });
+    s.send('tk:settings-set', pg, { tabHide: { defence: true } });
+    s.flush();
+    const stored = s.read('hud-settings.json');
+    assert.deepEqual(stored.tabHide, { defence: true });
+    assert.ok(!('tabAlterations' in stored));
+    const fromCode = client => s.fns.importCode(code({ v: 1, parts: ['features'], client })).client;
+    assert.deepEqual(fromCode({ tabAlterations: false }), { tabHide: { device: true, defence: true } });
+    assert.deepEqual(fromCode({ tabAlterations: false, tabHide: {} }), { tabHide: {} });
+    assert.deepEqual(fromCode({ tabAlterations: 'false' }), {});
+  } finally { s.cleanup(); }
+});
+
 test('profiles.json from older versions or broken: read as far as it goes, defaults for new settings, never a crash', async () => {
   const files = {
     'profiles.json': {

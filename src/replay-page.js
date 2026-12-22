@@ -423,6 +423,26 @@ function aliveAt(id, ms) {
 // (patch replayBlow: a critical kill takes the tank's turret off a moment later, by the game's clock. A jump gives the game a kill and the tank's return in one step: the
 // turret of the tank that's back went, for good (his report 2026-12-09). Never off a tank that's alive where the tape is; any other time as the game does it)
 window.__tkRpBlow = (id) => { try { return aliveAt(idOf(id), pos()) !== true; } catch (e) { return true; } };
+// A seek can cover many seconds before a sprite finishes loading. The game's
+// hide message only removes a sprite already on screen. Remember which request
+// is still current for each tank, using the packet time even in a big step.
+const pendingEmotes = new Map();
+window.__tkRpEmote = (id, duration, passive) => {
+  const key = idOf(id);
+  if (passive == null) {
+    if (pendingEmotes.get(key)?.passive) pendingEmotes.delete(key);
+    return;
+  }
+  const request = { passive };
+  pendingEmotes.set(key, request);
+  const at = tape.ms[next - 1] ?? pos(), ms = Number(duration);
+  return () => {
+    if (pendingEmotes.get(key) !== request) return false;
+    pendingEmotes.delete(key);
+    const now = pos(), life = LIVES.get(key);
+    return (!(ms > 0) || now < at + ms) && (!life || lifeIndex(life, at) === lifeIndex(life, now));
+  };
+};
 const AGAIN = [12000, 9000, 6000, 3000]; // (ms before a jump's goal: what a tank that stands said last, once more each time)
 let speed = 1, paused = false, dead = false, goal = null, deep = false, jumping = false, hush = false, skipped = false, built = null, heard = null, fxOff = false;
 // (patch replayFx: no smoke, dust or sparks are born for what nobody sees. Every shot's and hit's were most of a long jump's frames, and none lives as long as the last KEEP ms, which get all of theirs)
@@ -520,6 +540,7 @@ const battleCanvas = () => document.querySelector && document.querySelector('.Ba
  */
 async function again() {
   const old = battle, seen = battleCanvas(), t = real.now();
+  pendingEmotes.clear();
   window.__tkRpAgain = 1; window.__tkRpTank = 0; window.__tkRpFade = null; raw = true; teamUp = teamHid = false; window.__tkRpChats = []; // (__tkRpChats: the chat elements of the battle that goes, patch replayTeamChat)
   tanks.clear(); guns.clear(); alive = chase = null; asked.at = -1e9;
   running = false; over = false; battle = null; started = null; stood = null; standAt = 0; next = 0; skipped = false; lost = -Infinity; loaded.clear();
@@ -637,7 +658,7 @@ function cut(all = false) {
   for (const n of KSC.nodes) n.remove();
   KSC.nodes = []; KSC.have.clear();
   if (!reel) return;
-  reel.bytes = 0; reel.wait.clear(); reel.dirty = true; // (dirty: the next picture's HUD is copied anew, with its rules)
+  reel.bytes = 0; reel.wait.clear(); reel.dirty = true; reel.copies?.clear(); // copy the HUD and its rules anew
   if (!all) return;
   for (const x of [reel.enc, reel.dec]) { try { if (x) x.close(); } catch { /* closed itself */ } }
   if (reel.watch) reel.watch.disconnect();
@@ -744,6 +765,41 @@ function moving() {
   }
   return out;
 }
+// A pulsing flag changes opacity on nearly every frame. Reuse the unchanged
+// parts of the HUD across preview frames instead of cloning the entire battle
+// UI for each pulse. Only the current reel holds references to live elements.
+function filmHud(r) {
+  if (!r.watch) {
+    r.copies = new Map();
+    r.invalidate = changes => {
+      r.dirty = true;
+      for (const el of r.copies.keys()) {
+        if (changes.some(m => el.contains(m.target) ||
+            (m.type === 'childList' && [...m.removedNodes].some(n => n.contains(el))))) r.copies.delete(el);
+      }
+    };
+    r.watch = new MutationObserver(r.invalidate);
+    r.watch.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+  }
+  const pending = r.watch.takeRecords();
+  if (pending.length) r.invalidate(pending);
+  if (!r.dirty) return r.hud;
+  const copies = new Map(), changed = [];
+  for (const el of hudParts()) {
+    let node = r.copies.get(el);
+    if (!node) {
+      node = el.cloneNode(true);
+      node.removeAttribute('data-tk-live');
+      changed.push({ node });
+    }
+    copies.set(el, node);
+  }
+  keepStyles(changed);
+  r.copies = copies;
+  r.dirty = false;
+  r.hud = Array.from(copies, ([el, node]) => ({ body: el.parentElement === document.body, node }));
+  return r.hud;
+}
 /**
  * Keeps the picture just drawn (only right after it: then it's gone from the canvas). whole: as it is, not as a video (at a jump's end: the graphics card's
  * encoder sometimes took half a second per picture there, for 30 s).
@@ -760,11 +816,10 @@ function shoot(whole = false, old = null) {
   if (old && r.enc.encodeQueueSize > 6) return;
   if (!whole && r.enc.encodeQueueSize > 6) { r.full = r.full || real.now(); if (real.now() - r.full > 1500) { say('film', 'the encoder stands still'); cut(true); } return; }
   if (!whole) r.full = 0;
-  if (!r.watch) { r.watch = new MutationObserver(() => { r.dirty = true; }); r.watch.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true }); }
-  if (r.watch.takeRecords().length || r.dirty) { r.dirty = false; r.hud = hudParts().map((e) => { const node = e.cloneNode(true); node.removeAttribute('data-tk-live'); return { body: e.parentElement === document.body, node }; }); keepStyles(r.hud); }
+  const hud = filmHud(r);
   // (body: one of the client's in the page's body, else beside the battle's canvas: that one is another after the battle was built anew)
   const key = whole || !last || r.key || last.group.whole || last.group.list.length >= FILM.group, group = key ? { list: [], pics: null, ready: false, whole } : last.group;
-  const f = { t, n: r.n++ * 16667, group, chunk: null, hud: r.hud, moving: moving(), eye: spot ? { p: [...spot.p], r: [...spot.r] } : who && seen };
+  const f = { t, n: r.n++ * 16667, group, chunk: null, hud, moving: moving(), eye: spot ? { p: [...spot.p], r: [...spot.r] } : who && seen };
   if (whole) { group.pics = new Map(); window.createImageBitmap(c, 0, 0, w, h).then((p) => { group.pics.set(f.n, p); group.ready = true; if (group.over) p.close(); }, (e) => oops('film', e)); group.list.push(f); film.push(f); return; }
   const v = new window.VideoFrame(c, { timestamp: f.n, alpha: 'discard', visibleRect: { x: 0, y: 0, width: w, height: h } });
   r.wait.set(f.n, f);
@@ -1036,7 +1091,8 @@ function motionSpeed(a, b, left, right) {
 /**
  * M = the times, C = `w` numbers each. Older files omit unchanged samples
  * at ~20 Hz. Adaptive poses repeat the last stationary frame on departure.
- * -> f(t) = the numbers at `t` ms, a curve through the points. angle(j): number j goes round. place: the first three are one. cuts: ms at which it was put
+ * -> f(t) = the numbers at `t` ms, a curve through the points. angle(j): number j goes round. place: the first three are one position, or a derived
+ * track can use the original position's far(a, b) test. cuts: ms at which it was put
  * somewhere else, however near (the own tank killed, back): a standing gap with one in it is no way from one place to the other.
  */
 function track(M, C, w, angle = () => false, place = true, cuts = null, adaptive = false) {
@@ -1049,7 +1105,8 @@ function track(M, C, w, angle = () => false, place = true, cuts = null, adaptive
       for (let j = 0; j < w; j++) if (v(k, j) !== v(k + 1, j)) { cut[k] = 1; break; }
     }
   }
-  const far = (a, b) => cut[a] === 1 || (place && Math.hypot(v(b, 0) - v(a, 0), v(b, 1) - v(a, 1), v(b, 2) - v(a, 2)) > CUT);
+  const far = (a, b) => cut[a] === 1 || (typeof place === 'function' ? place(a, b) :
+    place && Math.hypot(v(b, 0) - v(a, 0), v(b, 1) - v(a, 1), v(b, 2) - v(a, 2)) > CUT);
   const turn = (d, j) => (angle(j) ? d - 2 * Math.PI * Math.round(d / (2 * Math.PI)) : d);
   const near = (k) => k >= 0 && k + 1 < n && M[k + 1] > M[k] && M[k + 1] - M[k] < HOLD && !far(k, k + 1);
   let i = 0;
@@ -1083,6 +1140,7 @@ function track(M, C, w, angle = () => false, place = true, cuts = null, adaptive
   };
   // (is it known where it was then? Not before the first point, nor between its death and where it came back)
   f.knows = (t) => { seek(t); return n > 0 && t >= M[0] && !(i + 1 < n && t > M[i] + 60 && far(i, i + 1)); };
+  f.far = far;
   return f;
 }
 const camOwn = track(tape.camMs, tape.cam, 6, (j) => j > 2, true, null, tape.adaptive);
@@ -1094,7 +1152,9 @@ const tankAt = track(tape.tankMs, tape.tank, 9, (j) => j > 6, true, tape.tankCut
 /*
  * The camera goes ROUND his tank (it follows the turret): seen from the tank, turned with the camera, it stands almost still. A fast turn is up to 44 degrees between two points
  * (his flick at 1:43.3 of the matchmaking file, his report 2026-12-09 "the camera is somehow turning in a glitchy way"): a curve through the places cut across the circle
- * (90 units inside it) while the direction turned on its own, and the tank swung on the screen. So where his tank is known: the place as the tank's + that one, turned.
+ * (90 units inside it) while the direction turned on its own, and the tank swung on the screen. On turns, interpolate the camera around the tank.
+ * At a wall the hull can stop or bounce while the camera coasts. The adaptive slope limiter brakes the pivot and its offset independently,
+ * adding a false stop. Use the recorded camera directly on straight runs. Older files use ordinary cubic slopes and keep their orbit.
  */
 /** His usual field of view (the zoom most often recorded): another player's eyes and the spectator's have it, not his scope's or his zoom. null: none recorded, the game's. */
 const FOV = (() => {
@@ -1110,22 +1170,34 @@ const turnZ = (x, y, a) => [x * Math.cos(a) - y * Math.sin(a), x * Math.sin(a) +
 // Adding its independently timed motion back would shake the view in that gap.
 // A turn around the vertical axis never changes the recorded camera height.
 const camRel = (() => {
-  const n = tape.camMs.length, c = tape.cam, out = new Float32Array(n * 4).fill(NaN);
+  const n = tape.camMs.length, c = tape.cam, out = new Float32Array(n * 5).fill(NaN);
   for (let k = 0; k < n; k++) {
-    const t = tape.camMs[k];
+    const t = tape.camMs[k], i = k * 5, yaw = c[k * 6 + 5];
     if (!tankAt.knows(t)) continue;
-    const p = tankAt(t), [x, y] = turnZ(c[k * 6] - p[0], c[k * 6 + 1] - p[1], -c[k * 6 + 5]);
-    out.set([x, y, p[0], p[1]], k * 4);
+    const p = tankAt(t), [x, y] = turnZ(c[k * 6] - p[0], c[k * 6 + 1] - p[1], -yaw);
+    out.set([x, y, p[0], p[1], tape.adaptive ? 0 : 1], i);
+    if (!tape.adaptive || !k || !Number.isFinite(out[i - 1]) || camOwn.far(k - 1, k)) continue;
+    // How far would a straight chord cut inside this turn? Blend from one
+    // camera position step (0.5) to the recorder's tolerance (1.5). Share
+    // the weight at both ends so the transition also follows the curve.
+    const halfTurn = (yaw - c[k * 6 - 1]) / 2;
+    const inset = Math.hypot(x, y) * (1 - Math.abs(Math.cos(halfTurn)));
+    const weight = Math.max(0, Math.min(1, inset - 0.5));
+    out[i - 1] = Math.max(out[i - 1], weight);
+    out[i + 4] = weight;
   }
-  return track(tape.camMs, out, 4, undefined, false, null, tape.adaptive);
+  return track(tape.camMs, out, 5, undefined, camOwn.far, null, tape.adaptive);
 })();
 function camAt(t) {
   const c = camOwn(t);
   if (!c || !tankAt.knows(t)) return c;
   const o = camRel(t);
-  if (!o || !o.every(Number.isFinite)) return c; // (no tank at one of the points it's made of)
+  if (!o || o[4] <= 0 || !o.every(Number.isFinite)) return c;
+  const weight = Math.min(1, o[4]);
   const [x, y] = turnZ(o[0], o[1], c[5]);
-  return [o[2] + x, o[3] + y, c[2], c[3], c[4], c[5]];
+  c[0] += weight * (o[2] + x - c[0]);
+  c[1] += weight * (o[3] + y - c[1]);
+  return c;
 }
 const now = () => (started == null ? null : atStand(frameAt) - started);
 /*
@@ -1331,7 +1403,7 @@ let own = null; // (the own tank in this frame)
 (function clientHud() {
   const C = T && T.client;
   if (!C || !C.code) return;
-  const answers = { 'tk:version': C.version, 'tk:settings-get': { settings: C.settings, game: null, key: null, pid: null } };
+  const answers = { 'tk:version': C.version, 'tk:settings-get': { settings: C.settings, replay: true, game: null, key: null, pid: null } };
   let told = 0;
   const ipc = {
     sendSync: (ch) => (ch in answers ? answers[ch] : null),
@@ -2359,6 +2431,13 @@ function key(e) {
   if (VIEWS[e.code]) { if (!e.repeat) setEyes(VIEWS[e.code]); return; } // (without the bar)
   if (e.code === 'F4') { if (!e.repeat && !e.altKey && playing && !dead) { const on = !auto; setAuto(on); hint(`Auto switch ${on ? 'on' : 'off'}`); } return; }
   if (e.code === 'F6' || e.code === 'F7') { next_(e.code === 'F6' ? -1 : 1); return; }
+  if (e.code === 'F8' && bar?.tab && playing && !dead && !e.repeat && !e.altKey && !e.ctrlKey && !e.metaKey) {
+    endTurn();
+    wake();
+    if (menu === 'see' && bar.see.classList.contains('show-tab')) openMenu('');
+    else { displayPage(true); openMenu('see'); }
+    return;
+  }
   if (e.code === 'F3') { if (spot && !e.repeat) { setSmooth(!smooth); hint(`Smooth camera ${smooth ? 'on' : 'off'}`); } return; }
   if (e.code === 'KeyT') {
     if (!e.repeat && !e.altKey && !e.metaKey && (!e.ctrlKey || (spot && held.has('ControlLeft')))) timelineKey = 'tap';
@@ -2519,7 +2598,22 @@ svg { width: 16px; height: 16px; fill: currentColor; pointer-events: none }
 [data-do=mark] b.u::before, [data-do=mark] b.d::before { left: .5px; top: 3px; width: 9px; height: 8px; border-radius: 0; clip-path: polygon(50% 0, 100% 100%, 0 100%) } [data-do=mark] b.d::before { clip-path: polygon(0 0, 100% 0, 50% 100%) }
 .menu.marks .keys { margin-top: 5px; padding-top: 8px; border-top: 1px solid rgba(160,205,235,.14) } .menu.marks .keys.zoomkey { margin-top: 0; padding-top: 4px; border: 0 }
 /* One group for team-dependent settings, one for the entire replay. */
-.menu.see { right: 60px; width: 388px; padding: 14px 12px 12px }
+.menu.see { right: 60px; width: 388px; padding: 12px; max-height: calc(100vh - 120px); overflow: auto; scrollbar-width: thin }
+.see-pages { display: flex; padding: 3px; margin-bottom: 12px; border-radius: 10px; background: rgba(0,0,0,.26) }
+.see-pages [data-do] { flex: 1; height: 30px; border-radius: 7px; font-weight: 600; gap: 8px }
+.see-pages u { text-decoration: none; font-size: 10px; padding: 2px 4px; background: rgba(160,205,235,.14); border-radius: 4px }
+.see-pages [aria-pressed=true] { color: white; background: rgba(160,205,235,.16) }
+.see:not(.show-tab) .tab-settings, .see.show-tab .display-settings { display: none }
+.tab-settings .more { padding: 0; border: 0; grid-template-columns: repeat(2, minmax(0,1fr)) }
+.tab-settings .more [data-do] { font-size: 12px; gap: 4px; padding: 0 9px }
+.tab-settings .result-sync { margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(160,205,235,.14) }
+.result-sync [data-k=sync] { grid-column: 1 / -1 }
+.result-settings .tab-note { margin-bottom: 6px; color: #dcebf4; font-weight: 600 }
+@container (max-width: 380px) { .tab-settings .more { grid-template-columns: 1fr } }
+.tab-settings em { flex-shrink: 0 }
+.tab-note { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 10px 4px 0; color: #a7bed0; font-size: 12px }
+.tab-note [data-do] { padding: 5px 8px; border-radius: 6px; color: #76ff33 }
+.tab-note [aria-disabled=true] { opacity: .5; cursor: default; color: inherit; background: none }
 .grid { display: grid; grid-template-columns: 1fr 88px 88px; align-items: center; --ours: #7db4ff; --theirs: #ff8873 }
 .see.red .grid { --ours: #ff8873; --theirs: #7db4ff }
 .grid b { padding-bottom: 10px; font-weight: 600; font-size: 10px; letter-spacing: .07em; text-transform: uppercase; text-align: center; color: var(--ours) }
@@ -2536,10 +2630,10 @@ svg { width: 16px; height: 16px; fill: currentColor; pointer-events: none }
 [data-do=see].no { opacity: .3 }
 /* (what isn't about a team: under the table, two tiles side by side, each a switch; his picture 2026-12-10: single switches between the table's columns looked lost) */
 .more { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding-top: 10px; border-top: 1px solid rgba(160,205,235,.12) }
-.more [data-do=see] { justify-content: flex-start; gap: 8px; height: 36px; padding: 0 10px; border: 0; border-radius: 8px; white-space: nowrap; color: inherit; background: rgba(160,205,235,.065) }
+.more [role=switch] { justify-content: flex-start; gap: 8px; height: 36px; padding: 0 10px; border: 0; border-radius: 8px; white-space: nowrap; color: inherit; background: rgba(160,205,235,.065) }
 .more [data-k=radar] { grid-column: 1 / -1 }
 .more [data-k=radar].on svg { stroke: #76ff33 }
-.more [data-do=see]:hover { color: inherit; background: rgba(160,205,235,.13) } .more [data-do=see]:hover em { box-shadow: none }
+.more [role=switch]:hover { color: inherit; background: rgba(160,205,235,.13) } .more [role=switch]:hover em { box-shadow: none }
 .more svg { flex: none; width: 18px; height: 18px; fill: none; stroke: #9fc3da; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round }
 .more em { margin-left: auto }
 .menu.see .how { display: none } .menu.see.no .how { display: block; padding: 9px 8px 4px; border-top: 1px solid rgba(160,205,235,.1) }
@@ -2677,8 +2771,33 @@ function adjustSlider(e) {
   if (slide === 'volume') setVolume(Math.round(part(bar.level, e) * 100));
   else setSpeed(speedOf(part(bar.slide, e)));
 }
+// Tab and Results start from the recording. Their switches only affect this replay.
+function displayPage(tab) {
+  if (!bar.tab) return;
+  bar.see.classList.toggle('show-tab', tab);
+  bar.see.scrollTop = 0;
+  for (const x of bar.pages) x.setAttribute('aria-pressed', String((x.dataset.page === 'tab') === tab));
+}
+function drawTabSettings() {
+  // Keep the hidden result columns current when a synced Tab switch changes.
+  bar.boardChanged = false;
+  for (const { options, switches, reset } of bar.boards) {
+    const values = options.values(), synced = options.synced?.(), changed = options.changed();
+    if (options === bar.tab.results) bar.resultSettings.hidden = synced;
+    switches.forEach((x, i) => {
+      x.classList.toggle('on', values[i]);
+      x.setAttribute('aria-checked', String(values[i]));
+      if (options === bar.tab.results && options.items[i].key !== 'sync') x.setAttribute('aria-disabled', String(synced));
+    });
+    reset.setAttribute('aria-disabled', String(!changed));
+    if (changed) bar.boardChanged = true;
+  }
+  shown = '';
+}
 function buildBar() {
   if (!document.documentElement || bar) return;
+  const tab = window.__tkHud.replayTab, results = tab?.results;
+  const switches = (name, items) => items.map(({ key, label }) => `<div data-do="${name}-option" data-k="${key}" role="switch">${label}<em></em></div>`).join('');
   const host = document.createElement('div'), root = host.attachShadow({ mode: 'open' });
   root.innerHTML = `<style>${CSS}</style><div class="bar"><div data-do="play">${svg('pause', 'a')}${svg('play', 'b')}</div><div data-do="start">${svg('start')}</div>
 <div data-do="menu">${svg('cog')}<span></span></div><div data-do="volume" aria-label="Replay volume">${svg('speaker', 'a')}${svg('silent', 'b')}</div><div class="time at"></div><div class="line way"><i></i><i class="done"></i><p></p><q></q><b></b><s></s><div class="zoom"><span><u class="l"></u><u class="r"></u></span><em class="here on"></em><em class="cue"></em></div></div><div class="time all"></div>
@@ -2688,7 +2807,14 @@ function buildBar() {
 <div class="menu views"><div data-do="view" data-n="1">Player's view<u>F1</u></div><div data-do="view" data-n="2">Spectator<u>F2</u></div><div data-do="smooth"><span>Smooth camera</span><em></em><u>F3</u></div><div class="how">W A S D to fly<br>Left Ctrl up, left Shift down<br>Wheel for flight speed<br>T + wheel for playback speed<br>Drag to look around, Esc to stop</div></div>
 <div class="menu marks"><div class="whose"><span>Highlights</span><i></i></div>${MARKS.map(([k, text, mine], i) => `<div data-do="mark" data-k="${k}" class="${!mine && MARKS[i - 1][2] ? 'every' : ''}"><b class="${PIN_SHAPE[k] || ''}"></b><span>${text}</span><u></u><em></em></div>`).join('')}<div data-do="snap" class="every">${svg('snap')}<span>Snap to highlight</span><em></em></div><div class="keys"><span>Previous / next</span><u>\u2191</u><u>\u2193</u></div><div class="keys zoomkey"><span>Back to the marker</span><u>Backspace</u></div><div class="keys zoomkey"><span>Zoom the timeline</span><u>Alt + wheel</u></div><div class="keys zoomkey"><span>Move along it</span><u>Ctrl + wheel</u></div></div>
 <div class="menu players"><input type="text" placeholder="Search" maxlength="40" spellcheck="false" autocomplete="off"><div class="list"></div><div data-do="auto"><span>Auto switch</span><em></em><u>F4</u></div><div class="keys"><span>Previous / next</span><u>F6</u><u>F7</u></div></div>
-<div class="menu see${RAIL ? '' : ' no'}"><div class="grid"><b>Display</b><b>Your team</b><b>Enemy team</b>
+<div class="menu see${RAIL ? '' : ' no'}">
+${tab ? `<div class="see-pages"><div data-do="display-page" data-page="hud" role="button">HUD</div><div data-do="display-page" data-page="tab" role="button">Tab menu <u>F8</u></div></div>
+<div class="tab-settings"><div class="more">${switches('tab', tab.items)}</div>
+<div class="tab-note">Changes last until you leave this replay.<div data-do="tab-reset" role="button" aria-label="Reset Tab settings">Reset</div></div>
+${results ? `<div class="more result-sync">${switches('results', results.items.filter(it => it.key === 'sync'))}</div>
+<div class="result-settings"><div class="tab-note">Results<div data-do="results-reset" role="button" aria-label="Reset result settings">Reset</div></div>
+<div class="more">${switches('results', results.items.filter(it => it.key !== 'sync'))}</div></div>` : ''}</div>` : ''}
+<div class="display-settings"><div class="grid"><b>Display</b><b>Your team</b><b>Enemy team</b>
 ${[['hp', 'HP bar'], ['gun', 'Reload bar'], ['far', 'Unlimited draw distance']].map(([k, text]) => `<span>${k === 'far' ? svg('far') : `<i class="${k}"></i>`}${text}</span>
 ${['Your team', 'Enemy team'].map((team, s) => `<div data-do="see" data-k="${k}" data-s="${s}" role="switch" aria-label="${team} ${text}"><em></em></div>`).join('')}`).join('')}</div>
 <div class="how">Enemy HP and other players’ reload bars require Railgun Master.</div>
@@ -2696,7 +2822,7 @@ ${['Your team', 'Enemy team'].map((team, s) => `<div data-do="see" data-k="${k}"
   ['radar', 0, 'radar', 'Show radar'],
   ['info', 0, 'players', 'Player info'], ['info', 1, 'fps', 'FPS & ping'],
   ['hide', 0, 'chat', 'Hide chat'], ['hide', 1, 'tip', 'Hide tooltips'],
-].map(([k, s, n, text]) => `<div data-do="see" data-k="${k}" data-s="${s}" role="switch">${svg(n)}${text}<em></em></div>`).join('')}</div></div>
+].map(([k, s, n, text]) => `<div data-do="see" data-k="${k}" data-s="${s}" role="switch">${svg(n)}${text}<em></em></div>`).join('')}</div></div></div>
 <div class="menu volume"><div class="volume-row"><div data-do="mute" aria-label="Mute or restore replay audio">${svg('speaker', 'a')}${svg('silent', 'b')}</div><span>Volume</span><b></b></div><div class="line level"><i></i><i class="done"></i><b></b></div></div>
 <div class="menu speed"><div class="now"></div><div class="line slide"><i></i><i class="done"></i><b></b></div><div class="ends"><span>0.1x</span><span>1x</span><span>2x</span></div>
 <div class="speeds">${SPEEDS.map((x) => `<div data-do="speed" data-x="${x}">${x}x</div>`).join('')}</div><div class="how">T + wheel for playback speed</div><div class="pms">${[['auto', 'Autoplay'], ['repeat', 'Repeat'], ['shuffle', 'Shuffle']].map(([k, t]) => `<div data-do="pm" data-k="${k}"><span>${t}</span><em></em></div>`).join('')}</div></div>
@@ -2704,9 +2830,16 @@ ${['Your team', 'Enemy team'].map((team, s) => `<div data-do="see" data-k="${k}"
   const q = (s) => root.querySelector(s);
   bar = { host, root, who: q('[data-do=players]'), people: q('.menu.players'), search: q('input'), list: q('.list'), auto: q('[data-do=auto]'), listed: '', found: [], play: q('[data-do=play]'), at: q('.at'), all: q('.all'), line: q('.way'), done: q('.way .done'), pins: q('.way p'), pinSign: '', near: null, snap: null, downX: 0, star: q('[data-do=marks]'), hl: q('.menu.marks'), whose: q('.whose i'), rows: [...root.querySelectorAll('[data-do=mark]')], snapRow: q('[data-do=snap]'), zoom: q('.zoom'), thumb: q('.zoom span'), zoomL: q('.zoom .l'), zoomR: q('.zoom .r'), zoomNow: q('.zoom em.here'), zoomCue: q('.zoom em.cue'), cue: q('.way q'), pinView: '', knob: q('.way b'), tip: q('.way s'), button: q('[data-do=menu]'), label: q('[data-do=menu] span'),
     speaker: q('[data-do=volume]'), volume: q('.menu.volume'), mute: q('[data-do=mute]'), percent: q('.volume-row b'),
+    tab, pages: [...root.querySelectorAll('[data-do=display-page]')],
+    resultSettings: q('.result-settings'),
+    boards: [['tab', tab], ['results', results]].filter(([, options]) => options).map(([name, options]) => ({
+      options, switches: options.items.map(it => q(`[data-do=${name}-option][data-k="${it.key}"]`)), reset: q(`[data-do=${name}-reset]`),
+    })),
     level: q('.level'), levelDone: q('.level .done'), levelKnob: q('.level b'),
     shelfBtn: q('[data-do=shelf]'), pms: [...root.querySelectorAll('[data-do=pm]')], next: q('.next'), nextImg: q('[data-do=next] img'), nextName: q('[data-do=next] .nt i'), nextRun: q('.ring .run'), nextSign: '', right: -1,
     menu: q('.menu.speed'), gear: q('[data-do=set]'), see: q('.menu.see'), sees: [...root.querySelectorAll('[data-do=see]')], cam: q('[data-do=cam]'), views: q('.menu.views'), view: [...root.querySelectorAll('[data-do=view]')], smooth: q('[data-do=smooth]'), now: q('.menu.speed .now'), slide: q('.slide'), slideDone: q('.slide .done'), slideKnob: q('.slide b'), speeds: [...root.querySelectorAll('[data-do=speed]')] };
+  displayPage(false);
+  drawTabSettings();
   for (const r of bar.rows) { const c = PIN[r.dataset.k] ?? '#4aa3ff'; if (c) r.querySelector('b').style.setProperty('--c', c); } // (flags: as his team's look)
   if (bar.nextImg && bar.nextImg.addEventListener) bar.nextImg.addEventListener('error', () => { bar.nextImg.style.visibility = 'hidden'; });
   document.documentElement.append(host);
@@ -2903,6 +3036,7 @@ function mouse(k, e) {
   if (k === 'mousemove' || k === 'pointermove') { if (stays(e) || tab) return; wake(); } // (Tab: the bar would be over its last rows)
   if (!bar || !playing || dead) return;
   if (tab) { if (k === 'pointerdown') { pressed = false; openMenu(''); } if (k === 'click' && way.includes(tab)) follow(tabRow(way)); if (k !== 'pointerup') return; }
+  if (k === 'wheel' && menu === 'see' && way.includes(bar.see)) return true;
   if (menu === 'players' && (way.includes(bar.list) || way.includes(bar.search)) && ['wheel', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'mousemove', 'pointermove'].includes(k)) { inside = true; pressed = false; return true; }
   if (k === 'wheel') {
     if (!timelineKey && way.includes(bar.line) && !(e.buttons & 2) && (e.altKey || e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY))) {
@@ -2956,6 +3090,18 @@ function mouse(k, e) {
   if (b.dataset.do === 'cam') openMenu(menu === 'views' ? '' : 'views');
   if (b.dataset.do === 'players') openMenu(menu === 'players' ? '' : 'players');
   if (b.dataset.do === 'set') openMenu(menu === 'see' ? '' : 'see');
+  if (b.dataset.do === 'display-page') displayPage(b.dataset.page === 'tab');
+  if (b.dataset.do === 'tab-option' || b.dataset.do === 'results-option') {
+    const options = b.dataset.do === 'tab-option' ? bar.tab : bar.tab.results;
+    if (options.synced?.() && b.dataset.k !== 'sync') return;
+    options.toggle(b.dataset.k);
+    drawTabSettings();
+    if (b.dataset.k === 'sync' && !options.synced()) bar.resultSettings.scrollIntoView?.({ block: 'nearest' });
+  }
+  if (b.dataset.do === 'tab-reset' || b.dataset.do === 'results-reset') {
+    const options = b.dataset.do === 'tab-reset' ? bar.tab : bar.tab.results;
+    if (options.changed()) { options.reset(); drawTabSettings(); }
+  }
   if (b.dataset.do === 'marks') openMenu(menu === 'marks' ? '' : 'marks');
   if (b.dataset.do === 'mark') setMark(b.dataset.k, !MARK_ON[b.dataset.k]);
   if (b.dataset.do === 'snap') setSnap(!SNAP);
@@ -2978,7 +3124,7 @@ function draw() {
   roomStep();
   tellEsc();
   // (held up with T: not over Tab's last rows; the manager's panel open: up)
-  const on = playing && !dead && !gone && ((over && !view) || drag != null || !!slide || scroll || inside || menu === 'players' || (jumping && !hush) || real.now() - awake < 2500 || (pinned && !tabOpen()) || !!(shelf && shelf.isOpen()));
+  const on = playing && !dead && !gone && ((over && !view) || drag != null || !!slide || scroll || inside || menu === 'players' || menu === 'see' || (jumping && !hush) || real.now() - awake < 2500 || (pinned && !tabOpen()) || !!(shelf && shelf.isOpen()));
   barUp = on;
   if (on !== bar.host.hasAttribute('on')) bar.host.toggleAttribute('on', on);
   // (the mouse pointer: with the bar, and without it (put away) as long as the mouse moves)
@@ -3060,7 +3206,7 @@ function draw() {
   bar.who.classList.toggle('other', !!who || !!auto);
   bar.auto.classList.toggle('on', !!auto);
   bar.gear.classList.toggle('on', menu === 'see');
-  bar.gear.classList.toggle('other', JSON.stringify(SEE) !== SEE0);
+  bar.gear.classList.toggle('other', JSON.stringify(SEE) !== SEE0 || bar.boardChanged);
   bar.see.classList.toggle('on', menu === 'see');
   if (menu === 'see') bar.see.classList.toggle('red', (viewer() === 'foe') !== !!(T.legacy && tape.alfa));
   for (const x of bar.sees) {
@@ -3479,15 +3625,43 @@ function shelfMake(o) {
 .head { position:relative; z-index:5; flex:none; display:flex; flex-direction:column; gap:10px; padding:14px 13px 10px }
 .top,.shelfTitle,.currentMoments { display:flex; align-items:center }
 .top { position:relative; gap:4px }
-.shelfTitle { flex:1; gap:9px; color:white }
-.shelfTitle > svg { color:var(--green); width:21px; height:21px }
+.shelfTitle { flex:1; min-width:0; gap:9px; color:white }
+.shelfTitle > svg { flex:none; color:var(--green); width:21px; height:21px }
 .shelfTitle b { font-size:16px; font-weight:700; letter-spacing:.045em; text-transform:uppercase }
-.currentMoments { gap:6px; height:30px; margin-left:3px; padding:0 10px; border:var(--line); border-radius:8px;
+.types { position:relative; min-width:0 }
+[data-act=category] { display:flex; align-items:center; gap:6px; height:26px; max-width:100%; padding:0 9px 0 11px; border:var(--line);
+  border-radius:14px; background:#ffffff0b; color:#f1f5fb; font:600 12px Rubik,"Segoe UI",sans-serif }
+[data-act=category] span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+[data-act=category] svg { flex:none; width:12px; height:12px; color:var(--dim) }
+[data-act=category]:hover, [data-act=category][aria-expanded=true] { border-color:#ffffff43; background:#ffffff16 }
+[data-act=category].selected { color:var(--green); border-color:#76ff334d; background:#76ff3312 }
+[data-act=category][aria-expanded=true] svg { transform:rotate(180deg) }
+.typeMenu { position:absolute; z-index:4; left:0; top:33px; width:194px; max-height:min(350px,100vh - 106px);
+  box-sizing:border-box; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; padding:5px; background:var(--menu);
+  border:var(--line); border-radius:11px; box-shadow:0 14px 40px #0008 }
+[data-act=cat] { display:flex; align-items:center; gap:6px; width:100%; min-height:30px; padding:5px 9px 5px 6px; text-align:left;
+  font:inherit; font-size:12px; color:#dce4ef; background:none; border:none; border-radius:6px; overflow-wrap:anywhere }
+[data-act=cat]:first-child:not(:last-child) { margin-bottom:5px; box-shadow:0 6px 0 -5px #bacbe323 }
+[data-act=cat]:hover { color:white; background:#ffffff12 }
+[data-act=cat]::before { content:''; flex:none; width:13px; color:var(--green); font-weight:700 }
+[data-act=cat][aria-pressed=true] { color:white; font-weight:600 }
+[data-act=cat][aria-pressed=true]::before { content:'✓' }
+[data-act=cat] u { flex:none; margin-left:auto; color:var(--dim); text-decoration:none; font-variant-numeric:tabular-nums }
+.currentMoments { flex:none; gap:6px; height:30px; margin-left:auto; padding:0 8px; border:var(--line); border-radius:8px;
   background:#ffffff08; color:#d5deed; cursor:pointer; font:inherit; font-size:12px; font-weight:600 }
 .currentMoments svg { color:var(--green) }
 .currentMoments:hover { background:#ffffff16; color:white }
 .currentMoments[aria-pressed=true] { border-color:#76ff3352; background:#76ff3324; color:#afff88 }
 .currentMoments[aria-pressed=true] svg { color:inherit }
+/* Keep the title, format and Moments text together in the narrow playback panel. */
+.shelfTitle:has(.currentMoments) { gap:6px }
+@media (max-width:1719px) {
+  .currentMoments svg { display:none }
+  .shelfTitle:has(.currentMoments) b { font-size:14px }
+  .shelfTitle:has(.currentMoments) [data-act=category] { padding:0 7px; gap:3px }
+  .currentMoments { padding:0 6px }
+}
+@media (max-width:1559px) { .shelfTitle:has(.currentMoments) > svg { display:none } }
 [data-act] { cursor: pointer }
 [data-act=x], [data-act=filter] { width:32px; height:32px; border-radius:8px; display:grid; place-items:center; color:#bdc9da }
 [data-act=x]:hover, [data-act=filter]:hover, [data-act=filter].open { color:#fff; background:#ffffff14 }
@@ -3646,12 +3820,15 @@ input::placeholder { color:var(--dim) }
 .tools.saved button.mp4 { height:34px; font-size:11px; gap:5px; padding:0 8px; border-radius:8px }
 .replayLine .mp4:hover,.tools button.mp4:enabled:hover { background:#65cfff30; color:white; border-color:#65cfff90 }
 .mp4 svg { width:13px; height:13px; stroke:currentColor; fill:none; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round }
-.videoState { margin:3px 12px 10px; padding:10px 12px; color:#d5efff; background:#65cfff12; border:1px solid #65cfff38; border-radius:10px }
+.videoState { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; column-gap:8px;
+  margin:3px 12px 10px; padding:10px 12px; color:#d5efff; background:#65cfff12; border:1px solid #65cfff38; border-radius:10px }
 .videoState[hidden],.videoState button[hidden] { display:none }
-.videoState button { float:right; color:#98dfff; border:0; background:none; cursor:pointer; padding:0; font:inherit }
+.videoState button { color:#98dfff; border:0; background:none; cursor:pointer; padding:0; font:inherit }
+.videoState .openFile { margin:-5px -6px; padding:5px 8px; border-radius:6px; background:#65cfff1a; font-size:12px; font-weight:600 }
+.videoState .openFile:hover { background:#65cfff33 }
 .videoState button:hover { color:white }
 .videoState b { font-size:12px; font-weight:600 }
-.videoState progress { display:block; width:100%; height:5px; margin-top:8px; accent-color:#6fdcff }
+.videoState progress { grid-column:1/-1; display:block; width:100%; height:5px; margin-top:8px; accent-color:#6fdcff }
 .videoState progress[hidden] { display:none }
 .exportShade { position:absolute; inset:0; z-index:8; display:flex; flex-direction:column; padding:10px; overflow:auto; border-radius:20px; background:#020b14b8; backdrop-filter:blur(6px); scrollbar-width:thin }
 .exportForm { margin:auto 0; padding:18px; outline:none; border-radius:15px; border:var(--line); background:linear-gradient(155deg,#21262e,#13161b 64%); box-shadow:0 12px 32px #0006 }
@@ -3745,13 +3922,16 @@ input::placeholder { color:var(--dim) }
   const leftOf = (c) => !c.result || c.result === 'left', zeroOf = (c) => !!c.mine && c.mine.score === 0; // (left: the match history's rule, no result = left)
   const T = o.T || {}, carry = T.carry || {}, legacy = !!T.legacy;
   const sw = { open: !!o.alone || !!(T.shelf && T.shelf.open), group: (T.shelf && T.shelf.group) || 'all', auto: !!(T.shelf && T.shelf.auto), repeat: !!(T.shelf && T.shelf.repeat), shuffle: !!(T.shelf && T.shelf.shuffle), showLeft: !(T.shelf && T.shelf.showLeft === false), showZero: !(T.shelf && T.shelf.showZero === false), showOther: T.shelf?.showOther !== false };
-  const S = { cards: null, limit: 0, armed: null, armT: 0, pop: null, left: new Set(), edit: null, busy: null, failed: new Map(), flash: '', flashT: 0, drawn: null, played: new Set([...(carry.played || []), ...(o.id ? [o.id] : [])]), gmenu: false, fmenu: false, shownTo: null, seen: false };
+  const S = { cards: null, limit: 0, armed: null, armT: 0, pop: null, left: new Set(), edit: null, busy: null, failed: new Map(), flash: '', flashT: 0, drawn: null, played: new Set([...(carry.played || []), ...(o.id ? [o.id] : [])]), menu: '', category: carry.category || '', shownTo: null, seen: false };
   const host = document.createElement('div'), root = host.attachShadow({ mode: 'open' });
   host.setAttribute('data-tk-replay', '');
-  root.innerHTML = `<style>${CSS}</style><div class="panel"><div class="head"><div class="top"><div class="shelfTitle">${icon('replays')}<b>Replays</b></div><div data-act="filter">${icon('filter')}</div>${o.alone ? '' : `<div data-act="x">${icon('x')}</div>`}<div class="fmenu"><h5>SHOW</h5>${SHOWS.map(([k, t]) => `<div data-act="f" data-f="${k}"><em></em>${t}<u></u></div>`).join('')}</div></div>
+  root.innerHTML = `<style>${CSS}</style><div class="panel"><div class="head"><div class="top"><div class="shelfTitle">${icon('replays')}<b>Replays</b>
+<div class="types"><button type="button" data-act="category" aria-expanded="false" aria-controls="battleTypes"><span>All battles</span>${icon('down')}</button><div class="typeMenu" id="battleTypes" role="group" aria-label="Battle type" hidden></div></div>
+</div><div data-act="filter">${icon('filter')}</div>${o.alone ? '' : `<div data-act="x">${icon('x')}</div>`}<div class="fmenu"><h5>SHOW</h5>${SHOWS.map(([k, t]) => `<div data-act="f" data-f="${k}"><em></em>${t}<u></u></div>`).join('')}</div></div>
 <div class="row"><div data-act="group"><span></span>${icon('down')}</div><label class="find">${icon('search')}<input type="text" aria-label="Search replays" placeholder="Search" maxlength="40" spellcheck="false" autocomplete="off"></label><div class="gmenu">${GROUPS.map(([k, t]) => `<div data-act="g" data-g="${k}">${t}<u></u></div>`).join('')}</div></div></div>
 <div class="list"></div><div class="videoState" hidden></div><div class="foot"><div class="used">${icon('disk')}<span></span></div><span class="flash"></span></div></div><div class="pop"></div>`;
   const q = (s) => root.querySelector(s);
+  const typeButton = q('[data-act=category]'), typeMenu = q('.typeMenu');
   const el = { list: q('.list'), find: q('input'), group: q('[data-act=group] span'), gmenu: q('.gmenu'), gs: [...root.querySelectorAll('[data-act=g]')], filter: q('[data-act=filter]'), fmenu: q('.fmenu'), fs: [...root.querySelectorAll('[data-act=f]')], used: q('.used span'), flash: q('.flash'), pop: q('.pop'), panel: q('.panel') };
   el.find.value = typeof carry.search === 'string' ? carry.search : '';
   const typedNow = () => String(el.find.value || '').trim().toLowerCase();
@@ -3779,9 +3959,17 @@ input::placeholder { color:var(--dim) }
     b._momentAction = action; // replay input is captured on the window, before the button
     return b;
   };
-  const status = q('.videoState');
+  const status = q('.videoState'), message = add(status, 'b');
   const cancel = btn(status, 'Cancel', () => o.invoke('tk:rp-export-cancel'), 'cancel');
-  const message = add(status, 'b'), progress = add(status, 'progress');
+  const openFile = btn(status, 'Open file', async () => {
+    const state = video;
+    if (!state?.openId) return;
+    openFile.disabled = true;
+    let opened = false;
+    try { opened = await o.invoke('tk:rp-export-open', state.openId); } catch { /* show the failure below */ }
+    if (video === state) videoState(opened ? null : { text: 'Could not open the saved MP4', done: true });
+  }, 'openFile');
+  const progress = add(status, 'progress');
   progress.max = 100;
   let video = null;
   function videoState(state) {
@@ -3790,9 +3978,11 @@ input::placeholder { color:var(--dim) }
     if (!state) return;
     message.textContent = state.text + (state.percent == null ? '' : ' · ' + state.percent + '%');
     progress.hidden = cancel.hidden = !!state.done;
+    openFile.hidden = !state.done || !state.openId;
+    openFile.disabled = false;
     if (state.percent == null) progress.removeAttribute('value');
     else progress.value = state.percent;
-    if (state.done) later(() => { if (state === video) videoState(null); }, 5000);
+    if (state.done) later(() => { if (state === video) videoState(null); }, state.openId ? 10000 : 5000);
   }
   videoState(T.exportState);
   const download = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m-3-3 3 3 3-3M2 10v3h12v-3"/></svg>';
@@ -3957,7 +4147,7 @@ input::placeholder { color:var(--dim) }
     if (!scope.matches(':hover') && !scope.contains(e.relatedTarget)) openCounts('');
   });
   function openCounts(kind) {
-    if (kind && (S.gmenu || S.fmenu || page !== 'Events')) return;
+    if (kind && (S.menu || page !== 'Events')) return;
     if (menuKind !== kind) {
       if (menuKind) countOptions.get(menuKind).arrow.setAttribute('aria-expanded', 'false');
       menuKind = kind;
@@ -4233,13 +4423,37 @@ input::placeholder { color:var(--dim) }
     else if (!n) emptyResults('events', onlyMine && sw.group === 'friends' ? 'Turn off Only mine to see friends’ events.' : 'No matches in this group.');
     if (failed) add(list, 'div', 'caption', failed + ' unavailable');
   }
-  /** The cards of the view as it is (group + search), in the list's order. */
-  function view() {
-    if (!S.cards) return [];
+  const inGroup = (c, group) => group === 'friends' ? c.origin === 'friend' : c.origin === 'own' && (group !== 'fav' || c.fav);
+  // Cards use the singular label. Match History groups these as PRO battles.
+  const categoryOf = c => c.type === 'PRO battle' ? 'PRO battles' : c.type || 'Other';
+  const groupCards = () => (S.cards || []).filter(c => inGroup(c, sw.group));
+  const byCategory = cards => S.category ? cards.filter(c => categoryOf(c) === S.category) : cards;
+  let typeSign = '';
+  function drawTypes(cards) {
+    const counts = new Map();
+    for (const card of cards) {
+      const key = categoryOf(card);
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    const sign = JSON.stringify([S.category, [...counts]]);
+    if (sign === typeSign) return; // Keep focus and scroll while Events is scanning.
+    typeSign = sign;
+    const types = [...counts.keys()].sort((a, b) => (b === 'Matchmaking') - (a === 'Matchmaking')
+      || (a === 'Other') - (b === 'Other') || counts.get(b) - counts.get(a));
+    typeMenu.textContent = '';
+    for (const key of ['', ...types]) {
+      const option = add(typeMenu, 'button', '', key || 'All battles');
+      option.dataset.act = 'cat';
+      option.dataset.category = key;
+      option.setAttribute('aria-pressed', String(S.category === key));
+      add(option, 'u', '', key ? counts.get(key) : cards.length);
+    }
+  }
+  /** Shared by the library, event index, bookmarks and playback queue. */
+  function view(cards = byCategory(groupCards())) {
     // Opening Moments should leave the autoplay queue on the same library search.
     const x = (returnTo?.page ?? page) === 'Library' ? typedNow() : '';
-    return S.cards.filter((c) => (sw.group === 'friends' ? c.origin === 'friend' : c.origin === 'own' && (sw.group !== 'fav' || c.fav)))
-      .filter((c) => c.id === o.id || ((sw.showOther || !c.otherAccount) && (sw.showLeft || !leftOf(c)) && (sw.showZero || !zeroOf(c))))
+    return cards.filter((c) => c.id === o.id || ((sw.showOther || !c.otherAccount) && (sw.showLeft || !leftOf(c)) && (sw.showZero || !zeroOf(c))))
       .filter((c) => !x || [c.map, c.mode, c.type, c.note, ...c.players.map((p) => p.name), ...c.players.map((p) => p.clan)].some((t) => t && String(t).toLowerCase().includes(x)));
   }
   const playable = (c) => !c.why && !S.failed.has(c.id) && c.id !== o.id;
@@ -4248,9 +4462,9 @@ input::placeholder { color:var(--dim) }
    * below the playing one in the view; the playing one not in it: the view's first; Shuffle: one drawn by chance, none twice until all were. Repeat on, Autoplay off,
    * nothing else playable: none.
    */
-  function nextCard() {
+  function nextCard(cards) {
     if (!sw.auto || sw.repeat || o.alone) return null;
-    const l = view(), can = l.filter(playable);
+    const l = cards || view(), can = l.filter(playable);
     if (!can.length) return null;
     if (sw.shuffle) {
       if (S.drawn && can.some((c) => c.id === S.drawn)) return can.find((c) => c.id === S.drawn);
@@ -4316,16 +4530,25 @@ input::placeholder { color:var(--dim) }
   /** The list as things are (only made anew when something changed: a card under the mouse would lose its click). */
   let drawn = '';
   function render(force = false) {
-    const l = view(), nx = nextCard(), sign = JSON.stringify([l.map((c) => [c.id, c.fav, c.note, c.why, c.pic]), nx && nx.id, S.armed, S.edit, S.pop, S.busy, [...S.failed.keys()], sw, legacy]);
+    const group = groupCards();
+    if (S.cards && S.category && !group.some(c => categoryOf(c) === S.category)) S.category = '';
+    const selected = byCategory(group);
+    const l = view(selected), nx = nextCard(l), sign = JSON.stringify([l.map((c) => [c.id, c.fav, c.note, c.why, c.pic]), nx && nx.id, S.armed, S.edit, S.pop, S.busy, [...S.failed.keys()], sw, legacy]);
     el.group.textContent = GROUPS.find((g) => g[0] === sw.group)[1];
-    for (const g of el.gs) { g.classList.toggle('on', g.dataset.g === sw.group); g.querySelector('u').textContent = S.cards ? String(S.cards.filter((c) => (g.dataset.g === 'friends' ? c.origin === 'friend' : c.origin === 'own' && (g.dataset.g !== 'fav' || c.fav))).length) : ''; }
-    el.gmenu.classList.toggle('on', S.gmenu);
-    el.fmenu.classList.toggle('on', !!S.fmenu);
-    el.filter.classList.toggle('open', !!S.fmenu);
+    for (const g of el.gs) { g.classList.toggle('on', g.dataset.g === sw.group); g.querySelector('u').textContent = S.cards ? String(S.cards.filter(c => inGroup(c, g.dataset.g)).length) : ''; }
+    typeButton.querySelector('span').textContent = S.category || 'All battles';
+    typeButton.classList.toggle('selected', !!S.category);
+    typeButton.setAttribute('aria-expanded', String(S.menu === 'category'));
+    typeMenu.hidden = S.menu !== 'category';
+    if (!typeMenu.hidden) drawTypes(group);
+    el.gmenu.classList.toggle('on', S.menu === 'group');
+    el.fmenu.classList.toggle('on', S.menu === 'filter');
+    el.filter.classList.toggle('open', S.menu === 'filter');
     el.filter.classList.toggle('on', !sw.showLeft || !sw.showZero || !sw.showOther); // (something hidden)
-    for (const x of el.fs) { const k = x.dataset.f; x.classList.toggle('on', !!sw[k]); x.querySelector('u').textContent = S.cards ? String(S.cards.filter((c) => c.origin === 'own' && (k === 'showLeft' ? leftOf(c) : k === 'showZero' ? zeroOf(c) : c.otherAccount)).length) : ''; }
+    for (const x of el.fs) { const k = x.dataset.f; x.classList.toggle('on', !!sw[k]); x.querySelector('u').textContent = S.cards ? String(selected.filter(c => k === 'showLeft' ? leftOf(c) : k === 'showZero' ? zeroOf(c) : c.otherAccount).length) : ''; }
     const own = (S.cards || []).filter((c) => c.origin === 'own'), used = own.reduce((s, c) => s + c.size, 0), favs = own.filter((c) => c.fav).reduce((s, c) => s + c.size, 0);
-    el.used.textContent = S.cards ? (S.limit ? `${mb(used)} of ${mb(S.limit)}${favs > S.limit ? ' · Favourites alone are over it' : ''}` : mb(used)) : ''; // (limit 0: Unlimited)
+    const space = S.limit ? `${mb(used)} of ${mb(S.limit)}${favs > S.limit ? ' · Favourites alone are over it' : ''}` : mb(used);
+    el.used.textContent = S.cards ? `${own.length} replay${own.length === 1 ? '' : 's'} · ${space}` : '';
     el.flash.textContent = S.flash && now() < S.flashT ? S.flash : '';
     o.changed();
     if (sign === drawn && !force && (page === 'Library' || page === 'Moments')) return;
@@ -4338,9 +4561,10 @@ input::placeholder { color:var(--dim) }
       momentsButton.title = returnTo ? 'Back to ' + returnTo.page : 'Moments in this replay';
     }
     el.find.disabled = page === 'Moments';
+    q('.types').hidden = page === 'Moments';
     q('.row').style.display = el.filter.style.display = page === 'Moments' ? 'none' : '';
     scope.style.display = page === 'Events' ? '' : 'none';
-    if (page !== 'Events' || S.gmenu || S.fmenu) openCounts('');
+    if (page !== 'Events' || S.menu) openCounts('');
     mine.classList.toggle('chosen', onlyMine);
     mine.setAttribute('aria-pressed', String(onlyMine));
     for (const [k, b] of triggers) {
@@ -4440,7 +4664,7 @@ input::placeholder { color:var(--dim) }
     const close = !automatic && !o.alone && sw.open;
     if (o.alone) keepSw();
     else if (close) setOpen(false);
-    o.say('carry', JSON.stringify({ speed: o.speed ? o.speed() : 1, search: page === 'Library' ? el.find.value : searches.Library || '', played: [...S.played].slice(-1000) }));
+    o.say('carry', JSON.stringify({ speed: o.speed ? o.speed() : 1, search: page === 'Library' ? el.find.value : searches.Library || '', category: S.category, played: [...S.played].slice(-1000) }));
     let why = '';
     try { const r = await o.invoke('tk:rp-open', id, ...(point ? [point] : [])); why = typeof r === 'string' ? r.slice(0, 120) : ''; } catch (e) { why = 'This replay can\'t be played'; }
     S.busy = null;
@@ -4456,21 +4680,32 @@ input::placeholder { color:var(--dim) }
     const button = way.find(x => x?._momentAction);
     if (menuKind && !way.includes(amounts) && !way.includes(countOptions.get(menuKind).arrow)) openCounts('');
     if (button) {
-      if (S.gmenu || S.fmenu) { S.gmenu = S.fmenu = false; render(); }
+      if (S.menu) { S.menu = ''; render(); }
       if (!button.disabled) button._momentAction();
       return true;
     }
     const a = way.find((x) => x && x.dataset && x.dataset.act), card = way.find((x) => x && x.classList && x.classList.contains('card'));
     const c = card && S.cards && S.cards.find((x) => x.id === card.dataset.id), act = a && a.dataset.act;
-    if (act !== 'group' && act !== 'g' && S.gmenu) { S.gmenu = false; render(); }
-    if (act !== 'filter' && act !== 'f' && S.fmenu) { S.fmenu = false; render(); }
+    if (S.menu && act !== S.menu && act !== 'g' && act !== 'f' && act !== 'cat') { S.menu = ''; render(); }
     if (act !== 'bin' && S.armed) { S.armed = null; render(); }
     if (S.edit && !way.some((x) => x && x.classList && x.classList.contains('ed'))) { const ed = root.querySelector('.ed'), cc = S.cards.find((x) => x.id === S.edit); if (ed && cc) saveNote(cc, ed.value); }
     if (act === 'x') { setOpen(false); return true; }
-    if (act === 'group') { S.gmenu = !S.gmenu; render(); return true; }
-    if (act === 'filter') { S.fmenu = !S.fmenu; render(); o.changed(); return true; }
+    if (act === 'group' || act === 'filter' || act === 'category') {
+      if (S.pop) popSet(null);
+      S.menu = S.menu === act ? '' : act;
+      render();
+      return true;
+    }
+    if (act === 'cat') {
+      S.category = a.dataset.category;
+      S.menu = '';
+      S.drawn = null;
+      refresh();
+      typeButton.focus();
+      return true;
+    }
     if (act === 'f') { const k = a.dataset.f; if (SHOWS.some(([id]) => id === k)) { sw[k] = !sw[k]; S.drawn = null; keepSw(); render(); } return true; }
-    if (act === 'g') { sw.group = a.dataset.g; S.gmenu = false; S.drawn = null; keepSw(); render(); el.list.scrollTop = 0; return true; }
+    if (act === 'g') { sw.group = a.dataset.g; S.menu = ''; S.drawn = null; keepSw(); refresh(); return true; }
     if (act === 'left' && S.pop) { if (S.left.has(S.pop)) S.left.delete(S.pop); else S.left.add(S.pop); popDraw(); return true; }
     if (way.includes(el.pop)) return true;
     if (!c) { if (S.pop) popSet(null); return true; }
@@ -4512,7 +4747,7 @@ input::placeholder { color:var(--dim) }
   function setOpen(on) {
     if (o.alone) on = true; // (without a replay there's nothing else: it stays)
     if (!on) { closeExport(); openCounts(''); }
-    if (!on) { if (S.pop) { S.pop = null; el.pop.classList.remove('on'); } S.gmenu = false; S.fmenu = false; if (root.activeElement && root.activeElement.blur) root.activeElement.blur(); }
+    if (!on) { if (S.pop) { S.pop = null; el.pop.classList.remove('on'); } S.menu = ''; if (root.activeElement && root.activeElement.blur) root.activeElement.blur(); }
     if (sw.open !== on) { sw.open = on; keepSw(); }
     host.toggleAttribute('on', on);
     if (on) { S.seen = true; load().then(() => bring()); } // (the list anew each time: a replay recorded or deleted meanwhile)
@@ -4524,14 +4759,14 @@ input::placeholder { color:var(--dim) }
     openCounts('');
     if (S.edit) { const ed = root.querySelector('.ed'), c = S.cards && S.cards.find((x) => x.id === S.edit); if (ed && c) saveNote(c, ed.value); else { S.edit = null; render(); } }
     if (S.pop) popSet(null);
-    if (S.gmenu || S.fmenu) { S.gmenu = false; S.fmenu = false; render(); }
+    if (S.menu) { S.menu = ''; render(); }
   }
   /** Esc: the popup first, then the group menu, a note being written, the panel. -> was it the panel's? */
   function esc(withPanel = true) {
     if (setup) { closeExport(); return true; }
     if (menuKind) { openCounts(''); return true; }
     if (S.pop) { popSet(null); return true; }
-    if (S.gmenu || S.fmenu) { S.gmenu = false; S.fmenu = false; render(); o.changed(); return true; }
+    if (S.menu) { S.menu = ''; render(); return true; }
     if (S.edit) { S.edit = null; render(); o.changed(); return true; }
     if (withPanel && sw.open && !o.alone) { setOpen(false); return true; }
     return false;
@@ -4545,9 +4780,9 @@ input::placeholder { color:var(--dim) }
     toggle: () => setOpen(!sw.open),
     /** The popup, the group menu or a note being written is open (Esc closes those first, a countdown waits). */
     configuring: () => !!setup,
-    small: () => !!setup || !!menuKind || !!S.pop || S.gmenu || !!S.fmenu || !!S.edit,
+    small: () => !!setup || !!menuKind || !!S.pop || !!S.menu || !!S.edit,
     /** Esc would be the panel's (the window doesn't count it towards closing). */
-    wantsEsc: () => !!setup || !!menuKind || !!S.pop || S.gmenu || !!S.fmenu || !!S.edit || (sw.open && !o.alone) || (!!root.activeElement && root.activeElement.tagName === 'INPUT' && !!String(root.activeElement.value || '')),
+    wantsEsc: () => !!setup || !!menuKind || !!S.pop || !!S.menu || !!S.edit || (sw.open && !o.alone) || (!!root.activeElement && root.activeElement.tagName === 'INPUT' && !!String(root.activeElement.value || '')),
     typing: () => !!root.activeElement && root.activeElement.tagName === 'INPUT',
     /** The playback menu's switches (Autoplay, Repeat, Shuffle). */
     set(k, on) { if (!['auto', 'repeat', 'shuffle'].includes(k)) return; sw[k] = !!on; S.drawn = null; keepSw(); render(); o.changed(); },
@@ -4557,7 +4792,7 @@ input::placeholder { color:var(--dim) }
     edge: () => { const r = host.getBoundingClientRect ? host.getBoundingClientRect() : null; return Math.min(W(), Math.max(0, r && r.width ? r.left : W())); },
     /** Every frame: the playing sign stands while the replay does. */
     tick: () => { const still = !!(o.still && o.still()); if (still !== el.panel.classList.contains('still')) el.panel.classList.toggle('still', still); },
-    state: () => ({ open: sw.open, group: sw.group, auto: sw.auto, repeat: sw.repeat, shuffle: sw.shuffle, showLeft: sw.showLeft, showZero: sw.showZero, showOther: sw.showOther, fmenu: !!S.fmenu, n: S.cards ? S.cards.length : null, shown: view().map((c) => c.id), next: (nextCard() || {}).id || null, pop: S.pop, armed: S.armed, edit: S.edit, failed: [...S.failed.keys()], flash: S.flash, played: [...S.played] }),
+    state: () => ({ open: sw.open, group: sw.group, category: S.category, auto: sw.auto, repeat: sw.repeat, shuffle: sw.shuffle, showLeft: sw.showLeft, showZero: sw.showZero, showOther: sw.showOther, fmenu: S.menu === 'filter', n: S.cards ? S.cards.length : null, shown: view().map((c) => c.id), next: (nextCard() || {}).id || null, pop: S.pop, armed: S.armed, edit: S.edit, failed: [...S.failed.keys()], flash: S.flash, played: [...S.played] }),
   };
 }
 

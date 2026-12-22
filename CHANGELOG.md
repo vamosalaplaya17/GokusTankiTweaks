@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.9
+
+### New
+
+- **Tab statistics** now shows colour-coded protection modules, their strengths and the number of players using each one. Hover over turret and hull icons to see augment names. Choose columns for each HUD under **F8 → Battle HUD → Tab statistics**, then switch layouts with **Alt+H**.
+- **Battle results** follow your Tab settings by default. Turn off **Use Tab settings for results** to pick separate columns, including crystals and stars. Your custom choices stay saved when you switch back.
+- **Replay scoreboards** start with the HUD and Tab choices saved in new recordings. Press **F8** during playback to customise Tab and results, even while paused. Reset restores the starting choices. Older recordings use your profile for missing settings.
+- **All battles** beside Replays filters Library, Events, Bookmarks and Autoplay by battle type. The menu shows counts for each type. The footer shows the total number and size of saved replays.
+- Click **Open file** on the **MP4 saved** notification to play the exported video.
+
+### Changed
+
+- Tab has a charcoal background, a darker header and a green outline around your row. The battle name, clock and settings icons stay aligned when you resize the window.
+- Longer replays open faster. The client prepares recordings in the background so you can keep using the lobby while a replay loads or an MP4 export starts. Busy replays, Pro Battles and long Match History lists run more smoothly.
+- The F8 search field stays visible while you scroll. Click **TWEAKED** again to close settings. The button now dims with the other lobby buttons during restart notices.
+- Clan pages opened from Home or Pro Battles show the previous screen blurred behind them. Click outside the panel to return.
+
+### Fixed
+
+- The **overdrive countdown** starts from the first charge update, including after respawn and at high frame rates. Both timer formats hold at one second until the game confirms readiness.
+- Jumping to a replay bookmark no longer leaves a sleep icon above a moving tank. The recorded camera also stays smooth when the tank rebounds off a wall.
+- If a server restart ends a battle, the screenshot and Manual **Save replay** buttons stay clickable beside the countdown. The restart notice stays out of the screenshot.
+
 ## 0.3.8
 
 ### New

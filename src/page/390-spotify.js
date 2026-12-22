@@ -855,14 +855,13 @@ ipcRenderer.on('tk:settings', (_e, next) => {
     if (!next || typeof next !== 'object') return;
     for (const k of Object.keys(next)) settings[k] = next[k];
     normalizePresets(); // (plain objects again: these settings may lack presets, or carry odd ones)
-    applyCss();
+    refreshTab();
   } catch (e) { hud.warn('settings from another window', e); }
 });
 
 ipcRenderer.on('tk:toggle-menu', () => {
   if (editLayer) { closeEditor(); openMenu('hud'); return; }
-  if (panel) closeMenu();
-  else openMenu('home');
+  toggleMenu();
 });
 
 for (const type of ['keydown', 'keyup', 'keypress']) {
@@ -928,9 +927,11 @@ window.addEventListener('keydown', (e) => {
 // its layer (a preset list, a question: opened from the menu))
 window.addEventListener('pointerdown', (e) => {
   if (fontPop && !e.composedPath().includes(fontPop.row)) fontPop.close();
-  if (!panel || editLayer || keyWait) return;
+  if ((!panel && !menuOpening) || editLayer || keyWait) return;
   const path = e.composedPath();
   if (path.includes(panel) || (host && path.includes(host))) return;
+  // The board toggles on click. Closing on pointerdown first would reopen it.
+  if (e.target.closest?.('[data-tk-plank]')) return;
   closeMenu();
 }, true);
 
@@ -950,9 +951,14 @@ window.addEventListener('resize', () => {
 window.addEventListener('DOMContentLoaded', () => {
   setTimeout(copyTick, 1000);
   setTimeout(tabFitTick, 1000);
-  setTimeout(controlsTick, 1000);
-  setTimeout(friendsTick, 1000);
-  watchList();
+  // The replay also loads this HUD. Its virtual clock can advance minutes
+  // in one seek, but it never opens the lobby or the game's settings.
+  if (window.__tkRpSkip) chatLookCss();
+  else {
+    setTimeout(controlsTick, 1000);
+    setTimeout(friendsTick, 1000);
+    watchList();
+  }
   applyCss();
   lockGameToggle();
   // Re-attach our stylesheet if the page ever drops it.

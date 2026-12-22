@@ -152,7 +152,14 @@ for (const type of ['keydown', 'keyup']) {
   }, true);
 }
 
+ipcRenderer.on('tk:replay-front', (_e, on) => { hud._replayFront = on; });
 const hud = {
+  // Only the 3D hangar on Home competes with the replay here. Never cap
+  // a battle, including a battle with the lobby still mounted underneath.
+  lobbyFps(fps) {
+    if (!hud._replayFront || fps <= 30 || accInBattle()) return fps;
+    return gameScreen(lobbyStore()) === 'Lobby.Home' ? 30 : fps;
+  },
   inviteReply(player, response) { return invReplyDuplicate(player, response, invAccount() || hud._profKey || ''); },
   inviteReceived(ib, name, receiver, readName) { invRemember(ib, name, receiver, readName).catch(e => hud.warn('invitation history', e)); },
   inviteMissing() { invMissing(); },
@@ -414,42 +421,37 @@ const hud = {
    * the game then counts on from that whole number, a bit faster than the server really charges (~2 %). So the game's
    * charge jumped by about ±0.5 every 5 s = ±1.7 s on the timer (measured in his battle 2026-12-04). "Ready" comes from the
    * server when its own charge reaches 100.
-   * Here: only the server's numbers count: a straight line through the recent ones (the rounding evens out) gives the
-   * charge and how fast it really rises; the time shown counts down by itself and is brought to that line by at most
-   * ±0.3 s per second (never stops, never goes up). A kill, the overdrive used, a boost (another rate): a new line, the
-   * time jumps at once. A kill's number comes between the regular ones (his find: the timer stayed after some kills: a small
-   * kill bonus hid in the rounding): any number off the regular beat starts a new line too. Before the first server number:
-   * the game's own charge, as before.
+   * Start with the game's own charge. On server updates, fit a line to the recent samples to even out rounding.
+   * Ease the countdown toward the estimated deadline. A kill, activation or boost can move it immediately.
+   * Off-beat updates also start a new line so rounding cannot hide a small kill bonus.
    */
-  _od: { charge: null, rate: 0, lastAt: 0, units: [], unit: 0, pts: [], ratio: 0, disp: null, dispAt: 0, srvAt: 0, gaps: [] },
-  odCharge(charge, rate) {
+  _od: { charge: null, rate: 0, lastAt: 0, pts: [], ratio: 0, disp: null, dispAt: 0, srvAt: 0, gaps: [], readyAt: null },
+  odCharge(charge, rate, server) {
     const od = hud._od;
     const now = performance.now();
-    if (od.charge !== null && rate > 0 && rate === od.rate && charge > od.charge && charge - od.charge < 2 && now - od.lastAt > 4 && now - od.lastAt < 500) {
-      // Maintain the exact rolling median without copying and sorting 40 samples per frame.
-      const value = (charge - od.charge) / (rate * (now - od.lastAt) / 1000);
-      const sorted = od.sorted || (od.sorted = []);
-      if (!od.units.length) sorted.length = 0;
-      if (od.units.length === 40) sorted.splice(sorted.indexOf(od.units.shift()), 1);
-      od.units.push(value);
-      let lo = 0, hi = sorted.length;
-      while (lo < hi) { const mid = (lo + hi) >> 1; if (sorted[mid] < value) lo = mid + 1; else hi = mid; }
-      sorted.splice(lo, 0, value);
-      if (od.units.length >= 10) {
-        const m = sorted[sorted.length >> 1];
-        // snap to the likely unit (per millisecond or per second) when close
-        od.unit = Math.abs(m / 1000 - 1) < 0.25 ? 1000 : Math.abs(m - 1) < 0.25 ? 1 : m;
-      }
-    }
-    // the server's numbers: whole, not the game's own frame step (an integer the frame step lands on is left out: harmless)
-    if (od.unit && od.charge !== null && rate > 0) {
-      if (rate !== od.rate) od.pts = [];
-      const step = od.rate * od.unit * (now - od.lastAt) / 1000;
-      if (Number.isInteger(charge) && Math.abs(charge - Math.min(od.charge + step, 99)) > 0.02) hud.odServer(charge, now, rate);
+    // Fresh tank / round, activation, booster change or a break in simulation.
+    // The game supplies percent per second directly, independent of frame time.
+    if (rate !== od.rate || charge === 0 || charge >= 100 || now < od.lastAt || (!server && now - od.lastAt > 1500)) {
+      od.pts.length = od.gaps.length = 0;
+      od.srvAt = od.fastTo = 0;
+      od.disp = od.readyAt = null;
     }
     od.charge = charge;
     od.rate = rate;
     od.lastAt = now;
+    if (server && rate > 0 && charge > 0 && charge < 100) hud.odServer(charge, now, rate);
+    // At the local cap every frame repeats 99. Without server samples,
+    // estimate the final percent once instead of restarting it every frame.
+    else if (charge === 99 && rate > 0 && od.readyAt == null) od.readyAt = now + 1000 / (rate * hud.odRatio());
+  },
+  odRatio() {
+    const od = hud._od;
+    if (!od.ratio) {
+      let r;
+      try { r = Number(localStorage.getItem('tk-odratio')); } catch { /* use the observed default */ }
+      od.ratio = r > 0.9 && r < 1.1 ? r : 0.98;
+    }
+    return od.ratio;
   },
   /** One of the server's numbers: onto the line, or a new line (kill, used ...) when it comes off the regular beat (the gap
    * since the last one clearly shorter than the usual one, learnt: ~5.1 s) or can't be the line's charge rounded (the line
@@ -460,11 +462,18 @@ const hud = {
     od.srvAt = now;
     if (gap > 3000 && gap < 8000) { od.gaps.push(gap); if (od.gaps.length > 9) od.gaps.shift(); }
     const beat = od.gaps.length >= 3 ? [...od.gaps].sort((a, b) => a - b)[od.gaps.length >> 1] : 0;
-    if (v >= 100) { od.pts = []; return; }
     const f = hud.odFit(now, rate);
-    if (!f || (beat && gap < beat * 0.85) || v - 0.5 > f.hi + 0.2 || v + 0.5 < f.lo - 0.2) { od.pts = []; od.snap = true; od.fastTo = now + 15000; }
+    if (!f || (beat && gap < beat * 0.85) || v - 0.5 > f.hi + 0.2 || v + 0.5 < f.lo - 0.2) {
+      od.pts.length = 0;
+      od.snap = true;
+      od.fastTo = now + 15000;
+    }
     od.pts.push({ t: now, v });
     if (od.pts.length > 60) od.pts.shift();
+    // All points advance at the same rate. The deadline only changes on
+    // a server sample, so there is no need to refit the line every frame.
+    const next = hud.odFit(now, rate);
+    od.readyAt = now + (100 - next.c) / next.k;
   },
   /**
    * The server's charge now: { c: charge at time now, k: charge per ms }; null without a number from it. Speed: the game's
@@ -474,11 +483,11 @@ const hud = {
    */
   odFit(now, rate) {
     const od = hud._od, pts = od.pts, n = pts.length;
-    if (!n || !od.unit) return null;
-    if (!od.ratio) { const r = Number(localStorage.getItem('tk-odratio')); od.ratio = r > 0.9 && r < 1.1 ? r : 0.98; }
-    const base = rate * od.unit / 1000;
-    if (n >= 15 && pts[n - 1].t - pts[0].t >= 90000 && od.fitN !== n) {
-      od.fitN = n;
+    if (!n) return null;
+    const base = rate / 1000;
+    hud.odRatio();
+    if (n >= 15 && pts[n - 1].t - pts[0].t >= 90000 && od.fitAt !== pts[n - 1].t) {
+      od.fitAt = pts[n - 1].t;
       const mt = pts.reduce((a, p) => a + p.t, 0) / n, mv = pts.reduce((a, p) => a + p.v, 0) / n;
       let sxy = 0, sxx = 0;
       for (const p of pts) { sxy += (p.t - mt) * (p.v - mv); sxx += (p.t - mt) ** 2; }
@@ -495,24 +504,39 @@ const hud = {
     const c = lo <= hi ? (lo + hi) / 2 : sum / last.length;
     return lo <= hi ? { c, k, lo, hi } : { c, k, lo: c - 0.5, hi: c + 0.5 };
   },
-  odText(p, node) {
+  odText(p, node, field, setter) {
     try {
       const n = hud._names;
       if (!n || hud._proxyIds.get(node[n.sc]) !== 'overdrive') return p + '%'; // not the overdrive (e.g. mobile nuclear)
+      const od = hud._od;
+      if (field && setter) {
+        if (od.label?.node.deref() !== node) od.label = { node: new WeakRef(node), field, setter };
+        od.label.percent = p;
+      }
       return hud.odFormat(p);
     } catch {
       return p + '%';
     }
   },
+  // The game can wait a second between label draws. Repaint just the text
+  // when F8 changes the format, without keeping an old HUD alive.
+  odRefresh() {
+    const label = hud._od.label, node = label?.node.deref();
+    if (!node || !hud._names || hud._proxyIds.get(node[hud._names.sc]) !== 'overdrive') return;
+    try { node[label.field][label.setter](hud.odFormat(label.percent)); }
+    catch { hud._od.label = null; } // The game disposed this button. Wait for its replacement.
+  },
   odFormat(p) {
-    const fmt = settings.odFormat || 'pct';
+    const fmt = settings.odFormat;
     const od = hud._od;
-    const perSec = od.rate * od.unit;
-    if (fmt === 'pct' || !(perSec > 0) || p >= 100 || od.charge === null) { od.disp = null; return p + '%'; }
-    const now = performance.now();
-    const f = hud.odFit(now, od.rate);
-    // (before the server's first number: the game's charge, at the server's speed)
-    const target = Math.max(0, f && f.k > 0 ? (100 - f.c) / (f.k * 1000) : (100 - od.charge) / (perSec * (od.ratio || Number(localStorage.getItem('tk-odratio')) || 0.98)));
+    if ((fmt !== 'mmss' && fmt !== 'sec') || !(od.rate > 0) || p >= 100 || od.charge === null) {
+      od.disp = null;
+      return p + '%';
+    }
+    // Repainting a paused frame or switching the text can't advance charge.
+    const now = od.lastAt;
+    const target = od.readyAt == null ? (100 - od.charge) / (od.rate * hud.odRatio()) : Math.max(0, (od.readyAt - now) / 1000);
+    if (!Number.isFinite(target)) return p + '%';
     // the shown time runs down by itself, at most ±0.3 s per second towards the target; more than 4 s off: at once
     const el = Math.max(0, (now - od.dispAt) / 1000);
     let d = od.disp == null ? null : od.disp - el;
@@ -521,10 +545,11 @@ const hud = {
     od.snap = false;
     od.disp = Math.max(0, d);
     od.dispAt = now;
-    const left = Math.ceil(od.disp);
+    // At 99 the game waits for server confirmation and then draws its
+    // ready icon. Never show a finished countdown while still charging.
+    const left = Math.max(1, Math.ceil(od.disp));
     return fmt === 'sec' ? left + 's' : Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');
   },
-  odRefresh() {}, // (the game redraws the overdrive text every frame)
 
   /*
    * Stronger flag blink on the CTF score. The game blinks a white copy of the
@@ -774,7 +799,14 @@ const hud = {
   // (patch battleBehind: the battle stays in front (keeps running) while the settings are open over it)
   // (and Invitations, 0.2.19: the same panel look over the battle / the hangar)
   keepBattle() { try { const s = lobbyStore(), g = s && gameScreen(s); return settings.settingsOverlay !== false && (g === 'Lobby.Settings' || panelScreen(g)); } catch (e) { return false; } },
-  keepHangar(store) { try { const g = gameScreen(store); return settings.settingsOverlay !== false && (g === 'Lobby.Settings' || panelScreen(g)); } catch (e) { return false; } },
+  keepHangar(store) {
+    try {
+      const g = gameScreen(store);
+      // Only Home's copy is transparent. The battle list has its own background.
+      return settings.settingsOverlay !== false && (g === 'Lobby.Settings' || panelScreen(g) ||
+        (clanPanel(g) && menuCopy.kind === 'clan' && !menuCopy.fromList && !accInBattle()));
+    } catch (e) { return false; }
+  },
 
   /*
    * Battle list during a battle: the pause menu item opens the game's battle
@@ -830,7 +862,8 @@ const hud = {
   },
   battleClanOpening(own = false) {
     if (own) waitForClanLoader();
-    if (!hud._blOn || hud._blClan) return;
+    if (!hud._blOn) return menuCopyOnHome(true, 'clan');
+    if (hud._blClan) return;
     const visit = hud._blClan = { opening: true, pending: false };
     // Nothing may mount if the clan is unavailable. Release an unused snapshot.
     setTimeout(() => {
@@ -1123,6 +1156,7 @@ const hud = {
  * the game asks "on?" or takes no answer (patches.test.js has that list: every hook is in one of the two).
  */
 const HOOK_ELSE = {
+  lobbyFps: (fps) => fps,
   // (an object of the game's handed through, or the game's value as the first argument)
   hookVisible: (o) => o, anchorHook: (o) => o, scalingHook: (o) => o, areaHook: (f) => f, supplyAnchor: (o) => o, chatTime: (def) => def, spinDecel: (d) => d,
   label: (id, text) => text, isMe: (id, game) => game, supSlot: (bar, d) => d,

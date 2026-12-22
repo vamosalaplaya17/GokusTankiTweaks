@@ -48,7 +48,7 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
       };
       // Drive periodic updates explicitly. Timers, CSS and DOM observers still
       // run in Chromium. Expose helpers only in this test's local copy.
-      const expose = 'return { hud, settings, ipcRenderer, applyCss, flagIconsWatch, paintFlagTimer, tabTimerDraw, tabAway, tabAwayRows, myStatsPanel, endShotButton, REC, recWriter, recKeys, recPendAsk, inviteBox, pmCodePanel, pmRender, playQuick, playFavourite, readPickWindow, menuLinkBox, tweakedPlank, checkLobbyMenu, historyButton, numKeyTargets, numKeyTick, settingsOverlay, menuCopyTake, battleListCopy, panelMeasure, setCrawl, blItems, blKeysDown, clientSortRows, openBattleLink, garageSearch, garagePresetTick, altSearch, tapCard, pressCard, openPaints, wheelSt, fieldDowns, watchList, sp, openSpotify, closeSpotify, spPoll, openPresets, closePresets, optionsAll, presetSave, presetPickList, footerTick, copyPlace, chatLogCard, chatLookCss, webFontLoad, openMenu, openHistory, openEditor, layoutPick, boxes };';
+      const expose = 'return { hud, settings, ipcRenderer, applyCss, flagIconsWatch, paintFlagTimer, tabTimerDraw, tabFitTick, replayTabOptions, encodePreset, decodePreset, closeMenu, tabAway, tabAwayRows, myStatsPanel, endShotButton, REC, recWriter, recKeys, recPendAsk, inviteBox, pmCodePanel, pmRender, playQuick, playFavourite, readPickWindow, menuLinkBox, tweakedPlank, checkLobbyMenu, historyButton, numKeyTargets, numKeyTick, settingsOverlay, menuCopyTake, battleListCopy, panelMeasure, setCrawl, blItems, blKeysDown, clientSortRows, openBattleLink, garageSearch, garagePresetTick, altSearch, tapCard, pressCard, openPaints, wheelSt, fieldDowns, watchList, sp, openSpotify, closeSpotify, spPoll, openPresets, closePresets, optionsAll, presetSave, presetPickList, footerTick, copyPlace, chatLogCard, chatLookCss, webFontLoad, openMenu, openHistory, openEditor, layoutPick, boxes };';
       window.realInterval = window.setInterval;
       window.setInterval = () => 0;
       window.ui = new Function('require', source + '\n' + expose)(() => ({ ipcRenderer }));
@@ -58,42 +58,100 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
   afterEach(() => assert.deepEqual(errors, []));
 
   require('../ui/replay-manager').register(() => page, () => dir);
+  require('../ui/tab-equipment').register(() => page);
+  require('../ui/result-columns').register(() => page);
+
+  test('F8 overdrive changes the existing label as soon as a time format is selected', async () => {
+    const writes = await page.evaluate(async () => {
+      document.body.innerHTML = '<div class="BattleHudComponentStyle-hudContainer"></div>';
+      const { hud, settings } = ui;
+      settings.custom = true;
+      settings.menuUi.open.overdrive = true;
+      ui.ipcRenderer.invoke = async key => key === 'tk:patch-report'
+        ? ['overdriveAnchor', 'overdriveText', 'overdriveCharge'].map(id => ({ id, ok: true })) : null;
+      await ui.openMenu('hud');
+      const root = document.querySelector('#tk-hud-ui').shadowRoot;
+      const node = { anchor: {}, text: { draw: value => writes.push(value) } }, writes = [];
+      hud._names = { sc: 'anchor' };
+      hud._proxyIds.set(node.anchor, 'overdrive');
+      hud._od.ratio = 1;
+      hud.odCharge(17, 1, false);
+      hud.odText(17, node, 'text', 'draw');
+      for (const mode of ['mmss', 'sec', 'pct']) root.querySelector('.miniseg[data-v="' + mode + '"]').click();
+      return writes;
+    });
+    assert.deepEqual(writes, ['1:23', '83s', '17%']);
+  });
 
   test('Tab keeps the clock to the right of the options, restores them and handles a centred title', async () => {
     const report = await page.evaluate(() => {
-      document.body.insertAdjacentHTML('beforeend', '<section class="BattleTabStatisticComponentStyle-panel" style="width:700px">' +
-        '<div class="BattleTabStatisticComponentStyle-header" style="display:flex;justify-content:space-between;padding:15px">' +
-        '<span>Test battle</span><aside style="width:90px">Options</aside></div>' +
-        '<table style="width:100%;height:100px"><tr><td style="padding:10px">Player</td></tr></table></section>');
-      const title = document.querySelector('section span'), icons = document.querySelector('aside');
-      const edge = icons.getBoundingClientRect().right;
+      const prefix = 'BattleTabStatisticComponentStyle-';
+      const box = document.createElement('section');
+      box.className = prefix + 'containerInsideTeams';
+      box.style.cssText = 'position:relative;display:flex;flex-direction:column;width:700px;font-size:16px';
+      // The game mounts the options beside the header, after both teams.
+      box.innerHTML = `<div class="${prefix}header" style="display:flex;align-items:center;width:100%;height:3em">
+          <pre style="width:inherit"><span>Test battle</span></pre></div>
+        <div class="${prefix}commonBlockScroll" style="width:100%;display:flex;max-height:120px;overflow:auto">
+          <table style="width:50%"><tr><td>Alfa</td></tr></table><table style="width:50%"><tr><td>Bravo</td></tr></table>
+        </div><aside class="${prefix}commonContainerIconOptions" style="position:absolute;right:.84375em;width:90px">Options</aside>`;
+      document.body.append(box);
+      const header = box.firstElementChild, icons = box.querySelector('aside');
+      const rect = el => el.getBoundingClientRect();
+      const edge = rect(icons).right;
       const t = ui.hud._bt = { done: true, start: 0, end: 59999 };
       ui.tabTimerDraw();
-      const clock = document.querySelector('#tk-battletimer');
-      const aligned = () => Math.abs(clock.getBoundingClientRect().right - edge) <= 1 &&
-        icons.getBoundingClientRect().right < clock.getBoundingClientRect().left;
-      const first = aligned() && clock.textContent === '0:59';
+      const clock = () => document.getElementById('tk-battletimer');
+      const aligned = () => {
+        const name = rect(header.querySelector('span')), bar = rect(header), timer = rect(clock());
+        return name.left >= bar.left && name.left < bar.left + 20 && name.width > 0 &&
+          name.right < (icons.isConnected ? rect(icons).left : timer.left) &&
+          (!icons.isConnected || (rect(icons).right < timer.left && rect(icons).top >= bar.top && rect(icons).bottom <= bar.bottom)) &&
+          timer.top >= bar.top && timer.bottom <= bar.bottom && timer.width > 0 &&
+          Math.abs(timer.right - (bar.right - parseFloat(getComputedStyle(clock()).fontSize) * .75)) < 1;
+      };
+      const first = aligned() && clock().textContent === '0:59' && Math.abs(rect(clock()).right - edge) <= 1;
       t.end = 3600000;
       ui.tabTimerDraw();
-      const hour = aligned() && clock.textContent === '1:00:00';
+      const hour = aligned() && clock().textContent === '1:00:00';
+      // No timer tick during a paused replay. A late set of icons and a
+      // long custom name must still fit when the panel moves and shrinks.
+      box.style.cssText += ';width:410px;margin:80px;font-size:12px';
+      icons.style.width = '160px';
+      header.querySelector('span').textContent = 'Very long battle name '.repeat(8);
+      const resized = aligned();
       ui.settings.battleTimer = false;
       ui.tabTimerDraw();
-      const restored = icons.getBoundingClientRect().right === edge && !clock.offsetWidth;
+      const restored = !clock() && Math.abs(rect(icons).right - rect(box).right + 12 * .84375) < 1;
       icons.remove();
-      title.parentElement.style.justifyContent = 'center';
+      header.innerHTML = `<span class="${prefix}battleName">Matchmaking</span>`;
+      header.style.justifyContent = 'center';
       ui.settings.battleTimer = true;
       ui.tabTimerDraw();
-      const centered = title.getBoundingClientRect().right < clock.getBoundingClientRect().left &&
-        Math.abs(clock.getBoundingClientRect().right - document.querySelector('table').getBoundingClientRect().right + 10) <= 1;
-      document.querySelector('section').remove();
-      ui.tabTimerDraw();
-      return { first, hour, restored, centered, closed: !clock.offsetWidth };
+      const centered = aligned() && rect(clock()).left > rect(box.querySelector('table')).right;
+      box.style.cssText += ';margin:0;width:1000px;font-size:18px';
+      const expanded = aligned();
+      const scroll = box.querySelector('.' + prefix + 'commonBlockScroll');
+      const native = document.createElement('style');
+      native.textContent = '.' + prefix + 'commonBlockScroll { align-self:center; height:inherit; margin-top:2.5em }';
+      document.head.append(native);
+      scroll.style.maxHeight = '';
+      scroll.firstElementChild.style.height = '900px';
+      box.style.maxHeight = '430px';
+      const totals = document.createElement('div');
+      totals.textContent = 'Protections';
+      box.append(totals);
+      const bounded = aligned() && scroll.scrollHeight > scroll.clientHeight &&
+        rect(scroll).top >= rect(header).bottom + 44 && rect(scroll).bottom <= rect(totals).top;
+      box.remove();
+      return { first, hour, resized, restored, centered, expanded, bounded, closed: !clock() };
     });
-    assert.deepEqual(report, { first: true, hour: true, restored: true, centered: true, closed: true });
+    assert.deepEqual(report, { first: true, hour: true, resized: true, restored: true, centered: true, expanded: true, bounded: true, closed: true });
   });
 
   test('Tab greys a disconnected name, isolates timer clicks and restores a reused row', async () => {
     const report = await page.evaluate(() => {
+      ui.tabFitTick(true);
       document.body.insertAdjacentHTML('beforeend', '<table><tr><td class="BattleTabStatisticComponentStyle-nicknameCell">' +
         '<div><span>[A] Player7</span></div></td></tr></table>');
       const row = document.querySelector('tr'), name = row.querySelector('span');
@@ -125,6 +183,9 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
     });
     assert.deepEqual(report, { pending: true, stable: true, back: true, gone: true, reused: true, clicks: 0,
       times: [['"1:30"', false, false], ['"0:15"', true, false], ['"0:05"', true, true]] });
+    assert.ok(await page.evaluate(() => document.getElementById('tk-away-css') !== null));
+    await page.evaluate(() => document.querySelector('table').remove());
+    assert.equal(await page.locator('#tk-away-css').count(), 0);
   });
 
   test('CTF centres the ring and the visible digit height at fractional HUD sizes', async () => {
@@ -304,7 +365,8 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
       document.querySelector('main').remove();
       draw();
       return { before, frozen, last, cleared: !ui.hud._endHide && !document.querySelector(controls) &&
-        !document.querySelector('[data-tk-endsolid],[data-tk-endsee],[data-tk-mystatson]') };
+        !document.querySelector('[data-tk-endsolid],[data-tk-endsee],[data-tk-mystatson],#tk-endscreen-css') &&
+        !document.getElementById('tk-hud-css').textContent.includes('BattleComponentStyle-canvasContainer:has(') };
     });
     assert.deepEqual(report, { before: true, frozen: true, last: true, cleared: true });
   });
@@ -324,6 +386,131 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
       return { fallback, result: bar.children[1].textContent, hasTeam: bar.textContent.includes('Team place') };
     });
     assert.deepEqual(report, { fallback: true, result: '#2 / 3', hasTeam: false });
+  });
+
+  function restartNotice() {
+    const root = document.createElement('div');
+    root.id = 'modal-root';
+    root.innerHTML = '<div class="ModalStyle-shaded" style="position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.5);display:grid;place-items:center">' +
+      '<div class="ServerHaltAlertComponentStyle-container" style="padding:2em 3em;font:bold 1.6em Arial;text-align:center;background:#232932;color:white">' +
+      '<span>Server restart in </span><div class="ServerHaltAlertComponentStyle-timer" style="margin-top:.7em;font-size:1.5em">01:00</div></div></div>';
+    document.body.append(root);
+    window.events = [];
+    root.addEventListener('click', () => events.push('overlay'));
+    ui.ipcRenderer.invoke = async (channel, key, how) => {
+      if (channel === 'tk:replay-keep') {
+        events.push([key, how]);
+        return how === 'keep' ? 'later' : 'waits';
+      }
+      if (channel === 'tk:shot') {
+        const shade = root.firstElementChild, css = q => getComputedStyle(document.querySelector(q));
+        events.push(['shot', getComputedStyle(shade).opacity, css('[data-tk-endbar] > span').visibility,
+          css('[data-tk-mystats]').filter, css('[data-tk-mystats]').visibility, css('[data-tk-endkeep]').visibility, css('[data-tk-endshot]').visibility]);
+        return { file: 'score.png' };
+      }
+    };
+  }
+
+  async function clickCenter(el) {
+    const { x, y, width, height } = await el.boundingBox();
+    await page.mouse.click(x + width / 2, y + height / 2);
+  }
+
+  test('server restart keeps both results actions clickable and captures the scoreboard without the notice', async () => {
+    await page.evaluate(results, { count: 3 });
+    await page.evaluate(() => ui.tabFitTick(true));
+    await page.evaluate(restartNotice);
+    await page.locator('html[data-tk-endhalt]').waitFor({ timeout: 2000 });
+    const save = page.locator('[data-tk-endkeep]'), camera = page.locator('[data-tk-endshot]');
+    const positions = await page.evaluate(() => {
+      const rect = q => document.querySelector(q).getBoundingClientRect();
+      const a = rect('.ServerHaltAlertComponentStyle-container'), b = rect('[data-tk-endshot]'), c = rect('[data-tk-endkeep]');
+      const foot = document.querySelector('[data-tk-mystats]');
+      return [b.top > a.bottom, b.top === c.top, b.right < c.left, Math.abs(b.left + c.right - a.left - a.right) < 2,
+        foot.getBoundingClientRect().top < a.bottom && getComputedStyle(foot).visibility === 'hidden'];
+    });
+    assert.deepEqual(positions, [true, true, true, true, true]);
+    await clickCenter(save);
+    assert.equal(await save.getAttribute('aria-pressed'), 'true');
+    await clickCenter(camera);
+    await page.locator('[data-tk-shotnote][data-done]').waitFor();
+    assert.equal(await page.locator('.ModalStyle-shaded').evaluate(el => getComputedStyle(el).opacity), '1');
+    await clickCenter(save);
+    assert.equal(await save.getAttribute('aria-pressed'), 'false');
+    assert.deepEqual(await page.evaluate(() => events), [
+      ['round1', 'keep'], ['shot', '0', 'visible', 'none', 'visible', 'hidden', 'hidden'], ['round1', 'undo'],
+    ]);
+    await page.evaluate(() => document.querySelector('#modal-root').remove());
+    await page.locator('html[data-tk-endhalt]').waitFor({ state: 'detached', timeout: 2000 });
+    assert.ok(await save.evaluate(el => {
+      const r = el.getBoundingClientRect(), footer = document.querySelector('[data-tk-mystats]').getBoundingClientRect();
+      return r.top > footer.bottom && Math.abs(r.right - footer.right) < 1;
+    }));
+  });
+
+  test('forced results at the last second allow either action alone, without changing ordinary dialogs or recording modes', async () => {
+    await page.setViewportSize({ width: 900, height: 480 });
+    await page.evaluate(results, { count: 4 });
+    await page.evaluate(restartNotice);
+    const report = await page.evaluate(() => {
+      const notice = document.querySelector('.ServerHaltAlertComponentStyle-container');
+      notice.style.cssText += ';position:absolute;bottom:2px;left:50%;transform:translateX(-50%)';
+      document.querySelector('.BattleResultNavigationComponentStyle-buttonWithTimer').textContent = 'Continue 0';
+      ui.hud._match.result = null; // Results arrived before the history tick.
+      const state = () => {
+        draw();
+        return ['endshot', 'endkeep'].map(id => {
+          const el = document.querySelector('[data-tk-' + id + ']');
+          if (!el) return false;
+          const r = el.getBoundingClientRect(), x = r.left + r.width / 2;
+          return r.bottom < notice.getBoundingClientRect().top && Math.abs(x - innerWidth / 2) <= 1 &&
+            el.contains(document.elementFromPoint(x, r.top + r.height / 2)) ? true : 'misplaced';
+        });
+      };
+      ui.settings.endShot = false;
+      const manual = state();
+      ui.recKeys.clear();
+      const missing = state();
+      ui.settings.endShot = true;
+      ui.recKeys.add('round1');
+      ui.settings.replayMode = 'always';
+      const automatic = state();
+      ui.settings.replayMode = 'never';
+      const off = state();
+      ui.settings.replayMode = 'manual';
+      ui.hud._match.result = 'draw';
+      notice.className = 'another-dialog';
+      const ordinary = state();
+      return { manual, missing, automatic, off, ordinary, cleaned: !document.documentElement.hasAttribute('data-tk-endhalt') };
+    });
+    assert.deepEqual(report, { manual: [false, true], missing: [false, false], automatic: [true, false],
+      off: [true, false], ordinary: [false, false], cleaned: true });
+  });
+
+  test('a disconnect during a restart keeps Manual save tied to that scoreboard and restores the timer after capture failure', async () => {
+    await page.evaluate(results, { count: 4 });
+    await page.evaluate(restartNotice);
+    await page.evaluate(() => {
+      ui.settings.endScreen = false;
+      ui.hud._match = null;
+      const invoke = ui.ipcRenderer.invoke;
+      ui.ipcRenderer.invoke = async (...args) => {
+        if (args[0] === 'tk:shot') throw new Error('capture failed');
+        return invoke(...args);
+      };
+      draw();
+    });
+    await clickCenter(page.locator('[data-tk-endshot]'));
+    await page.locator('[data-tk-shotnote][data-done]').waitFor();
+    assert.equal(await page.locator('.ModalStyle-shaded').evaluate(el => getComputedStyle(el).opacity), '1');
+    await clickCenter(page.locator('[data-tk-endkeep]'));
+    assert.deepEqual(await page.evaluate(() => events), [['round1', 'keep']]);
+    await page.evaluate(() => {
+      const table = document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
+      table.replaceWith(table.cloneNode(true));
+      draw();
+    });
+    assert.equal(await page.locator('[data-tk-endkeep]').count(), 0);
   });
 
   test('results screenshot includes the footer and hides both controls even if Save replay is rebuilt', async () => {
@@ -567,6 +754,105 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
     };
     draw();
   }
+
+  function lobbyBoard() {
+    ui.ipcRenderer.invoke = async key => key === 'tk:patch-report' ? [] : null;
+    document.querySelector('#app-root').insertAdjacentHTML('beforeend',
+      '<div class="UserInfoContainerStyle-blockForIconTankiOnline">' +
+      '<img src="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E#iconTankiOnline" style="position:fixed;left:540px;top:3px;width:180px;height:60px"></div>');
+    ui.hud._plankDone = true;
+    ui.tweakedPlank();
+  }
+
+  test('TWEAKED toggles F8 once per click, also from a subpage and while waiting for the menu', async () => {
+    await page.evaluate(lobby);
+    await page.evaluate(lobbyBoard);
+    const menu = page.locator('#tk-hud-ui .panel');
+    await page.mouse.click(702, 40);
+    assert.equal(await menu.count(), 1);
+    await page.mouse.click(702, 40);
+    assert.equal(await menu.count(), 0, 'a second click closes Home');
+    await page.evaluate(() => ui.openMenu('battle'));
+    const layout = await menu.evaluate(el => {
+      const board = document.querySelector('[data-tk-plank]').getBoundingClientRect(), r = el.getBoundingClientRect();
+      return r.top >= board.bottom && r.bottom <= innerHeight;
+    });
+    assert.ok(layout, 'the tall subpage fits below the board');
+    assert.ok(await page.evaluate(() => !!document.elementFromPoint(702, 40).closest('[data-tk-plank]')));
+    await page.mouse.down();
+    const pressed = await menu.count();
+    await page.mouse.up();
+    assert.equal(await menu.count(), 0, 'release must not reopen Home');
+    assert.equal(pressed, 1, 'a press alone does not close F8');
+    await page.evaluate(() => { ui.settings.menu = { x: 25, y: 15 }; });
+    await page.mouse.click(702, 40);
+    assert.equal(await menu.count(), 1);
+    assert.deepEqual(await menu.evaluate(el => [el.style.left, el.style.top]), ['25px', '15px']);
+    await page.mouse.click(10, 300);
+    assert.equal(await menu.count(), 0, 'clicks outside still close F8');
+    const pending = await page.evaluate(async () => {
+      const board = document.querySelector('[data-tk-plank]');
+      let finish;
+      const report = new Promise(resolve => { finish = resolve; });
+      ui.ipcRenderer.invoke = () => report;
+      board.click(); board.click();
+      finish([]);
+      await report;
+      return !!document.querySelector('#tk-hud-ui').shadowRoot.querySelector('.panel');
+    });
+    assert.equal(pending, false);
+  });
+
+  test('TWEAKED stays solid and darkens with PLAY under restart notices, even when hovered', async () => {
+    await page.evaluate(lobby);
+    await page.evaluate(lobbyBoard);
+    await page.mouse.move(702, 40);
+    const result = await page.evaluate(() => {
+      const plank = document.querySelector('[data-tk-plank]'), play = document.querySelector('[data-tk-playrow]');
+      const layer = document.createElement('div');
+      layer.style.cssText = 'position:fixed;inset:0;z-index:100';
+      document.body.append(layer);
+      const levels = [];
+      for (const alpha of [.4, .65]) {
+        layer.style.background = 'rgba(0,0,0,' + alpha + ')';
+        draw(); ui.tweakedPlank();
+        levels.push([plank.inert, getComputedStyle(plank).opacity, plank.style.filter === play.style.filter,
+          plank.style.pointerEvents, document.elementFromPoint(702, 40) === layer]);
+      }
+      layer.remove();
+      draw(); ui.tweakedPlank();
+      return { levels, restored: !plank.inert && !plank.style.filter && !plank.style.pointerEvents };
+    });
+    const blocked = [true, '1', true, 'none', true];
+    assert.deepEqual(result, { levels: [blocked, blocked], restored: true });
+    await page.mouse.click(702, 40);
+    assert.equal(await page.locator('#tk-hud-ui .panel').count(), 1);
+  });
+
+  test('F8 keeps search in reach while scrolling and resets the list for a new query', async () => {
+    await page.setViewportSize({ width: 900, height: 480 });
+    await page.evaluate(() => {
+      ui.ipcRenderer.invoke = async key => key === 'tk:patch-report' ? [] : null;
+      return ui.openMenu('home');
+    });
+    const menu = page.locator('#tk-hud-ui .panel'), search = menu.locator('.msearch input');
+    await search.fill('battle');
+    const scrolling = await menu.evaluate(el => {
+      const body = el.querySelector('.body'), input = el.querySelector('.msearch input');
+      const y = input.getBoundingClientRect().top;
+      body.scrollTop = body.scrollHeight;
+      return [body.scrollTop > 100, y === input.getBoundingClientRect().top];
+    });
+    assert.deepEqual(scrolling, [true, true]);
+    await page.keyboard.type('s');
+    assert.equal(await menu.locator('.body').evaluate(body => body.scrollTop), 0);
+    await search.fill('tweaked');
+    assert.equal(await menu.locator('.found .row', { hasText: 'TWEAKED board' }).count(), 1);
+    await page.keyboard.press('Escape');
+    assert.equal(await search.inputValue(), '');
+    await page.keyboard.press('Escape');
+    assert.equal(await menu.count(), 0);
+  });
 
   test('lobby actions stay aligned, preserve game transforms and stop taking focus under a game layer', async () => {
     await page.evaluate(lobby);
@@ -881,6 +1167,67 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
       return { held, fresh: column.textContent, copies: column.querySelectorAll('[inert]').length };
     });
     assert.deepEqual(report, { held: 'ClanTabsCached', fresh: 'ClanUpdated', copies: 0 });
+  });
+
+  for (const source of ['Home', 'list footer', 'list player']) test('lobby Clan keeps a blurred copy from ' + source + ' across tabs', async () => {
+    await page.evaluate(panelScene);
+    const report = await page.evaluate(async source => {
+      const home = source === 'Home', previous = home ? 'Lobby.Home' : 'Lobby.Battles.List';
+      const current = { name: previous };
+      window.__tkNav = { inBattle: () => false, loaded: () => true, back: () => 'back' };
+      const store = ui.hud._store = { bas_1: { screen: { current, toString: () => 'Screen(current=...)' } }, cas(action) {
+        if (action === 'back') { current.name = previous; layer.replaceWith(origin); }
+      } };
+      const cls = home ? 'MainScreenComponentStyle-playButtonContainer' : 'ProBattlesComponentStyle-battlesContainer';
+      const origin = screenLayer(appRoot, '<div class="' + cls + '" style="height:80px;overflow:auto"><div style="height:600px">Source</div></div>' +
+        '<button class="FooterComponentStyle-clanButton">Clan</button>');
+      if (!home) origin.firstChild.scrollTop = 168;
+      if (source === 'list player') ui.hud.battleClanOpening();
+      else {
+        origin.lastChild.dispatchEvent(new PointerEvent('pointerdown', { bubbles:true }));
+        origin.lastChild.click();
+      }
+      origin.remove();
+      await frame();
+      current.name = 'Lobby.Clans.Info';
+      const header = '<div class="BreadcrumbsComponentStyle-headerContainer"></div>';
+      let layer = screenLayer(appRoot, header + '<section class="ClanInfoComponentStyle-containerParametersClan"><header>Info</header></section>');
+      layer.style.background = 'black';
+      await frame();
+      const copy = document.getElementById('tk-menucopy'), original = copy?.shadowRoot.querySelector('.' + cls);
+      const info = canBlur(layer) && getComputedStyle(layer).backgroundColor === 'rgba(0, 0, 0, 0)' &&
+        getComputedStyle(layer.lastChild, '::after').backgroundColor === 'rgb(16, 20, 25)';
+      const hangar = ui.hud.keepHangar(store);
+      current.name = 'Lobby.Clans.Members';
+      layer.remove();
+      await frame();
+      layer = screenLayer(appRoot, header + '<section class="FriendListComponentStyle-containerMembers" style="display:flex;flex-direction:column;align-items:center">' +
+        '<header style="width:700px">Members</header><div style="width:700px;height:400px"></div></section>');
+      await frame();
+      const members = canBlur(layer) && copy?.inert && copy === document.getElementById('tk-menucopy') &&
+        !!copy.getClientRects().length && original?.textContent === 'Source' && (home || original.scrollTop === 168);
+      if (source !== 'list player') {
+        // The own clan's Requests tab reuses the Members wrapper but replaces its rows.
+        for (const tab of ['Requests', 'Members']) {
+          current.name = 'Lobby.Clans.' + tab;
+          layer.querySelector('header').textContent = tab;
+          await frame();
+          if (!canBlur(layer) || copy !== document.getElementById('tk-menucopy') || ui.hud.keepHangar(store) !== home) {
+            return { lostBackdropOn: tab };
+          }
+        }
+      }
+      ui.settings.settingsOverlay = false;
+      ui.settingsOverlay();
+      const disabled = !canBlur(layer) && !copy?.getClientRects().length && !ui.hud.keepHangar(store);
+      ui.settings.settingsOverlay = true;
+      ui.settingsOverlay();
+      layer.dispatchEvent(new MouseEvent('click', { bubbles:true, clientX:20, clientY:250 }));
+      await frame();
+      return { info, hangar, members, disabled, closed: current.name === previous && !copy?.isConnected &&
+        !appRoot.hasAttribute('data-tk-clan-open') && !ui.hud._blClan };
+    }, source);
+    assert.deepEqual(report, { info:true, hangar:source === 'Home', members:true, disabled:true, closed:true });
   });
 
   test('the clan background aligns Info and Members below the tabs with equal top and side insets', async () => {
@@ -1961,6 +2308,57 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
     await page.waitForSelector('[data-tk-lfstrip][data-ok]');
   }
 
+  test('only Home behind a replay limits the hangar, never a battle or a lower player limit', async () => {
+    const rates = await page.evaluate(() => {
+      const { hud } = ui;
+      const current = { name: 'Lobby.Home' };
+      hud._store = { bas_1: { screen: { current, toString: () => 'Screen(current=' + current.name + ')' } } };
+      let battle = false;
+      window.__tkNav = { loaded() {}, inBattle: () => battle };
+      const results = [hud.lobbyFps(144)];
+      hud._replayFront = true;
+      results.push(hud.lobbyFps(144), hud.lobbyFps(20));
+      battle = true;
+      results.push(hud.lobbyFps(144));
+      battle = false;
+      current.name = 'Garage.ItemInfo';
+      results.push(hud.lobbyFps(144));
+      current.name = 'Lobby.Home';
+      hud._replayFront = false;
+      return [...results, hud.lobbyFps(144)];
+    });
+    assert.deepEqual(rates, [144, 30, 20, 144, 144, 144]);
+  });
+
+  test('battle presets follow the create cell and detect moving covers without walking the page every frame', async () => {
+    await listStrip();
+    await page.evaluate(() => {
+      window.__tkCreateApi = {};
+      ui.watchList();
+      window.gameLayer = document.createElement('div');
+      gameLayer.style.cssText = 'position:fixed;inset:0;transform:translateX(110%);z-index:2000';
+      document.body.append(gameLayer);
+    });
+    const btn = page.locator('[data-tk-presetbtn]');
+    await btn.waitFor({ timeout: 5000 });
+    const before = await btn.boundingBox();
+    const hits = await page.evaluate(async () => {
+      let full = 0;
+      const original = document.elementsFromPoint;
+      document.elementsFromPoint = function (...args) { full++; return original.apply(this, args); };
+      for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+      document.elementsFromPoint = original;
+      document.querySelector('main > div:nth-child(2)').style.bottom = '20px';
+      return full;
+    });
+    assert.equal(hits, 0);
+    await page.waitForFunction(y => document.querySelector('[data-tk-presetbtn]')?.getBoundingClientRect().top === y, before.y - 20);
+    await page.evaluate(() => { gameLayer.className = 'ChatComponentStyle-closeArea'; gameLayer.style.transform = 'none'; });
+    await page.waitForFunction(() => document.querySelector('[data-tk-presetbtn]')?.style.pointerEvents === 'none');
+    await page.evaluate(() => { gameLayer.className = 'opaque'; });
+    await btn.waitFor({ state: 'detached', timeout: 5000 });
+  });
+
   test('list strip blocks fading buttons and keeps current shortcut labels', async () => {
     await listStrip();
     const report = await page.evaluate(() => {
@@ -2073,6 +2471,41 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
       ui.copyPlace();
     }, count);
   }
+
+  test('only the battle log uses the chat card, including a reused lobby chat window', async () => {
+    await chatScene(2);
+    const report = await page.evaluate(async () => {
+      const card = clip.closest('.ChatComponentStyle-chatWindow');
+      const visible = () => getComputedStyle(card).display === 'flex';
+      const log = visible();
+      const field = document.createElement('input');
+      card.append(field);
+      await Promise.resolve();
+      const input = visible();
+      field.remove();
+      await Promise.resolve();
+      const again = visible();
+      document.querySelector('.BattleComponentStyle-canvasContainer').remove();
+      await Promise.resolve();
+      return [log, input, again, visible()];
+    });
+    assert.deepEqual(report, [true, false, true, false]);
+  });
+
+  test('leaving Friends removes the History rules that restyle unrelated lobby rows', async () => {
+    const report = await page.evaluate(async () => {
+      const host = document.createElement('div');
+      host.innerHTML = '<div class="MenuComponentStyle-battleTitleCommunity"><div class="MenuComponentStyle-mainMenuItem"></div><div></div></div>' +
+        '<div class="FriendListComponentStyle-containerFriends"></div>';
+      document.body.append(host);
+      await Promise.resolve();
+      const mounted = !!document.querySelector('#tk-invhistory-css') && !!host.querySelector('[data-tk-invtab]');
+      host.remove();
+      await Promise.resolve();
+      return [mounted, !!document.querySelector('#tk-invhistory-css')];
+    });
+    assert.deepEqual(report, [true, false]);
+  });
 
   test('battle chat log copies only visible messages and respects selected text in other fields', async () => {
     await chatScene();
@@ -2563,13 +2996,44 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
       filter.click();
       const empty = document.querySelector('.tkh-empty').textContent;
       document.querySelector('[data-show=histShowLeft]').click();
-      return { empty, count: document.querySelectorAll('.tkh-card').length,
+      return { empty, count: document.querySelectorAll('.tkh-item').length,
         fits: document.querySelector('.tkh-panel').getBoundingClientRect().bottom <= innerHeight,
         gap: document.querySelector('.tkh-pop').getBoundingClientRect().top - filter.getBoundingClientRect().bottom };
     });
     assert.match(sizes.empty, /hidden by your filters/);
     assert.equal(sizes.count, 30);
     assert.ok(sizes.fits && sizes.gap >= 0 && sizes.gap <= 7, JSON.stringify(sizes));
+  });
+
+  test('Match History builds nearby rows and keeps distant replays, counts and search after a scroll jump', async () => {
+    await page.evaluate(() => {
+      const entries = Array.from({ length: 300 }, (_, i) => ({
+        key: (4096 + i).toString(16), result: 'win', map: 'Map ' + i,
+        start: 10000, end: 21000, players: [{ me: true, score: 10 }],
+      }));
+      ui.hud._accMe = { key: 'mine' };
+      ui.ipcRenderer.invoke = async (k, id) => {
+        if (k === 'tk:history-get') return entries;
+        if (k === 'tk:replay-keys') return [entries[299].key];
+        if (k === 'tk:replay-play') { window.played = id; return ''; }
+        return [];
+      };
+      ui.openHistory();
+    });
+    const list = page.locator('.tkh-list');
+    await page.waitForFunction(() => document.querySelectorAll('.tkh-item').length === 300);
+    assert.ok(await list.locator('.tkh-card').count() < 60);
+    assert.equal(await page.evaluate(() => ui.hud._histDelKeys.length), 300);
+    const height = await list.evaluate(el => { el.scrollTop = el.scrollHeight; return el.scrollHeight; });
+    const last = list.locator('.tkh-item').last();
+    await last.locator('.tkh-play').click({ timeout: 5000 });
+    assert.equal(await page.evaluate(() => window.played), '112b');
+    assert.ok(Math.abs(await list.evaluate(el => el.scrollHeight) - height) < 3);
+    assert.ok(await list.locator('.tkh-card').count() < 80);
+    await page.locator('.tkh-search input').fill('1050');
+    await list.getByText('Map 80', { exact: true }).waitFor({ timeout: 5000 });
+    assert.equal(await list.locator('.tkh-item').count(), 1);
+    assert.deepEqual(await page.evaluate(() => ui.hud._histDelKeys), ['1050']);
   });
 
   test('Statistics hides match-only controls, charts finished games and restores Matches', async () => {
@@ -2681,7 +3145,7 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
     await page.evaluate(({ code, data }) => {
       const make = new Function(code + '\nreturn shelfMake;')();
       const watch = { resume: 16000, items: [{ at: 11000, note: 'Bookmark' }, { at: 12000, end: 16000, note: 'Clip' }] };
-      const card = { id: 'a', start: Date.now(), origin: 'own', size: 4000, map: 'Sandbox', players: [], result: 'win' };
+      const card = { id: 'a', start: Date.now(), origin: 'own', size: 4000, map: 'Sandbox', type: 'Railgun Master', players: [], result: 'win' };
       const cards = [card, ...Array.from({ length: 15 }, (_, i) => ({ ...card, id: 'other' + i, why: 'Unavailable' }))];
       window.savedItems = null;
       const panel = window.replayPanel = make({ id: 'a', T: { shelf: { open: true }, moments: data, tape: { end: 1126000 }, watch },
@@ -2691,6 +3155,16 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
       panel.root.addEventListener('click', e => panel.click(e.composedPath(), e));
     }, { code, data });
     const panel = page.locator('[data-tk-replay]');
+    await panel.locator('[data-act=category]').evaluate(b => b.click());
+    await panel.locator('[data-category="Railgun Master"]').evaluate(b => b.click());
+    for (const width of [1560, 1720, 1920, 1280]) {
+      await page.setViewportSize({ width, height: 720 });
+      assert.ok(await panel.locator('.top').evaluate(top => {
+        const label = top.querySelector('[data-act=category] span');
+        return label.textContent === 'Railgun Master' && label.scrollWidth <= label.clientWidth &&
+          top.querySelector('.currentMoments').getBoundingClientRect().right <= top.querySelector('[data-act=filter]').getBoundingClientRect().left;
+      }), 'format fits alongside Moments at ' + width);
+    }
     await panel.getByText('Events', { exact: true }).click();
     assert.deepEqual(await panel.locator('.pages button').allTextContents(), ['Library', 'Events', 'Bookmarks']);
     const momentsButton = panel.locator('.shelfTitle').getByText('Moments', { exact: true });
@@ -2831,7 +3305,9 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
         return rect.call(this);
       };
       const settle = async expected => {
-        for (let i = 0; i < 30; i++) {
+        // The hidden fixture can deliver IntersectionObserver updates at 1 Hz.
+        // Allow one full frame even when the new row just missed a delivery.
+        for (let i = 0; i < 80; i++) {
           await new Promise(resolve => setTimeout(resolve, 20));
           measured = 0;
           ui.copyPlace();

@@ -22,7 +22,7 @@ function client(ids = [1]) {
     return w;
   };
   const wins = new Map([...ids, 99].map((id) => [id, win(id)]));
-  const s = load('src/main.js', { expose: ['partOfWc'], electron: {
+  const s = load('src/main.js', { expose: ['partOfWc', 'replayWindow', 'syncReplayFocus'], electron: {
     BrowserWindow: { getAllWindows: () => [...wins.values()], getFocusedWindow: () => front, fromWebContents: (wc) => wins.get(wc.id) || null },
     shell: { showItemInFolder: (f) => shown.push(f) },
     dialog: { showOpenDialog: async (_w, o) => { asked.push(o); return st.file ? { canceled: false, filePaths: [st.file] } : { canceled: true, filePaths: [] }; } },
@@ -126,6 +126,27 @@ test('taskbar flash: only in the background, off with flashAway, over once the w
     s.send('tk:settings-set', pg, { flashAway: false });
     s.send('tk:attention', pg, 'invitation');
     assert.equal(w(1).flashes.length, 2, 'switched off');
+  } finally { s.cleanup(); }
+});
+
+test('only a focused replay signals the game windows, including after reload and on focus loss', () => {
+  const { s, w, focus } = client([1, 2]);
+  try {
+    s.fns.replayWindow.is = x => x === w(99);
+    const sent = [];
+    for (const id of [1, 2, 99]) w(id).webContents.send = (channel, on) => {
+      if (channel === 'tk:replay-front') sent.push([id, on]);
+    };
+    focus(1); focus(null);
+    assert.deepEqual(sent, []);
+    focus(99);
+    assert.deepEqual(sent.splice(0), [[1, true], [2, true]]);
+    s.fns.syncReplayFocus(w(1), true, true);
+    assert.deepEqual(sent.splice(0), [[1, true]]);
+    focus(2);
+    assert.deepEqual(sent.splice(0), [[1, false], [2, false]]);
+    focus(99); focus(null);
+    assert.deepEqual(sent, [[1, true], [2, true], [1, false], [2, false]]);
   } finally { s.cleanup(); }
 });
 
