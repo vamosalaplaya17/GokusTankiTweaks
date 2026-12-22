@@ -59,6 +59,9 @@ test('calendar periods use local Mondays across years, include whole months and 
   assert.equal(months.length, 2);
   assert.equal(months[0].games.length, 24);
   assert.equal(historyPeriods(games, 'day').length, 20);
+  const winRate = historyScale('winRate', 42);
+  assert.equal(winRate.ceiling, 100);
+  assert.deepEqual([...winRate.ticks], ['0%', '25%', '50%', '75%', '100%']);
   for (const [k, max] of [['time', 20281000], ['time', 0], ['kd', .05], ['crystals', 12345]]) {
     const scale = historyScale(k, max);
     assert.ok(scale.ceiling > 0 && scale.ceiling >= max);
@@ -66,14 +69,15 @@ test('calendar periods use local Mondays across years, include whole months and 
   }
 });
 
-test('match statistics exclude early exits, separate sessions, and count only team results for win rate', () => {
+test('match statistics exclude early exits and count only team results for win rate', () => {
   const { historyStats } = preloadFns(['historyStats']);
   const game = (start, result, kills) => ({ start, end: start + 90000, result, map: 'Island', mode: result === 'dm' ? 'DM' : 'CTF',
     players: [{ me: true, kills, team: result === 'dm' ? null : 'TEAM_B', gs: 1234 }, { name: 'Ally', team: 'TEAM_B' }, { name: 'Enemy', team: 'TEAM_A' }] });
   const r = historyStats([game(1, 'win', 2), game(120000, 'loss', 1), game(4200000, 'dm', 4), game(4500000, 'left', 55), { result: 'win' }]);
   assert.equal(r.records['Most kills'].value, 4);
-  assert.equal(r.sessions.length, 2);
-  assert.equal(r.sessions[0].length, 1);
+  assert.equal(r.summary(r.games).winRate, 50);
+  assert.equal(r.summary(r.modes.get('DM')).winRate, null);
+  assert.equal(r.summary(r.games.filter(g => g.e.result === 'loss')).winRate, 0);
   assert.equal(r.mates.get('Ally').length, 2);
   assert.equal(r.mates.has('Enemy'), false);
   assert.equal(r.summary(r.games).time, 270000);

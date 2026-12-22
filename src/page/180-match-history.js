@@ -158,8 +158,9 @@ function matchTick() {
 }
 
 const PLAY_ICON = '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M8.500 5.500v13l10-6.500z"/></svg>';
-const TRASH_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
-  + '<path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v6M14 11v6"/></svg>';
+const TRASH_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+  + '<path d="m5.5 9 .8 10a2 2 0 0 0 2 1.8h7.4a2 2 0 0 0 2-1.8l.8-10M10 10.5v6M14 10.5v6"/>'
+  + '<path class="lid" d="M3.5 6h17M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
 const HIST_ICON = '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
   + '<path d="M3 12a9 9 0 1 0 2.6-6.4"/><path d="M3 4v4.5h4.5"/><path d="M12 7.5V12l3 2"/></svg>';
 const CRYSTAL_ICON = '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.12em" fill="rgb(0,212,255)"><path d="M6 3h12l4 6-10 12L2 9z"/></svg>';
@@ -293,16 +294,18 @@ const HIST_CSS = `
 [data-tk-hist][data-closing] { pointer-events: none; }
 [data-tk-hist] * { box-sizing: border-box; }
 .tkh-toast { position: fixed; left: 50%; bottom: 1.6vh; z-index: 3; display: flex; align-items: center; gap: 8px; padding: 9px 16px;
-  border-radius: 8px; background: rgba(12,28,38,.96); border: 1px solid rgba(255,102,102,.35); box-shadow: 0 8px 24px rgba(0,0,0,.5);
+  border-radius: 8px; background: #17181a; border: 1px solid rgba(255,102,102,.35); box-shadow: 0 8px 24px rgba(0,0,0,.5);
   color: #fff; font-size: 13px; white-space: nowrap; pointer-events: none; opacity: 0; transform: translate(-50%, 8px);
   transition: opacity .15s ease, transform .15s ease; }
 .tkh-toast.on { opacity: 1; transform: translate(-50%, 0); }
 .tkh-toast svg { width: 15px; height: 15px; color: rgb(255,120,120); flex: none; }
-.tkh-panel { position: relative; width: min(1040px, 94vw); max-height: 88vh; display: flex; flex-direction: column; border-radius: 10px; overflow: hidden;
-  background: linear-gradient(180deg, #0d2230 0%, #07141c 100%); border: 1px solid rgba(255,255,255,.1); box-shadow: 0 20px 60px rgba(0,0,0,.65); }
+.tkh-panel { position: relative; width: min(1140px, 94vw); max-height: var(--tkh-height,88vh); display: flex; flex-direction: column; border-radius: 10px; overflow: hidden;
+  --hist-green:#76ff33; --hist-muted:#a5abb4; --hist-line:1px solid #ffffff17;
+  background:radial-gradient(50% 100% at 50% 100%,var(--tk-bg1,#08090a),var(--tk-bg2,#010101));
+  border:1px solid #ffffff24; box-shadow:0 20px 60px rgba(0,0,0,.65); }
 .tkh-head { flex: none; display: flex; align-items: center; gap: 14px; padding: 16px 20px; border-bottom: 1px solid rgba(255,255,255,.08); }
 .tkh-title { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 19px; letter-spacing: .05em; }
-.tkh-title svg { width: 22px; height: 22px; color: rgb(191,213,255); }
+.tkh-title svg { width: 22px; height: 22px; color: var(--hist-green); }
 .tkh-chips { flex: 1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .tkh-chip { position: relative; padding: 4px 10px; border-radius: 99px; font-size: 12px; font-weight: 700; letter-spacing: .03em; background: rgba(255,255,255,.07);
   color: rgba(255,255,255,.75); border: 1px solid transparent; }
@@ -311,7 +314,7 @@ button.tkh-chip:hover, button.tkh-chip.on { border-color: rgba(255,255,255,.25);
 .tkh-chip.cat { color: #fff; }
 .tkh-chip .arr { margin-left: 6px; font-size: 9px; color: rgba(255,255,255,.5); }
 /* (the category menu / win rate box float above the whole window: inside it, a short window cut them off) */
-.tkh-pop { position: fixed; z-index: 2; min-width: 190px; max-height: calc(100vh - 16px); overflow-y: auto; padding: 6px; border-radius: 8px; background: #0f2633;
+.tkh-pop { position: fixed; z-index: 2; min-width: 190px; max-height: calc(100vh - 16px); overflow-y: auto; padding: 6px; border-radius: 8px; background: #151619;
   border: 1px solid rgba(255,255,255,.14); box-shadow: 0 10px 30px rgba(0,0,0,.55); text-align: left; cursor: default; font-size: 12px; font-weight: 700; color: rgba(255,255,255,.75);
   scrollbar-width: thin; }
 .tkh-opt { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 5px; font-weight: 400; color: rgba(255,255,255,.85); cursor: pointer; white-space: nowrap; }
@@ -328,24 +331,29 @@ button.tkh-chip:hover, button.tkh-chip.on { border-color: rgba(255,255,255,.25);
 .tkh-search:focus-within { border-color: rgba(191,213,255,.6); }
 .tkh-search svg { flex: none; width: 13px; height: 13px; color: rgba(255,255,255,.5); }
 .tkh-search input { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: transparent; color: #fff; font: inherit; font-size: 12px; }
-.tkh-filter { display:grid; place-items:center; width:30px; height:30px; border:0; border-radius:50%; background:transparent; color:#9fc3da; cursor:pointer }
-.tkh-filter:hover,.tkh-filter.on { color:white; background:rgba(160,205,235,.15) }
+.tkh-filter { display:grid; place-items:center; width:30px; height:30px; border:0; border-radius:50%; background:transparent; color:var(--hist-muted); cursor:pointer }
+.tkh-filter:hover,.tkh-filter.on { color:white; background:#ffffff20 }
 .tkh-filter.active { color:#76ff33 }
 .tkh-filter:disabled { opacity:.4; cursor:default; background:none }
-.tkh-pop.filter { width:220px; box-sizing:border-box; border-radius:12px; background:#0c1f2c; border-color:rgba(160,205,235,.16) }
-.tkh-pop.filter .tkh-line.h { color:#8fb2c6; padding:6px 10px 4px }
-.tkh-switch { display:flex; align-items:center; gap:8px; width:100%; height:32px; padding:0 10px; border:0; border-radius:8px; background:none; color:#dcebf4; font:inherit; font-size:13px; cursor:pointer }
-.tkh-switch:hover { background:rgba(160,205,235,.12) }
-.tkh-switch span { margin-left:auto; font-size:11px; color:#8fb2c6 }
-.tkh-switch i { width:22px; height:12px; border-radius:6px; background:rgba(160,205,235,.22); position:relative }
+.tkh-pop.filter { width:220px; box-sizing:border-box; border-radius:12px }
+.tkh-pop.filter .tkh-line.h { color:#a5abb4; padding:6px 10px 4px }
+.tkh-switch { display:flex; align-items:center; gap:8px; width:100%; height:32px; padding:0 10px; border:0; border-radius:8px; background:none; color:white; font:inherit; font-size:13px; cursor:pointer }
+.tkh-switch:hover { background:#ffffff14 }
+.tkh-switch span { margin-left:auto; font-size:11px; color:#a5abb4 }
+.tkh-switch i { width:22px; height:12px; border-radius:6px; background:#ffffff38; position:relative }
 .tkh-switch i::after { content:''; position:absolute; left:2px; top:2px; width:8px; height:8px; border-radius:50%; background:white }
 .tkh-switch[aria-checked=true] i { background:#4fce2c }
 .tkh-switch[aria-checked=true] i::after { transform:translateX(10px) }
 .tkh-close { border: 0; background: transparent; color: rgba(255,255,255,.6); font-size: 20px; line-height: 1; cursor: pointer; padding: 2px 4px; border-radius: 4px; }
 .tkh-close:hover { color: #fff; background: rgba(255,255,255,.08); }
-.tkh-trash { display: flex; align-items: center; border: 0; background: transparent; color: rgb(255,102,102); cursor: pointer; padding: 4px 6px; border-radius: 4px; }
-.tkh-trash svg { width: 18px; height: 18px; }
-.tkh-trash:hover, .tkh-trash.on { background: rgba(255,102,102,.14); color: rgb(255,140,140); }
+.tkh-trash, .tkh-del, .tkh-chev { display:flex; align-items:center; justify-content:center; padding:0; border:0; border-radius:7px;
+  background:transparent; color:var(--hist-muted); cursor:pointer; font:inherit; transition:background .14s, color .14s }
+.tkh-trash { height:30px; gap:6px; padding:0 9px; font-size:12px; font-weight:700 }
+.tkh-trash svg, .tkh-del svg, .tkh-chev svg { width:18px; height:18px; transition:transform .16s }
+.tkh-trash .lid, .tkh-del .lid { transform-origin:19px 6px; transition:transform .16s }
+:is(.tkh-trash,.tkh-del):is(:hover,:focus-visible,.on) { background:#ff63631c; color:#ff8585 }
+:is(.tkh-trash,.tkh-del):is(:hover,:focus-visible,.on) .lid { transform:rotate(12deg) }
+.tkh-row button:focus-visible, .tkh-trash:focus-visible { outline:2px solid currentColor; outline-offset:1px }
 .tkh-confirm { padding: 4px 10px 8px; font-weight: 400; color: rgba(255,255,255,.85); white-space: normal; max-width: 260px; line-height: 1.4; }
 .tkh-btns { display: flex; justify-content: flex-end; gap: 6px; padding: 2px 6px 4px; }
 .tkh-btn { border: 0; border-radius: 5px; padding: 6px 12px; font: inherit; font-weight: 700; cursor: pointer; }
@@ -354,88 +362,194 @@ button.tkh-chip:hover, button.tkh-chip.on { border-color: rgba(255,255,255,.25);
 .tkh-btn.cancel { background: rgba(255,255,255,.08); color: rgba(255,255,255,.85); }
 .tkh-btn.cancel:hover { background: rgba(255,255,255,.14); }
 .tkh-list { flex: 1; overflow-y: auto; padding: 12px 16px 18px; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.2) transparent; }
-.tkh-views { display:flex; align-items:center; gap:5px; background:#020b1466; border-radius:9px; padding:3px; margin-right:auto }
-.tkh-views button,.tkh-report .switches button { background:transparent; color:#aac4d7; padding:7px 12px; font-weight:600; font-family:inherit; font-size:13px; border:none; border-radius:7px; cursor:pointer }
+.tkh-views,.tkh-report .switches { display:flex; align-items:center; gap:3px; background:#ffffff0a; border:var(--hist-line); border-radius:9px; padding:3px; width:fit-content; max-width:100% }
+.tkh-views { margin-right:auto }
+.tkh-views button,.tkh-report .switches button { background:transparent; color:var(--hist-muted); padding:7px 12px; font-weight:600; font-family:inherit; font-size:13px; border:none; border-radius:6px; cursor:pointer }
 .tkh-views button:hover,.tkh-report .switches button:hover { color:white }
-.tkh-views [aria-pressed=true],.tkh-report .switches [aria-pressed=true] { background:#275373; color:white }
+.tkh-views [aria-pressed=true],.tkh-report .switches [aria-pressed=true] { background:#76ff331a; color:var(--hist-green); box-shadow:inset 0 0 0 1px #76ff3326 }
 .tkh-filters { display:flex; gap:12px; align-items:center; flex-wrap:wrap; padding:10px 20px 0 }
-.tkh-panel.stats .tkh-search,.tkh-panel.stats .tkh-filter,.tkh-panel.stats .tkh-trash,.tkh-panel.stats .tkh-chips > :not(.cat) { display:none }
-.tkh-report { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr)); gap:14px; color:#d5e8f4; font-size:13px }
-.tkh-report section { border-radius:12px; background:#0b1c2b85; padding:14px; min-width:0 }
-.tkh-report section:first-child { grid-column:1/-1; background:linear-gradient(105deg,#163d49,#102437) }
-.tkh-report h3 { margin:0 0 10px; font-size:15px; color:#fff }
-.tkh-report article { display:flex; gap:9px; align-items:center; min-height:32px; border-top:1px solid #ffffff0f; padding:9px 0 }
-.tkh-report article span { flex:1; overflow-wrap:anywhere }
-.tkh-report article b { color:#baf19d; text-align:right }
-.tkh-report small { display:block; font-size:12px; color:#9fbdd1; margin:4px 0 }
-.tkh-report .wide { grid-column:1/-1 }
-.tkh-report .switches { display:flex; flex-wrap:wrap; gap:4px; margin:4px 0 12px }
-.tkh-report .metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(104px,1fr)); gap:12px }
-.tkh-report .metrics strong { display:block; font-size:24px; font-weight:600; color:white }
-.tkh-report .graphArea { display:grid; grid-template-columns:auto minmax(0,1fr); gap:10px; margin:20px 2px 0; font-variant-numeric:tabular-nums }
-.tkh-report .yTicks,.tkh-report .xTicks { display:flex; justify-content:space-between; color:#98b7cb; font-size:11px }
+.tkh-panel.stats { height:var(--tkh-height,88vh) }
+.tkh-panel.stats .tkh-head .tkh-search,.tkh-panel.stats .tkh-filters,.tkh-panel.stats .tkh-chips > :not(.cat) { display:none }
+.tkh-panel.stats .tkh-chips { flex:none; max-width:100% }
+.tkh-panel.stats .tkh-chip.cat { border-radius:7px; padding:7px 12px; border-color:#ffffff21 }
+.tkh-panel.stats .tkh-list { padding-top:16px; scrollbar-gutter:stable }
+.tkh-report { display:grid; grid-template-columns:minmax(0,1.58fr) minmax(370px,1fr); gap:14px; font-size:13px;
+  color:#f4f5f6; font-variant-numeric:tabular-nums }
+.tkh-report section { min-width:0; border:var(--hist-line); border-radius:12px; background:linear-gradient(120deg,#17181b,#101113); padding:18px 20px }
+.tkh-report h3 { display:flex; align-items:center; gap:9px; margin:0 0 16px; height:26px;
+  font:500 16px BaseFontBold, RubikRegular, sans-serif; text-transform:uppercase; letter-spacing:.03em; color:white }
+.tkh-report .statIcon { width:21px; height:21px; display:inline-flex; flex:none; color:var(--hist-green) }
+.tkh-report .statIcon svg { width:100%; height:100% }
+.tkh-report small { display:block; font-size:12px; color:var(--hist-muted); line-height:1.35; margin:0 }
+.tkh-report .switches { flex-wrap:wrap }
+.tkh-report .overview,.tkh-report .breakdown { grid-column:1/-1 }
+.tkh-report .overview { padding:18px; background:radial-gradient(ellipse 32% 170% at 0% 50%,#76ff330e,transparent),linear-gradient(105deg,#17181b,#101113) }
+.tkh-report .metrics { display:grid; align-items:center; grid-template-columns:252px repeat(5,minmax(0,1fr)) }
+.tkh-report .teamRate { order:-1; display:flex; gap:16px; align-items:center }
+.tkh-report .outcomes { flex:none; display:grid; place-items:center; width:106px; height:106px; border-radius:50%; background:#ffffff1a }
+.tkh-report .metrics strong { display:block; color:white; font:500 clamp(20px,2.2cqw,25px) BaseFontBold, RubikRegular, sans-serif; overflow-wrap:anywhere }
+.tkh-report .outcomes strong { display:grid; place-items:center; width:88px; height:88px; border-radius:50%; background:#16181a }
+.tkh-report .legend { min-width:101px; font-size:12px; color:var(--hist-muted) }
+.tkh-report .legend span { display:flex; align-items:center; gap:7px; color:#d5d8de; font-size:13px; margin-top:6px }
+.tkh-report .legend span::before { content:''; width:7px; height:7px; background:var(--outcome); border-radius:2px }
+.tkh-report .legend b { margin-left:auto; color:white }
+.tkh-report .metric { text-align:center; border-left:var(--hist-line); padding-inline:6px }
+.tkh-report .metric .statIcon { color:#bfc7d4; width:22px; height:22px }
+.tkh-report .metric strong { margin:7px 0 4px }
+.tkh-report .metrics small { font-size:11px; text-transform:uppercase; font-weight:700; letter-spacing:.05em }
+.tkh-report .activity .tkh-more { --accent:var(--hist-green) }
+.tkh-report .activity [data-metric="kd"] { --accent:#ffc54e }
+.tkh-report .activity [data-metric="crystals"] { --accent:#00d4ff }
+.tkh-report .interval,.tkh-report .clearRange { background:#202124; color:white; border:1px solid #ffffff20; border-radius:6px;
+  font:inherit; font-size:12px; padding:5px 8px; cursor:pointer; color-scheme:dark }
+.tkh-report .interval { float:right }
+.tkh-report .interval:hover,.tkh-report .clearRange:hover { border-color:#ffffff60 }
+.tkh-report .graphArea { display:grid; grid-template-columns:auto minmax(0,1fr); gap:10px; margin:10px 3px 0 }
+.tkh-report .yTicks,.tkh-report .xTicks { display:flex; justify-content:space-between; color:var(--hist-muted); font-size:11px }
 .tkh-report .yTicks { flex-direction:column-reverse; text-align:right; line-height:0 }
-.tkh-report .xTicks { grid-column:2; gap:0 }
-.tkh-report .xTicks span:only-child { margin:auto }
+.tkh-report .xTicks { grid-column:2; height:14px; position:relative }
+.tkh-report .xTicks span { position:absolute; left:clamp(2.5em,var(--x),100% - 2.5em); translate:-50% 0; white-space:nowrap }
 .tkh-report .graphArea span { color:inherit }
-.tkh-report .trend { display:flex; height:132px; position:relative; touch-action:pan-y; user-select:none; background:repeating-linear-gradient(to top,#9fd4f025 0 1px,transparent 1px 25%); box-shadow:inset 0 1px #9fd4f025,inset 0 -1px #688194 }
-.tkh-report .trend svg { position:absolute; inset:0; width:100%; height:100%; overflow:visible; stroke:#57bce8; stroke-width:2; fill:none }
+.tkh-report .trend { display:flex; height:145px; position:relative; touch-action:pan-y; user-select:none;
+  background:repeating-linear-gradient(to top,#ffffff17 0 1px,transparent 1px 25%); box-shadow:inset 0 1px #ffffff17,inset 0 -1px #ffffff38 }
+.tkh-report .trend svg { position:absolute; inset:0; width:100%; height:100%; overflow:visible; color:var(--accent); pointer-events:none }
+.tkh-report .trend path { stroke:currentColor; stroke-width:2; stroke-linejoin:round; fill:none }
 .tkh-report .trend button { flex:1; position:relative; min-width:0; padding:0; border:0; background:none; cursor:crosshair }
-.tkh-report .trend button::after { content:''; position:absolute; top:var(--y); left:50%; translate:-50% -50%; width:6px; height:6px; background:#85d8fb; border-radius:50% }
-.tkh-report .trend button.missing::after { background:#738492; border-radius:1px }
-.tkh-report .trend button.selected { background:#57bce82b }
-.tkh-report .trend button.hot { background:#9fd4f01c }
-.tkh-report .trend button.hot::after { box-shadow:0 0 0 4px #57bce840; background:white }
-.tkh-report .graphReadout { display:grid; align-items:center; min-height:42px; padding:0 10px; text-align:center; border-radius:8px; background:#061623; color:#fff; font-variant-numeric:tabular-nums }
+.tkh-report .trend button::after { content:''; position:absolute; top:var(--y); left:50%; translate:-50% -50%; width:6px; height:6px;
+  background:var(--accent); box-shadow:0 0 0 2px #151719; border-radius:50% }
+.tkh-report .trend button.missing::after { background:#737680; border-radius:1px }
+.tkh-report .trend button.selected { background:color-mix(in srgb,var(--accent) 15%,transparent) }
+.tkh-report .trend button.hot:not(.selected) { background:#ffffff0b }
+.tkh-report .trend button.hot::before { content:''; position:absolute; inset:0 50% 0 auto; border-left:1px dashed #ffffff47 }
+.tkh-report .trend button.hot::after { box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 35%,transparent); background:white }
+.tkh-report .graphReadout { display:grid; align-items:center; min-height:44px }
 .tkh-report .graphReadout [hidden] { display:none }
-.tkh-report .graphReadout small { margin:0 }
-.tkh-report .graphTip b { color:#b8ebff }
-.tkh-report .graphSummary { display:flex; align-items:center; gap:6px; min-height:36px; margin-top:5px }
-.tkh-report .graphSummary small { flex:1; margin:0 }
-.tkh-report .clearRange { background:#275373; color:#fff; cursor:pointer; padding:4px 8px; border:0; border-radius:6px; font:inherit }
-.tkh-report .metrics strong { overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
-.tkh-report .interval { float:right; color:#cee7f6; background:#142b3c; border:1px solid #ffffff24; border-radius:6px; padding:4px; font:inherit; font-size:12px }
-.tkh-report .outcomes { display:flex; height:8px; overflow:hidden; border-radius:6px; margin-top:14px }
-.tkh-report .legend { display:flex; gap:16px; flex-wrap:wrap; margin-top:7px; font-size:12px }
+.tkh-report .graphTip { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+.tkh-report .graphTip b { color:var(--accent) }
+.tkh-report .graphSummary { display:flex; align-items:center; gap:6px; min-height:30px; margin-top:8px }
+.tkh-report .graphSummary small { flex:1 }
+.tkh-report .records h3 .statIcon { color:#ffcb54 }
+.tkh-report .records .tkh-more { display:grid; min-height:calc(100% - 42px); grid-auto-rows:1fr }
+.tkh-report .records article { display:grid; grid-template-columns:38px minmax(0,1fr) auto 34px; align-items:center; gap:12px; padding:10px 0; min-height:60px }
+.tkh-report .records:not(:has(.tkh-play)) article { grid-template-columns:38px minmax(0,1fr) auto }
+.tkh-report article + article { border-top:var(--hist-line) }
+.tkh-report .records article .statIcon { width:38px; height:38px; padding:8px; border-radius:9px; color:#ffcb54; background:#ffcb5412 }
+.tkh-report .records article span { font-size:14px; font-weight:700; overflow-wrap:anywhere }
+.tkh-report .records small { margin-top:4px; font-weight:400 }
+.tkh-report .records b { font:500 19px BaseFontBold, RubikRegular, sans-serif; color:white }
+.tkh-report .records .tkh-play { width:34px }
+.tkh-report:has(.breakdown) { min-height:100%; grid-template-rows:auto auto 1fr }
+.tkh-report .breakdown { min-height:255px; display:flex; flex-direction:column; padding-bottom:12px }
+.tkh-report .breakdown :is(.tkh-more,.groups) { min-height:0; flex:1; display:flex; flex-direction:column }
+.tkh-report .breakdown .switches { margin:-48px 0 10px auto }
+.tkh-report .groupRows { flex:1; contain:size; overflow:auto; scrollbar-width:thin; scrollbar-gutter:stable; margin-right:-12px; padding-right:8px }
+.tkh-report .groupRows table { width:100%; min-width:450px; table-layout:fixed; border-spacing:0; text-align:right; color:#d5d8de; font:inherit }
+.tkh-report .groupRows th,.tkh-report .groupRows td { padding:0; text-align:right; overflow-wrap:anywhere }
+.tkh-report .groupRows th:first-child { text-align:left }
+.tkh-report .groupRows thead { position:sticky; top:0; background:#151619; color:var(--hist-muted) }
+.tkh-report .groupRows thead th { width:13%; text-transform:uppercase; font-size:11px; letter-spacing:.05em; border-bottom:var(--hist-line) }
+.tkh-report .groupRows thead th:first-child { width:auto }
+.tkh-report .groupRows [data-key=winRate] { width:23% }
+.tkh-report .groupRows [data-key=wins] { width:10% }
+.tkh-report .groupRows thead button { font:inherit; letter-spacing:inherit; text-transform:inherit; color:inherit; background:none;
+  padding:0; border:0; cursor:pointer; display:flex; align-items:center; justify-content:end; gap:7px; width:100%; min-height:30px }
+.tkh-report .groupRows thead button::before { content:''; flex:none; width:6px; height:6px; border:solid currentColor;
+  border-width:0 1.5px 1.5px 0; transform:translateY(-2px) rotate(45deg); opacity:.5 }
+.tkh-report .groupRows thead button:is(:hover,:focus-visible) { color:white }
+.tkh-report .groupRows thead [aria-sort] { color:var(--hist-green) }
+.tkh-report .groupRows [aria-sort] button::before { opacity:1 }
+.tkh-report .groupRows [aria-sort=ascending] button::before { transform:translateY(2px) rotate(225deg) }
+.tkh-report .groupRows tbody th { color:white; font-size:14px; padding:8px 0 }
+.tkh-report .groupRows tbody tr + tr > * { border-top:var(--hist-line) }
+.tkh-report .groupRows tbody tr:hover { background:#ffffff06 }
+.tkh-report .groupRows .played { color:var(--hist-muted) }
+.tkh-report .mateTools { display:flex; gap:10px; justify-content:space-between; align-items:center; flex-wrap:wrap; margin-bottom:5px }
+.tkh-report .mateTools .tkh-search { flex-basis:218px; border-radius:7px; height:30px }
+.tkh-report .mateTools button { background:none; color:var(--hist-muted); border:none; cursor:pointer; padding:4px }
+.tkh-report .mateTools button:hover { color:white }
+.tkh-report .groupRows .tkh-empty { padding:24px 0 }
+.tkh-report .breakdown .rate { display:grid; grid-template-columns:minmax(0,110px) 40px; align-items:center; justify-content:end; gap:10px; color:white; font-weight:700 }
+.tkh-report .breakdown .rate::before { content:''; height:5px; border-radius:3px;
+  background:linear-gradient(90deg,var(--hist-green) var(--wins),#ffffff1f var(--wins)) }
+@container tkh (max-width: 965px) {
+  .tkh-report { grid-template-columns:minmax(0,1fr) }
+  .tkh-report:has(.breakdown) { grid-template-rows:auto auto auto 1fr }
+  .tkh-report .metrics { grid-template-columns:repeat(5,minmax(0,1fr)); row-gap:20px }
+  .tkh-report .teamRate { grid-column:1/-1; justify-content:center }
+  .tkh-report .metric:first-child { border:0 }
+  .tkh-report .records .tkh-more { grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:22px }
+  .tkh-report .records article:nth-child(2) { border:0 }
+}
+@container tkh (max-width: 760px) {
+  .tkh-report section { padding:14px }
+  .tkh-report .metrics { grid-template-columns:repeat(6,minmax(0,1fr)) }
+  .tkh-report .metrics strong { font-size:21px }
+  .tkh-report .metric { border:0; grid-column:span 3 }
+  .tkh-report .teamRate { grid-column:span 4 }
+  .tkh-report .metric:first-child { grid-column:span 2 }
+  .tkh-report .records .tkh-more { grid-template-columns:auto }
+  .tkh-report .records article:nth-child(2) { border-top:var(--hist-line) }
+  .tkh-report .breakdown .switches { margin:0 0 10px }
+  .tkh-report .breakdown { min-height:340px }
+  .tkh-report .groupRows thead th { font-size:10px; letter-spacing:0 }
+  .tkh-report .groupRows thead button { gap:4px }
+  .tkh-report .groupRows [data-key=avg] { width:19% }
+  .tkh-report .groupRows [data-key=winRate] { width:17% }
+  .tkh-report .groupRows [data-key=wins] { width:13% }
+  .tkh-report .groupRows [data-key=n] { width:15% }
+  .tkh-report .groupRows tbody th { font-size:13px }
+  .tkh-report .breakdown .rate { display:block }
+  .tkh-report .breakdown .rate::before { display:none }
+}
 .tkh-empty { padding: 60px 20px; text-align: center; color: rgba(255,255,255,.5); }
 /* (the rows out of sight aren't laid out or painted: up to 300 of them; as high as one that was: histFit) */
-.tkh-item { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; content-visibility: auto; contain-intrinsic-height: auto var(--tkh-h, 61px); }
+.tkh-item { margin-top: 8px; content-visibility: auto; contain-intrinsic-height: auto var(--tkh-h, 66px); }
 .tkh-item:first-child { margin-top: 0; }
-.tkh-card { position: relative; flex: 1; min-width: 0; border-radius: 8px; overflow: hidden; background: rgba(255,255,255,.035);
+.tkh-card { position: relative; border-radius: 9px; overflow: hidden; background: #ffffff0f;
   border: 1px solid rgba(255,255,255,.06); transition: background .12s, border-color .12s; }
-.tkh-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--tkh-c); }
-.tkh-card:hover { background: rgba(255,255,255,.055); border-color: rgba(255,255,255,.14); }
-.tkh-row { display: grid; grid-template-columns: 62px minmax(0,1fr) 150px repeat(5, 74px) 16px; align-items: center; gap: 10px;
-  padding: 12px 14px 12px 18px; cursor: pointer; }
-.tkh-res { font-weight: 700; font-size: 15px; letter-spacing: .06em; color: var(--tkh-c); }
-/* (a battle with a replay: its result is the replay's button, a small ▶ under the word; hovered, a green "▶ REPLAY" over it. His choice 2026-12-10, instead of a green
-   button beside the bin and an empty place in rows without one) */
-button.tkh-res { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; margin: 0; padding: 0; border: 0; background: none;
-  font-family: inherit; text-align: left; cursor: pointer; }
-button.tkh-res .w { color: var(--tkh-c); } /* (the game's "body span { color: white }" otherwise) */
-button.tkh-res .pl { display: flex; color: rgb(140,255,85); } button.tkh-res .pl svg { width: 15px; height: 15px; margin-left: -2px; }
-button.tkh-res .hv { position: absolute; inset: -9px -2px -9px -8px; display: flex; align-items: center; justify-content: center; gap: 4px; border-radius: 7px;
-  border: 1px solid rgba(118,255,51,.6); background: rgb(38,72,24); color: #fff; font-size: 11px; letter-spacing: .04em; white-space: nowrap; opacity: 0; transition: opacity .12s; }
-button.tkh-res .hv svg { width: 11px; height: 11px; flex: none; }
-button.tkh-res:hover .hv, button.tkh-res:focus-visible .hv { opacity: 1; }
-button.tkh-res:disabled { opacity: .5; cursor: default; } button.tkh-res:disabled .hv { opacity: 0; }
-.tkh-map { font-weight: 700; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tkh-map span { color: rgba(255,255,255,.55); font-weight: 400; }
-.tkh-sub { margin-top: 2px; font-size: 12px; color: rgba(255,255,255,.5); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tkh-card:is(:hover,:focus-within,.open) { background:#ffffff17; border-color:#ffffff30 }
+.tkh-row { display:grid; grid-template-columns:74px minmax(0,1fr) 126px 62px 78px 58px 84px 62px 34px 38px;
+  align-items:center; gap:8px; min-height:64px; padding-right:8px; cursor:pointer }
+.tkh-res { align-self:stretch; display:grid; place-items:center; padding-right:6px; border-left:3px solid currentColor;
+  font:700 14px BaseFontBold, RubikRegular, sans-serif; letter-spacing:.04em; color:var(--tkh-c);
+  background:linear-gradient(105deg,var(--tkh-bg),transparent 135%); clip-path:polygon(0 0,100% 0,80% 100%,0 100%) }
+/* The replay button lines up across recordings. A map with no recording gets the entire column. */
+.tkh-match { min-width:0; display:flex; align-items:center; justify-content:space-between; gap:10px }
+/* Fill the 64px summary and keep the first line anchored when the details wrap. */
+.tkh-info { min-width:0; padding-block:12px }
+.tkh-map, .tkh-sub i { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.tkh-map { font-weight:700; font-size:16px; line-height:20px }
+.tkh-sub { display:flex; margin-top:4px; font-size:12px; line-height:16px; color:var(--hist-muted); white-space:nowrap; overflow:hidden }
+.tkh-sub i { font-style:normal }
+.tkh-sub time { flex:none; margin-left:5px }
+.tkh-card.open :is(.tkh-map,.tkh-sub i) { white-space:normal; overflow-wrap:anywhere }
+.tkh-card.open .tkh-sub { display:block; white-space:normal }
+.tkh-card.open time { white-space:nowrap }
+.tkh-play { flex:none; display:flex; align-items:center; justify-content:center; gap:4px; width:88px; height:34px;
+  font:700 12px BaseFontBold, RubikRegular, sans-serif; letter-spacing:.04em; cursor:pointer;
+  color:#68e0ff; background:linear-gradient(115deg,#00cdff24,#00cdff0d); border:1px solid #42d4ff57; border-radius:7px;
+  transition:background-color .15s, color .15s, box-shadow .15s }
+.tkh-play svg { width:16px; height:16px }
+.tkh-play:enabled:is(:hover,:focus-visible) { background-color:#42d4ff; color:#041c2b; box-shadow:0 0 16px #00cdff38 }
+.tkh-play:disabled { opacity:.55; cursor:progress }
 .tkh-score { display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; text-align: center; }
 .tkh-score .t { font-size: 10px; letter-spacing: .1em; color: rgba(255,255,255,.45); font-weight: 700; }
 .tkh-score .n { font-size: 22px; font-weight: 700; line-height: 1.1; color: rgba(255,255,255,.55); }
 .tkh-score .mine .t { color: rgb(191,213,255); }
 .tkh-score .mine .n { color: #fff; }
-.tkh-score .sep { font-size: 20px; color: rgba(255,255,255,.35); padding: 0 6px; line-height: 1.1; }
+.tkh-score .sep { font-size: 20px; color: rgba(255,255,255,.35); padding: 0 6px; line-height: 1.3; }
 .tkh-score .dm { grid-column: 1 / -1; }
 .tkh-stat { text-align: right; }
-.tkh-stat .l { font-size: 10px; letter-spacing: .1em; color: rgba(255,255,255,.4); font-weight: 700; }
+.tkh-stat .l { font-size: 10px; letter-spacing: .08em; color: var(--hist-muted); font-weight: 700; margin-bottom: 3px; }
 .tkh-stat .v { font-size: 15px; font-weight: 700; white-space: nowrap; }
 .tkh-stat .v small { font-size: 12px; color: rgba(255,255,255,.45); font-weight: 400; }
-.tkh-chev { color: rgba(255,255,255,.35); transition: transform .15s; font-size: 12px; }
-.tkh-card.open .tkh-chev { transform: rotate(90deg); }
-.tkh-board { display: flex; gap: 14px; padding: 4px 16px 16px 18px; flex-wrap: wrap; }
+.tkh-chev { height:34px }
+.tkh-chev:is(:hover,:focus-visible), .tkh-card.open .tkh-chev { color:white; background:#ffffff14 }
+.tkh-card.open .tkh-chev svg { transform:rotate(180deg) }
+.tkh-del { height:36px; position:relative }
+.tkh-del::before { content:''; position:absolute; left:-5px; height:22px; border-left:1px solid #aacfff26 }
+.tkh-del.armed { background:#c54047; color:white; font-size:11px; font-weight:700 }
+.tkh-board { display: flex; gap: 8px; padding: 8px 8px 8px 10px; flex-wrap: wrap; }
 .tkh-team { flex: 1 1 360px; min-width: 0; border-radius: 6px; background: rgba(0,0,0,.18); overflow: hidden; }
 .tkh-team-h { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: rgba(255,255,255,.05); font-weight: 700; letter-spacing: .06em; }
 .tkh-team-h .sc { margin-left: auto; font-size: 18px; }
@@ -457,16 +571,8 @@ button.tkh-res:disabled { opacity: .5; cursor: default; } button.tkh-res:disable
 .tkh-tr.fr .nm i { color: rgba(255,221,44,.6); }
 .tkh-tr .pn:hover { text-decoration: underline; }
 .tkh-note { flex-basis: 100%; font-size: 12px; color: rgba(255,255,255,.45); }
-/* (to the right of a battle: the bin; its replay is on its result, button.tkh-res) */
-.tkh-side { flex: none; display: flex; gap: 6px; }
-.tkh-del { flex: none; width: 34px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
-  box-sizing: border-box; padding: 0; border-radius: 7px; border: 1px solid rgba(255,102,102,.35); background: rgba(220,60,60,.22);
-  color: rgb(255,120,120); cursor: pointer; transition: background .12s, color .12s, border-color .12s; font: 9px RubikRegular, sans-serif; }
-.tkh-del svg { width: 16px; height: 16px; }
-.tkh-del:hover { background: rgba(220,60,60,.42); border-color: rgba(255,102,102,.6); color: rgb(255,170,170); }
-.tkh-del.armed { background: rgb(220,60,60); border-color: rgb(220,60,60); color: #fff; }
 .tkh-mine { flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 10px 2.2em; padding: 10px 16px;
-  border-radius: 8px; background: rgba(3,14,22,.45); border: 1px solid rgba(191,213,255,.08); font-family: BaseFontMedium, FallbackFontMedium, RubikRegular, sans-serif;
+  border-radius: 8px; background: #0006; border: var(--hist-line); font-family: BaseFontMedium, FallbackFontMedium, RubikRegular, sans-serif;
   font-size: 14px; white-space: nowrap; }
 .tkh-lefttog { flex-basis: 100%; display: flex; align-items: center; justify-content: flex-end; gap: 7px; margin-bottom: -4px; font-size: 12px;
   color: rgba(255,255,255,.55); cursor: pointer; user-select: none; }
@@ -486,9 +592,16 @@ button.tkh-res:disabled { opacity: .5; cursor: default; } button.tkh-res:disable
 /* the window adapts to its width (the game window can be small): its own width decides, not the screen's */
 .tkh-panel { container-type: inline-size; container-name: tkh; }
 .tkh-stats { display: contents; }
-@container tkh (max-width: 900px) {
-  .tkh-row { grid-template-columns: 54px minmax(0,1fr) 128px repeat(5, 62px) 14px; gap: 8px; }
+@container tkh (max-width: 960px) {
+  .tkh-row { grid-template-columns: 66px minmax(0,1fr) 106px 52px 68px 52px 76px 54px 30px 36px; gap: 6px; }
   .tkh-stat .v { font-size: 14px; }
+}
+@container tkh (max-width: 860px) {
+  .tkh-row { grid-template-columns: 66px minmax(0,1fr) 120px 34px 38px; padding-block: 10px; row-gap: 10px; }
+  .tkh-res { grid-row:1 / 3; margin-block:-10px }
+  .tkh-info { padding-block:0 }
+  .tkh-stats { display: flex; grid-column: 2 / 4; grid-row: 2; justify-content: space-between; gap: 6px; }
+  .tkh-stat { text-align: left; }
 }
 @container tkh (max-width: 760px) {
   /* the chips and the search on a line of their own under the title */
@@ -496,19 +609,20 @@ button.tkh-res:disabled { opacity: .5; cursor: default; } button.tkh-res:disable
   .tkh-title { flex: 1; }
   .tkh-chips { flex: 1 1 auto; }
   .tkh-views { order: 3; }
-  .tkh-search { order: 4; }
-  /* each battle on two lines: result, map and score; under them the five numbers */
-  .tkh-row { grid-template-columns: 54px minmax(0,1fr) auto 14px; row-gap: 8px; }
-  .tkh-stats { display: flex; grid-column: 2 / 4; grid-row: 2; justify-content: space-between; gap: 10px; }
-  .tkh-stat { text-align: left; }
-  .tkh-chev { grid-column: 4; grid-row: 1; }
+  .tkh-head .tkh-search { order: 4; }
+  .tkh-panel.stats .tkh-chips { order:4 }
+  .tkh-panel.stats .tkh-title { flex-basis:80% }
 }
-@container tkh (max-width: 480px) {
-  .tkh-row { grid-template-columns: 44px minmax(0,1fr) auto 12px; padding: 10px 10px 10px 14px; }
-  .tkh-res { font-size: 13px; }
-  button.tkh-res .hv { font-size: 0; gap: 0; } button.tkh-res .hv svg { width: 14px; height: 14px; } /* (narrow: the ▶ alone) */
-  .tkh-stats { grid-column: 1 / 4; }
-  .tkh-board { padding: 4px 8px 12px 10px; }
+@container tkh (max-width: 590px) {
+  .tkh-report .xTicks span:nth-child(even):not(:last-child) { display:none }
+  .tkh-report .teamRate { gap:10px }
+  .tkh-report .outcomes { width:82px; height:82px }
+  .tkh-report .outcomes strong { width:68px; height:68px }
+  .tkh-row { grid-template-columns: 58px minmax(0,1fr) 94px 30px 36px; }
+  .tkh-res { font-size: 12px; grid-row:1; margin-bottom:0 }
+  .tkh-play { width:34px; font-size:0; gap:0 }
+  .tkh-stats { grid-column: 1 / -1; padding-left:10px }
+  .tkh-board { padding: 6px 4px 6px 6px; }
 }
 `;
 /**
@@ -546,7 +660,7 @@ function openHistory() {
     + '<button type="button" class="tkh-close">✕</button></div><div class="tkh-filters"><div class="tkh-chips" data-tk-histsum></div>'
     + '<button type="button" class="tkh-filter" data-tk-pop="filter" aria-label="Filter battles" aria-expanded="false">'
     + '<svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M2.5 3.5h11l-4.3 5v4.3L6.8 14V8.5z"/></svg></button>'
-    + `<button type="button" class="tkh-trash" data-tk-pop="clear">${TRASH_ICON}</button>`
+    + `<button type="button" class="tkh-trash" data-tk-pop="clear" aria-label="Clear visible battles">${TRASH_ICON}Clear</button>`
     + '</div><div class="tkh-list" data-tk-histlist></div></div>';
   const views = back.querySelectorAll('.tkh-views button');
   views.forEach((button, i) => button.addEventListener('click', () => {
@@ -554,7 +668,12 @@ function openHistory() {
     const list = back.querySelector('[data-tk-histlist]');
     if (i) hud._histScroll = list.scrollTop;
     hud._histStats = !!i; hud._histPop = null;
+    histUnpin();
     back.querySelector('.tkh-panel').classList.toggle('stats', !!i);
+    // Statistics only needs the category. Use the space freed by the hidden link search.
+    const chips = back.querySelector('.tkh-chips');
+    if (i) back.querySelector('.tkh-close').before(chips);
+    else back.querySelector('.tkh-filters').prepend(chips);
     views.forEach((b, j) => b.setAttribute('aria-pressed', String(i === j)));
     renderHistory();
     list.scrollTop = i ? 0 : hud._histScroll || 0;
@@ -644,8 +763,8 @@ function histScale() {
   if (!panel) return;
   const s = Math.min(1, Math.max(0.45, Math.min(innerWidth / 1600, innerHeight / 900)));
   hud._histS = s;
-  const want = { transform: s < 1 ? `scale(${s.toFixed(3)})` : '', width: `${Math.round(Math.min(1040, (innerWidth * 0.94) / s))}px`,
-    maxHeight: `${Math.round((innerHeight * 0.88) / s)}px` };
+  panel.style.setProperty('--tkh-height', `${Math.round((innerHeight * 0.88) / s)}px`);
+  const want = { transform: s < 1 ? `scale(${s.toFixed(3)})` : '', width: `${Math.round(Math.min(1140, (innerWidth * 0.94) / s))}px` };
   for (const k in want) if (panel.style[k] !== want[k]) panel.style[k] = want[k];
 }
 /**
@@ -853,27 +972,16 @@ function histType(e) {
   const own = e.custom && !String(e.custom).trim().toLowerCase().startsWith(map.toLowerCase()) ? String(e.custom).trim() : null;
   return [e.formatName && e.formatId !== 'NO_FORMAT' ? e.formatName : null, e.mm ? 'Matchmaking' : null, own].filter(Boolean).join(' · ');
 }
-/**
- * The bins (with the replay button beside them, .tkh-side): as tall as their row minus a little, centred on it; the row's height changes with the window: followed. ONE observer, its heights taken from
- * what it reports: a bin measuring its own row (offsetHeight) had the whole list laid out again for each of 300 rows, 3 s every time it was drawn.
- */
+// Reserve the same height for offscreen entries so deleting a row keeps the next one under the pointer.
+// Measure just the summary, never the expanded scoreboard. No per-row layout reads.
 const histFit = new ResizeObserver((all) => {
-  let high = 0;
-  const then = [];
-  for (const x of all) {
-    const del = x.target._tkDel, px = x.borderBoxSize[0].blockSize, h = Math.round(px);
-    if (!h || !del) continue;
-    high = high || px + 2;
-    const want = Math.round(h * 0.7);
-    const set = () => { del.style.height = `${want}px`; del.style.marginTop = `${Math.round((h + 2 - want) / 2)}px`; }; // (+2: the card's border)
-    // (a new row's right away; a size that changes with the next frame: a smaller bin in here brings rows into view that can't be reported any more,
-    // "ResizeObserver loop" in the log)
-    if (del.style.height) then.push(set); else set();
-  }
-  // (the rows not laid out yet count as this high: else the list moves a few px when it's drawn again after a deletion)
-  const list = high && document.querySelector('[data-tk-hist]:not([data-closing]) [data-tk-histlist]');
-  if (list && list._tkHigh !== high) { list._tkHigh = high; then.push(() => list.style.setProperty('--tkh-h', `${high}px`)); }
-  if (then.length) requestAnimationFrame(() => then.forEach((x) => x()));
+  const row = all.find(x => x.borderBoxSize[0].blockSize && !x.target.parentElement?.classList.contains('open'));
+  if (!row) return;
+  const high = row.borderBoxSize[0].blockSize + 2; // card border
+  const list = row.target.closest('[data-tk-histlist]');
+  if (!list || list._tkHigh === high) return;
+  list._tkHigh = high;
+  requestAnimationFrame(() => list.style.setProperty('--tkh-h', `${high}px`));
 });
 const HIST_DAY = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' }), HIST_HOUR = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
 function historyRow(e) {
@@ -881,6 +989,7 @@ function historyRow(e) {
   card.className = 'tkh-card';
   const look = resultLook(e);
   card.style.setProperty('--tkh-c', look.color);
+  card.style.setProperty('--tkh-bg', look.bg);
   const me = (e.players || []).find((p) => p.me);
   const d = new Date(e.start || 0);
   const when = `${HIST_DAY.format(d)}, ${HIST_HOUR.format(d)}`;
@@ -895,9 +1004,11 @@ function historyRow(e) {
   const row = document.createElement('div');
   row.className = 'tkh-row';
   const recorded = hud._histReplays.has(e.key);
-  row.innerHTML = (recorded ? `<button type="button" class="tkh-res tkh-play"><span class="w">${look.text}</span><span class="pl">${PLAY_ICON}</span><span class="hv">${PLAY_ICON}REPLAY</span></button>` : `<div class="tkh-res">${look.text}</div>`)
-    + `<div><div class="tkh-map">${histEsc(String(e.map || 'Battle').trim())} <span>${histEsc(modeShort(e.mode))}</span></div>`
-    + `<div class="tkh-sub">${histEsc(type ? `${type} · ${when}` : when)}</div></div>`
+  row.innerHTML = `<div class="tkh-res">${look.text}</div>`
+    + `<div class="tkh-match"><div class="tkh-info"><div class="tkh-map">${histEsc(String(e.map || 'Battle').trim())} ${histEsc(modeShort(e.mode))}</div>`
+    + `<div class="tkh-sub">${type ? `<i>${histEsc(type)}</i><time>· ${when}</time>` : when}</div></div>`
+    + (recorded ? `<button type="button" class="tkh-play" aria-label="Watch replay">${PLAY_ICON}REPLAY</button>` : '')
+    + '</div>'
     + `<div class="tkh-score">${score}</div>`
     // (the five numbers in one group: columns of the row when it's wide, a line of their own when narrow)
     + '<div class="tkh-stats">'
@@ -906,9 +1017,9 @@ function historyRow(e) {
     + stat('PLACE', e.place ? `#${e.place}<small> / ${e.of}</small>` : '–')
     + stat('CRYSTALS', me && me.cr != null ? `${CRYSTAL_ICON} ${me.cr.toLocaleString()}` : '–')
     + stat('TIME', fmtDur((e.end || e.start) - e.start))
-    + '</div><div class="tkh-chev">▶</div>';
-  // its replay, in a window of its own (main.js tk:replay-play, replay-window.js): its result is the button
-  const play = recorded ? row.querySelector('button.tkh-res') : null;
+    + '</div><button type="button" class="tkh-chev" aria-label="Scoreboard" aria-expanded="false">'
+    + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>';
+  const play = recorded ? row.querySelector('.tkh-play') : null;
   if (play) {
     for (const t of ['mousedown', 'pointerdown']) play.addEventListener(t, (ev) => ev.stopPropagation());
     play.addEventListener('click', async (ev) => {
@@ -921,28 +1032,44 @@ function historyRow(e) {
     });
   }
   // (one scoreboard open at a time: opening one closes the other)
+  const expand = () => {
+    card.append(historyBoard(e));
+    card.classList.add('open');
+    row.querySelector('.tkh-chev').setAttribute('aria-expanded', 'true');
+  };
   row.addEventListener('click', () => {
     const wasOpen = hud._histExpanded.has(e.key);
     hud._histExpanded.clear();
-    document.querySelectorAll('[data-tk-hist] .tkh-card.open').forEach((c) => { c.classList.remove('open'); const b = c.querySelector('.tkh-board'); if (b) b.remove(); });
-    if (!wasOpen) { hud._histExpanded.add(e.key); card.append(historyBoard(e)); card.classList.add('open'); histReveal(card.parentElement); }
+    document.querySelectorAll('[data-tk-hist] .tkh-card.open').forEach((c) => {
+      c.classList.remove('open');
+      c.querySelector('.tkh-chev').setAttribute('aria-expanded', 'false');
+      c.querySelector('.tkh-board')?.remove();
+    });
+    if (!wasOpen) { hud._histExpanded.add(e.key); expand(); histReveal(card.parentElement); }
   });
   card.append(row);
-  // this battle out of the history: a red bin to the right of the entry (70 % of its row's height); the first click asks
-  // ("Sure?"), a second one within 3 s deletes (as the presets' ✕)
+  // The bin stays in the same spot when armed and when the scoreboard opens.
   const item = document.createElement('div');
   item.className = 'tkh-item';
   const del = document.createElement('button');
   del.type = 'button';
   del.className = 'tkh-del';
   del.innerHTML = TRASH_ICON;
-  const disarm = () => { clearTimeout(del._t); del.classList.remove('armed'); del.innerHTML = TRASH_ICON; };
+  del.setAttribute('aria-label', 'Delete battle');
+  const disarm = () => {
+    if (!del.classList.contains('armed')) return;
+    clearTimeout(del._t);
+    del.classList.remove('armed');
+    del.setAttribute('aria-label', 'Delete battle');
+    del.innerHTML = TRASH_ICON;
+  };
   del.addEventListener('click', async (ev) => {
     ev.stopPropagation();
     // (Shift + click: deleted at once)
     if (!del.classList.contains('armed') && !ev.shiftKey) {
       del.classList.add('armed');
-      del.innerHTML = `${TRASH_ICON}<span>Sure?</span>`;
+      del.setAttribute('aria-label', 'Confirm delete battle');
+      del.textContent = 'Sure?';
       del._t = setTimeout(disarm, 3000);
       // (its replay goes with it: said below the window while it asks, stage 6)
       const too = histReplaysToo([e.key]);
@@ -959,14 +1086,10 @@ function historyRow(e) {
   });
   item.addEventListener('mouseleave', disarm);
   for (const t of ['mousedown', 'pointerdown']) del.addEventListener(t, (ev) => ev.stopPropagation());
-  // (as tall as the bin was: histFit sets its box)
-  const side = document.createElement('div');
-  side.className = 'tkh-side';
-  side.append(del);
-  row._tkDel = side;
+  row.append(del);
   histFit.observe(row);
-  item.append(card, side);
-  if (hud._histExpanded.has(e.key)) { card.append(historyBoard(e)); card.classList.add('open'); }
+  item.append(card);
+  if (hud._histExpanded.has(e.key)) expand();
   return item;
 }
 /**

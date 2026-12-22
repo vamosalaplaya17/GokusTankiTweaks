@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.8
+
+### New
+
+- **Garage presets** save your equipped turret, hull, skins, augments, shot colour, drone, grenade, protection modules and paint together. Choose **Save preset** while browsing equipment. Press **7** in the garage overview to search your presets, rotate the tank and check the gear score. Double-click a preset or select it and press **Space** to equip it.
+- **Export replays and clips to MP4** from the replay manager. Choose a player’s view for a full battle. Saved clips keep their recorded camera. Export uses your replay display settings and defaults to 1080p H.264 at 60 fps. You can change the resolution, encoder, frame rate and quality.
+- **Alt+B** marks a moment while recording in Manual or Always mode. A short message shows the bookmark number and time. In Manual mode, the bookmark count appears on **Save replay** and the reminder when leaving early. Find saved moments on the timeline or in **Bookmarks**.
+
+### Changed
+
+- **Match History** has a dedicated **Replay** button and more room for scoreboards. **Statistics** opens Recent activity on win rate. Sort maps, modes and teammates by matches, average score, win rate, wins or K/D. Search teammates and see how many games you won together.
+- The **replay manager and timeline** have a new layout. Tap **T** to hide the timeline or **R** to open the manager. **Show radar** follows the selected player or switches to the spectator radar in free flight.
+- **Results screenshots** zoom in by up to 25% while keeping the visible table and stats footer in frame. The camera and Save replay controls stay out of the picture.
+- **Medal** support now includes Windows development builds. Capture stays on the main game window when switching accounts or watching a replay.
+
+### Fixed
+
+- When you view a clan from the in-battle list, switching between Info and Members keeps the list underneath. Back or a click outside the clan panel returns to the list. Opening a friend’s battle also skips the extra trip back through Friends.
+- Replay radar dots keep their team colours. Maximising a replay keeps FPS and ping on screen, and turret turns during playback are smoother.
+- Fixed an empty black bar that could appear in the lower-left corner when joining a battle.
+- Opening Invitations with **I** and going back immediately no longer reopens the panel.
+
 ## 0.3.7
 
 ### New

@@ -31,6 +31,7 @@ function listTick() {
   if (window.__tkPaintPick && !document.querySelector('.GarageCommonStyle-garageContainer, .GarageMenuComponentStyle-garageMenuContainer')) window.__tkPaintPick = 0;
   perfStep('garage bar', garageBar);
   perfStep('paints card', paintsCard);
+  perfStep('garage presets', garagePresetTick);
   perfStep('garage search', garageSearch);
   perfStep('augment search', altSearch);
   perfStep('battle list columns', listColumns);
@@ -194,12 +195,14 @@ const CLIENT_PARTS = '[data-tk-plank],[data-tk-lfstrip],[data-tk-colline],[data-
   + '[data-tk-hist],[data-tk-presets],[data-tk-acc],[data-tk-spotify],[data-tk-spdrop],[data-tk-linkmenu],[data-tk-gsuggest],[data-tk-accnote],[data-tk-footer]';
 /**
  * How the game covers `el`: 'free'; 'dim' (a see-through layer over the whole screen, e.g. the servers
- * restart notice: the client's parts dim along, like the game's own); 'hidden' (a window over it).
+ * restart notice: the client's parts dim along, like the game's own); 'hidden' (a window over it)
+ * or 'loading' (the lobby is still visible, with clicks and shortcuts blocked).
  */
 function coverAt(el, r) {
   if (freeAt(el, r)) return 'free';
   const at = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2).find((x) => !x.closest(CLIENT_PARTS) && x.tagName !== 'CANVAS');
   if (!at) return 'free';
+  if (hud._clanLoader?.contains(at)) return 'loading';
   // (a layer: the covering element or one of its parents spans the screen with a see-through background)
   for (let x = at, i = 0; x && x !== document.body && i < 6; x = x.parentElement, i++) {
     const xr = x.getBoundingClientRect();

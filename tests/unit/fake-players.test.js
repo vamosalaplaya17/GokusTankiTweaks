@@ -17,6 +17,6 @@ test('npm run players: the teams\' sizes', () => {
 test('made-up players: only from source', () => {
   const root = path.join(__dirname, '..', '..');
   const main = fs.readFileSync(path.join(root, 'src', 'main.js'), 'utf8');
-  assert.match(main, /if \(!app\.isPackaged && process\.argv\.includes\('--players'\)\)/);
+  assert.match(main, /if \(fromSource && process\.argv\.includes\('--players'\)\)/);
   assert.ok(!require('../../package.json').build.files.some((x) => x.startsWith('scripts')));
 });

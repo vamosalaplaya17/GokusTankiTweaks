@@ -240,11 +240,11 @@ function store({ dir, log, entry, limit, kept = () => false, decide = () => 'kee
 
   // A window can switch accounts, and a pending file can outlive its window.
   // Use the recorded identity first, falling back to the window for old files.
-  function belongs(f, wc) {
+  function belongs(f, wc, meta) {
     if (wc == null) return true;
     let owner = ownerOf({ entry: entry(f.key) });
     if (!owner) {
-      try { owner = ownerOf(metaOf(f.file).meta); } catch { /* older or incomplete file */ }
+      try { owner = ownerOf(meta || metaOf(f.file).meta); } catch { /* older or incomplete file */ }
     }
     if (owner) return owner === account(wc);
     const by = asked.get(f.name) ?? keptNow.get(f.name);
@@ -269,6 +269,21 @@ function store({ dir, log, entry, limit, kept = () => false, decide = () => 'kee
     }
     open.set(wc, r);
     return r;
+  }
+  // Keep the marks in the recording itself. Manual can rename a pending file,
+  // discard it or recover it after a restart. No library entry until it's kept.
+  function bookmark(wc, key, elapsed, nextNumber) {
+    const r = open.get(wc);
+    if (!r || r.bad || key !== r.key || !Number.isInteger(elapsed) || elapsed < 0 || elapsed > 86400000) return null;
+    const marks = r.bookmarks || [];
+    if (marks.length >= 100) return 'full';
+    const n = nextNumber();
+    const bookmarks = [...marks, { n, elapsed }];
+    // The latest metadata frame supersedes the earlier one, like the end time.
+    try { add(r, metaFrame({ bookmarks })); }
+    catch (err) { fail(r, err); return null; }
+    r.bookmarks = bookmarks;
+    return n;
   }
   /** The recording of this window is over: what waits is written, then what the match history says about the battle. */
   function finish(wc, max = 0) {
@@ -386,9 +401,16 @@ function store({ dir, log, entry, limit, kept = () => false, decide = () => 'kee
     return true;
   }
   return {
-    data, finish, trim, keep, dropPending, move,
-    /** The recordings waiting for Keep / Discard: [{ name, key }]. */
-    pending: (wc) => pendFiles().filter(f => belongs(f, wc)).map((f) => ({ name: f.name, key: f.key })),
+    data, bookmark, finish, trim, keep, dropPending, move,
+    // Include bookmarks from pending files recovered after a restart. Read
+    // just the metadata, once per file, for both ownership and the count.
+    pending: (wc) => pendFiles().flatMap(f => {
+      let meta = {};
+      try { meta = metaOf(f.file).meta; } catch { /* still allow Keep / Discard */ }
+      if (!belongs(f, wc, meta)) return [];
+      const bookmarks = bookmarksOf(meta).length;
+      return [{ name: f.name, key: f.key, ...(bookmarks && { bookmarks }) }];
+    }),
     /** Is a window recording now (the folder can't move then). */
     busy: () => open.size > 0,
     finishAll: () => { for (const wc of [...open.keys()]) finish(wc); },
@@ -425,4 +447,10 @@ function ownerOf(meta) {
   return key ? key.toLowerCase().replace(/^0+(?=.)/, '') : null;
 }
 
-module.exports = { read, records, metaOf, ownerOf, store, EXT, PEND, VERSION, SLICE, NAME, KEY };
+function bookmarksOf(meta) {
+  if (!Array.isArray(meta?.bookmarks)) return [];
+  return meta.bookmarks.slice(0, 100).filter(x =>
+    Number.isSafeInteger(x?.n) && x.n > 0 && Number.isInteger(x.elapsed) && x.elapsed >= 0 && x.elapsed <= 86400000);
+}
+
+module.exports = { read, records, metaOf, ownerOf, bookmarksOf, store, EXT, PEND, VERSION, SLICE, NAME, KEY };

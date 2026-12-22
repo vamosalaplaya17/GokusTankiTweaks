@@ -15,16 +15,53 @@
 const path = require('path');
 const replays = require('./replays');
 const disk = require('./disk');
-const { maxPeople } = require('./replay-tape');
+const { maxPeople, playerKey } = require('./replay-tape');
 const { eventReader } = require('./replay-events');
+
+// A clip is identified independently of its time range. Two cuts of the
+// same play can have different cameras. Never take a path from an export IPC.
+function savedCamera(samples, at, end) {
+  const result = [];
+  if (!Array.isArray(samples)) return result;
+  // Bound samples by the clip's actual time span. A long free-camera shot
+  // must not lose its final player switches to a fixed sample count.
+  let last = at - 1;
+  for (const s of samples) {
+    if (!Number.isInteger(s?.at) || s.at <= last || s.at > end) continue;
+    if (Array.isArray(s.eye) && s.eye.length === 5 && s.eye.every(x => Number.isFinite(x) && Math.abs(x) < 1e7)) {
+      result.push({ at: s.at, eye: s.eye });
+    } else if (typeof s.id === 'string' && (!s.id || /^-?\d{1,10},-?\d{1,10}$/.test(s.id))) {
+      const sample = { at: s.at, id: s.id };
+      if (s.id && Number.isFinite(s.high) && s.high >= 0 && s.high <= 1) sample.high = s.high;
+      result.push(sample);
+    } else continue;
+    last = s.at;
+  }
+  return result;
+}
 
 function watchData(d) {
   const ms = x => Math.max(0, Math.min(86400000, int(x)));
-  const items = (Array.isArray(d?.items) ? d.items : []).filter(isObj).slice(0, 100).map(x => ({
-    at: ms(x.at), end: ms(x.end) > ms(x.at) ? ms(x.end) : 0, note: text(x.note, 100),
-  }));
+  const items = (Array.isArray(d?.items) ? d.items : []).filter(isObj).slice(0, 100).map(x => {
+    const at = ms(x.at), end = ms(x.end) > at ? ms(x.end) : 0;
+    const item = { at, end, note: text(x.note, 100) };
+    if (!end && x.relative === true) item.relative = true;
+    if (end && typeof x.clipId === 'string' && /^[a-f0-9-]{36}$/.test(x.clipId)) {
+      item.clipId = x.clipId;
+      item.camera = savedCamera(x.camera, at, end);
+    }
+    return item;
+  });
   // The round start translates tape times into displayed times. Ignore old resume positions.
   return Number.isFinite(d?.from) ? { from: ms(d.from), items } : { items };
+}
+
+// In-battle marks are relative to the playable round. The library can show
+// their times without unpacking the battle or calculating the tape's lead-in.
+function recordedBookmarks(meta) {
+  const items = replays.bookmarksOf(meta)
+    .map(x => ({ at: x.elapsed, end: 0, note: `Bookmark ${x.n}`, relative: true }));
+  return items.length ? { from: 0, items } : null;
 }
 
 const NOTE_MAX = 60, PLAYERS_MAX = 64, PIC = /^https:\/\/([a-z0-9-]+\.)*tankionline\.com\/[\w./-]{1,200}\.(webp|png|jpe?g)$/i;
@@ -42,7 +79,7 @@ function cardOf(f, m, people) {
   const start = [e.start, m.start].find((x) => Number.isFinite(x) && x > 0 && x < DAY_MAX) || f.at;
   const began = Math.max(Number(m.start) || 0, Number(m.from) || 0), end = Number(m.end) || Number(e.end) || 0;
   const type = e.formatId === 'NO_FORMAT' ? '' : text(e.formatName);
-  const players = ps.slice(0, PLAYERS_MAX).filter(isObj).map((p) => ({ name: text(p.name, 30), clan: text(p.clan, 20), rank: Math.max(0, Math.min(99, int(p.rank))), team: p.team === 'TEAM_A' || p.team === 'TEAM_B' ? p.team : '',
+  const players = ps.slice(0, PLAYERS_MAX).filter(isObj).map((p) => ({ name: text(p.name, 30), viewId: playerKey(p.id), clan: text(p.clan, 20), rank: Math.max(0, Math.min(99, int(p.rank))), team: p.team === 'TEAM_A' || p.team === 'TEAM_B' ? p.team : '',
     score: int(p.score), kills: int(p.kills), deaths: int(p.deaths), me: p.me === true, gone: p.gone === true }));
   const me = players.find((p) => p.me);
   return {
@@ -71,16 +108,26 @@ function shelf({ store, userData, log, script = () => 'unknown' }) {
         if (!replays.NAME.test(id)) continue;
         const saved = watchData(d);
         if (saved.items.length) watches[id] = saved;
+        else if (d?.cleared === true) watches[id] = { items: [], cleared: true };
       }
     }
   }
+  function recorded(name) {
+    const file = store.byName(name);
+    if (!file) return null;
+    if (seen.has(name)) return seen.get(name).recorded;
+    try { return recordedBookmarks(replays.metaOf(file).meta); }
+    catch { return null; }
+  }
   function watch(name, data) {
     loadWatches();
-    if (data === undefined) return watches[name] || watchData();
+    if (data === undefined) return watches[name] || recorded(name) || watchData();
     if (!replays.NAME.test(name) || !isObj(data) || !store.byName(name)) return false;
     const old = watches[name];
     const saved = watchData(data);
     if (saved.items.length) watches[name] = saved;
+    // An explicit deletion must keep the original marks from reappearing.
+    else if (recorded(name)) watches[name] = { items: [], cleared: true };
     else delete watches[name];
     if (saveWatches()) return true;
     if (old) watches[name] = old; else delete watches[name];
@@ -89,7 +136,7 @@ function shelf({ store, userData, log, script = () => 'unknown' }) {
   function removeBookmark(name, item) {
     if (!replays.NAME.test(name) || !isObj(item)) return false;
     const data = watch(name);
-    const i = data.items.findIndex(x => x.at === item.at && x.end === item.end && x.note === item.note);
+    const i = data.items.findIndex(x => x.at === item.at && x.end === item.end && x.note === item.note && x.clipId === item.clipId);
     if (i < 0) return false;
     return watch(name, { ...data, items: data.items.filter((_, j) => j !== i) });
   }
@@ -114,9 +161,10 @@ function shelf({ store, userData, log, script = () => 'unknown' }) {
   function look(f) {
     const sign = `${f.size} ${Math.round(f.at)}`, had = seen.get(f.name);
     if (had && had.sign === sign) return had;
-    let card = null, why = '', owner = null;
+    let card = null, why = '', owner = null, recorded = null;
     try {
       const r = replays.metaOf(f.file, 2);
+      recorded = recordedBookmarks(r.meta);
       owner = replays.ownerOf(r.meta);
       let people = 0;
       try { const e = r.meta.entry; if (isObj(e) && e.mode && e.mode !== 'DM' && e.teamMode !== false) people = maxPeople(replays.records(r.raw, true), text(e.map)); } catch { /* not known */ }
@@ -126,7 +174,7 @@ function shelf({ store, userData, log, script = () => 'unknown' }) {
       why = m === 'another version' ? 'From another version of the client' : m === 'not a replay' ? 'Not a replay' : 'Damaged';
       card = { ...cardOf(f, {}, 0), map: '' };
     }
-    const x = { sign, card, why, owner };
+    const x = { sign, card, why, owner, recorded };
     seen.set(f.name, x);
     return x;
   }
@@ -141,12 +189,14 @@ function shelf({ store, userData, log, script = () => 'unknown' }) {
     const fv = favsNow(), pc = picsNow(), asked = new Map(); // (asked: a game version's script once per list, not once per card)
     const state = (name) => { if (!asked.has(name)) asked.set(name, script(name)); return asked.get(name); };
     loadWatches();
-    const cards = out.map(({ card, why, owner }) => {
+    const cards = out.map(({ card, why, owner, recorded }) => {
       const s = card.script ? state(card.script) : 'gone';
       const c = { ...card, fav: !!fv[card.id], note: fv[card.id] ? fv[card.id].note : '', pic: card.map && pc[card.map] ? pc[card.map] : '',
         why: why || (!card.script ? 'Can\'t be played' : s === 'gone' ? 'Game version unavailable' : '') };
       if (account && owner && owner !== account) c.otherAccount = true;
-      if (watches[card.id]) c.bookmarks = watches[card.id];
+      // Only the active replay needs the camera samples.
+      const saved = watches[card.id] || recorded;
+      if (saved?.items.length) c.bookmarks = { ...saved, items: saved.items.map(({ camera, ...item }) => item) };
       return c;
     });
     // (round: which round of its battle (same battle id, by their start), 0 = the only one)

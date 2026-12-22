@@ -577,14 +577,22 @@ function endBar(show) {
 }
 /*
  * Screenshot button (0.2.25, his wish; setting endShot): a square of the panel's glass with a camera, under the
- * results panel (its stats footer), just left of Save replay when present. A click saves the window as it is (without the buttons) to Pictures\Goku's Tanki Tweaks
+ * results panel (its stats footer), just left of Save replay when present. A click saves a closer view of the results without the buttons to Pictures\Goku's Tanki Tweaks
  * (main.js tk:shot), named after the battle and the time. The button turns into a card with the picture (a click shows the file),
  * then back (0.3.0, his wish: the button flashed (gone while the file was written), the note beside it looked plain).
  * A div, not a button: a focused button would take Space, the end screen's Continue.
  */
 const SHOT_SIZE = 2.6, SHOT_GAP = 0.6; // (em)
-const SHOT_ICON = '<svg viewBox="0 0 24 24" width="1.25em" height="1.25em" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
-  + '<path d="M4 8h3l1.6-2.4h6.8L17 8h3v11H4z"/><circle cx="12" cy="13.2" r="3.4"/></svg>';
+const SHOT_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round">'
+  + '<path d="M4 7h3l1.4-2.3A1.4 1.4 0 0 1 9.6 4h4.8a1.4 1.4 0 0 1 1.2.7L17 7h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/>'
+  + '<circle cx="12" cy="13" r="4"/><circle cx="18.7" cy="10" r="1" stroke="none" fill="#91ff5b"/></svg>';
+function endActionStyle() {
+  if (document.getElementById('tk-shot-css')) return;
+  const css = document.createElement('style');
+  css.id = 'tk-shot-css';
+  css.textContent = SHOT_CSS;
+  (document.head || document.documentElement).append(css);
+}
 function endShotButton() {
   try { endKeepButton(); } catch (e) { hud.warn('end screen save replay', e); }
   let b = document.querySelector('[data-tk-endshot]');
@@ -599,14 +607,12 @@ function endShotButton() {
   const fresh = !b;
   const fs = parseFloat(getComputedStyle(table).fontSize) || 16;
   if (!b) {
+    endActionStyle();
     b = document.createElement('div');
     b.setAttribute('data-tk-endshot', '');
+    b.setAttribute('role', 'button');
+    b.setAttribute('aria-label', 'Take screenshot');
     b.innerHTML = SHOT_ICON;
-    b.style.cssText = `position:fixed;z-index:2147480000;display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:${SHOT_SIZE}em;height:${SHOT_SIZE}em;`
-      + 'border-radius:.6em;background:rgba(3,14,22,.8);border:1px solid rgba(191,213,255,.16);box-shadow:0 .6em 2em rgba(0,0,0,.45);color:rgba(220,232,255,.85);'
-      + 'cursor:pointer;user-select:none;transition:border-color .15s,color .15s,background .15s';
-    b.addEventListener('mouseenter', () => { b.style.borderColor = 'rgba(118,255,51,.7)'; b.style.color = '#fff'; b.style.background = 'rgba(20,40,54,.9)'; });
-    b.addEventListener('mouseleave', () => { b.style.borderColor = 'rgba(191,213,255,.16)'; b.style.color = 'rgba(220,232,255,.85)'; b.style.background = 'rgba(3,14,22,.8)'; });
     for (const type of ['pointerdown', 'mousedown', 'mouseup']) b.addEventListener(type, (e) => e.stopPropagation());
     b.addEventListener('click', (e) => { e.stopPropagation(); endShotTake(b); });
     floatTip(b, () => (b._busy ? '' : 'Take screenshot')); // (his wish)
@@ -646,6 +652,19 @@ function endShotPlace(table, b = document.querySelector('[data-tk-endshot]'), lo
   if ('opacity' in fade && !shotCard.going) at.opacity = fade.opacity;
   for (const k in at) if (c.style[k] !== at[k]) c.style[k] = at[k];
 }
+/** Fractions of the viewport, so the capture can have a different pixel density. The stats sit outside the table. */
+function endShotFrame() {
+  const table = document.querySelector('.BattleKillBoardComponentStyle-tableContainer')?.getBoundingClientRect();
+  if (!table?.width || !table.height) return null;
+  const footer = document.querySelector('[data-tk-mystats]')?.getBoundingClientRect();
+  const header = document.querySelector('.BattleResultHeaderComponentStyle-accountTeams');
+  const title = header && getComputedStyle(header).visibility === 'visible' && header.getBoundingClientRect();
+  return {
+    left: table.left / innerWidth, right: table.right / innerWidth,
+    top: (title?.height ? Math.min(table.top, title.top) : table.top) / innerHeight,
+    bottom: Math.max(table.bottom, footer?.bottom || 0) / innerHeight,
+  };
+}
 /** The picture's name: "Tanki Island CTF 2026-12-06 21-14-05". */
 function endShotName() {
   let s = null;
@@ -656,9 +675,38 @@ function endShotName() {
   return ['Tanki', map, s ? modeShort(s.mode) : '', when].filter(Boolean).join(' ');
 }
 let shotCard = null; // { el, over, going } (over: the mouse is on it, it stays)
-const SHOT_CSS = `
+const SHOT_CSS = BOOKMARK_COUNT_CSS + `
+html[data-tk-taking-shot] :is([data-tk-endshot], [data-tk-endkeep], .tk-ftip) { visibility: hidden !important; }
+[data-tk-endshot], [data-tk-endkeep] {
+  position: fixed; z-index: 2147480000; box-sizing: border-box; height: ${SHOT_SIZE}em; display: flex;
+  align-items: center; justify-content: center; border-radius: .6em; color: #eef4ff; cursor: pointer; user-select: none;
+  background: linear-gradient(165deg,rgba(37,44,55,.98),rgba(12,16,22,.96)); border: 1px solid rgba(212,228,255,.33);
+  box-shadow: 0 .25em .8em rgba(0,0,0,.35), inset 0 1px rgba(255,255,255,.06);
+  transition: background-color .15s, border-color .15s, color .15s; }
+[data-tk-endshot] { width: ${SHOT_SIZE}em; }
+[data-tk-endshot] svg, [data-tk-endkeep] .i svg { display: block; width: 1.32em; height: 1.32em; }
+[data-tk-endshot]:hover { color: #fff; background: #303b48; border-color: #caddff; }
+[data-tk-endkeep] { gap: .55em; padding: 0 .95em 0 .75em; white-space: nowrap; color: white;
+  font-family: BaseFontMedium, FallbackFontMedium, RubikMedium, sans-serif;
+  border-color: #79da48; background: linear-gradient(108deg, rgba(102,231,45,.21),transparent 82%), #111d14; }
+[data-tk-endkeep] .i { color: #8cff51; }
+[data-tk-endkeep] .t { display: grid; text-align: center; font-size: .92em; line-height: 1.1; }
+/* Reserve the saved label's width so the camera stays put through Save and Undo. */
+[data-tk-endkeep] .t::after { content: 'Replay saved'; height: 0; overflow: hidden; visibility: hidden; }
+[data-tk-endkeep] [data-tk-bookmarks] { padding-left: .78em; margin-left: .18em; border-left: 1px solid rgba(219,232,255,.25);
+  font-size: .9em; height: 1.28em; }
+[data-tk-endkeep]:hover { background-color: #243f1d; border-color: #a7ff75; }
+[data-tk-endkeep][data-saved] { background: #10191a; border-color: rgba(136,236,99,.52); color: #99ff66; }
+[data-tk-endkeep][data-saved]:hover { background-color: #20302b; border-color: #91e66a; }
+[data-tk-endkeep][aria-busy="true"] { cursor: progress; }
+[data-tk-endkeep]:active, [data-tk-endshot]:active { background-color: #11191c; color: #d3e2ec; }
+@media (prefers-reduced-motion: no-preference) {
+  [data-tk-endkeep]:not([data-saved])::after { content: ''; position: absolute; inset: -1px; border-radius: inherit;
+    pointer-events: none; animation: tk-keepring 1.8s ease-out infinite; }
+}
+@keyframes tk-keepring { from { box-shadow: 0 0 0 0 rgba(133,255,76,.5); } 85%,100% { box-shadow: 0 0 0 .48em rgba(133,255,76,0); } }
 [data-tk-shotnote] { position: fixed; z-index: 2147480000; display: flex; align-items: center; gap: .75em; box-sizing: border-box; height: 3.6em; padding: .35em 1em .35em .35em; border-radius: .6em;
-  background: rgba(3,14,22,.88); border: 1px solid rgba(191,213,255,.16); box-shadow: 0 .6em 2em rgba(0,0,0,.45); color: #fff; white-space: nowrap; user-select: none;
+  background: rgba(16,21,28,.96); border: 1px solid rgba(212,228,255,.33); box-shadow: 0 .25em .8em rgba(0,0,0,.35); color: #fff; white-space: nowrap; user-select: none;
   font-family: BaseFontMedium, FallbackFontMedium, RubikRegular, sans-serif; transition: border-color .15s, background .15s, opacity .2s; transform-origin: right center; animation: tk-shotin .2s ease-out; }
 [data-tk-shotnote][data-file] { cursor: pointer; }
 [data-tk-shotnote][data-file]:hover { border-color: rgba(191,213,255,.4); background: rgba(14,30,42,.94); }
@@ -675,12 +723,6 @@ function shotCardShow(b, thumb) {
   shotCardGone();
   const el = document.createElement('div');
   el.setAttribute('data-tk-shotnote', '');
-  if (!document.getElementById('tk-shot-css')) {
-    const css = document.createElement('style');
-    css.id = 'tk-shot-css';
-    css.textContent = SHOT_CSS;
-    (document.head || document.documentElement).append(css);
-  }
   const t = document.createElement('div');
   t.className = 't';
   t.append(document.createElement('b'), document.createElement('small'));
@@ -705,16 +747,20 @@ async function endShotTake(b) {
   b._busy = true;
   let card = null;
   shotTaken = (thumb) => { shotTaken = null; if (b.isConnected) card = shotCardShow(b, thumb); };
-  // (the button and its tip out of the picture: hidden, two frames drawn without them)
+  // Hide even a Save button added or replaced while we wait for the clean frame.
   document.querySelectorAll('.tk-ftip').forEach((x) => x.remove());
   b.style.visibility = 'hidden';
-  const keepB = document.querySelector('[data-tk-endkeep]'); // (Save replay: out of the picture too)
-  if (keepB) keepB.style.visibility = 'hidden';
-  await new Promise((ok) => window.requestAnimationFrame(() => window.requestAnimationFrame(ok)));
+  document.documentElement.setAttribute('data-tk-taking-shot', '');
   let res = null;
-  try { res = await ipcRenderer.invoke('tk:shot', endShotName()); } catch (e) { res = null; }
-  shotTaken = null;
-  if (keepB) keepB.style.visibility = '';
+  try {
+    await new Promise((ok) => window.requestAnimationFrame(() => window.requestAnimationFrame(ok)));
+    const frame = endShotFrame();
+    if (frame && b.isConnected) res = await ipcRenderer.invoke('tk:shot', endShotName(), frame);
+  } catch (e) { res = null; }
+  finally {
+    shotTaken = null;
+    document.documentElement.removeAttribute('data-tk-taking-shot');
+  }
   if (b.isConnected && (!card || !res)) card = shotCardShow(b, null);
   if (card) {
     const [title, sub] = card.el.querySelector('.t').children;
@@ -744,10 +790,7 @@ async function endShotTake(b) {
  * a round whose end screen showed it (0.3.4, his wish: endKeepSeen, 185 recPendNotice; it asks only about battles left before their result).
  * 0.3.4 (his "i often end up forgetting"): until it's clicked it's green with a soft pulse round it; saved: calm again.
  */
-const KEEP_ICON = {
-  save: '<svg viewBox="0 0 24 24" width="1.15em" height="1.15em" fill="currentColor"><path d="M8 5.5v13l10.500-6.500z"/></svg>',
-  done: '<svg viewBox="0 0 24 24" width="1.15em" height="1.15em" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19.5 7"/></svg>',
-};
+const KEPT_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19.5 7"/></svg>';
 let endKeepWas = { key: null, on: false }; // (this round's: kept or not, also when the button is made again)
 async function endKeepChange(round) {
   if (round.busy) return;
@@ -767,56 +810,48 @@ async function endKeepChange(round) {
   if (saving) endKeepSeen.delete(round.key);
   toast(saving ? 'Could not save the replay. Try again.' : 'Could not undo the replay save.', 4000);
 }
-const KEEP_RING = (a, r) => `0 .6em 2em rgba(0,0,0,.45), 0 0 0 ${r}em rgba(118,255,51,${a})`;
 function endKeepButton() {
   let b = document.querySelector('[data-tk-endkeep]');
   const m = hud._match;
   const table = recMode() === 'manual' && m && m.result && recKeys.has(m.key) && !document.documentElement.hasAttribute('data-tk-endsolid')
     && document.querySelector('.BattleKillBoardComponentStyle-tableContainer');
   const r = table && table.getBoundingClientRect();
-  if (!r || !r.width) { if (b) { b._pulse?.cancel(); b.remove(); } return; }
+  if (!r || !r.width) { b?.remove(); return; }
   if (endKeepWas.key !== m.key) {
     endKeepWas = { key: m.key, on: false };
     endKeepSeen.add(m.key);
-    if (b) { b._pulse?.cancel(); b.remove(); b = null; }
+    b?.remove();
+    b = null;
   }
   const round = endKeepWas;
   if (!b) {
+    endActionStyle();
     b = document.createElement('div');
     b.setAttribute('data-tk-endkeep', '');
-    b.style.cssText = `position:fixed;z-index:2147480000;display:flex;align-items:center;gap:.45em;box-sizing:border-box;height:${SHOT_SIZE}em;padding:0 .9em 0 .75em;white-space:nowrap;`
-      + 'border-radius:.6em;background:rgba(3,14,22,.8);border:1px solid rgba(191,213,255,.16);box-shadow:0 .6em 2em rgba(0,0,0,.45);color:rgba(220,232,255,.85);'
-      + 'font-family:BaseFontMedium,FallbackFontMedium,RubikRegular,sans-serif;cursor:pointer;user-select:none;transition:border-color .15s,color .15s,background .15s';
-    b.innerHTML = '<span class="i" style="display:flex"></span><span class="t" style="font-size:.9em"></span>';
-    const look = (over) => {
+    b.setAttribute('role', 'button');
+    b.innerHTML = '<span class="i"></span><span class="t"></span>';
+    b._look = () => {
       const on = round.on;
-      b.style.borderColor = on ? 'rgba(118,255,51,.55)' : over ? 'rgba(118,255,51,.95)' : 'rgba(118,255,51,.7)';
-      b.style.color = on ? '#76ff33' : '#fff';
-      b.style.background = on ? (over ? 'rgba(20,40,54,.9)' : 'rgba(3,14,22,.8)') : over ? 'rgba(40,84,22,.95)' : 'rgba(24,54,18,.9)';
-      const i = b.querySelector('.i');
-      i.innerHTML = on ? KEEP_ICON.done : KEEP_ICON.save;
-      i.style.color = '#76ff33';
+      b.toggleAttribute('data-saved', on);
+      b.setAttribute('aria-pressed', String(on));
+      b.setAttribute('aria-busy', String(!!round.busy));
+      b.querySelector('.i').innerHTML = on ? KEPT_ICON : KEEP_NOTE_ICON;
       b.querySelector('.t').textContent = round.busy ? (on ? 'Undoing…' : 'Saving…') : on ? 'Replay saved' : 'Save replay';
-      // (a ring that grows and fades round it, every 1.6 s, while it isn't saved)
-      if (!on && !b._pulse) b._pulse = b.animate([{ boxShadow: KEEP_RING(.55, 0) }, { boxShadow: KEEP_RING(0, .6) }], { duration: 1600, iterations: Infinity, easing: 'ease-out' });
-      if (on && b._pulse) { b._pulse.cancel(); b._pulse = null; }
     };
-    b._look = look;
-    b.addEventListener('mouseenter', () => look(true));
-    b.addEventListener('mouseleave', () => look(false));
     for (const type of ['pointerdown', 'mousedown', 'mouseup']) b.addEventListener(type, (e) => e.stopPropagation());
     b.addEventListener('click', async (e) => {
       e.stopPropagation();
       if (round.busy || round !== endKeepWas) return;
       const change = endKeepChange(round);
-      look(b.matches(':hover'));
+      b._look();
       await change;
       const current = document.querySelector('[data-tk-endkeep]');
-      if (current && round === endKeepWas) current._look(current.matches(':hover'));
+      if (current && round === endKeepWas) current._look();
     });
-    look(false);
+    b._look();
     document.body.append(b);
   }
+  replayBookmarkBadge(b, m._bookmarks);
   const fs = parseFloat(getComputedStyle(table).fontSize) || 16;
   if (b.style.fontSize !== `${fs}px`) b.style.fontSize = `${fs}px`;
 }

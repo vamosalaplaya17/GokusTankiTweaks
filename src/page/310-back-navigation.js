@@ -73,18 +73,24 @@ function clanWatch() {
   const ret = hud._footRet;
   if (!ret || ret.kind !== 'clan') return;
   ret.watch = true;
-  let seen = false, listSince = 0;
+  const clanScreen = name => /^Lobby\.(Self)?Clans\./.test(name);
+  let seen = clanScreen(gameScreen(store)), listSince = 0, listInput;
   const step = () => {
-    if (hud._footRet !== ret || Date.now() - ret.at > 600000) return;
+    if (hud._footRet !== ret) return;
+    if (window.__tkNav !== nav || lobbyStore() !== store || Date.now() - ret.at > 600000) { hud._footRet = null; return; }
     const name = gameScreen(store);
-    if (/^Lobby\.(Self)?Clans\./.test(name)) { seen = true; listSince = 0; } else if (seen && name === 'Lobby.Home') {
+    if (clanScreen(name)) { seen = true; listSince = 0; }
+    else if (seen && name === 'Lobby.Home') {
       hud._footRet = null;
+      // The game's automatic second Back and a player's quick second Back land on the same screen.
+      if (listSince && screenWatch.input !== listInput) return;
       try { store.cas(nav.list()); } catch (e) { hud.warn('back to the battle list', e); }
       return;
-    } else if (seen && name === 'Lobby.Battles.List') {
+    } else if (name === 'Lobby.Battles.List') {
       // (passing through on the way back; if it stays, the list was there after all: done)
-      if (!listSince) listSince = Date.now(); else if (Date.now() - listSince > 1500) { hud._footRet = null; return; }
-    } else if (seen && name) { hud._footRet = null; return; } // (garage, friends ...: left alone)
+      if (seen && !listSince) { listSince = Date.now(); listInput = screenWatch.input; }
+      if (listSince && Date.now() - listSince > 1500) { hud._footRet = null; return; }
+    } else if (name) { hud._footRet = null; return; } // Also retire a failed open when leaving the list.
     requestAnimationFrame(step);
   };
   requestAnimationFrame(step);
@@ -116,7 +122,7 @@ function screenSee(name) {
     w.reopen = true;
   } else if (name !== 'Lobby.Battles.List') w.listAt = 0;
   // (a clan page straight from the list: the strip's clan watch, which also catches a back that skips the list's frame)
-  if (w.prev === 'Lobby.Battles.List' && /^Lobby.(Self)?Clans./.test(name) && !clan && !accInBattle()) {
+  if (w.prev === 'Lobby.Battles.List' && /^Lobby\.(Self)?Clans\./.test(name) && !clan && !accInBattle()) {
     hud._footRet = { kind: 'clan', at: Date.now(), phase: 'away' };
     clanWatch();
   }
@@ -193,7 +199,7 @@ function footReturnTick() {
   if (!menuFree) { ret.seen = true; return; }
   if (ret.seen || Date.now() - ret.at > 1500) toList();
 }
-function footRun(i) {
+function footRun(i, active) {
   const F = window.__tkFooterF, it = (window.__tkFooter || [])[i];
   if (!F || !it) return;
   try { if (typeof it[F.canShow] === 'function' && !it[F.canShow]()) return; } catch (e) { /* as shown */ }
@@ -204,6 +210,7 @@ function footRun(i) {
   try { load(); } catch (e) { /* the click still goes */ }
   const t0 = Date.now();
   const wait = () => {
+    if (active && !active()) return;
     let ok = true;
     try { ok = typeof done !== 'function' || !!done(); } catch (e) { ok = true; }
     if (ok) go(); else if (Date.now() - t0 < 5000) setTimeout(wait, 100);

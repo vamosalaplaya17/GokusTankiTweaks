@@ -478,8 +478,8 @@ function numBadge(host, n, inline = false, pos = null, on = false) {
     + `font-family:${L.font};font-weight:${L.weight};font-size:${L.fs.toFixed(1)}px;line-height:1;text-shadow:none;letter-spacing:0`;
   if (b._css !== css) { b._css = css; b.style.cssText = css; }
 }
-/** What the number keys reach right now: [{ n, el (what to click) }] for the screen that's up, or null. */
-function numKeyTargets() {
+/** Number key actions, or their visible labels when drawing the screen. */
+function numKeyTargets(forLabels = false) {
   if (settings.numberKeys === false) return null;
   const garage = garageKeyTargets();
   if (garage) return garage;
@@ -520,7 +520,9 @@ function numKeyTargets() {
   const row = document.querySelector('[data-tk-playrow]');
   const block = document.querySelector(`.${MS}playButtonContainer`);
   if (!row || !block || row.style.visibility === 'hidden' || row.style.pointerEvents === 'none' || !row.getClientRects().length) return null;
-  if (coverAt(block, block.getBoundingClientRect()) !== 'free') return null;
+  // The transparent Clan loader blocks input while Home is still visible.
+  const cover = coverAt(block, block.getBoundingClientRect());
+  if (cover !== 'free' && !(forLabels && cover === 'loading')) return null;
   const out = [];
   const order = ['quick', 'pro', 'modes', 'event'];
   for (const b of row.querySelectorAll(':scope > button[data-tk-tile]')) out.push({ n: order.indexOf(b.getAttribute('data-tk-tile')) + 1, host: b, el: b });
@@ -530,7 +532,7 @@ function numKeyTargets() {
 }
 /** The number labels where they belong (listTick and right after page changes); gone elsewhere. */
 function numKeyTick() {
-  const t = numKeyTargets() || [];
+  const t = numKeyTargets(true) || [];
   const keep = new Set(t.map((x) => x.host));
   for (const b of document.querySelectorAll('[data-tk-numkey]')) if (!keep.has(b.parentElement)) b.remove();
   for (const x of t) numBadge(x.host, x.n, !!x.inline, x.pos, !!x.on);
@@ -630,9 +632,10 @@ function footFromList(i) {
     try { store.cas(nav.back()); } catch (e) { hud.warn('news from the battle list', e); hud._footRet = null; footRun(i); }
     return;
   }
-  if (i === 3) hud._footRet = { kind: 'clan', at: Date.now(), phase: 'away' };
-  footRun(i);
-  if (i === 3) clanWatch();
+  if (i !== 3) return footRun(i);
+  const visit = hud._footRet = { kind: 'clan', at: Date.now(), phase: 'away' };
+  footRun(i, () => hud._footRet === visit && lobbyStore() === store && gameScreen(store) === 'Lobby.Battles.List');
+  clanWatch();
 }
 /*
  * Clan trip from the battle list, back without the main menu (found 0.2.9 with a log of the game's screen state): on the

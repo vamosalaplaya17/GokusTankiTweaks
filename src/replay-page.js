@@ -18,6 +18,12 @@ if (location.protocol !== 'https:') return;
 const T = ipcRenderer.sendSync('tk:rp-tape'); // (the tape, the game's settings, texts)
 const tape = T && T.tape;
 const real = { now: performance.now.bind(performance), raf: window.requestAnimationFrame.bind(window), timeout: window.setTimeout.bind(window), Date };
+// An encoder may still be flushing after the replay clock has paused.
+const videoClock = T?.video && [real.timeout, window.clearTimeout.bind(window), window.setInterval.bind(window),
+  window.clearInterval.bind(window), real.Date, { now: real.now, timeOrigin: performance.timeOrigin }];
+// Chromium can deliver only one animation callback a second to a hidden
+// window. Leave room for the game to draw between capture deadlines.
+if (T?.video) real.raf = fn => real.timeout(fn, Math.floor(500 / T.video.fps));
 const say = (what, text = '') => ipcRenderer.send('tk:rp-say', what, String(text).slice(0, 600));
 // Protect search fields and favourite notes from single-letter Spotify bindings.
 window.addEventListener('focusin', e => { if (/^(INPUT|TEXTAREA)$/.test(e.composedPath()[0]?.tagName)) say('editing', 'on'); }, true);
@@ -160,7 +166,7 @@ window.__tkRpSkip = () => running;
 let look = false; // (the camera moved while it stands still: this frame is drawn anyway)
 // (the battle was built again, nothing of it drawn yet. Its first picture has no kill feed (the game lays that out while drawing it): never a kept one)
 let raw = false;
-window.__tkRpLook = () => look || (!running && rate > 0 && rate < 1);
+window.__tkRpLook = () => !!T.video || look || (!running && rate > 0 && rate < 1);
 // (patch replayPlate: it stands still, a name plate switched on or off by another view is there / gone at once instead of fading by the replay's time)
 window.__tkRpStill = () => !running && rate === 0;
 for (const C of [window.WebGL2RenderingContext, window.WebGLRenderingContext]) {
@@ -468,7 +474,7 @@ function nudge(ms) {
 /** To `to` ms. Asked again while it's on its way: the last one counts. Paused and kept as a picture: that one (game: not then either). steps: a step back frame by frame (fill). */
 async function jump(to, game = false, steps = false) {
   if (dead || !playing) return;
-  if (!watchRun.seeking) watchRun.queue = [];
+  if (!watchRun.seeking) { watchRun.queue = []; watchRun.camera = null; }
   skipHold = null;
   to = Math.min(tape.end, Math.max(tape.from, to));
   if (zoom) zoom.bring = true; // (the zoomed timeline shows where it went)
@@ -483,7 +489,7 @@ async function jump(to, game = false, steps = false) {
   let anew = false;
   sound();
   try {
-    coverOn(!game && !view ? kept(to) : null);
+    if (!T.video) coverOn(!game && !view ? kept(to) : null);
     if (view && view.f.eye && eyes === 2) spot = spotAt(view.f.eye); // (from a kept picture: where that one was seen from)
     unview(); cut();
     while (goal != null && !dead) {
@@ -1355,8 +1361,6 @@ window.__tkHud = Object.assign(window.__tkHud || {}, {
   plate: (mine, ally, far) => plateSeen(mine, ally, far),
   // (patch replayRadar, every frame: the radar's middle; with a tank: that one's mark is asked about)
   radarAt: (v, tank, own) => radarAt(v, tank, own),
-  // (the same, for each mark: its colour turned round? In an enemy's view his team is blue, unless Legacy Team Colors: Alfa red, Bravo blue in every view)
-  radarFoe: () => viewer() === 'foe' && !(window.__tkTeamLegacy && window.__tkTeamLegacy()),
   // (patch replayTeamChat: a line of the recorder's team chat comes: seen? Not through an enemy's eyes, not by the spectator)
   // (patch replayTeamChat: a team line is about to be drawn into the chat. teamUp: one was, since the chat element was last made)
   teamLine: () => { const ok = teamSeen(); if (ok) teamUp = true; else teamHid = true; return ok; },
@@ -1511,18 +1515,25 @@ function viewer() {
  * Each [the viewer's team, his enemies]: whoever is followed, his side is "Your team" (the spectator, F2: the recorder's); no teams: everybody is an enemy.
  * What they start with is the game. Kept for the next replay and after a restart (say 'see' -> replay-window.js, replay-view.json).
  * hide (his wish 2026-12-10, two single switches under the table, kept the same way): [the chat, the short texts at the top ("tooltips": who is followed, what a key turned on)].
- * radar (his wish 2026-12-10, two more there): [another player's radar in his view, the spectator's own], both on at first (radarAt()).
+ * radar: one switch for all views. The camera determines the centre, never the dot colours.
  * info (his wishes 2026-12-10, two more): [the recorder's box at the top left in his own view (putUser()), his FPS & ping box in his own view (putFps())].
  * Not everything is known: health of the recorder's team always, of its enemies only where the file gave it (tape.rail.ok: a Railgun Master battle, replay-tape.js
  * railHealth); how far a turret has reloaded for his own (recorded: tape.fill) and for the others in such a battle, out of their shots (tape.rail.guns).
  */
-const SEE = { hp: [true, false], gun: [false, false], far: [true, false], hide: [false, false], radar: [true, true], info: [true, true] }, SEE0 = JSON.stringify(SEE);
-for (const k of Object.keys(SEE)) { const v = T && T.see && T.see[k]; if (Array.isArray(v) && v.length === 2) SEE[k] = v.map((x) => x === true); }
+const SEE = { hp: [true, false], gun: [false, false], far: [true, false], hide: [false, false], radar: true, info: [true, true] }, SEE0 = JSON.stringify(SEE);
+for (const k of Object.keys(SEE)) {
+  const v = T.see?.[k];
+  if (k === 'radar') SEE.radar = v !== false;
+  else if (Array.isArray(v) && v.length === 2) SEE[k] = v.map(x => x === true);
+}
+const seeOn = (k, s) => k === 'radar' ? SEE.radar : SEE[k][s];
 const RAIL = !!(tape && tape.rail && tape.rail.ok), ME = tape.me ? tape.me.join() : '';
 const GUNS = new Map(RAIL && tape.rail.guns ? tape.rail.guns.ids.map((id, i) => [id, i]) : []);
 function setSee(k, s, on) {
-  if (!(k in SEE) || (s !== 0 && s !== 1)) return;
-  SEE[k][s] = !!on; say('see', JSON.stringify(SEE));
+  if (!Object.hasOwn(SEE, k) || (s !== 0 && s !== 1)) return;
+  if (k === 'radar') SEE.radar = !!on;
+  else SEE[k][s] = !!on;
+  say('see', JSON.stringify(SEE));
   // (the chat: the kept pictures have it as it was, like V; the texts: the one that's up goes)
   if ((k === 'hide' && !s) || k === 'radar') { seenAs(); if (view) quietly(view.f.t); else if (!jumping) cut(); }
   if (k === 'hide' && s && on && hinted) hinted.host.toggleAttribute('on', false);
@@ -1543,7 +1554,7 @@ function sideOf(id, mate) {
 /** Can this switch do anything in this view? (The menu shows the others pale.) */
 function seeCan(k, s) {
   if (k === 'hide') return true;
-  if (k === 'radar') return !!window.__tkRpRadar;
+  if (k === 'radar') return !window.__tkHud.away() || !!window.__tkRpRadar;
   if (k === 'info') return s ? !!(tape.fpsMs && tape.fpsMs.length) : !!(tape.userMs && tape.userMs.length);
   const teams = teamed(), all = teams || s === 1;
   if (k === 'far' || RAIL) return all;
@@ -1586,7 +1597,7 @@ function gunAt(n, t) {
 /** Follow this one (the recorder: what he saw). Chosen by hand: the auto switch is off. */
 function follow(p, tell = true, byHand = true) {
   if (!p || dead || !playing) return;
-  if (byHand) { auto = null; watchRun.changes = []; }
+  if (byHand) { auto = null; watchRun.changes = []; watchRun.camera = null; }
   setView(1, p.me ? null : p.id);
   if (tell) hint(p.name);
 }
@@ -1679,6 +1690,7 @@ function autoPlay(id, t, current) {
 
 function setAuto(on) {
   if (dead || !playing || on === !!auto) return;
+  watchRun.camera = null;
   auto = on ? { from: -Infinity, check: -Infinity, seen: [] } : null;
   if (!on) return;
   if (!autoEvents) autoEvents = autoPlays();
@@ -1762,10 +1774,19 @@ function autoStep() {
   autoNext(t);
 }
 // ------------------------------------------------------------------- highlights (stage 5, notes/replay.md "Stage 5")
+// Only bookmarks placed in battle need the tape's load time added. Moments
+// saved by the player already use tape times, including after the first edit.
+function tapePoint(p) {
+  if (!p?.relative) return p;
+  const { relative, ...point } = p;
+  return { ...point, at: Math.min(tape.end, tape.from + point.at) };
+}
+const watchRun = { queue: [], seeking: false, data: { items: (T.watch?.items || []).map(tapePoint) }, camera: null, draft: null };
 // Markers on the timeline: what the watched player did (the one followed, else the recorder; as the spectator whoever was followed last): his kills, deaths, multi kills (kills
 // with at most HL.gap between them), multi hits; and what's everybody's: flags brought home, taken / dropped / returned, the gold box, the round's end (replay-tape.js highlights).
-// Each kind has its switch in the star's menu, kept for the next replay and after a restart (say 'marks'). A click on a marker, Up / Down: to HL.lead before it.
+// Each kind has its switch in the star's menu. Bookmarks land exactly on the saved moment.
 const MARKS = [['kills', 'Kills', 1, false], ['deaths', 'Deaths', 1, false], ['multi', 'Kill streaks', 1, true], ['hits', 'Multi-hits', 1, true],
+  ['bookmark', 'Bookmarks', 0, true],
   ['home', 'Flags captured', 0, true], ['flags', 'Flags taken, dropped, returned', 0, false], ['gold', 'Gold boxes', 0, true], ['full', 'Teams full', 0, true], ['thin', 'Teams no longer full', 0, true], ['round', 'Round end', 0, true]]; // ([key, its name, 1 = the watched player's, on at first]; kills / deaths off at first: his wish 2026-12-10)
 const MARK_ON = Object.fromEntries(MARKS.map(([k, , , on]) => [k, T && T.marks && typeof T.marks[k] === 'boolean' ? T.marks[k] : on])), MARK0 = JSON.stringify(Object.fromEntries(MARKS.map((m) => [m[0], m[3]])));
 // (lead: ms before it a jump lands; gap: ms between two kills of a multi kill; near: px the mouse may be beside a marker; back: so long after a highlight he's still on it (Up = the one before); group: ms, markers this close say what they are together)
@@ -1793,12 +1814,16 @@ function marksOf(id) {
     if (what === 'full' || what === 'thin') { l.push({ t: M.ms[i], k: what, n: M.n[i] }); continue; }
     if (what) l.push({ t: M.ms[i], k: what === 'taken' || what === 'back' || what === 'dropped' ? 'flags' : what, what, by, side: M.side[i] });
   }
+  for (const item of watchRun.data.items) {
+    if (!item.end) l.push({ t: item.at, k: 'bookmark', note: item.note || 'Bookmark' });
+  }
   marks = { id, l: l.filter((x) => x.t >= tape.from && x.t <= tape.end).sort((a, b) => a.t - b.t) };
   return marks.l;
 }
 const shownMarks = () => marksOf(watched()).filter((m) => MARK_ON[m.k]);
 /** What a highlight is, in a few words. */
 function markText(m) {
+  if (m.k === 'bookmark') return m.note;
   const n = nameOf(m.by), did = { taken: 'took', home: 'captured', back: 'returned', dropped: 'dropped' }[m.what];
   if (m.k === 'kills') return nameOf(m.other) ? `Killed ${nameOf(m.other)}` : 'Kill';
   if (m.k === 'deaths') return nameOf(m.other) ? `Killed by ${nameOf(m.other)}` : 'Died';
@@ -1811,6 +1836,7 @@ function markText(m) {
 }
 /** What the highlights at m's moment are together (a multi kill says it instead of its kills). */
 function groupText(m) {
+  if (m.k === 'bookmark') return m.note;
   const g = shownMarks().filter((x) => Math.abs(x.t - m.t) <= HL.group), multi = g.some((x) => x.k === 'multi');
   return [...new Set(g.filter((x) => !(multi && x.k === 'kills')).map(markText))].slice(0, 3).join(' · ');
 }
@@ -1818,12 +1844,13 @@ function groupText(m) {
  * Down: the next highlight whose jump lands ahead of here. Up: the one before the highlight he's on (in its HL.lead before it, or just after it), else the last one that's over:
  * there, and what it is at the top.
  */
+const markTarget = m => m.k === 'bookmark' ? m.t : m.t - HL.lead;
 function markJump(by) {
   if (dead || !playing) return;
-  const l = shownMarks(), t = here(), on = [...l].reverse().find((x) => t < x.t + HL.back && x.t - HL.lead <= t + 100); // (the coming one rather than the one just over)
-  const m = by > 0 ? l.find((x) => x.t - HL.lead > t + 500) : [...l].reverse().find((x) => (on ? x.t < on.t - HL.group : x.t < t));
+  const l = shownMarks(), t = here(), on = [...l].reverse().find((x) => t < x.t + HL.back && markTarget(x) <= t + 100); // (the coming one rather than the one just over)
+  const m = by > 0 ? l.find((x) => markTarget(x) > t + 500) : [...l].reverse().find((x) => (on ? x.t < on.t - HL.group : x.t < t));
   if (!m) { hint(by > 0 ? 'No highlight after this' : 'No highlight before this'); return; }
-  jump(m.t - HL.lead);
+  jump(markTarget(m));
   hint(groupText(m), 1500);
 }
 // (snap, his ask 2026-12-10: a click near a marker goes to it (HL.lead before); off: where it was clicked. Kept with the kinds' switches)
@@ -1991,12 +2018,12 @@ function setSmooth(on) {
   if (spot) { spot.aim = [spot.r[0], spot.r[2]]; spot.half = [...spot.aim]; spot.vHalf = [...spot.v]; }
 }
 /** Another view, another player. The bar stays as it is. From a kept picture: that one has the other camera, the game itself goes there. */
-function setView(n, player) {
-  if ((n === eyes && player === who) || dead || !playing || (n === 2 && !seen)) return;
+function setView(n, player, savedEye) {
+  if ((n === eyes && player === who) || dead || !playing || (n === 2 && !seen && !savedEye)) return;
   const from = view ? view.f.t : null;
   const c = view && camAt(view.f.t);
   if (view && view.f.eye) seen = view.f.eye; else if (c && n === 2) seen = { p: c.slice(0, 3), r: c.slice(3) };
-  if (n === 2) { if (eyes !== 2) spot = spotAt(outside(seen)); } else spot = null;
+  if (n === 2) { if (eyes !== 2) spot = spotAt(savedEye || outside(seen)); } else spot = null;
   eyes = n;
   if (player !== who) { who = player; chase = null; chasing = !!player && tanks.has(player); const t = now(); if (t != null && tape.dot.length && !highSet) high = Math.min(1, Math.max(0, dotAt(t)[0])); }
   wheel = 0;
@@ -2011,9 +2038,9 @@ function setView(n, player) {
  * just like another player" (2026-12-10). The radar goes at once: its place is asked every frame (the client's anchor hook). NO rebuild of the HUD for it: any rebuild in a
  * replay shows the chat lines twice (seen 2026-12-10, a window resize does it too; cause open).
  * SINCE 2026-12-10 (his words: "any information related to the recorder should be gone while following a different player - eg my supplies, my overdrive and whatnot"):
- * another player's view the same, the mark on his Tab row too; the radar there is that player's, the spectator has his own (radarAt(), each with its switch, SEE.radar).
+ * another player's view the same, the mark on his Tab row too. radarAt() follows the player or the spectator's camera.
  */
-const SPEC = ['aimDot', 'ownBars', 'effects', 'supplies', 'overdrive', 'sideButtons', 'emoteButton', 'radar'];
+const SPEC = ['aimDot', 'ownBars', 'effects', 'supplies', 'overdrive', 'sideButtons', 'emoteButton'];
 let seeSet = false;
 /*
  * Team chat is the recorder's team's (his words 2026-12-12: "if you spectate someone of the enemy team, you can't see your own team chat? the team chat of the
@@ -2027,10 +2054,11 @@ let teamUp = false, teamHid = false; // (a team line was drawn since the chat wa
 const chatAgain = () => { try { if (window.__tkRpChat) window.__tkRpChat(); } catch (e) { oops('chat', e); } };
 function seenAs() {
   const H = window.__tkHud, d = document.documentElement, away = H.away();
-  // (another view's radar: only if the script can put its middle elsewhere, patch replayRadar)
-  const radar = !!window.__tkRpRadar && SEE.radar[eyes === 2 ? 1 : 0];
-  // (the chat hidden with its switch: its lines are a part of the HUD like the others, its box is HTML: the style below)
-  const l = [...(away ? SPEC.filter((k) => k !== 'radar' || !radar) : []), ...(SEE.hide[0] ? ['chatHistory'] : [])];
+  const l = away ? SPEC.slice() : [];
+  // An older script without the recentering hook mustn't show the recorder's
+  // radar over a different player's view.
+  if (!SEE.radar || (away && !window.__tkRpRadar)) l.push('radar');
+  if (SEE.hide[0]) l.push('chatHistory');
   H._away = l.length ? new Set(l) : null;
   if (d && d.toggleAttribute) { d.toggleAttribute('data-tk-rp-spec', away); d.toggleAttribute('data-tk-rp-nochat', SEE.hide[0]); }
   try { if (H.applyVisibility) { H.applyVisibility('aimDot'); H.applyVisibility('ownBars'); } if (window.__tkRpFade) window.__tkRpFade(); } catch (e) { oops('view', e); }
@@ -2171,19 +2199,23 @@ function outside(s) {
   return { p: [own[0] + x, own[1] + y, own[2] + 1500], r: [-0.6, 0, s.r[2]] };
 }
 /** The spectator's view (2), back to the followed player's (1); from that one: the recorder's. */
-function setEyes(n) { auto = null; watchRun.changes = []; setView(n, n === 1 && eyes === 1 ? null : who); }
+function setEyes(n) { auto = null; watchRun.changes = []; watchRun.camera = null; setView(n, n === 1 && eyes === 1 ? null : who); }
 /** A jump the player didn't ask for: without the bar. */
 function quietly(to) { const q = !jumping || !!refill; if (q) hush = true; jump(to, true); if (q && jumping) hush = true; } // (again after it: leaving the making of older pictures (leave) took it away)
 /** Every frame, before the game's: the spectator's camera goes on, by the real clock. */
 function fly() {
   const r = real.now(), dt = Math.min(0.1, (r - flewAt) / 1000);
   flewAt = r;
-  if (!seeSet) { seeSet = true; if (SEE.hide[0]) { try { seenAs(); } catch (e) { oops('view', e); } } } // (the chat was hidden in the last replay)
+  if (!seeSet) { seeSet = true; if (SEE.hide[0] || !SEE.radar) { try { seenAs(); } catch (e) { oops('view', e); } } }
   try { tabMark(); } catch (e) { oops('tab', e); }
   try { putUser(); } catch (e) { oops('user', e); }
   try { putFps(); } catch (e) { oops('fps', e); }
   if (turn && jumping && !hush) turn.x = turn.y = 0;
   if (jumping || running) return;
+  if (watchRun.camera) {
+    if ((spot && (turn || [...held].some(k => WAYS[k]))) || (who && (held.has('KeyQ') || held.has('KeyE')))) watchRun.camera = null;
+    else applyCamera(here());
+  }
   // (V: the kept pictures have the HUD as it was)
   const off = !!window.__tkHud._allHidden;
   if (off !== hudOff) { hudOff = off; fresh = 3; if (view) { quietly(view.f.t); return; } cut(); }
@@ -2343,6 +2375,7 @@ function key(e) {
 
 /** A key for the players' search field (the F keys and Esc aren't)? Enter: the first one found. */
 function typed(e) {
+  if (shelf?.configuring() && e.code !== 'Escape') return true;
   if (shelf && shelf.typing()) { if (e.type === 'keydown') wake(); return shelf.typedKey(e); }
   if (!bar || menu !== 'players' || bar.root.activeElement !== bar.search || e.code === 'Escape' || /^F\d/.test(e.code)) return false;
   if (e.type === 'keydown') wake();
@@ -2351,12 +2384,13 @@ function typed(e) {
   return true;
 }
 
-// the bar at the bottom (his ask 2026-12-10: in an order that makes sense): on the left how it plays: play / pause, from the start, speed (its menu: a slider and the usual ones); the time, timeline, length; on the right what is seen: highlights (stage 5), view (its menu: the two of them and their keys), players (its menu: whom to follow), the settings; away with it. Gone while the mouse is still
+// Playback on the left. Display, highlights, camera, players, manager and hide on the right.
 const CSS = `:host { position: fixed; z-index: 2147483647; left: 0; right: 0; bottom: 0; font: 500 13px Rubik, sans-serif; color: #e8f2f8; opacity: 0; visibility: hidden; transform: translateY(10px); transition: opacity .2s, transform .2s, visibility 0s .2s; pointer-events: none; user-select: none }
 :host([on]) { opacity: 1; visibility: visible; transform: none; transition: opacity .2s, transform .2s; }
 /* (the bar's width: 860 px, in a bigger window it grows with it (his wish 2026-12-10: a longer timeline), up to 1700 px; a narrow one: 16 px from each edge) */
-:host { --room: 100vw; --w: clamp(min(860px, var(--room) - 32px), calc(var(--room) * .84), 1800px) } /* (--room: the window's width left of the manager's panel, roomStep()) */
-.bar, .menu { background: linear-gradient(180deg, rgba(16,38,54,.82), rgba(6,20,31,.9)); backdrop-filter: blur(14px) saturate(140%); border: 1px solid rgba(160,205,235,.16); box-shadow: 0 14px 40px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.07); pointer-events: auto }
+:host { container-type: inline-size; --room: 100vw; --w: clamp(min(860px, var(--room) - 32px), calc(var(--room) * .84), 1800px) } /* (--room: the window's width left of the manager's panel, roomStep()) */
+.bar, .menu, .next { ${replayPanelStyle()} }
+.bar, .menu { pointer-events: auto }
 .bar { position: relative; display: flex; align-items: center; gap: 10px; margin: 0 auto 16px; width: var(--w); box-sizing: border-box; height: 52px; padding: 0 12px 0 9px; border-radius: 26px }
 [data-do] { cursor: pointer; display: flex; align-items: center; justify-content: center; flex: none; color: #9fc3da; transition: background .15s, color .15s, transform .1s }
 [data-do]:hover { color: #fff; background: rgba(160,205,235,.15) }
@@ -2376,13 +2410,15 @@ svg { width: 16px; height: 16px; fill: currentColor; pointer-events: none }
 .line q { position: absolute; top: 3px; height: 24px; width: 2px; margin-left: -1px; border-radius: 1px; background: #ff4436; box-shadow: 0 0 0 1px rgba(6,20,31,.35); pointer-events: none; display: none }
 .line q::before { content: ''; position: absolute; left: -5px; top: -3px; width: 12px; height: 10px; border-radius: 2px 2px 0 0; background: #ff4436; clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%) }
 .line q.on { display: block } .line q::after { content: none } /* (a q draws a quotation mark after itself: it looked like "1x" under the bar, his picture) */
-/* (the time under the mouse: a little label whose point stands just over the timeline, half out of the bar; the bar's hide tab steps aside meanwhile) */
+/* The time under the mouse sits just above the timeline. */
 .line s { position: absolute; z-index: 2; bottom: calc(100% - 3px); padding: 4px 9px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 12px; letter-spacing: .02em; font-variant-numeric: tabular-nums; white-space: nowrap; color: #fff; background: rgb(14,34,48); border: 1px solid rgba(160,205,235,.24); box-shadow: 0 6px 18px rgba(0,0,0,.5); transform: translate(-50%, 3px); pointer-events: none; opacity: 0; transition: opacity .12s, transform .12s }
 .line s::after { content: ''; position: absolute; left: 50%; bottom: -5px; width: 8px; height: 8px; margin-left: -5px; background: inherit; border: solid rgba(160,205,235,.24); border-width: 0 1px 1px 0; transform: rotate(45deg) }
 .line s.on { opacity: 1; transform: translate(-50%, 0) }
 /* (the highlights on the line: the watched player's a small upright bar, flags a flag in the colour of the team that did it, the gold box a diamond, the round's end a line through it) */
 .line p { position: absolute; inset: 0; margin: 0; pointer-events: none }
 .line a { position: absolute; top: 10px; width: 3px; height: 12px; margin-left: -1.5px; border-radius: 2px; background: var(--c); box-shadow: 0 0 0 1px rgba(6,20,31,.6); transition: transform .12s }
+.line a.bm { top: 3px; width: 10px; height: 14px; margin-left: -5px; border-radius: 1px; transform-origin: bottom; }
+.line a.bm, [data-do=mark] b.bm::before { clip-path: polygon(0 0,100% 0,100% 100%,50% 75%,0 100%) }
 .line a.f { top: 8px; width: 7px; height: 14px; margin-left: -1px; border-radius: 0; background: none; box-shadow: none; transform-origin: 1px 100% }
 .line a.f::before { content: ''; position: absolute; left: 0; top: 0; width: 2px; height: 100%; border-radius: 1px; background: var(--c) }
 .line a.f::after { content: ''; position: absolute; left: 2px; top: 0; width: 6px; height: 7px; background: var(--c); clip-path: polygon(0 0, 100% 50%, 0 100%) }
@@ -2402,21 +2438,22 @@ svg { width: 16px; height: 16px; fill: currentColor; pointer-events: none }
 .zoom u { position: absolute; top: -3px; bottom: -3px; width: 8px; cursor: ew-resize } .zoom u.l { left: -4px } .zoom u.r { right: -4px }
 .zoom em { position: absolute; z-index: 1; top: 1px; width: 2px; height: 9px; margin-left: -1px; border-radius: 1px; background: #ff4436; pointer-events: none; display: none } .zoom em.on { display: block } /* (the marker in all of the battle; .here: where it is) */
 .zoom em.here { width: 4px; height: 4px; top: 3.5px; margin-left: -2px; border-radius: 50%; background: #fff }
-.bar.tip [data-do=hide] { opacity: 0; pointer-events: none }
 [data-do=cam], [data-do=players], [data-do=set], [data-do=marks] { width: 32px; height: 32px; margin-left: -4px; border-radius: 50% }
 [data-do=cam] svg, [data-do=players] svg, [data-do=set] svg, [data-do=marks] svg { width: 18px; height: 18px }
 [data-do=menu] { gap: 4px; min-width: 32px; box-sizing: border-box; height: 32px; padding: 0 7px; border-radius: 16px; font-variant-numeric: tabular-nums } /* (the playback menu's cog, narrower than the speed button was (his words); the speed beside it only when it isn't 1x) */
 [data-do=menu] span:empty { display: none }
-/* (the manager's panel, R written on it as T is on the bar's tab) */
-[data-do=shelf] { width: 44px; height: 32px; margin-left: -4px; gap: 4px; border-radius: 16px; box-sizing: border-box }
-[data-do=shelf] u { text-decoration: none; font-size: 10px; font-weight: 600; line-height: 1 }
+/* Keep the shortcuts clear of the centred radar and timeline previews. */
+[data-do=shelf], [data-do=hide] { width: 50px; height: 32px; margin-left: -4px; gap: 5px; border-radius: 16px }
+.bar kbd { display: grid; place-items: center; width: 17px; height: 17px; border-radius: 5px; color: #dcebf4;
+  background: rgba(165,206,235,.12); box-shadow: inset 0 0 0 1px rgba(183,220,245,.2), 0 1px 2px #0003; line-height: 1; font-family: inherit; font-size: 11px; font-weight: 600 }
+[data-do]:hover > kbd { background: #dcebf4; color: #0e2230 }
 [data-do=shelf] svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round }
 [data-do=shelf].on { color: #fff; background: rgba(160,205,235,.15) }
 /* (the playback menu's switches under the speed: Autoplay, Repeat, Shuffle; Shuffle pale without Autoplay) */
 .pms { margin-top: 12px; padding-top: 6px; border-top: 1px solid rgba(160,205,235,.14) }
 [data-do=pm] { justify-content: space-between; height: 34px; padding: 0 4px 0 6px; border-radius: 9px; color: #dcebf4 } [data-do=pm]:active { transform: none } [data-do=pm].no { opacity: .35 }
 /* (Autoplay at the end: the next one above the bar's right end, a ring running down 5 s; Cancel = it stays as a quiet button) */
-.next { position: absolute; right: 0; bottom: 62px; display: none; align-items: stretch; gap: 6px; padding: 6px; border-radius: 14px; background: linear-gradient(180deg, rgba(16,38,54,.9), rgba(6,20,31,.94)); backdrop-filter: blur(14px); border: 1px solid rgba(160,205,235,.16); box-shadow: 0 14px 40px rgba(0,0,0,.5) }
+.next { position: absolute; right: 0; bottom: 62px; display: none; align-items: stretch; gap: 6px; padding: 6px; border-radius: 14px }
 .next.on { display: flex }
 [data-do=next] { gap: 10px; justify-content: flex-start; padding: 4px 10px 4px 4px; border-radius: 10px; color: #e8f2f8; max-width: 300px }
 [data-do=next] .np { position: relative; flex: none; width: 96px; aspect-ratio: 16 / 9; border-radius: 7px; overflow: hidden; background: linear-gradient(135deg, #15394e, #0a1f2c) }
@@ -2427,13 +2464,12 @@ svg { width: 16px; height: 16px; fill: currentColor; pointer-events: none }
 [data-do=nextx] { padding: 0 12px; border-radius: 10px; font-size: 12px; color: #9fc3da } .next.quiet [data-do=nextx] { display: none }
 [data-do=menu] svg { width: 18px; height: 18px }
 [data-do=menu] svg, [data-do=cam] svg, [data-do=players] svg, [data-do=set] svg, [data-do=marks] svg, [data-do=hide] svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round }
-/* (a small tab on the bar's upper edge, in its middle; a bit more than what's seen can be clicked) */
-[data-do=hide] { position: absolute; left: 50%; bottom: 100%; width: 50px; height: 17px; margin-left: -25px; border-radius: 10px 10px 0 0; background: rgba(16,38,54,.86); border: 1px solid rgba(160,205,235,.16); border-bottom: 0; box-sizing: border-box; transform-origin: bottom }
-[data-do=hide]:hover { background: rgba(44,74,94,.95) } [data-do=hide]::before { content: ''; position: absolute; inset: -6px -6px 0 }
-[data-do=hide] svg { width: 14px; height: 14px } [data-do=hide] u { text-decoration: none; margin: 1px 0 0 3px; font-size: 10px; font-weight: 600; line-height: 1 }
+[data-do=hide] { position: relative; background: rgba(160,205,235,.07) }
+[data-do=hide] svg { transition: transform .15s }
+[data-do=hide]:hover svg { transform: translateY(2px) }
 [data-do=menu] span { min-width: 34px; text-align: center }
 [data-do=menu].on, [data-do=cam].on, [data-do=players].on, [data-do=set].on, [data-do=marks].on { color: #fff; background: rgba(160,205,235,.15) } [data-do=menu].other, [data-do=cam].other, [data-do=players].other, [data-do=set].other, [data-do=marks].other { color: #76ff33 }
-/* (each one's middle over its button's, from the bar's right end (wherever that is: (room - --w) / 2 from the window's or the panel's edge): 12 + 44 + 6 (the panel's button) + n x (32 + 6) + 32 / 2 - its width / 2; a narrow window: 8 px from its edge) */
+/* Centre each menu above its button and keep it within the room left by the manager. */
 .menu { position: absolute; bottom: 62px; width: 264px; box-sizing: border-box; padding: 14px 16px; border-radius: 16px; opacity: 0; visibility: hidden; transform: translateY(6px); transition: opacity .15s, transform .15s, visibility 0s .15s }
 .menu.on { opacity: 1; visibility: visible; transform: none; transition: opacity .15s, transform .15s }
 /* (the speed's is on the left, beside play: 9 + 36 + 10 + 32 + 10 + 78 / 2 - 264 / 2) */
@@ -2452,8 +2488,7 @@ svg { width: 16px; height: 16px; fill: currentColor; pointer-events: none }
 .speeds { display: flex; gap: 6px }
 [data-do=speed] { flex: 1; height: 28px; border-radius: 8px; font-size: 12px; background: rgba(160,205,235,.08) }
 [data-do=speed].on { color: #06141f; background: #76ff33 }
-/* (12 + 2 x (32 + 6) + 32 / 2 - 212 / 2) */
-.menu.views { right: max(48px, 8px - max(16px, (var(--room) - var(--w)) / 2)); width: 212px; padding: 8px }
+.menu.views { right: 72px; width: 212px; padding: 8px }
 [data-do=view] { justify-content: space-between; height: 36px; padding: 0 8px 0 12px; border-radius: 10px }
 [data-do=view].on { color: #76ff33 }
 [data-do=view] u, [data-do=smooth] u, [data-do=auto] u { text-decoration: none; min-width: 28px; box-sizing: border-box; padding: 2px 6px; border-radius: 6px; text-align: center; font-size: 11px; color: #c9dfec; background: rgba(160,205,235,.14) }
@@ -2464,10 +2499,8 @@ svg { width: 16px; height: 16px; fill: currentColor; pointer-events: none }
 .menu em::after { content: ''; position: absolute; left: 2px; top: 2px; width: 10px; height: 10px; border-radius: 50%; background: #fff; transition: transform .15s }
 .menu .on em { background: #4fce2c } .menu .on em::after { transform: translateX(12px) }
 .how { padding: 6px 12px 4px; font-size: 11px; line-height: 1.55; color: #8fb2c6 } .menu.speed .how { padding: 10px 0 0; text-align: center }
-/* (12 + 32 + 6 + 32 / 2 - 240 / 2) */
-.menu.players { right: max(-4px, 8px - max(16px, (var(--room) - var(--w)) / 2)); width: 240px; padding: 8px }
-/* (12 + 3 x (32 + 6) + 32 / 2 - 292 / 2; whose they are at the top, a row for each kind: how it looks on the line, its name, how many, its switch) */
-.menu.marks { right: max(46px, 8px - max(16px, (var(--room) - var(--w)) / 2)); width: 292px; padding: 8px }
+.menu.players { right: 20px; width: 240px; padding: 8px }
+.menu.marks { right: 70px; width: 292px; padding: 8px }
 .whose { display: flex; gap: 8px; align-items: baseline; padding: 4px 8px 8px 12px; font-weight: 600; font-size: 10px; letter-spacing: .09em; text-transform: uppercase; color: #8fb2c6 }
 .whose span { flex: 1 } .whose i { font-style: normal; font-size: 12px; letter-spacing: 0; text-transform: none; color: #dcebf4; overflow: hidden; text-overflow: ellipsis; white-space: pre; max-width: 150px }
 [data-do=mark], [data-do=snap] { justify-content: flex-start; gap: 10px; height: 32px; padding: 0 8px 0 12px; border-radius: 9px; color: #dcebf4 }
@@ -2479,17 +2512,21 @@ svg { width: 16px; height: 16px; fill: currentColor; pointer-events: none }
 /* (the sample: as on the line, a little bigger) */
 [data-do=mark] b { position: relative; flex: none; width: 10px; height: 14px }
 [data-do=mark] b::before { content: ''; position: absolute; left: 3.5px; top: 1px; width: 3px; height: 12px; border-radius: 2px; background: var(--c) }
+[data-do=mark] b.bm::before { left: .5px; width: 9px; border-radius: 1px }
 [data-do=mark] b.f::before { left: 1px; top: 0; width: 2px; height: 14px; border-radius: 1px } [data-do=mark] b.f::after { content: ''; position: absolute; left: 3px; top: 0; width: 7px; height: 8px; background: var(--c); clip-path: polygon(0 0, 100% 50%, 0 100%) }
 [data-do=mark] b.g::before { left: 1.5px; top: 3px; width: 7px; height: 7px; border-radius: 1.5px; transform: rotate(45deg) }
 [data-do=mark] b.r::before { left: 0; top: 0; height: 14px; border-radius: 1px }
 [data-do=mark] b.u::before, [data-do=mark] b.d::before { left: .5px; top: 3px; width: 9px; height: 8px; border-radius: 0; clip-path: polygon(50% 0, 100% 100%, 0 100%) } [data-do=mark] b.d::before { clip-path: polygon(0 0, 100% 0, 50% 100%) }
 .menu.marks .keys { margin-top: 5px; padding-top: 8px; border-top: 1px solid rgba(160,205,235,.14) } .menu.marks .keys.zoomkey { margin-top: 0; padding-top: 4px; border: 0 }
-/* (12 + 32 / 2 - 400 / 2; a table: what, your team, enemy team; the teams in the colours their plates have) */
-.menu.see { right: max(-122px, 8px - max(16px, (var(--room) - var(--w)) / 2)); width: 400px; padding: 14px 12px 12px }
-.grid { display: grid; grid-template-columns: 1fr 94px 94px; align-items: center }
-.grid b { padding-bottom: 10px; font-weight: 600; font-size: 10px; letter-spacing: .09em; text-transform: uppercase; text-align: center; color: #7db4ff } .grid b + b { color: #ff8873 }
+/* One group for team-dependent settings, one for the entire replay. */
+.menu.see { right: 60px; width: 388px; padding: 14px 12px 12px }
+.grid { display: grid; grid-template-columns: 1fr 88px 88px; align-items: center; --ours: #7db4ff; --theirs: #ff8873 }
+.see.red .grid { --ours: #ff8873; --theirs: #7db4ff }
+.grid b { padding-bottom: 10px; font-weight: 600; font-size: 10px; letter-spacing: .07em; text-transform: uppercase; text-align: center; color: var(--ours) }
+.grid b:first-child { text-align: left; padding-left: 8px; color: #dcebf4 }
+.grid b:last-of-type { color: var(--theirs) }
 .grid span, [data-do=see] { height: 40px; box-sizing: border-box; border-top: 1px solid rgba(160,205,235,.1) }
-.grid span { display: flex; align-items: center; gap: 10px; padding-left: 8px; white-space: nowrap } .grid span:first-child { height: auto; border: 0 }
+.grid span { display: flex; align-items: center; gap: 10px; padding-left: 8px; white-space: nowrap }
 /* (what a row is about: the bar as it is over a tank, an eye) */
 .grid span i { flex: none; width: 18px; height: 5px; border-radius: 3px; background: linear-gradient(90deg, #e8f2f8 62%, rgba(160,205,235,.25) 62%) } .grid span i.gun { background: linear-gradient(90deg, #ffdd2c 62%, rgba(160,205,235,.25) 62%) }
 .grid span svg { flex: none; width: 18px; height: 18px; fill: none; stroke: #9fc3da; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round }
@@ -2498,12 +2535,28 @@ svg { width: 16px; height: 16px; fill: currentColor; pointer-events: none }
 [data-do=see]:hover em { box-shadow: 0 0 0 4px rgba(160,205,235,.14) }
 [data-do=see].no { opacity: .3 }
 /* (what isn't about a team: under the table, two tiles side by side, each a switch; his picture 2026-12-10: single switches between the table's columns looked lost) */
-.more { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding-top: 10px; border-top: 1px solid rgba(160,205,235,.1) }
-.more [data-do=see] { display: flex; align-items: center; justify-content: flex-start; gap: 9px; height: 38px; padding: 0 10px 0 11px; border: 0; border-radius: 10px; white-space: nowrap; color: inherit; background: rgba(160,205,235,.07) }
+.more { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding-top: 10px; border-top: 1px solid rgba(160,205,235,.12) }
+.more [data-do=see] { justify-content: flex-start; gap: 8px; height: 36px; padding: 0 10px; border: 0; border-radius: 8px; white-space: nowrap; color: inherit; background: rgba(160,205,235,.065) }
+.more [data-k=radar] { grid-column: 1 / -1 }
+.more [data-k=radar].on svg { stroke: #76ff33 }
 .more [data-do=see]:hover { color: inherit; background: rgba(160,205,235,.13) } .more [data-do=see]:hover em { box-shadow: none }
 .more svg { flex: none; width: 18px; height: 18px; fill: none; stroke: #9fc3da; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round }
 .more em { margin-left: auto }
 .menu.see .how { display: none } .menu.see.no .how { display: block; padding: 9px 8px 4px; border-top: 1px solid rgba(160,205,235,.1) }
+/* With the manager open, give the seek bar a full row before its markers overlap. */
+@container (max-width: 760px) {
+  .bar { flex-wrap: wrap; align-content: center; row-gap: 0; height: 84px; border-radius: 20px }
+  .bar > .time { order: -1; flex: 0 0 56px }
+  .bar > .way { order: -1; flex-basis: calc(100% - 132px) }
+  .bar > [data-do=volume] { margin-right: auto }
+  .menu, .next { bottom: 94px }
+  .menu.see { right: clamp(0px, 100% - 388px, 60px); max-width: 100% }
+}
+@container (max-width: 520px) {
+  .bar { column-gap: 4px; padding: 0 7px }
+  .bar > .way { flex-basis: calc(100% - 120px) }
+  [data-do=menu] span { display: none }
+}
 .menu input { width: 100%; box-sizing: border-box; height: 34px; padding: 0 12px; border: 1px solid transparent; border-radius: 10px; outline: 0; font: inherit; color: #fff; background: rgba(160,205,235,.1); user-select: text }
 .menu input:focus { border-color: rgba(118,255,51,.45) } .menu input::placeholder { color: #8fb2c6 }
 .list { margin-top: 6px; max-height: min(360px, calc(100vh - 250px)); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(160,205,235,.3) transparent }
@@ -2628,17 +2681,28 @@ function buildBar() {
   if (!document.documentElement || bar) return;
   const host = document.createElement('div'), root = host.attachShadow({ mode: 'open' });
   root.innerHTML = `<style>${CSS}</style><div class="bar"><div data-do="play">${svg('pause', 'a')}${svg('play', 'b')}</div><div data-do="start">${svg('start')}</div>
-<div data-do="menu">${svg('cog')}<span></span></div><div data-do="volume" aria-label="Replay volume">${svg('speaker', 'a')}${svg('silent', 'b')}</div><div class="time at"></div><div class="line way"><i></i><i class="done"></i><p></p><q></q><b></b><s></s><div class="zoom"><span><u class="l"></u><u class="r"></u></span><em class="here on"></em><em class="cue"></em></div></div><div class="time all"></div><div data-do="marks">${svg('marks')}</div><div data-do="cam">${svg('cam')}</div><div data-do="players">${svg('players')}</div><div data-do="set">${svg('set')}</div><div data-do="shelf">${svg('list')}<u>R</u></div><div data-do="hide">${svg('hide')}<u>T</u></div>
+<div data-do="menu">${svg('cog')}<span></span></div><div data-do="volume" aria-label="Replay volume">${svg('speaker', 'a')}${svg('silent', 'b')}</div><div class="time at"></div><div class="line way"><i></i><i class="done"></i><p></p><q></q><b></b><s></s><div class="zoom"><span><u class="l"></u><u class="r"></u></span><em class="here on"></em><em class="cue"></em></div></div><div class="time all"></div>
+<div data-do="set" aria-label="Display settings">${svg('set')}</div><div data-do="marks" aria-label="Highlights">${svg('marks')}</div>
+<div data-do="cam" aria-label="Camera">${svg('cam')}</div><div data-do="players" aria-label="Players">${svg('players')}</div>
+<div data-do="hide" aria-label="Hide timeline" aria-keyshortcuts="T">${svg('hide')}<kbd>T</kbd></div><div data-do="shelf" aria-label="Replay manager" aria-keyshortcuts="R">${svg('list')}<kbd>R</kbd></div>
 <div class="menu views"><div data-do="view" data-n="1">Player's view<u>F1</u></div><div data-do="view" data-n="2">Spectator<u>F2</u></div><div data-do="smooth"><span>Smooth camera</span><em></em><u>F3</u></div><div class="how">W A S D to fly<br>Left Ctrl up, left Shift down<br>Wheel for flight speed<br>T + wheel for playback speed<br>Drag to look around, Esc to stop</div></div>
 <div class="menu marks"><div class="whose"><span>Highlights</span><i></i></div>${MARKS.map(([k, text, mine], i) => `<div data-do="mark" data-k="${k}" class="${!mine && MARKS[i - 1][2] ? 'every' : ''}"><b class="${PIN_SHAPE[k] || ''}"></b><span>${text}</span><u></u><em></em></div>`).join('')}<div data-do="snap" class="every">${svg('snap')}<span>Snap to highlight</span><em></em></div><div class="keys"><span>Previous / next</span><u>\u2191</u><u>\u2193</u></div><div class="keys zoomkey"><span>Back to the marker</span><u>Backspace</u></div><div class="keys zoomkey"><span>Zoom the timeline</span><u>Alt + wheel</u></div><div class="keys zoomkey"><span>Move along it</span><u>Ctrl + wheel</u></div></div>
 <div class="menu players"><input type="text" placeholder="Search" maxlength="40" spellcheck="false" autocomplete="off"><div class="list"></div><div data-do="auto"><span>Auto switch</span><em></em><u>F4</u></div><div class="keys"><span>Previous / next</span><u>F6</u><u>F7</u></div></div>
-<div class="menu see${RAIL ? '' : ' no'}"><div class="grid"><span></span><b>Your team</b><b>Enemy team</b>${[['hp', 'HP bar'], ['gun', 'Reload bar'], ['far', 'Unlimited draw distance']].map(([k, text]) => `<span>${k === 'far' ? svg('far') : `<i class="${k}"></i>`}${text}</span><div data-do="see" data-k="${k}" data-s="0"><em></em></div><div data-do="see" data-k="${k}" data-s="1"><em></em></div>`).join('')}</div><div class="how">Enemies' HP, others' reload: Railgun Master only</div><div class="more">${[['hide', 0, 'chat', 'Hide chat'], ['hide', 1, 'tip', 'Hide tooltips'], ['radar', 0, 'radar', 'Player\'s radar'], ['radar', 1, 'radar', 'Spectator\'s radar'], ['info', 0, 'players', 'Player info'], ['info', 1, 'fps', 'FPS & ping']].map(([k, s, n, text]) => `<div data-do="see" data-k="${k}" data-s="${s}">${svg(n)}${text}<em></em></div>`).join('')}</div></div>
+<div class="menu see${RAIL ? '' : ' no'}"><div class="grid"><b>Display</b><b>Your team</b><b>Enemy team</b>
+${[['hp', 'HP bar'], ['gun', 'Reload bar'], ['far', 'Unlimited draw distance']].map(([k, text]) => `<span>${k === 'far' ? svg('far') : `<i class="${k}"></i>`}${text}</span>
+${['Your team', 'Enemy team'].map((team, s) => `<div data-do="see" data-k="${k}" data-s="${s}" role="switch" aria-label="${team} ${text}"><em></em></div>`).join('')}`).join('')}</div>
+<div class="how">Enemy HP and other players’ reload bars require Railgun Master.</div>
+<div class="more">${[
+  ['radar', 0, 'radar', 'Show radar'],
+  ['info', 0, 'players', 'Player info'], ['info', 1, 'fps', 'FPS & ping'],
+  ['hide', 0, 'chat', 'Hide chat'], ['hide', 1, 'tip', 'Hide tooltips'],
+].map(([k, s, n, text]) => `<div data-do="see" data-k="${k}" data-s="${s}" role="switch">${svg(n)}${text}<em></em></div>`).join('')}</div></div>
 <div class="menu volume"><div class="volume-row"><div data-do="mute" aria-label="Mute or restore replay audio">${svg('speaker', 'a')}${svg('silent', 'b')}</div><span>Volume</span><b></b></div><div class="line level"><i></i><i class="done"></i><b></b></div></div>
 <div class="menu speed"><div class="now"></div><div class="line slide"><i></i><i class="done"></i><b></b></div><div class="ends"><span>0.1x</span><span>1x</span><span>2x</span></div>
 <div class="speeds">${SPEEDS.map((x) => `<div data-do="speed" data-x="${x}">${x}x</div>`).join('')}</div><div class="how">T + wheel for playback speed</div><div class="pms">${[['auto', 'Autoplay'], ['repeat', 'Repeat'], ['shuffle', 'Shuffle']].map(([k, t]) => `<div data-do="pm" data-k="${k}"><span>${t}</span><em></em></div>`).join('')}</div></div>
 <div class="next"><div data-do="next"><div class="np"><img alt=""></div><div class="nt"><span>NEXT</span><i></i></div><svg class="ring" viewBox="0 0 30 30"><circle class="bg" cx="15" cy="15" r="13"/><circle class="run" cx="15" cy="15" r="13"/></svg></div><div data-do="nextx">Cancel</div></div></div>`;
   const q = (s) => root.querySelector(s);
-  bar = { host, root, box: q('.bar'), who: q('[data-do=players]'), people: q('.menu.players'), search: q('input'), list: q('.list'), auto: q('[data-do=auto]'), listed: '', found: [], play: q('[data-do=play]'), at: q('.at'), all: q('.all'), line: q('.way'), done: q('.way .done'), pins: q('.way p'), pinSign: '', near: null, snap: null, downX: 0, star: q('[data-do=marks]'), hl: q('.menu.marks'), whose: q('.whose i'), rows: [...root.querySelectorAll('[data-do=mark]')], snapRow: q('[data-do=snap]'), zoom: q('.zoom'), thumb: q('.zoom span'), zoomL: q('.zoom .l'), zoomR: q('.zoom .r'), zoomNow: q('.zoom em.here'), zoomCue: q('.zoom em.cue'), cue: q('.way q'), pinView: '', knob: q('.way b'), tip: q('.way s'), button: q('[data-do=menu]'), label: q('[data-do=menu] span'),
+  bar = { host, root, who: q('[data-do=players]'), people: q('.menu.players'), search: q('input'), list: q('.list'), auto: q('[data-do=auto]'), listed: '', found: [], play: q('[data-do=play]'), at: q('.at'), all: q('.all'), line: q('.way'), done: q('.way .done'), pins: q('.way p'), pinSign: '', near: null, snap: null, downX: 0, star: q('[data-do=marks]'), hl: q('.menu.marks'), whose: q('.whose i'), rows: [...root.querySelectorAll('[data-do=mark]')], snapRow: q('[data-do=snap]'), zoom: q('.zoom'), thumb: q('.zoom span'), zoomL: q('.zoom .l'), zoomR: q('.zoom .r'), zoomNow: q('.zoom em.here'), zoomCue: q('.zoom em.cue'), cue: q('.way q'), pinView: '', knob: q('.way b'), tip: q('.way s'), button: q('[data-do=menu]'), label: q('[data-do=menu] span'),
     speaker: q('[data-do=volume]'), volume: q('.menu.volume'), mute: q('[data-do=mute]'), percent: q('.volume-row b'),
     level: q('.level'), levelDone: q('.level .done'), levelKnob: q('.level b'),
     shelfBtn: q('[data-do=shelf]'), pms: [...root.querySelectorAll('[data-do=pm]')], next: q('.next'), nextImg: q('[data-do=next] img'), nextName: q('[data-do=next] .nt i'), nextRun: q('.ring .run'), nextSign: '', right: -1,
@@ -2671,7 +2735,7 @@ function drawPlayers() {
 const HINT = `:host { position: fixed; z-index: 2147483647; left: 0; right: 0; top: 8%; display: flex; justify-content: center; pointer-events: none; user-select: none; opacity: 0; transform: translateY(-10px); transition: opacity .2s, transform .2s }
 :host([on]) { opacity: 1; transform: none; transition: opacity .15s, transform .25s cubic-bezier(.2,.9,.3,1.25) }
 .hint { position: relative; overflow: hidden; display: flex; align-items: center; gap: 11px; height: 44px; box-sizing: border-box; padding: 0 20px; border-radius: 14px; white-space: pre; font: 500 14px Rubik, sans-serif; letter-spacing: .1px; color: #e8f2f8;
-  background: linear-gradient(180deg, rgba(16,38,54,.82), rgba(6,20,31,.9)); backdrop-filter: blur(14px) saturate(140%); border: 1px solid rgba(160,205,235,.16); box-shadow: 0 14px 40px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.07) }
+  ${replayPanelStyle()} }
 .hint.key { padding-left: 11px }
 .k { padding: 4px 9px 3px; border-radius: 7px; font-size: 12px; line-height: 15px; color: #fff; background: linear-gradient(180deg, rgba(160,205,235,.3), rgba(160,205,235,.16)); box-shadow: 0 2px 0 rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.22) }
 .left { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: linear-gradient(90deg, #39c46a, #76ff33); transform-origin: left; animation: left linear both }
@@ -2788,18 +2852,21 @@ const timeAt = (e) => { const [a, b] = viewOf(); return a + (b - a) * part(bar.l
 function markAt(e) {
   const r = bar.line.getBoundingClientRect(), [a, b] = viewOf(), len = b - a || 1;
   let best = null, d = HL.near + 0.5;
-  for (const m of shownMarks()) { const dx = Math.abs(e.clientX - (r.left + ((m.t - a) / len) * r.width)); if (dx < d) { d = dx; best = m; } }
+  for (const m of shownMarks()) {
+    const dx = Math.abs(e.clientX - (r.left + ((m.t - a) / len) * r.width));
+    if (dx < d || (m.k === 'bookmark' && dx === d && best)) { d = dx; best = m; }
+  }
   return best;
 }
 // (a highlight's look on the line: the watched player's own colour each, flags in the colour of the team that did it, as the plates have it)
-const PIN = { kills: '#9dff5c', deaths: '#ff5a4a', multi: '#ffb02e', hits: '#c18cff', gold: '#ffd23f', full: '#3ddbd9', thin: '#ff7eb6', round: '' };
+const PIN = { bookmark: '#b4a1ff', kills: '#9dff5c', deaths: '#ff5a4a', multi: '#ffb02e', hits: '#c18cff', gold: '#ffd23f', full: '#3ddbd9', thin: '#ff7eb6', round: '' };
 function pinColour(m) {
   if (m.k in PIN) return PIN[m.k];
   if (!m.side) return '#c9dfec';
   const legacy = !!(T.client && T.client.settings && T.client.settings.legacyTeams), b = ((players().find((p) => p.me) || {}).team || '').endsWith('_B');
   return (m.side === 1) !== (legacy && !b) ? '#4aa3ff' : '#ff5a4a';
 }
-const PIN_SHAPE = { home: 'f', flags: 'f', gold: 'g', round: 'r', full: 'u', thin: 'd' }, PIN_RANK = ['kills', 'deaths', 'hits', 'multi', 'flags', 'home', 'full', 'thin', 'gold', 'round'];
+const PIN_SHAPE = { home: 'f', flags: 'f', gold: 'g', round: 'r', full: 'u', thin: 'd', bookmark: 'bm' }, PIN_RANK = ['kills', 'deaths', 'hits', 'multi', 'flags', 'home', 'full', 'thin', 'gold', 'round', 'bookmark'];
 function cancelDrag() {
   if (!jumping) clearPreview();
   slide = pressed = false; drag = scroll = null;
@@ -2874,7 +2941,7 @@ function mouse(k, e) {
     const l = way.find((x) => x === bar.line || x === bar.slide || x === bar.level);
     if (!l) return;
     if (l.setPointerCapture) l.setPointerCapture(e.pointerId); // (goes on beside it)
-    if (l === bar.line) { const m = SNAP ? markAt(e) : null; bar.snap = m; bar.downX = e.clientX; drag = m ? Math.max(tape.from, m.t - HL.lead) : timeAt(e); }
+    if (l === bar.line) { const m = SNAP ? markAt(e) : null; bar.snap = m; bar.downX = e.clientX; drag = m ? Math.max(tape.from, markTarget(m)) : timeAt(e); }
     else { slide = l === bar.level ? 'volume' : 'speed'; adjustSlider(e); }
   }
   if (k === 'pointerup') { const to = drag; drag = null; bar.snap = null; slide = false; scroll = null; if (to != null) { setCue(to); jump(to); } }
@@ -2892,7 +2959,7 @@ function mouse(k, e) {
   if (b.dataset.do === 'marks') openMenu(menu === 'marks' ? '' : 'marks');
   if (b.dataset.do === 'mark') setMark(b.dataset.k, !MARK_ON[b.dataset.k]);
   if (b.dataset.do === 'snap') setSnap(!SNAP);
-  if (b.dataset.do === 'see') { const k = b.dataset.k, s = Number(b.dataset.s); if (SEE[k]) setSee(k, s, !SEE[k][s]); }
+  if (b.dataset.do === 'see') { const k = b.dataset.k, s = Number(b.dataset.s); setSee(k, s, !seeOn(k, s)); }
   if (b.dataset.do === 'who') follow(players().find((p) => p.id === b.dataset.id), false);
   if (b.dataset.do === 'view') setEyes(Number(b.dataset.n));
   if (b.dataset.do === 'smooth') setSmooth(!smooth);
@@ -2932,7 +2999,6 @@ function draw() {
   if (now_ === shown) return;
   shown = now_;
   bar.tip.classList.toggle('on', tipAt != null);
-  bar.box.classList.toggle('tip', tipAt != null);
   if (tipAt != null) { bar.tip.style.left = `${X(tipAt)}%`; bar.tip.textContent = pin ? `${clock(tipAt)}  ${groupText(pin)}` : clock(tipAt); }
   if (pinSign !== bar.pinSign) {
     bar.pinSign = pinSign; bar.pinView = null; bar.pins.textContent = '';
@@ -2996,7 +3062,13 @@ function draw() {
   bar.gear.classList.toggle('on', menu === 'see');
   bar.gear.classList.toggle('other', JSON.stringify(SEE) !== SEE0);
   bar.see.classList.toggle('on', menu === 'see');
-  for (const x of bar.sees) { x.classList.toggle('on', SEE[x.dataset.k][x.dataset.s]); x.classList.toggle('no', !seeCan(x.dataset.k, Number(x.dataset.s))); }
+  if (menu === 'see') bar.see.classList.toggle('red', (viewer() === 'foe') !== !!(T.legacy && tape.alfa));
+  for (const x of bar.sees) {
+    const k = x.dataset.k, s = Number(x.dataset.s), on = seeOn(k, s);
+    x.classList.toggle('on', on);
+    x.classList.toggle('no', !seeCan(k, s));
+    x.setAttribute('aria-checked', String(on));
+  }
   if ((menu === 'players') !== bar.people.classList.contains('on')) {
     bar.people.classList.toggle('on', menu === 'players');
     if (menu === 'players') { bar.search.value = ''; bar.listed = ''; players(true); drawPlayers(); bar.search.focus(); } else bar.search.blur();
@@ -3017,9 +3089,61 @@ function draw() {
 // can set the speed, toggle autoplay, toggle that the current replay just repeats on end, and toggle shuffle play in the playlist"; the rest left to the sketch: notes/replay-stage6-prompt.md)
 const NEXT = { ms: 5000, ahead: 30000 }; // (the countdown at the end; the next one's game script made ready in the last 30 s)
 let shelf = null, nextUp = null, readied = null; // (nextUp: Autoplay's next one at the end { card, left: ms, run: counting down, at: real time of the last frame, going })
-const watchRun = { queue: [], seeking: false, data: T.watch || { items: [] } };
+// Save the manager's perspective on the tape clock. A follow only needs
+// the tank and height. Free flight needs positions as well as turns.
+function sampleCamera(at) {
+  const draft = watchRun.draft;
+  if (!draft || at < draft.start) return;
+  const path = draft.path;
+  // Seeking back while marking the range replaces the abandoned part.
+  while (path.length && path.at(-1).at >= at) path.pop();
+  const last = path.at(-1), id = who || '';
+  if (!spot) {
+    const height = who ? Math.round(high * 1000) / 1000 : undefined;
+    if (last?.id === id && last.high === height) return;
+    path.push(height == null ? { at, id } : { at, id, high: height });
+    return;
+  }
+  if (last?.eye && at - last.at < 33) return;
+  const eye = [...spot.p, spot.r[0], spot.r[2]].map(n => Math.round(n * 1e5) / 1e5);
+  if (!last?.eye || eye.some((n, i) => n !== last.eye[i])) path.push({ at, eye });
+}
+function beginClip(at) {
+  watchRun.draft = at == null ? null : { start: at, path: [] };
+  if (at != null) sampleCamera(at);
+}
+function finishClip(end) {
+  sampleCamera(end);
+  const camera = watchRun.draft.path;
+  watchRun.draft = null;
+  return { clipId: crypto.randomUUID(), camera };
+}
+function useCamera(path) {
+  watchRun.camera = path?.length ? { path, index: 0 } : null;
+  if (watchRun.camera) auto = null;
+}
+function applyCamera(at) {
+  const c = watchRun.camera, path = c.path;
+  while (c.index > 0 && path[c.index].at > at) c.index--;
+  while (path[c.index + 1]?.at <= at) c.index++;
+  const a = path[c.index], b = path[c.index + 1];
+  if (!a.eye) {
+    setView(1, a.id && a.id !== ME ? a.id : null);
+    if (a.high != null) high = a.high;
+    return;
+  }
+  // Interpolate continuous flight only. A long gap is a hold or a seek.
+  const f = b?.eye && b.at - a.at <= 150 ? Math.max(0, (at - a.at) / (b.at - a.at)) : 0;
+  const eye = f ? a.eye.map((n, i) => n + (b.eye[i] - n) * f) : a.eye;
+  const pose = { p: eye.slice(0, 3), r: [eye[3], 0, eye[4]] };
+  setView(2, null, pose);
+  spot = spotAt(pose);
+}
 function saveMoments() {
   if (!T.id || !T.moments) return;
+  marks.id = undefined;
+  shown = '';
+  if (bar) { bar.near = null; bar.pinSign = null; }
   ipcRenderer.invoke('tk:rp-watch', T.id, { from: tape.from, items: watchRun.data.items }).then(ok => {
     if (!ok) hint('Could not save this moment');
   }).catch(() => hint('Could not save this moment'));
@@ -3031,6 +3155,7 @@ function watchPlay(points) {
     const p = points[0];
     watchRun.queue = p.end > p.at ? points.slice() : [];
     watchRun.changes = p.changes?.slice() || [];
+    useCamera(p.camera);
     if (p.id) { auto = null; setView(1, p.id === ME ? null : p.id); }
     paused = false;
     if (p.at > here() && p.at - here() < 250 && !view && !jumping) { tick(); sound(); }
@@ -3040,6 +3165,7 @@ function watchPlay(points) {
 }
 function watchStep() {
   if (!T.moments || !playing || jumping || dead) return;
+  if (watchRun.draft) sampleCamera(Math.round(here()));
   while (watchRun.queue.length && watchRun.changes?.length && here() >= watchRun.changes[0].at) {
     const next = watchRun.changes.shift();
     if (!auto && eyes === 1) setView(1, next.id === ME ? null : next.id);
@@ -3047,38 +3173,141 @@ function watchStep() {
   if (watchRun.queue.length && here() >= watchRun.queue[0].end) {
     watchRun.queue.shift();
     if (watchRun.queue.length) watchPlay(watchRun.queue);
-    else { if (!paused && !over) toggle(); hint('End of clip'); }
+    else { watchRun.camera = null; if (!paused && !over) toggle(); hint('End of clip'); }
   }
 }
 function shelfBuild() {
   if (shelf || !document.documentElement) return;
   shelf = shelfMake({ id: (T && T.id) || '', T: T || {}, say, invoke: (ch, ...a) => ipcRenderer.invoke(ch, ...a), speed: () => speed, still: () => paused || over || dead || !playing || !!view,
-    watch: T.moments && { data: watchRun.data, now: () => Math.round(here()), save: saveMoments, play: watchPlay, ready: () => playing && !dead },
+    watch: T.moments && { data: watchRun.data, now: () => Math.round(here()), beginClip, finishClip, save: saveMoments, play: watchPlay, ready: () => playing && !dead },
     changed: () => tellEsc(), later: (fn, ms) => real.timeout(fn, ms), now: () => real.now(), wall: () => real.Date.now() });
 }
 if (ipcRenderer.on) {
+  ipcRenderer.on('tk:rp-video-state', (_, state) => shelf?.videoState(state));
   ipcRenderer.on('tk:rp-changed', () => { if (shelf) shelf.load(); }); // (a replay recorded or deleted elsewhere)
   ipcRenderer.on('tk:rp-panel', () => { if (shelf) shelf.setOpen(true); }); // (the main menu's REPLAYS while this one plays)
 }
 /** The speed the replay before had (the manager, Autoplay): once it plays (the loading runs at its own pace). */
 function carried() {
+  if (T.video) {
+    // Let the game finish loading, then stand at the first exported frame
+    // while Chromium brings up the encoder. No manager, autoplay or controls.
+    FILM.off = true;
+    paused = true;
+    tick();
+    real.timeout(async () => {
+      if (T.video.start > pos()) await jump(T.video.start, true);
+      if (!dead && !jumping && Math.abs(pos() - T.video.start) < 500) {
+        useCamera(T.video.camera);
+        if (watchRun.camera) applyCamera(T.video.start);
+        say('video-ready');
+      }
+      else say('video-failed', 'Could not seek to start');
+    }, 0);
+    return;
+  }
   const x = T && T.carry && Number(T.carry.speed);
   if (x && x !== 1 && x >= 0.1 && x <= 2) setSpeed(x);
-  const p = T.startAt === 'best' ? T.moments?.best : T.startAt;
+  const p = T.startAt === 'best' ? T.moments?.best : tapePoint(T.startAt);
   if (p) real.timeout(() => watchPlay([{ ...p, at: T.startAt === 'best' ? p.at - 4000 : p.at, end: T.startAt === 'best' ? 0 : p.end }]), 0);
+}
+// Only the separate export page has this entry point. Its session grants
+// one self-capture request. Use real time for encoding, the tape for bounds.
+async function recordVideo(M) {
+  const { start, end, width, height, fps, codec, bitrate } = T.video;
+  // Take the stereo game mix before tab sharing can downmix or process it
+  // as voice. Older scripts without the master-gain hook use this tab only.
+  const mix = output?.context.createMediaStreamDestination();
+  if (mix) output.connect(mix);
+  let stream, movie, preview, error;
+  try {
+    const captureRate = fps * 2;
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      audio: mix ? false : { channelCount: 2, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      video: { width: { ideal: width, max: width }, height: { ideal: height, max: height }, frameRate: { ideal: captureRate, max: captureRate } },
+    });
+    const track = stream.getVideoTracks()[0], soundTrack = (mix?.stream || stream).getAudioTracks()[0];
+    if (!soundTrack) throw new Error('Replay audio unavailable');
+    if (mix) await output.context.resume();
+    track.contentHint = 'motion';
+    await track.applyConstraints({ frameRate: { ideal: captureRate, max: captureRate },
+      width: { exact: width }, height: { exact: height } });
+    preview = document.createElement('video');
+    preview.muted = true;
+    preview.srcObject = stream;
+    await preview.play();
+    // Allow tab capture to settle before starting either encoding clock.
+    await new Promise(resolve => real.timeout(resolve, 2700));
+    if (preview.videoWidth !== width || preview.videoHeight !== height) throw new Error('Requested export resolution unavailable');
+    preview.pause();
+    preview.srcObject = null;
+    const target = new M.AppendOnlyStreamTarget(new WritableStream({
+      async write(bytes) {
+        const chunk = 4 * 1024 * 1024;
+        for (let i = 0; i < bytes.length; i += chunk) {
+          if (!await ipcRenderer.invoke('tk:rp-video-write', bytes.slice(i, i + chunk))) throw new Error('Could not write MP4');
+        }
+      },
+    }));
+    movie = new M.Output({ format: new M.Mp4OutputFormat({ fastStart: 'fragmented', minimumFragmentDuration: 1 }), target });
+    // Keep the original capture times until the single conversion to CFR.
+    // Rounding to microseconds and then to frames twice causes periodic repeats.
+    const video = new M.MediaStreamVideoTrackSource(track, {
+      codec: codec.startsWith('hvc1') ? 'hevc' : 'avc', quality: new M.Quality({ bitrate }), keyFrameInterval: 1,
+      fullCodecString: codec, latencyMode: 'quality', transform: { frameRate: fps },
+    }, { frameRate: null, timestampBase: 'zero' });
+    const audio = new M.MediaStreamAudioTrackSource(soundTrack,
+      { codec: 'aac', quality: new M.Quality({ bitrate: 192000 }) }, { timestampBase: 'zero' });
+    movie.addVideoTrack(video, { frameRate: fps });
+    movie.addAudioTrack(audio);
+    const failed = e => { error = e; };
+    video.errorPromise.catch(failed);
+    audio.errorPromise.catch(failed);
+    await movie.start();
+    // Let the hardware encoder open on a still frame before the replay
+    // advances. Otherwise its initial queue fills and drops the first shots.
+    await new Promise(resolve => real.timeout(resolve, 40));
+    video.pause();
+    audio.pause();
+    await new Promise(resolve => real.timeout(resolve, 600));
+    video.resume();
+    audio.resume();
+    paused = false;
+    tick();
+    sound();
+    let last = -1;
+    while (!dead && !over && pos() < end && !error) {
+      const percent = Math.floor(100 * (pos() - start) / (end - start));
+      if (percent > last) { last = percent; say('video-progress', percent); }
+      await new Promise(resolve => real.timeout(resolve, 8));
+    }
+    paused = true;
+    tick();
+    sound();
+    if (error || dead || pos() + 50 < end) throw error || new Error('Playback stopped early');
+    await movie.finalize();
+    if (error) throw error;
+    say('video-done');
+  } finally {
+    if (movie?.state === 'started') await movie.cancel().catch(() => {});
+    if (mix) output.disconnect(mix);
+    for (const track of [...(stream?.getTracks() || []), ...(mix?.stream.getTracks() || [])]) track.stop();
+  }
 }
 /** The bar fits in left of the panel, also while it slides (it lies over the replay, which is never resized: that rebuilds the game's HUD). */
 function roomStep() {
   const w = window.innerWidth || 0, edge = shelf ? shelf.edge() : w, r = Math.max(0, Math.round(w - edge));
-  if (r === bar.right) return;
+  // The manager can keep the same width through a window resize.
+  if (r === bar.right && w === bar.windowWidth) return;
   bar.right = r;
+  bar.windowWidth = w;
   bar.host.style.right = `${r}px`;
   bar.host.style.setProperty('--room', r ? `${w - r}px` : '100vw');
 }
 /** The replay is over (its results are up): Repeat = from its start at once; Autoplay = the next one in 5 s. */
 function ended() {
   if (!shelf || dead) return;
-  if (watchRun.queue.length) { watchRun.queue = []; return; }
+  if (watchRun.queue.length) { watchRun.queue = []; watchRun.camera = null; return; }
   if (shelf.sw.repeat) { real.timeout(() => { if (over && !dead) jump(tape.from); }, 0); return; }
   const c = shelf.nextCard();
   nextUp = c ? { card: c, left: NEXT.ms, run: true, at: real.now(), going: false } : null;
@@ -3196,12 +3425,18 @@ function note(text) {
   box.map.textContent = text; box.sub.textContent = '';
 }
 // (what does nothing in a replay: the pause button, the results' buttons; ping and version would be wrong (FPS & ping: the recorder's in his view, putFps()). F11 and Tab work)
-const HIDE = '.BattleHudComponentStyle-pauseButton, html:not([data-tk-rp-fps]) .BattleHudFpsComponentStyle-container, .ClientInfoComponentStyle-main, .BattleResultNavigationComponentStyle-commonBlockProBattleButton, .BattleResultNavigationComponentStyle-commonBlockBattleResultNavigation, .BattleResultNavigationComponentStyle-commonBlockButtonNextLeave';
+const HIDE = 'html:not([data-tk-rp-fps]) .BattleHudFpsComponentStyle-container, .ClientInfoComponentStyle-main, .BattleResultNavigationComponentStyle-commonBlockProBattleButton, .BattleResultNavigationComponentStyle-commonBlockBattleResultNavigation, .BattleResultNavigationComponentStyle-commonBlockButtonNextLeave';
 new MutationObserver((_l, o) => {
   if (!document.documentElement) return;
   o.disconnect();
   const s = document.createElement('style');
+  // Both the player and the export page need this rule. Without recorded
+  // rank and XP the game would otherwise display a placeholder account.
+  // Keep the pause button's space above FPS and ping, including while the HUD
+  // is being rebuilt or the replay is paused.
   s.textContent = `${HIDE} { display: none !important; } [data-tk-live] { opacity: 0 !important; } [data-tk-film], [data-tk-film] * { animation: none !important; transition: none !important; }
+    .BattleHudComponentStyle-pauseButton { visibility: hidden !important; pointer-events: none !important; }
+    html:not([data-tk-rp-info]) .UserInfoContainerStyle-userTitleContainer { display: none !important; }
     html[data-tk-rp-spec] .BattleTabStatisticComponentStyle-selectedRowBackGround { background-color: var(--row-background-color) !important; }
     html[data-tk-rp-spec] [data-tk-rp-who] { background-color: var(--selected-row-background-color) !important; }
     html body span[data-tk-rp-name] { cursor: pointer !important; pointer-events: auto !important; }
@@ -3214,13 +3449,14 @@ new MutationObserver((_l, o) => {
     [data-tk-rp-menu] button:hover { background: rgba(255,255,255,.10); }
     html[data-tk-rp-nochat] .BattleChatComponentStyle-rootDesktop { display: none !important; }`; // (the spectator's Tab: the recorder's row like the others, seenAs(); the followed player's marked instead, tabMark())
   document.documentElement.append(s);
-  buildLoad();
-  buildBar();
+  if (!T.video) { buildLoad(); buildBar(); }
 }).observe(document, { childList: true });
 window.addEventListener('error', (e) => oops('page', e.error || e.message));
 window.addEventListener('unhandledrejection', (e) => oops('promise', e.reason));
 window.__tkReplay = () => ({ pos: Math.round(view ? view.f.t : pos()), film: film.length ? { n: film.length, from: Math.round(film[0].t), to: Math.round(film[film.length - 1].t), mb: Math.round(reel.bytes / 1e6), older: !!refill, view: !!view, seen: !!view && view.seen === view.f } : null, next, of: tape.ms.length, from: tape.from, end: tape.end, playing, over, paused, speed, eyes, who, auto: !!auto, chase: chase && chase.cam, spot, pace, smooth, bar: !!bar && bar.host.hasAttribute('on'), up: barUp, pinned, tune, sounds: [sounds.size, streams.size], jumping, standing: stood != null, errors, room: { of: ROOM.indexOf(limits), files: Math.round((limits.files - FILES.raw) / 1e6), decoded: Math.round((limits.decoded - FILES.made) / 1e6), off: FILM.off }, cam: started == null ? null : camAt(pos()), tank: own });
 Object.assign(window.__tkReplay, { shelf: () => shelf, nextUp: () => (nextUp ? { id: nextUp.card.id, left: Math.round(nextUp.left), run: nextUp.run } : null), goNext, quietNext, ended, setEyes, follow, players, setSee, told: () => told, see: () => JSON.parse(JSON.stringify(SEE)), seeCan, bar: () => bar, jump, marks: shownMarks, marksOf, markJump, setMark, groupText, markOn: () => ({ ...MARK_ON }), setSnap, snap: () => SNAP, zoomBy, zoomTo, viewOf, followView, zoomWheelBy, setCue, cue: () => cue, setSpeed, speedOf, placeOf, film: () => film.map((f) => f.t) }); // (tests)
+
+if (T.video) window.__tkReplay.recordVideo = load => recordVideo(load(...videoClock)).catch(e => say('video-failed', String(e)));
 
 // ------------------------------------------------------------------- the replay manager (stage 6): a panel at the right, like YouTube's "up next"
 /*
@@ -3228,87 +3464,139 @@ Object.assign(window.__tkReplay, { shelf: () => shelf, nextUp: () => (nextUp ? {
  * size + type, when, his score and K / D), a players popup per card (the end screen's players and score), favourites with a note, a bin (only the replay), groups
  * Default / Favourites / Friends (later, imported ones), a search. It lies OVER the replay (the picture is never resized: that rebuilds the game's HUD); only the bar gets
  * narrower. A click on a card plays it in this window; the one playing stays in the list, marked; what comes next is the card below it (Autoplay, the playback menu).
- * Self-contained (one function, its own CSS): the window without a replay (the main menu's REPLAYS) has only this. Everything out of a file goes in as text.
+ * The window without a replay (the main menu's REPLAYS) uses the same manager. Everything out of a file goes in as text.
  * o = { alone, id (the replay playing), T (the window's answer: shelf switches, carry, legacy), say(what, text), invoke(channel, ...), speed() (the replay's), still() (it stands),
  *   changed() (a switch or the panel's state changed: the bar's room, Esc), later(f, ms) / now() / wall(): real time (the page's own clock is the replay's) }
  */
 function shelfMake(o) {
   const later = o.later || ((f, ms) => setTimeout(f, ms)), now = o.now || (() => performance.now()), wall = o.wall || (() => Date.now()), W = () => window.innerWidth || 0, H = () => window.innerHeight || 0;
-  const CSS = `:host { --pw: clamp(360px, 25vw, 440px); --gap: 16px; position: fixed; z-index: 2147483647; top: var(--gap); right: var(--gap); bottom: var(--gap); width: var(--pw); font: 500 13px Rubik, "Segoe UI", sans-serif; color: #e8f2f8;
+  const CSS = `:host { --pw: clamp(360px, 25vw, 440px); --gap: 16px; --green:#99ff64; --dim:#a1acbc; --line:1px solid #bacbe323; --inset:#0b0d11;
+  --surface:linear-gradient(115deg,#20242be6,#181b21eb); --menu:#1b1e24;
+  position: fixed; z-index: 2147483647; top: var(--gap); right: var(--gap); bottom: var(--gap); width: var(--pw); font: 500 13px Rubik, "Segoe UI", sans-serif; color: #e8f2f8;
   transform: translateX(calc(100% + var(--gap) + 48px)); visibility: hidden; transition: transform .15s ease-out, visibility 0s .15s; user-select: none }
 :host([on]) { transform: none; visibility: visible; transition: transform .15s ease-out }
-.panel { position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: 20px; background: linear-gradient(180deg, rgba(16,38,54,.86), rgba(6,20,31,.92)); backdrop-filter: blur(14px) saturate(140%); border: 1px solid rgba(160,205,235,.16); box-shadow: 0 14px 40px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.07) }
-.head { position: relative; z-index: 5; display: flex; flex-direction: column; gap: 10px; padding: 14px 12px 10px 14px } /* (above the list: its menus over the cards' buttons) */
-.top { position: relative; display: flex; align-items: center; gap: 4px }
-.shelfTitle { display:flex; flex:1; align-items:center; gap:12px }
-.shelfTitle b { font-size:15px; font-weight:600; letter-spacing:.02em }
-.currentMoments { display:flex; align-items:center; gap:6px; height:28px; padding:0 10px 0 8px; border:1px solid #8cc9ed3b; border-radius:8px; background:#8cc9ed0d; color:#c3e4f6; cursor:pointer; font:inherit; font-size:12px; font-weight:600 }
-.currentMoments svg { stroke-linecap:round; color:#80d2ff }
-.currentMoments:hover { background:#8cc9ed24; color:white }
+.panel { position:absolute; inset:0; display:flex; flex-direction:column; overflow:hidden; border-radius:20px; ${replayPanelStyle()} }
+.head { position:relative; z-index:5; flex:none; display:flex; flex-direction:column; gap:10px; padding:14px 13px 10px }
+.top,.shelfTitle,.currentMoments { display:flex; align-items:center }
+.top { position:relative; gap:4px }
+.shelfTitle { flex:1; gap:9px; color:white }
+.shelfTitle > svg { color:var(--green); width:21px; height:21px }
+.shelfTitle b { font-size:16px; font-weight:700; letter-spacing:.045em; text-transform:uppercase }
+.currentMoments { gap:6px; height:30px; margin-left:3px; padding:0 10px; border:var(--line); border-radius:8px;
+  background:#ffffff08; color:#d5deed; cursor:pointer; font:inherit; font-size:12px; font-weight:600 }
+.currentMoments svg { color:var(--green) }
+.currentMoments:hover { background:#ffffff16; color:white }
 .currentMoments[aria-pressed=true] { border-color:#76ff3352; background:#76ff3324; color:#afff88 }
 .currentMoments[aria-pressed=true] svg { color:inherit }
 [data-act] { cursor: pointer }
-[data-act=x], [data-act=filter] { width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #9fc3da } [data-act=x]:hover, [data-act=filter]:hover, [data-act=filter].open { color: #fff; background: rgba(160,205,235,.15) }
-[data-act=filter].on { color: #76ff33 }
+[data-act=x], [data-act=filter] { width:32px; height:32px; border-radius:8px; display:grid; place-items:center; color:#bdc9da }
+[data-act=x]:hover, [data-act=filter]:hover, [data-act=filter].open { color:#fff; background:#ffffff14 }
+[data-act=filter].on { color:var(--green); background:#76ff3312 }
+button:focus-visible,summary:focus-visible { outline:2px solid #a6e5ff; outline-offset:-2px }
 /* (the filter's menu under its button: which battles show; his words 2026-12-10: "some menu to enable/disable battles where the recorder either left before the end, or finished with a score of 0") */
-.fmenu { position: absolute; z-index: 3; right: 0; top: 36px; width: 220px; padding: 6px; border-radius: 12px; background: rgb(12,31,44); border: 1px solid rgba(160,205,235,.16); box-shadow: 0 14px 40px rgba(0,0,0,.5); display: none }
-.fmenu.on { display: block } .fmenu h5 { margin: 0; padding: 6px 10px 4px; font-size: 10px; font-weight: 600; letter-spacing: .09em; color: #8fb2c6 }
+.fmenu { position: absolute; z-index: 3; right: 0; top: 36px; width: 220px; padding: 6px; border-radius: 12px; background: var(--menu); border: 1px solid rgba(160,205,235,.16); box-shadow: 0 14px 40px rgba(0,0,0,.5); display: none }
+.fmenu.on { display: block } .fmenu h5 { margin: 0; padding: 6px 10px 4px; font-size: 10px; font-weight: 600; letter-spacing: .09em; color: var(--dim) }
 [data-act=f] { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: 8px; color: #dcebf4 } [data-act=f]:hover { background: rgba(160,205,235,.12) }
-[data-act=f] u { margin-left: auto; text-decoration: none; font-size: 11px; color: #8fb2c6 }
+[data-act=f] u { margin-left: auto; text-decoration: none; font-size: 11px; color: var(--dim) }
 [data-act=f] em { flex: none; width: 22px; height: 12px; border-radius: 6px; background: rgba(160,205,235,.22); position: relative } [data-act=f] em::after { content: ''; position: absolute; left: 2px; top: 2px; width: 8px; height: 8px; border-radius: 50%; background: #fff; transition: transform .15s }
 [data-act=f].on em { background: #4fce2c } [data-act=f].on em::after { transform: translateX(10px) }
 svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; pointer-events: none }
-.row { display: flex; gap: 8px; position: relative }
-[data-act=group] { flex: none; display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px 0 12px; border-radius: 10px; background: rgba(160,205,235,.1); color: #dcebf4 } [data-act=group]:hover { background: rgba(160,205,235,.16) }
-[data-act=group] svg { width: 12px; height: 12px }
-.gmenu { position: absolute; z-index: 3; left: 0; top: 40px; width: 170px; padding: 6px; border-radius: 12px; background: rgb(12,31,44); border: 1px solid rgba(160,205,235,.16); box-shadow: 0 14px 40px rgba(0,0,0,.5); display: none }
-.gmenu.on { display: block }
-[data-act=g] { display: flex; align-items: center; justify-content: space-between; height: 32px; padding: 0 10px; border-radius: 8px; color: #dcebf4 } [data-act=g]:hover { background: rgba(160,205,235,.12) } [data-act=g].on { color: #76ff33 }
-[data-act=g] u { text-decoration: none; font-size: 11px; color: #8fb2c6 }
-input { flex: 1; min-width: 0; height: 34px; box-sizing: border-box; padding: 0 12px; border: 1px solid transparent; border-radius: 10px; outline: 0; font: inherit; color: #fff; background: rgba(160,205,235,.1); user-select: text }
-input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #8fb2c6 }
+.row { display:flex; gap:8px; position:relative }
+[data-act=group] { flex:none; display:flex; align-items:center; gap:7px; height:36px; box-sizing:border-box; padding:0 10px 0 12px;
+  border-radius:9px; border:var(--line); background:#ffffff09; color:#e4e9f1 }
+[data-act=group]:hover { background:#ffffff16 }
+[data-act=group] svg { width:13px; height:13px; color:var(--dim) }
+.gmenu { position:absolute; z-index:3; left:0; top:40px; width:170px; padding:6px; border-radius:12px; background:var(--menu);
+  border:var(--line); box-shadow:0 14px 40px #0008; display:none }
+.gmenu.on { display:block }
+[data-act=g] { display:flex; align-items:center; justify-content:space-between; height:32px; padding:0 10px; border-radius:8px; color:#dcebf4 }
+[data-act=g]:hover { background:#ffffff14 }
+[data-act=g].on { color:var(--green) }
+[data-act=g] u { text-decoration:none; font-size:11px; color:var(--dim) }
+input { flex:1; min-width:0; height:36px; box-sizing:border-box; padding:0 12px; border:var(--line); border-radius:9px;
+  outline:0; font:inherit; color:#fff; background:var(--inset); user-select:text }
+input:focus { border-color:#76ff3373 }
+input::placeholder { color:var(--dim) }
+.find { display:flex; flex:1; min-width:0; align-items:center; position:relative }
+.find svg { position:absolute; left:11px; color:var(--dim); width:15px; height:15px }
+.find input { padding-left:34px }
 /* (scrollbar-gutter: the scroll bar's room is always kept: without it a list short enough not to scroll (a search, few replays) had its cards 10 px wider and their pictures bigger: his report 2026-12-12, "the size of the replays in the panel seems to be changing") */
-.list { flex: 1; overflow-y: auto; scrollbar-gutter: stable; padding: 2px 8px 8px; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(160,205,235,.3) transparent }
-.empty { padding: 28px 16px; text-align: center; line-height: 1.5; color: #8fb2c6 }
-.tools { display:flex; gap:5px; flex-wrap:wrap; margin:4px 0 8px; align-items:center }
-.tools button,.moment { color:#dcebf4; font:inherit; border:0; border-radius:8px; background:#9ecdeb16; cursor:pointer; padding:7px 9px }
+.list { flex:1 1 0; min-height:0; overflow-y:auto; scrollbar-gutter:stable both-edges; padding:2px 3px 8px; overscroll-behavior:contain;
+  scrollbar-width:thin; scrollbar-color:#a1b2c44f transparent }
+.empty { padding:28px 16px; text-align:center; line-height:1.55; color:var(--dim) }
+.empty svg { display:block; width:28px; height:28px; margin:0 auto 12px; color:#708093 }
+.tools { display:flex; gap:6px; flex-wrap:wrap; margin:4px 0 8px; align-items:center }
+.tools button,.moment { color:#dce4ef; font:inherit; border:0; border-radius:8px; background:#bacbe312; cursor:pointer; padding:7px 9px }
 .tools button { flex:auto; font-size:12px }
-.tools button:hover,.moment:hover,.tools button.chosen { background:#76ff3324; color:#afff88 }
+.tools button:enabled:hover,.moment:enabled:hover { background:#bacbe322; color:white }
+.tools button.chosen,.tools button.chosen:hover { background:#89f7571c; color:var(--green); box-shadow:inset 0 0 0 1px #87fc531f }
 .tools button:disabled,.moment:disabled { opacity:.45; cursor:default }
-.moment { display:block; width:100%; text-align:left; overflow-wrap:anywhere; margin-bottom:4px }
-.tools .moment { flex:1; min-width:0; margin:0 }
-.caption { font-size:12px; color:#98bace; padding:7px 1px }
-.heatHead { display:flex; gap:8px; justify-content:space-between; font-variant-numeric:tabular-nums }
+.moment { display:block; width:100%; text-align:left; overflow-wrap:anywhere; margin-bottom:5px }
+.caption { font-size:12px; line-height:1.45; color:var(--dim); padding:7px 1px }
+.moment.highlights { display:flex; align-items:center; justify-content:center; gap:9px; min-height:38px; margin:0 0 9px;
+  background:linear-gradient(100deg,#76ff3314,#76ff3326,#76ff3314); border:1px solid #9af96347; color:var(--green); font-weight:600 }
+.moment.highlights:enabled:hover { background:#7be93f38; border-color:#a6f78580; color:#cdffb2 }
+.highlights svg { fill:currentColor; stroke:none; width:15px; height:15px }
+.activity { padding:0; border-radius:11px; background:var(--surface); box-shadow:inset 0 0 0 1px #b0c9ed12; margin-bottom:10px }
+.heatHead { display:flex; align-items:center; gap:8px; padding:11px 12px 10px; font-variant-numeric:tabular-nums }
 .heatHead span:first-child,.heatInfo .player,.heatInfo .play,.heatInfo .also span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
-.heatHead span:last-child { flex:none }
-.heat { height:68px; margin:4px 0 0; display:flex; align-items:end }
-.heat button { padding:0; border:0; min-width:0; flex:1; cursor:pointer; height:100%; background:linear-gradient(to top, var(--ink,#64daba) var(--level), #91c6ee0c var(--level)) left / calc(100% - 1px) 100% no-repeat; border-radius:2px }
-.heat button:hover,.heat button:focus-visible { filter:brightness(1.4); outline:1px solid #ffffff80 }
-.flagRuns summary { cursor:pointer; padding:6px 0; color:#bad8e9 }
-.heatInfo { box-sizing:border-box; height:84px; margin:9px 0; padding:9px 11px; display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:20px 20px 16px; gap:5px; align-items:center; background:#05121c91; border-radius:10px; font-size:12px; color:#a0bed1; font-variant-numeric:tabular-nums }
+.heatHead span:first-child { font-size:13px; font-weight:600; color:#e7edf7 }
+.heatHead span:last-child { flex:none; margin-left:auto }
+.heat { height:76px; display:flex; align-items:end; background:repeating-linear-gradient(#bbd5ff10 0 1px,transparent 1px 25%),#101319 }
+.heat button { padding:0; border:0; min-width:0; flex:1; cursor:pointer; height:100%; display:flex; align-items:flex-end; background:none }
+.heat button::before { content:''; width:calc(100% - 1px); height:var(--level); border-radius:2px 2px 0 0;
+  background:linear-gradient(var(--ink),color-mix(in srgb,var(--ink) 70%,#1b2433)) }
+.heat button:hover,.heat button:focus-visible { background:#ffffff1a; filter:brightness(1.35); outline:1px solid #ffffff80; outline-offset:0 }
+.heatInfo { box-sizing:border-box; height:88px; padding:11px 12px; display:grid; grid-template-columns:minmax(0,1fr);
+  grid-template-rows:20px 20px 16px; gap:5px; align-items:center; font-size:12px; color:var(--dim); font-variant-numeric:tabular-nums }
 .heatInfo .who,.heatInfo .also { display:flex; align-items:center; gap:7px; min-width:0 }
 .heatInfo .team { flex:none; margin:0; min-width:24px; text-align:center; background:color-mix(in srgb,currentColor 14%,transparent); border-radius:5px; font-size:11px; padding:2px 6px; font-weight:600 }
 .heatInfo .team:empty { display:none }
 .heatInfo .player { color:#e4f2fb; font-weight:600 }
-.heatInfo .seek { margin-left:auto; flex:none; color:#b5d3e6; font-size:11px }
+.heatInfo .seek { margin-left:auto; flex:none; color:var(--green); font-size:11.5px }
 .heatInfo .play { color:#fff; font-size:14px; font-weight:600; line-height:19px }
-.heatInfo .also { align-self:stretch; font-size:11.5px }
-.heatInfo .also small { flex:none; font-size:inherit; color:#829fb3 }
-.pages { order:-1; display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:2px; margin:0; padding:3px; border-radius:10px; background:#05121c99 }
+.heatInfo .also { align-self:stretch; font-size:12px; color:#bec8d8 }
+.heatInfo .also small { flex:none; font-size:inherit; color:var(--dim) }
+.flagRuns { margin:0 0 9px }
+.flagRuns summary { display:flex; align-items:center; gap:8px; list-style:none; padding:0 11px; min-height:37px;
+  color:#e1ebf8; cursor:pointer; font-weight:600; border-radius:9px; background:#a6cfff0a }
+.flagRuns summary:hover { background:#a6cfff19 }
+.flagRuns summary svg { color:#7dd9ff }
+.flagRuns summary::after { content:''; width:6px; height:6px; margin-left:auto; margin-right:3px; border:solid currentColor;
+  border-width:0 1.5px 1.5px 0; transform:translateY(-2px) rotate(45deg) }
+.flagRuns[open] summary::after { transform:translateY(2px) rotate(225deg) }
+.count { font-size:12px; line-height:20px; font-weight:600; padding:0 7px; color:inherit; background:#bfdbff17; border-radius:6px }
+.moment.run { display:flex; align-items:center; gap:10px; padding:8px 10px; min-height:36px; margin:4px 0 0; background:#c9dbff0c }
+.run .at { flex:none; min-width:104px; color:#a9c5e0 }
+.run .carriers { min-width:0; overflow-wrap:anywhere; line-height:1.45 }
+.tools.create { border-top:var(--line); padding-top:12px; margin-top:12px }
+.tools.create input { flex-basis:100% }
+.tools.create button { min-height:35px; display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  font-size:12px; font-weight:600; background:#bacbe317 }
+.tools.create button svg { width:15px; height:15px }
+.create .pin svg { color:#b4a1ff }
+.create .cut svg,.tools.create .saveClip { color:#7fdcff }
+.tools.create .saveClip { background:#45dfff22; box-shadow:inset 0 0 0 1px #45dfff40 }
+.create .saveClip:hover { color:#fff; background:#45dfff36 }
+.clipHint { padding:0 4px 11px }
+.pages { order:-1; display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:2px; margin:0; padding:3px;
+  border-radius:11px; background:var(--inset); box-shadow:inset 0 0 0 1px #ffffff0a }
 .head .top { order:-2 }
-.pages button { min-width:0; padding:8px 0; background:none; font-weight:600; white-space:nowrap }
-.scope { position:relative; display:grid; grid-template-columns:1.08fr .55fr 1.3fr 1.45fr .68fr; gap:3px; margin:0 }
+.pages button { min-width:0; height:35px; display:flex; gap:6px; align-items:center; justify-content:center;
+  padding:0; background:none; color:#b6c1d1; font-weight:600; white-space:nowrap }
+.pages button svg { width:15px; height:15px }
+.scope { position:relative; display:grid; grid-template-columns:1.1fr .56fr 1.32fr 1.46fr .68fr; gap:4px; margin:0 }
 .scope .split { display:flex; align-self:stretch; min-width:0 }
-.scope .split button { padding:6px 0; white-space:nowrap }
+.scope button { padding:6px 0; white-space:nowrap; min-height:32px }
 .scope .split button:first-child { flex:1; border-radius:8px 0 0 8px }
-.scope .split .arrow { flex:0 0 22px; border-radius:0 8px 8px 0; border-left:1px solid #a1cce523 }
+.scope .split .arrow { flex:0 0 22px; border-radius:0 8px 8px 0; border-left:1px solid #a1cce523; display:grid; place-items:center }
 .scope .split .arrow[aria-expanded=true] { color:white; background:#9ac8ef36 }
 .scope .split .arrow.filtered { color:#ffce72 }
-.scope [aria-expanded=false]::after { content:' ▾' }
-.scope [aria-expanded=true]::after { content:' ▴' }
-.scope > button:first-child { border:1px solid #88b8d64d }
-.scope > button { padding:6px 1px }
-.scope .amounts { position:absolute; top:100%; translate:-50% 0; width:130px; box-sizing:border-box; padding:5px; max-height:min(216px,36vh); overflow:auto; scrollbar-width:thin; background:#0b202f; border:1px solid #94bfdd42; border-radius:11px; box-shadow:0 12px 26px #0007; opacity:0; transform:translateY(-3px); visibility:hidden; pointer-events:none; transition:opacity .11s,transform .11s,visibility 0s .11s }
+.scope .arrow::after { content:''; width:5px; height:5px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:translateY(-1px) rotate(45deg) }
+.scope [aria-expanded=true]::after { transform:translateY(1px) rotate(225deg) }
+.scope > button:first-child { border:1px solid #a9c2e340; background:transparent }
+.scope > button:first-child.chosen { background:#89f7571c; border-color:#88ff5b50 }
+.scope .amounts { position:absolute; top:calc(100% + 4px); translate:-50% 0; width:130px; box-sizing:border-box; padding:5px; max-height:min(216px,36vh); overflow:auto; scrollbar-width:thin; background:var(--menu); border:var(--line); border-radius:11px; box-shadow:0 12px 26px #0009; opacity:0; transform:translateY(-3px); visibility:hidden; pointer-events:none; transition:opacity .11s,transform .11s,visibility 0s .11s }
 .scope .amounts.open { opacity:1; transform:none; visibility:visible; pointer-events:auto; transition-delay:0s }
 .scope .amounts button { display:flex; gap:9px; align-items:center; width:100%; text-align:left; padding:7px 9px; background:none }
 .scope .amounts button::before { content:''; flex:none; width:13px; height:13px; border-radius:4px; border:1px solid #8eacbf; font:700 12px/13px "Segoe UI",sans-serif; text-align:center }
@@ -3317,9 +3605,79 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
 .scope .amounts button:first-child { border-bottom:1px solid #94bfdd29; border-radius:6px 6px 0 0; margin-bottom:3px }
 .scope .amounts button:hover,.scope .amounts button:focus-visible { background:#9ac8ef20; color:white }
 @media (prefers-reduced-motion:reduce) { .scope .amounts { transition:none } }
-.moment small { display:block; font-size:11.5px; margin-top:3px; color:#98bace }
-.tools .forget { flex:none; min-width:30px }
-.tools .forget:hover { color:#ffa49c; background:#ff756422 }
+/* The replay rows keep their playback target separate from export and remove. */
+.entry { --accent:#7fdcff; display:flex; align-items:center; gap:9px; margin:0 0 5px;
+  border-radius:10px; background:var(--surface); box-shadow:inset 0 0 0 1px #b0c9ed12 }
+.entry.hit { --accent:#c899ff }
+.entry.multi { --accent:#ffad5c }
+.entry.gold { --accent:#ffda50 }
+.entry.bookmark { --accent:#b4a1ff }
+.entry:has(.moment:enabled:hover),button.entry:enabled:hover { background:#272e37; box-shadow:inset 0 0 0 1px #bdd7ff40 }
+.event { display:grid; grid-template-columns:34px minmax(0,1fr) auto; grid-template-rows:auto auto;
+  gap:3px 10px; min-height:54px; padding:8px 11px }
+.entry .glyph { grid-row:1/3; display:grid; flex:none; width:34px; height:34px; place-items:center; border-radius:9px;
+  background:color-mix(in srgb,var(--accent) 10%,#11141a); color:var(--accent) }
+.glyph svg { width:19px; height:19px }
+.entry .primary,.entry .metadata { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; display:block; min-width:0 }
+.primary { font-size:13px; font-weight:600; color:#f1f5fc }
+.primary b { color:var(--accent); font-weight:600 }
+.primary .subject::before { content:'·'; color:#8894a5; margin:0 6px }
+.metadata { color:var(--dim); font-size:12px; line-height:16px }
+.at { display:inline-flex; align-items:center; gap:5px; font-variant-numeric:tabular-nums; color:#d5dfed; white-space:nowrap; font-size:12px }
+.at svg { fill:currentColor; stroke:none; width:12px; height:12px }
+.event .at { grid-area:1/3/3/4; justify-self:end; align-self:center; font-size:13px }
+.moment:enabled:is(:hover,:focus-visible) .at { color:var(--green) }
+.tools.saved { flex-wrap:nowrap; gap:4px; padding-right:7px; margin-bottom:6px }
+.saved button.moment { display:grid; grid-template-columns:34px minmax(0,1fr); align-items:center; gap:4px 10px; min-height:62px;
+  flex:1; min-width:0; margin:0; padding:10px 6px 10px 11px; background:none }
+.saved button.moment:enabled:hover { background:none }
+.saved .glyph { grid-row:1/4; align-self:center }
+.saved .moment:not(:has(.metadata)) .glyph { grid-row:1/3 }
+.saved .primary { white-space:normal; overflow-wrap:anywhere; line-height:17px }
+.saved .metadata { grid-column:2 }
+.saved .at { font-size:13px }
+.saved button.forget { flex:none; display:grid; place-items:center; width:32px; height:34px; padding:0; color:#aab7ca; background:none }
+.saved button.forget:hover { color:#ff817c; background:#ff756422 }
+.moment.more { padding:10px; text-align:center; font-size:13px; font-weight:600 }
+.replayLine { display:flex; align-items:center; gap:5px; justify-content:space-between }
+.replayLine .t1 { min-width:0 }
+.replayLine .mp4,.tools button.mp4 { flex:none; display:inline-flex; align-items:center; gap:4px; padding:3px 6px; color:#91dfff; background:#65cfff12;
+  border:1px solid #65cfff40; border-radius:6px; cursor:pointer; font:700 10px Rubik,"Segoe UI",sans-serif; letter-spacing:.03em }
+.tools.saved button.mp4 { height:34px; font-size:11px; gap:5px; padding:0 8px; border-radius:8px }
+.replayLine .mp4:hover,.tools button.mp4:enabled:hover { background:#65cfff30; color:white; border-color:#65cfff90 }
+.mp4 svg { width:13px; height:13px; stroke:currentColor; fill:none; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round }
+.videoState { margin:3px 12px 10px; padding:10px 12px; color:#d5efff; background:#65cfff12; border:1px solid #65cfff38; border-radius:10px }
+.videoState[hidden],.videoState button[hidden] { display:none }
+.videoState button { float:right; color:#98dfff; border:0; background:none; cursor:pointer; padding:0; font:inherit }
+.videoState button:hover { color:white }
+.videoState b { font-size:12px; font-weight:600 }
+.videoState progress { display:block; width:100%; height:5px; margin-top:8px; accent-color:#6fdcff }
+.videoState progress[hidden] { display:none }
+.exportShade { position:absolute; inset:0; z-index:8; display:flex; flex-direction:column; padding:10px; overflow:auto; border-radius:20px; background:#020b14b8; backdrop-filter:blur(6px); scrollbar-width:thin }
+.exportForm { margin:auto 0; padding:18px; outline:none; border-radius:15px; border:var(--line); background:linear-gradient(155deg,#21262e,#13161b 64%); box-shadow:0 12px 32px #0006 }
+.exportForm header,.exportLabel,.exportEstimate { display:flex; align-items:center; justify-content:space-between; gap:8px }
+.exportForm header { font-size:17px; font-weight:600; color:white }
+.exportForm header span { display:flex; align-items:center; gap:9px }
+.exportForm header svg { width:20px; height:20px; color:#7cdeff }
+.exportInfo { color:#aac7d9; margin:4px 0 0; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; font-size:12px }
+.exportLabel { margin:17px 0 7px; color:#cde4f2; font-weight:600 }
+.exportLabel small { color:#7cdeff; font-size:12px; font-weight:500 }
+.exportView { display:block; font-weight:600; color:#cde4f2; margin-top:14px }
+.exportView select { display:block; width:100%; margin-top:6px; height:36px; border-radius:9px; border:1px solid #6ad7ff66; padding:0 9px; color:#d5f4ff; background:#0b2132; font:inherit; cursor:pointer; color-scheme:dark }
+.exportView select:focus-visible { outline:2px solid #ace9ff; outline-offset:2px }
+.exportChoices { display:flex; gap:3px; padding:3px; background:#010a1270; border:1px solid #9accf022; border-radius:10px }
+.exportForm button { flex:1; padding:0; height:32px; border:1px solid transparent; background:none; border-radius:7px; color:#a0bed1; cursor:pointer; font:inherit; font-size:12px; font-weight:600 }
+.exportForm button:enabled:hover { color:white; background:#a7e1ff1f }
+.exportForm button:focus-visible { outline:2px solid #ace9ff; outline-offset:2px }
+.exportForm button:disabled { opacity:.36; cursor:default }
+.exportForm button[aria-pressed=true] { color:#98e6ff; background:#58caff24; border-color:#6ad7ff66 }
+.exportForm .exportClose { flex:0 0 27px; height:27px; display:grid; place-items:center }
+.exportClose svg { width:16px; height:16px; color:inherit }
+.exportEstimate { margin:18px 0 13px; padding-top:13px; border-top:1px solid #9accf026; color:#a0bed1; font-size:12px }
+.exportEstimate b { font-size:13px; color:#e4f2fc }
+.exportForm .exportStart { width:100%; height:39px; background:#80dcff; color:#031521; font-size:14px; border-radius:9px }
+.exportForm .exportStart:enabled:hover { background:#a1e8ff; color:#031521 }
+@media (max-height:560px) { .exportForm { padding:12px } .exportLabel { margin:9px 0 4px } .exportEstimate { margin:12px 0 9px; padding-top:9px } }
 .card { position: relative; display: flex; gap: 10px; padding: 6px; border-radius: 10px; cursor: pointer }
 .card:hover, .card.hot { background: rgba(160,205,235,.08) }
 .card.playing { cursor: default; background: rgba(118,255,51,.07); box-shadow: inset 3px 0 0 #76ff33 }
@@ -3351,9 +3709,12 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
 .card:hover .btns b, .card.hot .btns b, .btns b.on, .btns b.armed, .btns b.open { opacity: 1 } .btns b:hover, .btns b.hot, .btns b.open { color: #fff; background: rgba(44,74,94,.95) }
 .btns b.on { color: #ffd23f } .btns b.on svg { fill: currentColor }
 .btns b.armed { width: auto; padding: 0 7px; color: #fff; background: rgb(220,60,60); font-size: 11px }
-.foot { display: flex; justify-content: space-between; gap: 10px; padding: 9px 14px 12px; font-size: 11px; color: #8fb2c6; border-top: 1px solid rgba(160,205,235,.1) }
-.foot .flash { color: #ff8873 }
-.pop { position: absolute; z-index: 4; right: calc(100% + 8px); width: 330px; max-width: calc(100vw - var(--pw) - 3 * var(--gap)); max-height: calc(100vh - 16px); overflow-y: auto; box-sizing: border-box; padding: 12px; border-radius: 14px; background: linear-gradient(180deg, rgba(16,38,54,.96), rgba(6,20,31,.97)); backdrop-filter: blur(14px); border: 1px solid rgba(160,205,235,.16); box-shadow: 0 14px 40px rgba(0,0,0,.55); display: none; scrollbar-width: thin }
+.foot { flex:none; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 14px 12px;
+  font-size:11px; color:var(--dim); border-top:var(--line); font-variant-numeric:tabular-nums }
+.foot .used { display:flex; gap:6px; align-items:center }
+.foot svg { flex:none; width:14px; height:14px }
+.foot .flash { color:#ff9687 }
+.pop { position: absolute; z-index: 4; right: calc(100% + 8px); width: 330px; max-width: calc(100vw - var(--pw) - 3 * var(--gap)); max-height: calc(100vh - 16px); overflow-y: auto; box-sizing: border-box; padding: 12px; border-radius: 14px; background: linear-gradient(180deg, #1c2026fa, #0e1015fc); backdrop-filter: blur(14px); border: 1px solid rgba(160,205,235,.16); box-shadow: 0 14px 40px rgba(0,0,0,.55); display: none; scrollbar-width: thin }
 .pop.on { display: block }
 .pop .ph { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 0 4px 8px; font-weight: 600 } .pop .ph span { font-weight: 500; font-size: 11px; color: #8fb2c6 }
 .pop .big { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 4px 0 10px; font-size: 13px; font-weight: 600; letter-spacing: .08em }
@@ -3367,8 +3728,18 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
 .tr .rk { font-size: 10px; color: #8fb2c6 } .tr .nm { overflow: hidden; text-overflow: ellipsis; white-space: pre } .tr .nm i { font-style: normal; color: #8fb2c6 }
 .tr.me { background: rgba(118,255,51,.1); color: #c4ff9e } .tr.gone { opacity: .45 }`;
   const ICONS = { x: 'M4 4l8 8M12 4l-8 8', down: 'M3.5 6l4.5 4.5L12.5 6', players: 'M8 7.600a2.800 2.800 0 1 0 0-5.600a2.800 2.800 0 0 0 0 5.600zM2.800 14c0-2.600 2.300-4.200 5.200-4.200s5.200 1.600 5.200 4.200',
-    star: 'M8 1.900l1.800 3.800 4.100.5-3 2.900.8 4.100L8 11.200l-3.700 2 .8-4.100-3-2.900 4.100-.5z', pen: 'M10.500 2.500l3 3L6 13H3v-3z', bin: 'M3 4.500h10M6.500 4.500V3h3v1.500M4.500 4.500l.7 9h5.600l.7-9', filter: 'M2.500 3.500h11l-4.300 5v4.300l-2.400 1.200V8.500z' };
-  const icon = (n) => `<svg viewBox="0 0 16 16"><path d="${ICONS[n]}"/></svg>`;
+    star: 'M8 1.900l1.800 3.800 4.100.5-3 2.900.8 4.100L8 11.200l-3.700 2 .8-4.100-3-2.900 4.100-.5z', pen: 'M10.500 2.500l3 3L6 13H3v-3z', bin: 'M3 4.500h10M6.500 4.500V3h3v1.500M4.500 4.500l.7 9h5.600l.7-9', filter: 'M2.500 3.500h11l-4.300 5v4.300l-2.400 1.200V8.500z',
+    replays:'M2 7a6.1 6.1 0 1 1 1.5 5M1.5 3.5V7H5M7 5.7l3.6 2.4L7 10.5Z',
+    library:'M2 2.5h12v11H2zM5 3v10M11 3v10M2 6h3m-3 4h3m6-4h3m-3 4h3',
+    events:'M9.3 1 2.6 9h5L6.7 15l6.7-8h-5z', bookmark:'M3.5 2h9v12L8 11l-4.5 3z',
+    search:'M11.5 6.8a4.9 4.9 0 1 1-9.8 0 4.9 4.9 0 0 1 9.8 0ZM10.4 10.4 14 14',
+    disk:'M2 9l2-6h8l2 6v4H2ZM2 9h12m-3 2h.4', play:'M4 2.5v11L13 8Z',
+    hit:'M2.6 8a5.4 5.4 0 1 1 10.8 0A5.4 5.4 0 1 1 2.6 8ZM8 1v3m0 8v3M1 8h3m8 0h3m-6.5 0h1',
+    multi:'M8.2 1c.7 4.6-4.4 5.3-3.1 8.3C3.9 8.8 3.3 8 3.2 7c-2.2 4.8 1.8 8.2 5.4 7.7 4.8-.5 6.6-5.8 3.4-10.2.1 1.9-.6 2.3-1.3 2.8C11.3 4.4 10.1 2.7 8.2 1Z',
+    gold:'M1.5 5 8 1.5 14.5 5v6L8 14.5 1.5 11ZM1.5 5 8 8.5 14.5 5M8 8.5v6M4.6 3.4l6.5 3.5v2',
+    clip:'M1.5 3.5h9v9h-9zM10.5 6l4-2v8l-4-2', flag:'M3 15V2c4-3 6 3 11 0v7C9 12 7 6 3 9'
+  };
+  const icon = (n) => `<svg aria-hidden="true" viewBox="0 0 16 16"><path d="${ICONS[n]}"/></svg>`;
   const GROUPS = [['all', 'Default'], ['fav', 'Favourites'], ['friends', 'Friends']];
   const SHOWS = [['showLeft', 'Battles you left'], ['showZero', 'Score 0'], ['showOther', 'Other accounts']]; // (the filter: shown or not, kept with the panel's switches)
   const leftOf = (c) => !c.result || c.result === 'left', zeroOf = (c) => !!c.mine && c.mine.score === 0; // (left: the match history's rule, no result = left)
@@ -3377,11 +3748,11 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
   const S = { cards: null, limit: 0, armed: null, armT: 0, pop: null, left: new Set(), edit: null, busy: null, failed: new Map(), flash: '', flashT: 0, drawn: null, played: new Set([...(carry.played || []), ...(o.id ? [o.id] : [])]), gmenu: false, fmenu: false, shownTo: null, seen: false };
   const host = document.createElement('div'), root = host.attachShadow({ mode: 'open' });
   host.setAttribute('data-tk-replay', '');
-  root.innerHTML = `<style>${CSS}</style><div class="panel"><div class="head"><div class="top"><div class="shelfTitle"><b>Replays</b></div><div data-act="filter">${icon('filter')}</div>${o.alone ? '' : `<div data-act="x">${icon('x')}</div>`}<div class="fmenu"><h5>SHOW</h5>${SHOWS.map(([k, t]) => `<div data-act="f" data-f="${k}"><em></em>${t}<u></u></div>`).join('')}</div></div>
-<div class="row"><div data-act="group"><span></span>${icon('down')}</div><input type="text" placeholder="Search" maxlength="40" spellcheck="false" autocomplete="off"><div class="gmenu">${GROUPS.map(([k, t]) => `<div data-act="g" data-g="${k}">${t}<u></u></div>`).join('')}</div></div></div>
-<div class="list"></div><div class="foot"><span class="used"></span><span class="flash"></span></div></div><div class="pop"></div>`;
+  root.innerHTML = `<style>${CSS}</style><div class="panel"><div class="head"><div class="top"><div class="shelfTitle">${icon('replays')}<b>Replays</b></div><div data-act="filter">${icon('filter')}</div>${o.alone ? '' : `<div data-act="x">${icon('x')}</div>`}<div class="fmenu"><h5>SHOW</h5>${SHOWS.map(([k, t]) => `<div data-act="f" data-f="${k}"><em></em>${t}<u></u></div>`).join('')}</div></div>
+<div class="row"><div data-act="group"><span></span>${icon('down')}</div><label class="find">${icon('search')}<input type="text" aria-label="Search replays" placeholder="Search" maxlength="40" spellcheck="false" autocomplete="off"></label><div class="gmenu">${GROUPS.map(([k, t]) => `<div data-act="g" data-g="${k}">${t}<u></u></div>`).join('')}</div></div></div>
+<div class="list"></div><div class="videoState" hidden></div><div class="foot"><div class="used">${icon('disk')}<span></span></div><span class="flash"></span></div></div><div class="pop"></div>`;
   const q = (s) => root.querySelector(s);
-  const el = { list: q('.list'), find: q('input'), group: q('[data-act=group] span'), gmenu: q('.gmenu'), gs: [...root.querySelectorAll('[data-act=g]')], filter: q('[data-act=filter]'), fmenu: q('.fmenu'), fs: [...root.querySelectorAll('[data-act=f]')], used: q('.used'), flash: q('.flash'), pop: q('.pop'), panel: q('.panel') };
+  const el = { list: q('.list'), find: q('input'), group: q('[data-act=group] span'), gmenu: q('.gmenu'), gs: [...root.querySelectorAll('[data-act=g]')], filter: q('[data-act=filter]'), fmenu: q('.fmenu'), fs: [...root.querySelectorAll('[data-act=f]')], used: q('.used span'), flash: q('.flash'), pop: q('.pop'), panel: q('.panel') };
   el.find.value = typeof carry.search === 'string' ? carry.search : '';
   const typedNow = () => String(el.find.value || '').trim().toLowerCase();
   el.find.addEventListener('input', () => { S.drawn = null; render(); });
@@ -3408,11 +3779,138 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
     b._momentAction = action; // replay input is captured on the window, before the button
     return b;
   };
+  const status = q('.videoState');
+  const cancel = btn(status, 'Cancel', () => o.invoke('tk:rp-export-cancel'), 'cancel');
+  const message = add(status, 'b'), progress = add(status, 'progress');
+  progress.max = 100;
+  let video = null;
+  function videoState(state) {
+    video = state;
+    status.hidden = !state;
+    if (!state) return;
+    message.textContent = state.text + (state.percent == null ? '' : ' · ' + state.percent + '%');
+    progress.hidden = cancel.hidden = !!state.done;
+    if (state.percent == null) progress.removeAttribute('value');
+    else progress.value = state.percent;
+    if (state.done) later(() => { if (state === video) videoState(null); }, 5000);
+  }
+  videoState(T.exportState);
+  const download = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m-3-3 3 3 3-3M2 10v3h12v-3"/></svg>';
+  let setup = null, saved = T.exportOptions, exportRequest = 0;
+  function closeExport() {
+    exportRequest++;
+    if (!setup) return;
+    setup.remove();
+    setup = null;
+    el.panel.inert = false;
+    o.changed();
+  }
+  async function supportedProfiles() {
+    if (!window.VideoEncoder || !window.AudioEncoder) return [];
+    const audio = await window.AudioEncoder.isConfigSupported({
+      codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 192000,
+    });
+    if (!audio.supported) return [];
+    const results = await Promise.all(T.exportProfiles.map(async p => {
+      const { supported } = await window.VideoEncoder.isConfigSupported({
+        codec: p.codec, width: p.width, height: p.height, framerate: p.fps,
+        bitrate: p.mbps[saved.quality] * 1000000, latencyMode: 'quality',
+      }).catch(() => ({}));
+      return supported && p;
+    }));
+    return results.filter(Boolean);
+  }
+  async function exportForm(id, item) {
+    if (video && !video.done) return flash('An export is already running');
+    const request = ++exportRequest;
+    const profiles = await supportedProfiles().catch(() => []);
+    if (request !== exportRequest || (video && !video.done)) return;
+    if (!profiles.length) return flash('MP4 encoding unavailable');
+    outside();
+    const card = S.cards?.find(c => c.id === id);
+    const duration = item ? item.end - item.at : card?.len;
+    const match = (p, v) => p.height === v.height && p.encoder === v.encoder && p.fps === v.fps;
+    const initial = profiles.find(p => match(p, saved)) || profiles.find(p => p.height === 1080 && p.fps === 60) || profiles[0];
+    const choice = { height: initial.height, fps: initial.fps, encoder: initial.encoder, quality: saved.quality };
+    el.panel.inert = true;
+    setup = add(root, 'div', 'exportShade');
+    const form = add(setup, 'div', 'exportForm');
+    const title = item ? 'Export clip' : 'Export replay';
+    form.setAttribute('role', 'dialog');
+    form.setAttribute('aria-label', title);
+    const head = add(form, 'header');
+    add(head, 'span').innerHTML = download + title;
+    const close = btn(head, '', closeExport, 'exportClose');
+    close.innerHTML = icon('x');
+    close.setAttribute('aria-label', 'Cancel export');
+    const viewLabel = item && (item.clipId ? 'Saved camera' : 'Recorder view');
+    add(form, 'div', 'exportInfo', [duration && clockOf(duration), viewLabel, card?.map, item?.note || card?.mode].filter(Boolean).join(' · '));
+    if (!item) {
+      const roster = card?.players || [];
+      const me = roster.find(p => p.me);
+      const select = add(add(form, 'label', 'exportView', 'Player view'), 'select');
+      add(select, 'option', '', me?.name ? 'Recorder · ' + me.name : 'Recorder').value = '';
+      const players = roster.filter(p => !p.me && p.viewId && p.name).sort((a, b) => a.name.localeCompare(b.name));
+      for (const p of players) add(select, 'option', '', p.clan ? '[' + p.clan + '] ' + p.name : p.name).value = p.viewId;
+      select.disabled = !players.length;
+      select.addEventListener('change', () => { choice.player = select.value; });
+    }
+    const controls = [];
+    function group(key, label, values, names) {
+      const heading = add(form, 'div', 'exportLabel', label);
+      const row = add(form, 'div', 'exportChoices');
+      row.setAttribute('role', 'group');
+      row.setAttribute('aria-label', label);
+      values.forEach((value, i) => {
+        const button = btn(row, names[i], () => { choice[key] = value; refreshOptions(); });
+        controls.push({ key, value, button });
+      });
+      return heading;
+    }
+    const values = key => [...new Set(T.exportProfiles.map(p => p[key]))];
+    const heights = values('height'), rates = values('fps');
+    group('height', 'Resolution', heights, heights.map(h => h === 2160 ? '4K' : h + 'p'));
+    group('fps', 'Frame rate', rates, rates.map(n => n + ' fps'));
+    const encoders = values('encoder');
+    group('encoder', 'Video encoder', encoders, encoders.map(name => name === 'HEVC' ? 'H.265 / HEVC' : name));
+    const rate = add(group('quality', 'Quality', [0, 1, 2], ['Standard', 'High', 'Ultra']), 'small');
+    const summary = add(form, 'div', 'exportEstimate');
+    add(summary, 'span', '', 'MP4 · Constant fps · AAC');
+    const size = add(summary, 'b');
+    function refreshOptions() {
+      for (const { key, value, button } of controls) {
+        button.setAttribute('aria-pressed', String(choice[key] === value));
+        button.disabled = !profiles.some(p => match(p, { ...choice, [key]: value }));
+      }
+      const mbps = profiles.find(p => match(p, choice)).mbps[choice.quality];
+      rate.textContent = mbps + ' Mbps target';
+      size.textContent = duration ? 'Est. ' + mb((mbps + 0.192) * duration * 125) : '';
+    }
+    refreshOptions();
+    btn(form, 'Export MP4', async () => {
+      closeExport();
+      try {
+        const clip = item ? { at: item.at, end: item.end } : null;
+        if (item?.clipId) clip.clipId = item.clipId;
+        const why = await o.invoke('tk:rp-export', id, clip, choice);
+        if (why) flash(why);
+        else if (why === '') saved = choice;
+      } catch { flash('Could not export MP4'); }
+    }, 'exportStart');
+    form.tabIndex = -1;
+    form.focus({ preventScroll: true });
+    o.changed();
+  }
+  function mp4Button(parent, id, item) {
+    const b = btn(parent, '', () => exportForm(id, item), 'mp4');
+    b.setAttribute('aria-label', item ? 'Export clip as MP4' : 'Export replay as MP4');
+    b.innerHTML = download + 'MP4';
+  }
   const nav = add(q('.head'), 'div', 'tools pages');
   const pages = ['Library', 'Events', 'Bookmarks'];
   let page = 'Library', filter = 'All', onlyMine = false, inAt = null, note = '', indexing = false, limit = 80;
   const indexed = new Map(), searches = {};
-  let returnTo = null;
+  let returnTo = null, runsOpen = false;
   function refresh() { limit = 80; el.list.scrollTop = 0; render(true); }
   function showPage(name) {
     if (S.edit || S.pop) outside();
@@ -3427,7 +3925,10 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
     render(true);
     el.list.scrollTop = restore?.scroll ?? 0;
   }
-  for (const name of pages) btn(nav, name, () => showPage(name), page === name ? 'chosen' : '');
+  for (const name of pages) {
+    const tab = btn(nav, '', () => showPage(name), page === name ? 'chosen' : '');
+    tab.innerHTML = icon(name === 'Bookmarks' ? 'bookmark' : name.toLowerCase()) + name;
+  }
   // Moments belongs to the playing recording. Keep the browsing tabs stable.
   const momentsButton = o.watch && btn(q('.shelfTitle'), '', () => showPage(returnTo?.page ?? 'Moments'), 'currentMoments');
   if (momentsButton) {
@@ -3497,9 +3998,20 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
     amounts.children[0].setAttribute('aria-checked', off === 0 ? 'true' : off === options.length ? 'false' : 'mixed');
     options.forEach((value, i) => amounts.children[i + 1].setAttribute('aria-checked', String(!excluded.has(value))));
   }
-  function eventTitle(e) {
-    const title = e.kind === 'multi' ? e.n + '-kill streak' : e.kind === 'hit' ? 'Multi-hit · ' + e.n + ' tanks' : labels[e.kind];
-    return title + (e.name ? ' · ' + e.name : '');
+  function playTime(b, time) {
+    const stamp = add(b, 'span', 'at');
+    stamp.innerHTML = icon('play');
+    stamp.append(time);
+  }
+  function playEntry(b, symbol, label, name, time, metadata) {
+    add(b, 'span', 'glyph').innerHTML = icon(symbol);
+    const line = add(b, 'span', 'primary');
+    add(line, 'b', '', label);
+    if (name) add(line, 'span', 'subject', name);
+    if (time) playTime(b, time);
+    if (metadata) add(b, 'span', 'metadata', metadata);
+    b.setAttribute('aria-label', [label, name, time, metadata].filter(Boolean).join(' · '));
+    if (name) line.title = name;
   }
   function pointPlay(id, point) {
     if (id !== o.id) return play(id, false, point);
@@ -3510,13 +4022,18 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
   function showMoments() {
     const m = o.T.moments, w = o.watch, data = w.data, list = el.list;
     const time = t => clockOf(Math.max(0, t - m.from));
-    if (m.reel.length) btn(add(list, 'div', 'tools'), '▶ Highlights · ' + m.reel.length, () => pointPlay(o.id, m.reel));
+    if (m.reel.length) {
+      const reel = btn(list, '', () => pointPlay(o.id, m.reel), 'moment highlights');
+      reel.innerHTML = icon('play') + 'Play highlights';
+      add(reel, 'span', 'count', m.reel.length);
+    }
     const current = S.cards.find(c => c.id === o.id);
-    const head = add(list, 'div', 'caption heatHead');
+    const activity = add(list, 'div', 'activity');
+    const head = add(activity, 'div', 'caption heatHead');
     add(head, 'span', '', [current?.map || 'Battle activity', current?.mode].filter(Boolean).join(' · '));
     const range = add(head, 'span');
-    const chart = add(list, 'div', 'heat'), peak = Math.max(...m.heat, 1);
-    const detail = add(list, 'div', 'heatInfo');
+    const chart = add(activity, 'div', 'heat'), peak = Math.max(...m.heat, 1);
+    const detail = add(activity, 'div', 'heatInfo');
     // Keep the same three rows even when the interval has no player or second play.
     const who = add(detail, 'div', 'who');
     const badge = add(who, 'span', 'team'), player = add(who, 'span', 'player'), start = add(who, 'span', 'seek');
@@ -3576,33 +4093,45 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
     chart.addEventListener('mouseleave', resetPreview);
     if (m.deliveries?.length) {
       const runs = add(list, 'details', 'flagRuns');
-      add(runs, 'summary', '', 'Flag runs · ' + m.deliveries.length);
+      runs.open = runsOpen;
+      runs.addEventListener('toggle', () => { runsOpen = runs.open; });
+      const toggle = add(runs, 'summary');
+      toggle.innerHTML = icon('flag') + 'Flag runs';
+      add(toggle, 'span', 'count', m.deliveries.length);
       for (const run of m.deliveries) {
         const names = [run, ...run.changes].map(x => T.tape.names?.[x.id] || 'Carrier');
-        btn(runs, time(run.pickup) + ' – ' + time(run.capture) + '  ·  ' + names.join(' → '), () => pointPlay(o.id, run), 'moment');
+        const row = btn(runs, '', () => pointPlay(o.id, run), 'moment run');
+        playTime(row, time(run.pickup) + ' – ' + time(run.capture));
+        add(row, 'span', 'carriers', names.join(' → '));
       }
     }
-    const field = add(add(list, 'div', 'tools'), 'input', 'momentNote');
+    const controls = add(list, 'div', 'tools create');
+    const field = add(controls, 'input', 'momentNote');
     field.placeholder = 'Optional bookmark or clip name'; field.maxLength = 100; field.value = note;
+    field.setAttribute('aria-label', field.placeholder);
     field.addEventListener('input', () => { note = field.value; });
-    const controls = add(list, 'div', 'tools');
     function keep(clip) {
       if (!w.ready()) return flash('Still loading');
       if (data.items.length >= 100) return flash('100 saved moments');
       const now = w.now();
       if (clip && now <= inAt) return flash('Seek past the start first');
-      data.items.push({ at: clip ? inAt : now, end: clip ? now : 0, note: note.trim() });
+      data.items.push({ at: clip ? inAt : now, end: clip ? now : 0, note: note.trim(), ...(clip ? w.finishClip(now) : {}) });
       data.items.sort((a, b) => a.at - b.at);
       note = ''; if (clip) inAt = null;
       w.save(); render(true);
     }
-    btn(controls, '+ Bookmark', () => keep(false));
-    btn(controls, inAt == null ? 'Set clip start' : 'Cancel ' + time(inAt), () => {
+    const pin = btn(controls, '', () => keep(false), 'pin');
+    pin.innerHTML = icon('bookmark') + 'Add bookmark';
+    const cut = btn(controls, '', () => {
       if (!w.ready()) return flash('Still loading');
-      inAt = inAt == null ? w.now() : null; render(true);
-    });
-    if (inAt != null) btn(controls, 'End & save', () => keep(true));
-    add(list, 'div', 'caption', 'Clips play a range of this recording. Keep the original.');
+      inAt = inAt == null ? w.now() : null;
+      w.beginClip(inAt);
+      render(true);
+    }, 'cut');
+    cut.innerHTML = icon(inAt == null ? 'clip' : 'x');
+    cut.append(inAt == null ? 'Set clip start' : 'Cancel ' + time(inAt));
+    if (inAt != null) btn(controls, 'End & save', () => keep(true), 'saveClip');
+    add(list, 'div', 'caption clipHint', 'Clips need the original replay. Export as MP4 to keep a separate video.');
     for (const item of data.items) bookmarkRow(o.id, data, item);
   }
   function bookmarkRow(id, data, item, card) {
@@ -3610,17 +4139,19 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
     const from = current ? T.moments.from : data.from;
     const kind = item.end ? 'Clip' : 'Bookmark';
     // Older entries without a round offset still play at their exact tape times.
-    const at = Number.isFinite(from) ? clockOf(item.at - from) : '';
+    const at = Number.isFinite(from) ? clockOf(item.end ? item.at - from : Math.floor((item.at - from) / 1000) * 1000) : '';
     const time = at ? at + (item.end ? ' – ' + clockOf(item.end - from) : '') : item.end ? clockOf(item.end - item.at) + ' long' : '';
-    const row = add(el.list, 'div', 'tools');
-    const label = card ? [kind, item.note].filter(Boolean).join(' · ') : time + '  ' + item.note;
-    const play = btn(row, label, () => pointPlay(id, item), 'moment');
+    const symbol = kind.toLowerCase();
+    const row = add(el.list, 'div', 'tools saved entry ' + symbol);
+    const play = btn(row, '', () => pointPlay(id, item), 'moment');
+    const numbered = !item.end && /^Bookmark \d+$/.test(item.note);
+    playEntry(play, symbol, numbered ? item.note : kind, numbered ? '' : item.note, time, card && [card.map, whenOf(card.start)].filter(Boolean).join(' · '));
     if (card) {
-      add(play, 'small', '', [time, card.map, whenOf(card.start)].filter(Boolean).join(' · '));
       play.disabled = !!card.why;
       if (card.why) play.title = card.why;
     }
-    const remove = btn(row, '×', async () => {
+    if (item.end > item.at && !card?.why) mp4Button(row, id, item);
+    const remove = btn(row, '', async () => {
       remove.disabled = true;
       try {
         if (!current && !await o.invoke('tk:rp-remove-bookmark', id, item)) {
@@ -3634,6 +4165,7 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
       } catch { flash('Could not remove this ' + kind.toLowerCase()); }
       finally { remove.disabled = false; }
     }, 'forget');
+    remove.innerHTML = icon('bin');
     remove.setAttribute('aria-label', 'Remove ' + kind.toLowerCase() + (at ? ' at ' + at : '') + (card && item.note ? ' · ' + item.note : ''));
     remove.title = 'Remove ' + kind.toLowerCase() + '. Keep the replay.';
   }
@@ -3647,8 +4179,13 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
         if (++n <= limit) bookmarkRow(c.id, data, item, c);
       }
     }
-    if (n > limit) btn(el.list, 'Show more', () => { limit += 80; render(true); }, 'moment');
-    if (!n) add(el.list, 'div', 'empty', query ? 'No matching bookmarks or clips.' : 'No bookmarks or clips here. Save them in Moments while watching a replay.');
+    if (n > limit) btn(el.list, 'Show more', () => { limit += 80; render(true); }, 'moment more');
+    if (!n) emptyResults('bookmark', query ? 'No matching bookmarks or clips.' : 'Mark a moment during battle or save a bookmark or clip in Moments.');
+  }
+  function emptyResults(symbol, text) {
+    const blank = add(el.list, 'div', 'empty');
+    blank.innerHTML = icon(symbol);
+    blank.append(text);
   }
   async function indexNext() {
     if (indexing || !S.cards) return;
@@ -3676,7 +4213,8 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
       if (!info) { if (c.why || indexed.has(c.id)) failed++; else todo++; continue; }
       for (const e of info.events) {
         if (onlyMine && !e.mine) continue;
-        const what = eventTitle(e);
+        const label = e.kind === 'multi' ? e.n + '-kill streak' : e.kind === 'hit' ? 'Multi-hit · ' + e.n + ' tanks' : labels[e.kind];
+        const what = label + (e.name ? ' · ' + e.name : '');
         if (query && ![c.map, c.mode, what].some(v => String(v).toLowerCase().includes(query))) continue;
         const counts = countOptions.get(labels[e.kind]);
         counts?.values.add(e.n);
@@ -3684,15 +4222,15 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
         if (counts?.excluded.has(e.n)) continue;
         if (++n > limit) continue;
         const point = { at: e.at - 4000, id: e.id };
-        const b = btn(list, what, () => pointPlay(c.id, point), 'moment');
-        add(b, 'small', '', clockOf(e.at - info.from) + '  ·  ' + c.map + '  ·  ' + whenOf(c.start));
+        const b = btn(list, '', () => pointPlay(c.id, point), 'moment entry event ' + e.kind);
+        playEntry(b, e.kind, label, e.name, clockOf(e.at - info.from), c.map + '  ·  ' + whenOf(c.start));
         b.disabled = !!c.why;
       }
     }
     if (menuKind) drawCounts();
-    if (n > limit) btn(list, 'Show more', () => { limit += 80; render(true); }, 'moment');
+    if (n > limit) btn(list, 'Show more', () => { limit += 80; render(true); }, 'moment more');
     if (todo) { add(list, 'div', 'caption', 'Scanning ' + todo + ' more…'); indexNext(); }
-    else if (!n) add(list, 'div', 'empty', onlyMine && sw.group === 'friends' ? 'Turn off Only mine to see friends’ events.' : 'No matches in this group.');
+    else if (!n) emptyResults('events', onlyMine && sw.group === 'friends' ? 'Turn off Only mine to see friends’ events.' : 'No matches in this group.');
     if (failed) add(list, 'div', 'caption', failed + ' unavailable');
   }
   /** The cards of the view as it is (group + search), in the list's order. */
@@ -3742,8 +4280,9 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
     if (c.len) add(pic, 'div', 'len', clockOf(c.len));
     const eq = add(pic, 'div', 'eq'); add(eq, 'i'); add(eq, 'i'); add(eq, 'i');
     add(pic, 'div', 'tag', 'NEXT');
-    const t = add(d, 'div', 'txt'), t1 = add(t, 'div', 't1', c.map || 'Replay');
+    const t = add(d, 'div', 'txt'), line = add(t, 'div', 'replayLine'), t1 = add(line, 'div', 't1', c.map || 'Replay');
     if (c.mode) add(t1, 'span', '', ` ${c.mode}`);
+    if (!bad) mp4Button(line, c.id);
     add(t, 'div', 't2', [c.cut ? 'Partial' : '', c.people ? `${c.people}v${c.people}` : '', c.type].filter(Boolean).join(' · ') || '\u00a0');
     add(t, 'div', 't3', [whenOf(c.start), sizeOf(c.size)].filter(Boolean).join(' · ')); // (his words 2026-12-10: no "Round n", the file's size instead)
     if (c.mine) { const t4 = add(t, 'div', 't4', 'Score '); add(t4, 'b', '', String(c.mine.score)); t4.append(' · K/D '); add(t4, 'b', '', `${c.mine.kills} / ${c.mine.deaths}`); }
@@ -3790,7 +4329,10 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
     el.flash.textContent = S.flash && now() < S.flashT ? S.flash : '';
     o.changed();
     if (sign === drawn && !force && (page === 'Library' || page === 'Moments')) return;
-    for (const b of nav.children) b.classList.toggle('chosen', b.textContent === page);
+    for (const b of nav.children) {
+      b.classList.toggle('chosen', b.textContent === page);
+      b.setAttribute('aria-pressed', String(b.textContent === page));
+    }
     if (momentsButton) {
       momentsButton.setAttribute('aria-pressed', String(page === 'Moments'));
       momentsButton.title = returnTo ? 'Back to ' + returnTo.page : 'Moments in this replay';
@@ -3910,6 +4452,7 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
   /** A click in the panel (its path); true: it was the panel's. */
   function click(way, e) {
     if (!way.includes(host)) return false;
+    if (setup && (way[0] === setup || !way.includes(setup))) { closeExport(); return true; }
     const button = way.find(x => x?._momentAction);
     if (menuKind && !way.includes(amounts) && !way.includes(countOptions.get(menuKind).arrow)) openCounts('');
     if (button) {
@@ -3968,7 +4511,7 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
   }
   function setOpen(on) {
     if (o.alone) on = true; // (without a replay there's nothing else: it stays)
-    if (!on) openCounts('');
+    if (!on) { closeExport(); openCounts(''); }
     if (!on) { if (S.pop) { S.pop = null; el.pop.classList.remove('on'); } S.gmenu = false; S.fmenu = false; if (root.activeElement && root.activeElement.blur) root.activeElement.blur(); }
     if (sw.open !== on) { sw.open = on; keepSw(); }
     host.toggleAttribute('on', on);
@@ -3977,6 +4520,7 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
   }
   /** A press somewhere else: the popup and the group menu close, a note being written is kept. */
   function outside() {
+    closeExport();
     openCounts('');
     if (S.edit) { const ed = root.querySelector('.ed'), c = S.cards && S.cards.find((x) => x.id === S.edit); if (ed && c) saveNote(c, ed.value); else { S.edit = null; render(); } }
     if (S.pop) popSet(null);
@@ -3984,6 +4528,7 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
   }
   /** Esc: the popup first, then the group menu, a note being written, the panel. -> was it the panel's? */
   function esc(withPanel = true) {
+    if (setup) { closeExport(); return true; }
     if (menuKind) { openCounts(''); return true; }
     if (S.pop) { popSet(null); return true; }
     if (S.gmenu || S.fmenu) { S.gmenu = false; S.fmenu = false; render(); o.changed(); return true; }
@@ -3995,13 +4540,14 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
   if (document.documentElement) document.documentElement.append(host);
   load(); // (also closed: Autoplay's next one is known, its tag and its game script made ready ahead)
   return {
-    host, root, sw, load, render, click, typedKey, esc, outside, play, setOpen, nextCard, view, bring,
+    host, root, sw, load, render, click, typedKey, esc, outside, play, setOpen, nextCard, view, bring, videoState,
     isOpen: () => sw.open,
     toggle: () => setOpen(!sw.open),
     /** The popup, the group menu or a note being written is open (Esc closes those first, a countdown waits). */
-    small: () => !!menuKind || !!S.pop || S.gmenu || !!S.fmenu || !!S.edit,
+    configuring: () => !!setup,
+    small: () => !!setup || !!menuKind || !!S.pop || S.gmenu || !!S.fmenu || !!S.edit,
     /** Esc would be the panel's (the window doesn't count it towards closing). */
-    wantsEsc: () => !!menuKind || !!S.pop || S.gmenu || !!S.fmenu || !!S.edit || (sw.open && !o.alone) || (!!root.activeElement && root.activeElement.tagName === 'INPUT' && !!String(root.activeElement.value || '')),
+    wantsEsc: () => !!setup || !!menuKind || !!S.pop || S.gmenu || !!S.fmenu || !!S.edit || (sw.open && !o.alone) || (!!root.activeElement && root.activeElement.tagName === 'INPUT' && !!String(root.activeElement.value || '')),
     typing: () => !!root.activeElement && root.activeElement.tagName === 'INPUT',
     /** The playback menu's switches (Autoplay, Repeat, Shuffle). */
     set(k, on) { if (!['auto', 'repeat', 'shuffle'].includes(k)) return; sw[k] = !!on; S.drawn = null; keepSw(); render(); o.changed(); },
@@ -4013,6 +4559,13 @@ input:focus { border-color: rgba(118,255,51,.45) } input::placeholder { color: #
     tick: () => { const still = !!(o.still && o.still()); if (still !== el.panel.classList.contains('still')) el.panel.classList.toggle('still', still); },
     state: () => ({ open: sw.open, group: sw.group, auto: sw.auto, repeat: sw.repeat, shuffle: sw.shuffle, showLeft: sw.showLeft, showZero: sw.showZero, showOther: sw.showOther, fmenu: !!S.fmenu, n: S.cards ? S.cards.length : null, shown: view().map((c) => c.id), next: (nextCard() || {}).id || null, pop: S.pop, armed: S.armed, edit: S.edit, failed: [...S.failed.keys()], flash: S.flash, played: [...S.played] }),
   };
+}
+
+// The timeline and the manager live in separate shadow roots. The manager
+// can also open before the player stylesheet has been initialized.
+function replayPanelStyle() {
+  return `background:linear-gradient(160deg,#191d23f5,#0e1014f5 50%,#101216ed); backdrop-filter:blur(16px);
+    border:1px solid #aebdd333; box-shadow:0 14px 40px #0008,inset 0 1px #ffffff0d;`;
 }
 
 /** The window without a replay (the main menu's REPLAYS): only the manager, and "Select a replay to watch" where the replay would be (or why the last one stopped). */
@@ -4034,6 +4587,7 @@ function shelfAlone(T, say, ipc) {
     window.addEventListener('keyup', tell, true); window.addEventListener('focusin', tell, true); window.addEventListener('focusout', () => setTimeout(tell, 0), true);
     window.addEventListener('mousedown', (e) => { if (!e.composedPath().includes(s.host)) s.outside(); });
     ipc.on('tk:rp-changed', () => s.load());
+    ipc.on('tk:rp-video-state', (_, state) => s.videoState(state));
     window.__tkReplay = () => ({ alone: true, shelf: s.state() });
     window.__tkReplay.shelf = () => s;
     return true;

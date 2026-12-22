@@ -579,6 +579,22 @@ const SCORE_PATCHES = [
     },
   },
   {
+    id: 'scoreLimitLayout',
+    label: 'Place team score bars when the score limit arrives',
+    // The first layout skips the two hidden 100 x 24 progress backgrounds.
+    // A late limit makes both visible at the same default X until a resize.
+    // Reuse the panel's own layout call from the team icon update. Before
+    // the first layout its saved view is null and there is nothing to redo.
+    apply(code) {
+      const redraw = [...code.matchAll(/([\w$]+)\(([\w$]+)\)\.[\w$]+=function\(t\)\{this\.([\w$]+)\.([\w$]+)\(t\),this\.([\w$]+)\.\4\(t\);var n=(this\.[\w$]+);null==n\|\|this\.b4q\(n,(this\.[\w$]+\.[\w$]+\.[\w$]+)\)\}/g)];
+      if (redraw.length !== 1) return { matches: redraw.length, missing: 'team icon layout' };
+      const [, proto, cls, left, , right] = redraw[0].map(desc);
+      const [, , , , , , view, context] = redraw[0];
+      const limit = new RegExp(String.raw`${proto}\(${cls}\)\.${DN}=function\(t,n\)\{[^{}]{0,160}this\.${left}\.(${DN})\(n>0\),this\.${right}\.\1\(n>0\)(?=\})`);
+      return replaceOnceIn(code, 0, code.length, limit, m => `${m},null==${view}||this.b4q(${view},${context})`);
+    },
+  },
+  {
     id: 'fund',
     label: 'Battle fund position',
     // The fund (crystal counter, bottom right) gets its anchor (bottom right)
@@ -894,12 +910,31 @@ const SCORE_PATCHES = [
     },
   },
   {
+    id: 'battleClanBack',
+    label: 'Back from a player clan to the in-battle list',
+    apply(code) {
+      // The Back arrow runs the parent breadcrumb's action, which opens Home.
+      // Identify the clan pair by its Info / Members (with a count) title switch.
+      const N = '[\\w$]+';
+      const pattern = new RegExp(`new (?<crumb>${N})\\(this\\.iav\\(${N}\\(\\)\\.${N}\\(\\)\\),\\((?<self>${N})=this,function\\(\\)\\{return `
+        + `(?<go>\\k<self>\\.was\\(\\)\\.cas\\(new ${N}\\(${N}\\(\\)\\)\\)),${N}\\}\\)\\),(?<screen>${N})=this\\.lau_1\\.${N};`
+        + `${N}\\(${N},\\[${N},new \\k<crumb>\\(\\k<screen> instanceof ${N}\\?this\\.iav\\(${N}\\(\\)\\.${N}\\(\\)\\):`
+        + `\\k<screen> instanceof ${N}\\?this\\.iav\\(${N}\\(\\)\\.${N}\\(\\)\\)\\+" \\["`, 'g');
+      const matches = [...code.matchAll(pattern)];
+      if (matches.length !== 1) return { matches: matches.length, missing: 'clan parent breadcrumb' };
+      const [m] = matches;
+      const at = m.index + m[0].indexOf(m.groups.go);
+      const back = `window.__tkHud&&window.__tkHud.backFromBattleClan&&window.__tkHud.backFromBattleClan(${m.groups.self}.was())||`;
+      return { matches: 1, code: code.slice(0, at) + back + code.slice(at) };
+    },
+  },
+  {
     id: 'battleList',
     label: 'Battle list during a battle (pause menu)',
     // During a battle the game only shows a few of its lobby screens on top
     // (settings, invite friends, shop). The shop goes through the lobby's own
-    // screen router, which also knows the battle list. Three edits:
-    //  1) that router is also used for the battle list's screens;
+    // screen router, which also knows the battle list and player clans.
+    //  1) use that router for both, leaving the game's screen stack alone;
     //  2) a "Battle list" item in the pause menu (between invite friends and
     //     options) goes there, the way "options" goes to the settings;
     //  3) the client is told when that screen is up (for its "back to the
@@ -915,6 +950,9 @@ const SCORE_PATCHES = [
       const keyOfFn = (re) => { const m = all(`t\\.\\$_\\$\\.(${N})=${re}[,;}]`); return m.length === 1 ? m[0][1] : null; };
       // screen classes (module of screens): battle list + its section, and the shop
       const list = one(`function (${N})\\(\\)\\{(${N})\\.call\\(this\\),this\\.${N}="Lobby\\.Battles\\.List"\\}`);
+      const clan = one(`function ${N}\\(\\)\\{${N}=this,(${N})\\.call\\(this\\),this\\.${N}="Lobby\\.Clans\\.Info"\\}`);
+      const clanKey = clan && keyOf(clan[1]);
+      if (!clanKey) return { matches: 0, missing: 'clan screen section' };
       const shop = one(`function (${N})\\([^)]*\\)\\{[^{}]*?="Shop"`);
       if (!list || !shop) return { matches: 0 };
       const listKey = keyOf(list[1]), sectionKey = keyOf(list[2]), shopKey = keyOf(shop[1]);
@@ -990,8 +1028,8 @@ const SCORE_PATCHES = [
         ? `fightId:function(a){return a instanceof X.${fightKey}?a.${fight[2]}:null},leave:function(){return new X.${exitKey}(!1)},`
           + `inBattle:function(s){return!!s.bas_1.${inA}.${inB}()},hasBattle:function(s,id){return null!=s.bas_1.${loadedA}.${bmap[1]}.${mapGet[1]}(id)},`
         : '';
-      const friendsApi = battleOfApi(code, { N, esc, all, one, keyNear, slotBattles: loadedA, loaded: loadedB });
       const edits = [];
+      const friendsApi = battleOfApi(code, { N, esc, all, one, keyNear, slotBattles: loadedA, loaded: loadedB, edits });
       // 1) router: battle list screens through the lobby router (like the shop), as a branch of
       //    its own just before the fallback, so the game's own branches (invite friends is a
       //    battle list screen too) keep going where they went. Tell the client when it's up.
@@ -1001,12 +1039,12 @@ const SCORE_PATCHES = [
       // (classes taken from window.__tkNav, set up at module level: function scopes can
       //  have their own variable with the module's name, the pause menu does)
       edits.push({ at: router.index + fallback.index + 1, len: 0,
-        text: `else if(window.__tkNav&&i instanceof window.__tkNav.section){${tell('!0')};var __tkL=${shopBranch[3]}(${shopBranch[4]});t.uaq(__tkL,${shopBranch[5]})}` });
+        text: `else if(window.__tkNav&&(i instanceof window.__tkNav.section||i instanceof window.__tkNav.clanSection)){if(i instanceof window.__tkNav.section){${tell('!0')}}var __tkL=${shopBranch[3]}(${shopBranch[4]});t.uaq(__tkL,${shopBranch[5]})}` });
       const afterVars = router.index + router[0].length - 'if(i instanceof'.length;
-      edits.push({ at: afterVars, len: 0, text: `${tell('!1')};` });
+      edits.push({ at: afterVars, len: 0, text: `${tell('!1,!!window.__tkNav&&i instanceof window.__tkNav.clanSection')};` });
       // 3) actions for the client
       edits.push({ at: router.index, len: 0,
-        text: `(window.__tkNav=function(L,P,G,X){return{section:P,list:function(){return new G(new L)},`
+        text: `(window.__tkNav=function(L,P,G,X){return{section:P,clanSection:X.${clanKey},list:function(history){return new G(new L,history!==false)},`
           + `back:function(){return X.${backKey}()},toBattle:function(){return X.${toBattleKey}()},`
           + `loaded:function(s){return!!s.bas_1.${loadedA}.${loadedB}},request:function(s){s.cas(X.${reqKey})},`
           + joinApi + selectApi + friendsApi
@@ -1071,7 +1109,7 @@ const SCORE_PATCHES = [
  * (the friends count of a battle row, the battle counts of the format tabs). Empty string when
  * anything isn't found (the battle list itself keeps working).
  */
-function battleOfApi(code, { N, esc, all, one, keyNear, slotBattles, loaded }) {
+function battleOfApi(code, { N, esc, all, one, keyNear, slotBattles, loaded, edits }) {
   // every match the same in the given groups (the game has some code twice)
   const same = (re, gs) => {
     const m = all(re);
@@ -1124,16 +1162,24 @@ function battleOfApi(code, { N, esc, all, one, keyNear, slotBattles, loaded }) {
     const sc = one(`\\((${N})\\)\\.toString=function\\(\\)\\{return"ShowForeignClan\\(clanId=`);
     if (!cu || !cd || !sc) return '';
     const slot = uniq(`\\.(${N})\\.${esc(cu[1])}\\.${esc(get)}\\(`);
-    const menu = all(`\\.was\\(\\)\\.cas\\((${N})\\(\\)\\),${N}\\.was\\(\\)\\.cas\\((${N})\\),${N}\\.was\\(\\)\\.cas\\(new (${N})\\(${N}\\.lau_1\\.${N}\\)\\)`);
+    const menu = all(`return (?<self>${N})\\.was\\(\\)\\.cas\\((${N})\\(\\)\\),\\k<self>\\.was\\(\\)\\.cas\\((${N})\\),\\k<self>\\.was\\(\\)\\.cas\\(new (${N})\\(\\k<self>\\.lau_1\\.${N}\\)\\)`);
     if (!slot || menu.length !== 1) return '';
     // the three aliases inside the menu's module: <alias>=<param>.$_$.<key>, one param for all
     const at = menu[0].index, st = code.lastIndexOf(':(t,n,i)=>{', at);
     const nx = code.slice(at).search(/,\d{2,6}:\(t,n,i\)=>\{/);
     const mod = code.slice(st, nx < 0 ? code.length : at + nx);
     const imp = (a) => { const m = [...mod.matchAll(new RegExp(`[,;\\s]${esc(a)}=(${N})\\.\\$_\\$\\.(${N})[,;]`, 'g'))]; return m.length === 1 ? m[0] : null; };
-    const [thunk, plain, show] = [menu[0][1], menu[0][2], menu[0][3]].map(imp);
+    const [thunk, plain, show] = menu[0].slice(2, 5).map(imp);
     const showKey = keyNear(sc[1]);
     if (!thunk || !plain || !show || thunk[1] !== show[1] || plain[1] !== show[1] || show[2] !== showKey) return '';
+    // Both branches can remove the list before the clan renders. The other
+    // arm of the same click handler loads our own clan via GoToWithLoader.
+    const opening = 'window.__tkHud&&window.__tkHud.battleClanOpening&&window.__tkHud.battleClanOpening';
+    edits.push({ at, len: 0, text: opening + '();' });
+    const own = new RegExp(`;(?<dispatch>return ${N}\\.cas\\(new ${N}\\(${N},${N},function\\(${N}\\)\\{return function\\(\\)\\{return!`
+      + `[^{}]+\\}\\}\\(${N}\\)\\)\\),${N}\\}\\}\\(${N}\\):function\\(${N}\\)\\{return function\\(\\)\\{)$`);
+    const arm = own.exec(code.slice(code.lastIndexOf('.onClick=', at), at));
+    if (arm) edits.push({ at: at - arm.groups.dispatch.length, len: 0, text: opening + '(!0);' });
     return `clans:function(s){var m=s.bas_1.${slot}.${cu[1]},o=[];for(var it=m.${entries}().${iter}();it.${hasNext}();){var e=it.${next}(),v=e.${value}();if(v)o.push([e.${key}(),v.${cd[1]}])}return o},`
       + `showClan:function(s,c){s.cas(X.${thunk[2]}());s.cas(X.${plain[2]});s.cas(new X.${showKey}(c))},`;
   })();
@@ -1166,7 +1212,7 @@ function battleOfApi(code, { N, esc, all, one, keyNear, slotBattles, loaded }) {
     // every battle of the list with its format (battle links): [{battle, format}]
     + `allBattles:function(s){var B=s.bas_1.${slotBattles};if(!B.${loaded})return null;var out=[];`
     + `for(var it=B.${battles}.${entries}().${iter}();it.${hasNext}();){var e=it.${next}(),p=e.${value}(),f=p?p.${format}:null;out.push({battle:e.${key}(),format:f,formatName:f?f.${bf[2]}:null})}return out},`
-    + garageApi(code, { N, esc, all, one, keyNear, iter, hasNext, next, enumName, entries, value })
+    + garageApi(code, { N, esc, all, one, keyNear, iter, hasNext, next, enumName, entries, key, value, get })
     + matchApi(code, { N, esc, all, one, iter, hasNext, next, enumName, entries, key, value, get, bf })
     // a battle's map name (the game's language), for the battle list's map column
     + `battleMap:function(s,id){var F=s.bas_1,p=F.${slotBattles}.${battles}.${get}(id);if(!p)return null;var m=F.${slotMaps}.${maps[1]}.${get}(p.${mapId});return m?m.${md[1]}:null},`
@@ -1186,7 +1232,8 @@ function battleOfApi(code, { N, esc, all, one, keyNear, slotBattles, loaded }) {
  * itemsOnMarket = buyable, ...) of GarageItem(id, name, category, ...), and the game's own
  * GoToGarageAndSelectItem(category, itemId). Names read from the toStrings; '' if anything is missing.
  */
-function garageApi(code, { N, esc, all, one, keyNear, iter, hasNext, next, enumName, entries, value }) {
+function garageApi(code, api) {
+  const { N, esc, all, one, keyNear, iter, hasNext, next, enumName, entries, value } = api;
   // (Garage.items = GarageItemsState(itemsByBase): the garage screen's own GarageItems, by base item)
   const g = one(`return"Garage\\(itemsOnDepot="\\+${N}\\(this\\.(${N})\\)\\+", itemsOnMarket="\\+${N}\\(this\\.(${N})\\)[^;]*?, items="\\+this\\.(${N})\\.toString\\(\\)`);
   const gs = one(`return"GarageItemsState\\(itemsByBase="\\+${N}\\(this\\.(${N})\\)`);
@@ -1243,10 +1290,61 @@ function garageApi(code, { N, esc, all, one, keyNear, iter, hasNext, next, enumN
   const item = `{item:x,id:x.${f.id},name:x.${f.name},category:${en(`x.${f.category}`)},owned:!!x.${f.owned},mounted:!!x.${f.mounted},`
     + `preview:x.${f.preview},description:x.${f.description},properties:x.${f.properties},rarity:${en(`x.${f.rarity}`)},visible:x.${f.visible},secret:!!x.${f.secret},types:${types}${lvl}${fav}${pos}}`;
   // itemsByBase: base -> a GarageItem or a list of them (modifications)
-  return `garageItems:function(s){var G=s.bas_1.${slot},S=G&&G.${g[3]},M=S&&S.${gs[1]};if(!M)return null;var out=[],add=function(x){if(x&&x.${f.id}!==undefined)out.push(${item})};`
-    + `for(var it=M.${entries}().${iter}();it.${hasNext}();){var v=it.${next}().${value}(),l=v&&v.${grp[1]};if(l&&typeof l.${iter}==="function"){for(var j=l.${iter}();j.${hasNext}();)add(j.${next}())}else add(v)}return out},`
+  const presets = garagePresetApi(code, api, slot, f);
+  return (presets ? presets.methods : '')
+    + `garageItems:function(s,details){var G=s.bas_1.${slot},S=G&&G.${g[3]},M=S&&S.${gs[1]};if(!M)return null;var out=[],add=function(x){if(x&&x.${f.id}!==undefined){var row=${item};${presets ? presets.details : ''}out.push(row)}};`
+    + `for(var it=M.${entries}().${iter}();it.${hasNext}();){var entry=it.${next}(),v=entry.${value}(),l=v&&v.${grp[1]};if(l&&typeof l.${iter}==="function"){for(var j=l.${iter}();j.${hasNext}();)add(j.${next}())}else add(v)}return out},`
     + `garageGo:function(it){return new X.${goKey}(it.${f.viewCategory},it.${f.id})},goTo:function(screen){return new X.${gtKey}(screen,!0)},goLoad:function(go,load,loaded){return new X.${glKey}(go,load,loaded)},`
     + `garageDebug:function(s){var G=s.bas_1.${slot},S=G&&G.${g[3]};return{g:G,items:S,map:S&&S.${gs[1]}}},`;
+}
+
+// Optional, independently of garage search. Resolve only the garage's preview and equip actions.
+// The reducer handles three unnamed actions between GarageItemMounted's unmount branch and
+// GarageApplyResistanceMount. The two skin actions also occur together in the skin picker.
+function garagePresetApi(code, { N, esc, one, keyNear, iter, hasNext, next, entries, key, value, get }, slot, f) {
+  const fields = name => {
+    const body = one(`return"${name}\\(([^;{}]*?)\\+"\\)"\\}`);
+    if (!body) return {};
+    return Object.fromEntries([...body[1].matchAll(new RegExp(`(\\w+)="\\+(?:${N}\\()?this\\.(${N})`, 'g'))].map(m => [m[1], m[2]]));
+  };
+  const g = fields('Garage'), d = fields('GarageDevice'), map = fields('Devices').baseItemIdToDevices;
+  if (!map || !g.devices || !g.waitServerItemMount || !g.unlockedProtectionSlots || !g.delayMountTimeMs || !g.isLoaded
+    || !['id', 'installed', 'name', 'infinityLifetimeItem'].every(k => d[k])
+    || !['mountIndex', 'mountable', 'mountedSkin', 'mountedShotSkin', 'availableSkins', 'availableShotSkins'].every(k => f[k])) return null;
+  const cls = name => one(`\\((${N})\\)\\.toString=function\\(\\)\\{return"${name}\\(`)?.[1];
+  const apply = cls('GarageApplyResistanceMount');
+  if (!apply) return null;
+  const branch = `else if\\(t instanceof (${N})\\)${N}=${N}\\.${N}\\([^;{}]{1,200}\\);`;
+  const actions = one(branch.repeat(4) + `else if\\(t instanceof ${esc(apply)}\\)`);
+  if (!actions) return null;
+  const [, remove, , skin, shot] = actions;
+  const pair = name => `function ${esc(name)}\\(t,n\\)\\{${N}\\.call\\(this,n\\.${esc(f.id)}\\),this\\.${N}=t,this\\.${N}=n\\}`;
+  if (!one(pair(shot) + pair(skin))) return null;
+  const names = { mount: cls('GarageItemMounted'), remove, skin, shot, protect: cls('GarageResistanceMount'),
+    clear: cls('GarageResistanceUnMount'), insert: cls('GarageInsertDeviceClientAndServer'), detach: cls('GarageRemoveDevice'),
+    preview: cls('SetFromCacheOrRequest'), request: cls('RequestItem3DPart'), reset: cls('ResetItem3dModelActionCache') };
+  const keys = Object.fromEntries(Object.entries(names).map(([k, v]) => [k, v && keyNear(v)]));
+  if (!Object.values(keys).every(Boolean)) return null;
+  // The garage uses the same URL getter for SVG device icons, shot swatches
+  // and WebP skin renders. Keep pictures optional across game updates.
+  const image = one(`\\.(${N})=function\\(\\)\\{return ${N}\\(${N}\\(\\)\\)\\.${N}\\(this\\)\\+"/image\\.svg"\\}`)?.[1];
+  const imageUrl = image && d.previewImage && code.includes(`.${d.previewImage}.${image}()`)
+    ? `x&&typeof x.${image}==="function"?x.${image}():null` : 'null';
+  const list = `function(l,fn){var a=[];if(l)for(var j=l.${iter}();j.${hasNext}();)a.push(fn(j.${next}()));return a}`;
+  return {
+    details: `if(details){row.base=entry.${key}();row.slot=x.${f.mountIndex};row.mountable=x.${f.mountable};`
+      + (f.skinPreview ? `if(row.category==="SKIN")row.skinPreview=x.${f.skinPreview};` : '')
+      + `if(row.category==="WEAPON"||row.category==="ARMOR"){var collect=${list};row.skin=x.${f.mountedSkin};row.shot=x.${f.mountedShotSkin};`
+      + `row.skins=collect(x.${f.availableSkins},String);row.shots=collect(x.${f.availableShotSkins},String);`
+      + `var devices=G.${g.devices}.${map}.${get}(row.base);row.devices=devices&&collect(devices,function(z){return {device:z,id:z.${d.id},name:z.${d.name},installed:z.${d.installed},owned:z.${d.infinityLifetimeItem},preview:${d.previewImage ? 'z.' + d.previewImage : 'null'}}})}}`,
+    methods: `garageStatus:function(s){var G=s.bas_1.${slot},collect=${list};return {loaded:G.${g.isLoaded},slots:G.${g.unlockedProtectionSlots},delay:Number(G.${g.delayMountTimeMs}),`
+      + `augmentsLoaded:G.${g.devices}.${map}.${entries}().${iter}().${hasNext}(),`
+      + `waiting:collect(G.${g.waitServerItemMount}.${entries}(),function(e){return e.${value}()}).some(Boolean)}},`
+      + `garagePreview:function(x){return new X.${keys.preview}(x,new X.${keys.request}(x.${f.id}))},`
+      + `garageImageUrl:function(x){return ${imageUrl}},`
+      + `garageEquip:function(k,x,y){switch(k){` + Object.entries(keys).filter(([k]) => !['preview', 'request'].includes(k))
+        .map(([k, v]) => `case "${k}":return new X.${v}(x,y);`).join('') + 'default:throw Error("Unknown garage action")}},',
+  };
 }
 
 /*
@@ -1296,9 +1394,14 @@ function matchApi(code, { N, esc, all, one, iter, hasNext, next, enumName, entri
     // (score = the experience points: the account switcher sorts by them, 0.2.18)
     ? `me:function(s){var u=s.bas_1.${slotMe};return u&&null!=u.${Me.id}&&u.${Me.uid}?{id:u.${Me.id},name:u.${Me.uid},clan:u.${Me.clanTag},rank:u.${Me.rank}${Me.score ? `,score:u.${Me.score}` : ''}}:null},`
     : '';
+  // The garage overview gets the equipped scores from User. GarageItem has no GS.
+  const gearApi = Me && Me.id === meId && ['isUserPropertiesLoaded', 'gearScore', 'weaponGS', 'hullGS', 'droneGS', 'bazookaGS', 'resistanceGS'].every(k => Me[k])
+    ? `garageScores:function(s){var u=s.bas_1.${slotMe};return u&&u.${Me.isUserPropertiesLoaded}?{total:u.${Me.gearScore},WEAPON:u.${Me.weaponGS},ARMOR:u.${Me.hullGS},`
+      + `DRONE:u.${Me.droneGS},BAZOOKA:u.${Me.bazookaGS},modules:u.${Me.resistanceGS}}:null},`
+    : '';
   // The online set and name map are replaced on roster changes. Reuse the
   // snapshot across score, clock and damage updates (including with Tab shut).
-  return meApi + `awayRoster:function(s,r){var F=s.bas_1,S=F.${slotS},U=F.${slotU},W=F.${slotR};`
+  return meApi + gearApi + `awayRoster:function(s,r){var F=s.bas_1,S=F.${slotS},U=F.${slotU},W=F.${slotR};`
     + `if(!S||!U||S.${isMM}||null==S.${S.battleId}||W&&W.${R.hasBattleResult})return null;`
     + `var id=S.${S.battleId},on=U.${U.onlineUsers},names=U.${uids};if(r&&r.battle===id&&r.on===on&&r.names===names)return r;`
     + `var pl=[];${loop('k', 'on', `pl.push({id:k,name:names.${get}(k)})`)}return{battle:id,on:on,names:names,players:pl}},`
@@ -4453,9 +4556,8 @@ const REPLAY_PATCHES = [{
    * - the picture: every frame, each mark where it is to the middle: var r=<own tank>(this.<world>()),e=null==r?null:..(new ..,r).<at>,u=null==e?<far>:e,s=this.<marks>,..
    * window.__tkHud.radarAt(the game's middle[, tank, own tank]) -> another (replay-page.js: the followed player's tank, the spectator's camera; the same: as the game does).
    * Every tank is asked about, the own one too: the one in the middle is told a middle out of reach, so the game takes its mark away itself (a tank only left out kept
-   * its mark where it was last). The colours (his wish 2026-12-10: "the radar team colors should equal the player's team colors who you're following. keep the legacy team
-   * colors in mind"): a mark's relation (ally / enemy of the recorder's team) turned round while window.__tkHud.radarFoe() (an enemy's view without Legacy Team Colors,
-   * whose Alfa red / Bravo blue are the same in every view), put on the mark every frame. window.__tkRpRadar = it's there (else the page doesn't show the recorder's radar in another view). optional: without it, the radar is the recorder's.
+   * its mark where it was last). Keep the same team relation as the HP bars in every view. Legacy Team Colors already handles both.
+   * window.__tkRpRadar tells the player it can recenter the radar. Without this optional patch it stays in the recorder's view.
    */
   id: 'replayRadar',
   optional: true,
@@ -4470,20 +4572,10 @@ const REPLAY_PATCHES = [{
     const mid = one('middle', `(?<=function ${esc(mark)}\\(t,n\\)\\{var i=${W}\\(${W}\\(t\\),n\\);if\\(null==i\\)return ${W};var r=i,e=t\\.${O},u=null==e\\?null:${W}\\(${W}\\(\\)\\.${W},e\\)\\.${W},s=)null==u\\?${W}\\(\\)\\.${W}:u(?=,)`);
     const born = one('new mark', `(?<=var u=t\\.${O},s=null==u\\?null:${W}\\(${W}\\(\\)\\.${W},u\\)\\.${W},(?<v>${W})=)null==s\\?${W}\\(\\)\\.${W}:s(?=;return e\\.${W}\\(\\k<v>,n,i\\),e\\})`);
     const pic = one('picture', `(?<=;var r=${W}\\(this\\.${W}\\(\\)\\),e=null==r\\?null:${W}\\(new ${W},r\\)\\.${W},u=)null==e\\?${W}\\(\\)\\.${W}:e(?=,s=this\\.${W},(?<i>${W})=0,(?<n>${W})=s\\.${W}\\(\\);if\\(\\k<i><\\k<n>\\)do\\{var a=\\k<i>;\\k<i>=\\k<i>\\+1\\|0,${W}\\(this,s\\.${W}\\(a\\),u\\)\\}while\\(\\k<i><\\k<n>\\)\\})`);
-    // (the mark's colour: its relation, <rel>(<gameMode>, tank), turned round in an enemy's view; ally / enemy out of <rel> and the two-team test it asks)
-    const rel = one('relation', `(?<=function ${esc(mark)}\\(t,n\\)\\{var i=(?<f>${W})\\(${W}\\(t\\),n\\);if\\(null==i\\)return ${W};var r=)i(?=,e=t\\.${O},)`);
-    const fn = rel && one('relation fn', `function ${esc(rel.groups.f)}\\(t,n\\)\\{return ${W}\\(t\\.${W}\\(\\)\\)\\?(?<two>${W})\\([^;{}]*?\\):${W}\\(n,t\\.${W}\\)\\?(?<ally>${W})\\(\\):`);
-    const two = fn && one('two teams', `function ${esc(fn.groups.two)}\\(t,n\\)\\{return ${W}\\(\\),${W}\\(t,n\\)\\?${esc(fn.groups.ally)}\\(\\):(?<enemy>${W})\\(\\)\\}`);
-    // (a mark gets its colour when it's made; each frame after that only its place, unless Legacy Team Colors put the colour there too: then that's kept)
-    const setter = one('colour', `(?<=var e=t\\.${W}\\.${W}\\(\\);e\\.)${W}(?=\\(r\\);var u=t\\.${O},)`);
-    const again = one('mark again', `(?<=else\\{var g=${W}\\(n\\);)(?<set>${W}\\.${W}\\.${W}\\(r\\),)?(?=(?<v>${W})\\.(?<m>${W})\\.${W}\\(s,${W},g\\)\\}\\})`);
     if (missing) return { matches: 0, missing };
-    const { ally } = fn.groups, { enemy } = two.groups;
     const at = (m, x) => [m.index, m[0].length, `(window.__tkHud.radarAt?window.__tkHud.radarAt(${m[0]}${x}):${m[0]})`];
     const skip = each.index + each[0].indexOf(each.groups.skip);
-    const edits = [[skip, each.groups.skip.length, `(window.__tkHud.radarAt?!1:${each.groups.skip})`], at(mid, `,n,t.${own}`), at(born, ''), at(pic, ''),
-      [rel.index, 1, `(window.__tkHud.radarFoe&&window.__tkHud.radarFoe()?i.equals(${ally}())?${enemy}():${ally}():i)`]];
-    if (!again.groups.set) edits.push([again.index, 0, `${again.groups.v}.${again.groups.m}.${setter[0]}(r),`]);
+    const edits = [[skip, each.groups.skip.length, `(window.__tkHud.radarAt?!1:${each.groups.skip})`], at(mid, `,n,t.${own}`), at(born, ''), at(pic, '')];
     for (const [i, n, x] of edits.sort((a, b) => b[0] - a[0])) code = code.slice(0, i) + x + code.slice(i + n);
     return { matches: 1, code: `${code}\n;window.__tkRpRadar=1;` };
   },

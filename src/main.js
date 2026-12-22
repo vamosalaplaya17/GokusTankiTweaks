@@ -22,7 +22,8 @@ const replayWindow = require('./replay-window');
 const replayScripts = require('./replay-script');
 const { setImmediate: yieldToGame } = require('node:timers/promises');
 const replayShelf = require('./replay-shelf');
-const TEST_MODE = process.env.TK_TEST === '1' && !app.isPackaged;
+const { fromSource, buildType } = require('./runtime');
+const TEST_MODE = process.env.TK_TEST === '1' && fromSource;
 
 // A launcher may close its output pipe while Electron is still running. Keep the
 // file log working whether the console write fails immediately or asynchronously.
@@ -128,6 +129,7 @@ const DEFAULT_SETTINGS = {
   hudHideKey: { code: 'KeyV' },                     // in a battle: hides / shows the whole HUD
   friendsKey: { code: 'KeyF' },                     // lobby (main menu, battle list): opens the friends list
   historyKey: { code: 'KeyM' },                     // lobby (main menu, battle list): opens / closes the match history
+  bookmarkKey: { code: 'KeyB', alt: true },
   garageKey: { code: 'KeyG' },                      // lobby (main menu, battle list): opens the garage
   accountsKey: { code: 'F2' },                      // opens / closes the account switcher (0.2.18)
   copyLinkKey: { code: 'KeyC', ctrl: true },         // battle list: the selected battle's Copy link
@@ -363,7 +365,7 @@ function freshProfile(key, name, from, game) {
 const SHARE_PARTS = [
   { id: 'hud', label: 'HUD layouts', keys: ['custom', 'preset', 'presets', 'odFormat', 'toolbar', 'hudWheel'] },
   { id: 'features', label: 'Tanki Tweaks switches', game: /^display_battles_as_cards$/ },
-  { id: 'keys', label: 'Tanki Tweaks keys', keys: ['menuKeys', 'spotifyKey', 'spotifyPrevKey', 'spotifyToggleKey', 'spotifyNextKey', 'searchKey', 'presetsKey', 'hudWheelKey', 'hudHideKey', 'friendsKey', 'garageKey', 'historyKey', 'copyLinkKey', 'accountsKey'] },
+  { id: 'keys', label: 'Tanki Tweaks keys', keys: ['menuKeys', 'spotifyKey', 'spotifyPrevKey', 'spotifyToggleKey', 'spotifyNextKey', 'searchKey', 'presetsKey', 'hudWheelKey', 'hudHideKey', 'friendsKey', 'garageKey', 'historyKey', 'bookmarkKey', 'copyLinkKey', 'accountsKey'] },
   { id: 'battlePresets', label: 'Battle presets', keys: ['battlePresets'] },
   { id: 'gBattle', label: 'Game: battle', game: /^settings\.battle\./ },
   { id: 'gControl', label: 'Game: controls', game: /^(settings\.control\.|keys\.)/ },
@@ -797,7 +799,7 @@ const assetsSent = new Map(); // webContents id -> last count sent
  * Testing, source only: TK_FAKE_ASSETS=1 shows "Downloading assets" without a slow line (a throttled line kept the game
  * from loading at all): from 8 s after the start, 40 files counting down to 0 over 30 s.
  */
-const FAKE_ASSETS_AT = process.env.TK_FAKE_ASSETS && !app.isPackaged ? Date.now() + 8000 : 0;
+const FAKE_ASSETS_AT = process.env.TK_FAKE_ASSETS && fromSource ? Date.now() + 8000 : 0;
 function fakeAssets(now) {
   if (!FAKE_ASSETS_AT || now < FAKE_ASSETS_AT) return 0;
   const left = 1 - (now - FAKE_ASSETS_AT) / 30000;
@@ -917,7 +919,7 @@ ipcMain.on('tk:open-profile', (event, url) => {
  * so F5 picks up a changed part. An installed client has it built in.
  */
 function pageBuild() {
-  if (app.isPackaged) return;
+  if (!fromSource) return;
   try { if (require('../scripts/build-preload.js').build()) log('page script built from src/page'); } catch (err) { log('page script build failed:', String(err)); }
 }
 
@@ -1007,7 +1009,7 @@ function createWindow(acc = null) {
     win.setFullScreen(false);
   });
   // (npm run players [-- 12v8], source only: made-up players in Tab and on the end screen of a battle you're alone in)
-  if (!app.isPackaged && process.argv.includes('--players')) {
+  if (fromSource && process.argv.includes('--players')) {
     contents.on('dom-ready', () => {
       if (!isTankiSite(contents.getURL())) return;
       contents.executeJavaScript(require('../scripts/fake-players.js').code(process.argv.slice(1))).catch((err) => log('made-up players:', String(err)));
@@ -1794,6 +1796,21 @@ ipcMain.on('tk:replay-data', (e, d) => {
     else e.sender.send('tk:replay-failed', d.key, 'write', false);
   }
 });
+// One sequence for every account and replay folder. Reserve the number before
+// acknowledging the press, even if a Manual recording is later discarded.
+function nextBookmarkNumber() {
+  const file = path.join(replayRoot(), 'replay-bookmark-counter.json');
+  const n = (disk.read(file, x => Number.isSafeInteger(x) && x >= 0) || 0) + 1;
+  disk.write(file, JSON.stringify(n), { bak: true });
+  return n;
+}
+ipcMain.handle('tk:replay-bookmark', (e, key, elapsed) => {
+  if (!fromGame(e)) return null;
+  const s = settingsFor(e.sender);
+  if (s.matchHistory === false || replayModeOf(s) === 'never') return null;
+  try { return replays.bookmark(e.sender.id, key, elapsed, nextBookmarkNumber); }
+  catch (err) { log('replay: could not number bookmark', String(err)); return null; }
+});
 ipcMain.handle('tk:replay-info', (e) => (fromGame(e) ? replays.info() : null));
 // Manual (0.3.1): the recordings waiting for Keep / Discard, with their battle's map and mode (the notice after the battle)
 ipcMain.handle('tk:replay-pending', (e) => {
@@ -1802,7 +1819,7 @@ ipcMain.handle('tk:replay-pending', (e) => {
   return replays.pending(e.sender.id).map((p) => {
     const x = hist.find((h) => h && h.key === p.key) || {};
     const duration = Number.isFinite(x.start) && Number.isFinite(x.end) && x.end >= x.start ? x.end - x.start : null;
-    return { key: p.key, map: String(x.map || '').slice(0, 60), mode: String(x.mode || '').slice(0, 12), duration };
+    return { key: p.key, map: String(x.map || '').slice(0, 60), mode: String(x.mode || '').slice(0, 12), duration, bookmarks: p.bookmarks || 0 };
   });
 });
 // (the end screen's button and the notice: how = 'keep' / 'undo' / 'drop' -> 'kept' / 'waits' / 'gone' / 'later')
@@ -2168,13 +2185,12 @@ ipcMain.handle('tk:feedback-send', async (e, d) => {
     const s = (v, n = 60) => String(v == null ? '' : v).replace(/[`*_~|>]/g, '').slice(0, n) || '?';
     const rep = patchReports.get(e.sender.id) || [];
     const failed = rep.filter((p) => !p.ok).map((p) => p.id);
-    const how = app.isPackaged ? (process.env.PORTABLE_EXECUTABLE_DIR ? 'portable' : 'installed') : 'source';
     // (Windows 11 still says "10.0": from build 22000 on it is 11)
     const [maj, , build] = require('os').release().split('.').map(Number);
     const win = maj === 10 && build >= 22000 ? `11 (build ${build})` : maj === 10 ? `10 (build ${build})` : require('os').release();
     const scale = Number(d.details.scale);
     details = {
-      version: `${app.getVersion()} (${how})`, windows: win,
+      version: `${app.getVersion()} (${buildType})`, windows: win,
       patches: !rep.length ? '⚠️ not patched' : failed.length ? `⚠️ ${rep.length - failed.length}/${rep.length}\n${failed.join(', ').slice(0, 300)}` : `✅ ${rep.length}/${rep.length}`,
       screen: s(d.details.where), window: s(d.details.window, 20).replace('x', '×'),
       display: `${s(d.details.screen, 20).replace('x', '×')}${scale > 0 ? ` at ${Math.round(scale * 100)}%` : ''}`,
@@ -2227,14 +2243,38 @@ ipcMain.handle('tk:snap', async (e) => {
     return img.resize({ width: Math.max(1, Math.round(width / 2)), quality: 'good' }).toJPEG(80);
   } catch { return null; }
 });
-// The end screen's screenshot button (0.2.25, his wish): the window as it is now, as a PNG in Pictures\Goku's Tanki Tweaks
+async function resultsShot(contents, frame) {
+  if (frame) {
+    // On a static or obscured window the first read can still return the frame with the buttons.
+    // Request just one pixel to wake the compositor and give it time to present the clean frame.
+    await contents.capturePage({ x: 0, y: 0, width: 1, height: 1 });
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  const img = await contents.capturePage();
+  if (img.isEmpty() || !frame) return img;
+  // Up to 25% closer, leaving 3% on each side of large panels. Keep the original pixel dimensions.
+  const { left, top, right, bottom } = frame;
+  if (![left, top, right, bottom].every(n => Number.isFinite(n) && n >= 0 && n <= 1) || left >= right || top >= bottom) return img;
+  const fraction = Math.max(1 / 1.25, (right - left) / .94, (bottom - top) / .94);
+  if (fraction >= 1) return img;
+  const { width, height } = img.getSize();
+  const w = Math.ceil(width * fraction), h = Math.ceil(height * fraction);
+  const x = Math.max(0, Math.min(width - w, Math.round(((left + right) * width - w) / 2)));
+  const y = Math.max(0, Math.min(height - h, Math.round(((top + bottom) * height - h) / 2)));
+  try {
+    const zoomed = img.crop({ x, y, width: w, height: h }).resize({ width, height, quality: 'best' });
+    if (!zoomed.isEmpty()) return zoomed;
+  } catch (err) { log('screenshot framing failed:', String(err)); }
+  return img;
+}
+// The end screen's screenshot button (0.2.25, his wish): a PNG in Pictures\Goku's Tanki Tweaks
 // (the page names it: battle and time; anything a file name can't hold taken out). Answer { file } or null.
 const shotDir = () => path.join(app.getPath('pictures'), "Goku's Tanki Tweaks");
-ipcMain.handle('tk:shot', async (e, name) => {
+ipcMain.handle('tk:shot', async (e, name, frame) => {
   if (!fromGame(e)) return null;
   try {
-    const img = await e.sender.capturePage();
-    if (!img.getSize().width) return null;
+    const img = await resultsShot(e.sender, frame);
+    if (img.isEmpty()) return null;
     // (a small one for the page's card at once: writing the PNG takes a moment)
     e.sender.send('tk:shot-taken', `data:image/jpeg;base64,${img.resize({ width: 240, quality: 'good' }).toJPEG(85).toString('base64')}`);
     const base = String(name || '').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100) || 'Tanki';

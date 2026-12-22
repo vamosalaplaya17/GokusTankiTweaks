@@ -12,7 +12,7 @@ function forgetMenuCopy() {
   menuCopy.node = menuCopy.source = null;
   menuCopy.scroll = [];
 }
-// In a battle the router replaces the list inside canvasContainer. Take just that screen before Friends or Invite friends.
+// In a battle the router replaces the list inside canvasContainer. Take just that screen before Friends, Invite or Clan.
 function battleListCopy() {
   if (settings.settingsOverlay === false) return;
   if (!hud._blOn) { menuCopyOnHome(); return; }
@@ -20,6 +20,25 @@ function battleListCopy() {
     const list = document.querySelector('.BattleComponentStyle-canvasContainer :is(.ProBattlesComponentStyle-battlesContainer, .ProBattlesComponentStyle-scrollBattlePick, [data-tk-lfstrip])');
     if (list) menuCopyTake('battleList', list);
   } catch (err) { hud.warn('panel: battle list copy', err); }
+}
+function battleListSelection() {
+  const nav = window.__tkNav;
+  if (!nav?.selected || !nav.allBattles) return;
+  try {
+    const store = lobbyStore();
+    const pick = store && nav.allBattles(store)?.find(b => nav.selected(store, b.battle));
+    if (pick) return { store, id:pick.battle };
+  } catch (e) { /* the list can disappear while opening the panel */ }
+}
+// Mount under the still-live list before the game sends the clan request.
+// The list and the clan can be absent at the same time for several frames.
+function battleClanCopy(visit) {
+  // Returning to the selected battle also works with the visual overlay disabled.
+  visit.pick = battleListSelection();
+  if (settings.settingsOverlay === false) return;
+  battleListCopy();
+  const layer = menuCopy.kind === 'battleList' && menuCopy.source?.closest('.BattleComponentStyle-canvasContainer > div');
+  if (layer?.isConnected) visit.host = menuCopyShow('battleList', layer);
 }
 function menuCopyTake(kind = 'menu', from = null) {
   // (from: an element of the screen to copy (the battle list); else the main menu)
@@ -39,7 +58,7 @@ function menuCopyTake(kind = 'menu', from = null) {
   }
   const cell = accFullscreenCell();
   const bar = cell && topBarOf(cell);
-  if (bar && scr.contains(bar)) {
+  if (bar && scr.contains(bar) && !(kind === 'battleList' && hud._blClan)) {
     let c = copy;
     const path = [];
     for (let e = bar; e && e !== scr; e = e.parentElement) path.unshift([...e.parentElement.children].indexOf(e));
@@ -67,16 +86,7 @@ function menuCopyTake(kind = 'menu', from = null) {
   wrap.append(app);
   // Friends can clear the selected card while switching between List and Requests.
   // Tie the selection to this snapshot so it cannot survive the panel that used it.
-  if (kind === 'battleList') {
-    const nav = window.__tkNav;
-    if (nav?.selected && nav.allBattles) {
-      try {
-        const store = lobbyStore();
-        const pick = store && nav.allBattles(store)?.find(b => nav.selected(store, b.battle));
-        if (pick) wrap._tkSelection = { store, id: pick.battle };
-      } catch (e) { /* the list can disappear while opening the panel */ }
-    }
-  }
+  if (kind === 'battleList' && !hud._blClan) wrap._tkSelection = battleListSelection();
   // (the client's own main menu parts lie outside the game's screen, fixed on the page: the visible ones copied too)
   // (not the TWEAKED board: it hangs on the logo, which is in the top bar, not copied)
   // (and the battle list's PRESETS button, his find)
@@ -116,12 +126,65 @@ function menuCopyShow(kind = 'menu', layer = null) {
   try { sheet.replaceSync(css.join('\n')); } catch (e) { /* the copy without them */ }
   host.shadowRoot.adoptedStyleSheets = [sheet];
   host.shadowRoot.replaceChildren(menuCopy.node);
-  host.setAttribute('data-tk-for', kind);
+  host.setAttribute('data-tk-for', layer && hud._blClan ? 'clan' : kind);
   for (const [el, top] of menuCopy.scroll) el.scrollTop = top;
   forgetMenuCopy();
+  return host;
 }
-// The preview row holds Copy link first and Invite friends last. Capture the click before the game replaces the list.
+// Cold open uses GoToWithLoader. A warm open can show cached Info immediately,
+// then empty the entire column while the server refreshes it. Keep those rows
+// visible but inert until the game repopulates the same column.
+function waitForClanLoader() {
+  const selector = '.LobbyLoaderComponentStyle-container';
+  if (document.querySelector(selector)) return;
+  let loader, column, hold, reveal;
+  const revealLoader = () => {
+    loader?.style.removeProperty('opacity');
+    if (loader && hud._clanLoader === loader) hud._clanLoader = null;
+  };
+  const finish = () => {
+    watch.disconnect();
+    hold?.remove();
+    revealLoader();
+    clearTimeout(timeout);
+    clearTimeout(reveal);
+  };
+  const watch = new MutationObserver(records => {
+    if (!column) {
+      if (!loader && (loader = document.querySelector(selector))) {
+        loader.style.setProperty('opacity', '0', 'important');
+        // Home is still painted under this input shield until Clan mounts.
+        if (document.querySelector(`.${MS}playButtonContainer`)) hud._clanLoader = loader;
+        reveal = setTimeout(revealLoader, 600);
+      }
+      column = document.querySelector('.ClanInfoComponentStyle-horizontalWrapperClan')?.parentElement;
+      if (!column) return;
+      watch.disconnect();
+      watch.observe(column, { childList: true });
+    }
+    if (!column.isConnected || gameScreen(lobbyStore()) !== 'Lobby.Clans.Info') return finish();
+    if (hold) {
+      if (column.childElementCount > 1 || !hold.isConnected) finish();
+      return;
+    }
+    if (column.childElementCount) return;
+    const removed = records.flatMap(r => [...r.removedNodes]);
+    if (!removed.some(n => n.matches?.('.ClanInfoComponentStyle-horizontalWrapperClan'))) return;
+    hold = document.createElement('div');
+    hold.inert = true;
+    hold.style.display = 'contents';
+    for (const n of removed) hold.append(n.cloneNode(true));
+    column.append(hold);
+  });
+  watch.observe(document, { childList: true, subtree: true });
+  // Stop watching even if the request fails or the player leaves Home.
+  const timeout = setTimeout(finish, 2000);
+}
+// Capture the click before the game replaces the list. The copied strip button
+// forwards its click to the real footer button.
 document.addEventListener('click', (e) => {
+  const clan = e.target.closest?.('.FooterComponentStyle-clanButton');
+  if (clan && !clan.closest('[data-tk-lfstrip]')) waitForClanLoader();
   if (hud._blOn && e.target.closest?.('.BattleInfoComponentStyle-invite > :last-child:not(:first-child)')) battleListCopy();
 }, true);
 document.addEventListener('pointerdown', (e) => {
@@ -172,13 +235,23 @@ new MutationObserver(records => {
   if (options || document.querySelector(PANEL_PARTS)) {
     try { settingsOverlay(); } catch (err) { hud.warn('panel overlay', err); }
   }
-  if (behind && !behind.parentElement?.querySelector(FRIEND_LISTS)) behind.remove();
+  // Info and Members replace the content below the same clan header. Retain the
+  // original copy even if the whole header disappears for a render between tabs.
+  const clanCopy = hud._blClan?.host;
+  if (clanCopy) {
+    const canvas = document.querySelector('.BattleComponentStyle-canvasContainer');
+    const header = canvas?.querySelector('.BreadcrumbsComponentStyle-headerContainer');
+    const layer = header?.closest('.BattleComponentStyle-canvasContainer > div');
+    if (canvas && (clanCopy.parentElement !== canvas || (layer && clanCopy.nextElementSibling !== layer))) {
+      canvas.insertBefore(clanCopy, layer || null);
+    }
+  } else if (behind && !behind.parentElement?.querySelector(FRIEND_LISTS)) behind.remove();
   if (menu && !options && !document.querySelector(FRIEND_LISTS)) menu.remove();
   // Drop an unconsumed list when returning to the battle, after the new panel has had a chance to use it.
-  if (menuCopy.kind === 'battleList' && menuCopy.node && !hud._blOn && document.querySelector('.BattleHudComponentStyle-hudContainer')) forgetMenuCopy();
+  if (menuCopy.kind === 'battleList' && menuCopy.node && !hud._blOn && !hud._blClan && document.querySelector('.BattleHudComponentStyle-hudContainer')) forgetMenuCopy();
   // (the battle extras under a panel / the settings / the pause menu the moment it shows, before it's drawn: from the 150 ms
   // tick only they stayed bright on top for a moment, his find)
-  if (document.querySelector('[data-tk-behind]') || document.querySelector('.BattleComponentStyle-canvasContainer :is([data-tk-panel], ' + SET_BLOCK + '), #modal-root [class*="BattlePauseMenuComponentStyle-"]')) { try { battleExtrasPlace(); } catch (err) { /* the tick */ } }
+  if (hud._blClan || document.querySelector('[data-tk-behind]') || document.querySelector('.BattleComponentStyle-canvasContainer :is([data-tk-panel], ' + SET_BLOCK + '), #modal-root [class*="BattlePauseMenuComponentStyle-"]')) { try { battleExtrasPlace(); } catch (err) { /* the tick */ } }
   if (invHistory.tab || document.querySelector(FRIEND_LISTS)) {
     try { invHistoryTabs(); } catch (err) { hud.warn('invitation history', err); }
   }
@@ -189,6 +262,23 @@ new MutationObserver(records => {
   if (document.querySelector(INV_BOX) || invCard.el) { try { inviteBox(); } catch (err) { /* next change */ } } else if (document.querySelector('[data-tk-invmenu=""]')) document.querySelectorAll('[data-tk-invmenu=""]').forEach((x) => x.remove()); // (an invitation's menu only: not the match history's)
   else if (document.querySelector(SET_BLOCK)) { try { profileManagerAhead(); } catch (err) { /* built when shown */ } }
 }).observe(document, { childList: true, subtree: true });
+// Members spans the window. Measure its visible rows, including the painted
+// padding. Only the bare column or one of its wrappers counts as outside.
+document.addEventListener('click', (e) => {
+  if (e.button !== 0 || !e.target.closest || e.defaultPrevented) return;
+  const card = document.querySelector('.ClanInfoComponentStyle-containerParametersClan, .FriendListComponentStyle-containerMembers');
+  if (!card || !e.target.contains(card) || card.closest('[inert]') || !card.firstElementChild) return;
+  if (!/^Lobby\.Clans\.(Info|Members)$/.test(gameScreen(lobbyStore())) || document.querySelector('#modal-root')?.innerText.trim()) return;
+  const first = card.firstElementChild.getBoundingClientRect(), last = card.lastElementChild.getBoundingClientRect();
+  const pad = -parseFloat(getComputedStyle(card, '::after').marginLeft) || 0;
+  if (!first.width || e.clientY < first.top - pad) return;
+  if (e.clientX >= first.left - pad && e.clientX <= first.right + pad && e.clientY <= last.bottom + pad) return;
+  const kind = escCloseTarget();
+  if ((kind === 'battleClan' || kind === 'screen') && escClose(kind)) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}, true);
 // (a panel screen (Invitations, friends list): a click beside its card (on its own screen, not the top bar, not on anything
 // else of the screen's own, as its tabs) = back: Invitations its Back button, the friends list the game's back (in a
 // battle: Esc, as there)

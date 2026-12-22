@@ -119,13 +119,15 @@ test('skip, download, ready: the 10-minute checks leave a downloaded update alon
   } finally { u.s.cleanup(); }
 });
 
-test('the source (npm start) and the portable version never check', async () => {
-  const s = load('src/updater.js', { packaged: false, env: { TK_FAKE_UPDATE: '' } });
-  try {
-    s.exports.register(s.fake.electron.ipcMain, () => {}, () => true);
-    s.exports.start();
-    assert.equal(s.send('tk:update-state', s.page(1)).status, 'source');
-  } finally { s.cleanup(); }
+test('source including a named Medal runtime and the portable version never check', async () => {
+  for (const runtime of [{ packaged: false }, { packaged: true, defaultApp: true }]) {
+    const s = load('src/updater.js', { ...runtime, env: { TK_FAKE_UPDATE: '' } });
+    try {
+      s.exports.register(s.fake.electron.ipcMain, () => {}, () => true);
+      s.exports.start();
+      assert.equal(s.send('tk:update-state', s.page(1)).status, 'source');
+    } finally { s.cleanup(); }
+  }
   const p = load('src/updater.js', { packaged: true, env: { PORTABLE_EXECUTABLE_DIR: 'C:\\x' } });
   try {
     p.exports.register(p.fake.electron.ipcMain, () => {}, () => true);

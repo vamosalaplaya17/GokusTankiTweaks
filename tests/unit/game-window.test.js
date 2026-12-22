@@ -66,8 +66,9 @@ async function client() {
   let s = null;
   const errors = [];
   class Win extends EventEmitter {
-    constructor() {
+    constructor({ title }) {
       super();
+      this.title = title;
       this.gone = false;
       const wc = this.webContents = new EventEmitter();
       const alive = () => { if (this.gone) throw new TypeError('Object has been destroyed'); };
@@ -83,6 +84,9 @@ async function client() {
       wins.push(this);
       s.app('web-contents-created', {}, wc);
     }
+    getTitle() { return this.title; }
+    setTitle(title) { this.title = title; }
+    flashFrame() {}
     isDestroyed() { return this.gone; } isVisible() { return true; } isFocused() { return true; } isMinimized() { return false; } isFullScreen() { return false; } setFullScreen() {}
     static getAllWindows() { return wins.filter((w) => !w.gone); } static fromWebContents(wc) { return wins.find((w) => w.webContents.id === wc.id) || null; } static getFocusedWindow() { return null; }
   }
@@ -103,6 +107,25 @@ async function client() {
   const answers = () => wc.debugger.cmds.filter(([m]) => m !== 'Fetch.enable').map(([m, id]) => `${m.replace('Fetch.', '')} ${id}`);
   return { s, win, wc, nav, key, flush, fetches, errors, answers, report: () => s.fns.patchReports.get(wc.id) || [], send: (ch, v) => s.send(ch, s.page(wc.id), v) };
 }
+
+test('only the main window keeps the exact Medal title when accounts change focus', async () => {
+  const { s, win, wc } = await client();
+  try {
+    const other = s.fns.createWindow({ key: 'second', name: 'Two' });
+    const second = other.webContents;
+    await wait(() => second.loaded.length, 'the second game page');
+    for (const focused of [other, win, other]) {
+      s.app('browser-window-focus', {}, focused);
+      let blocked = false;
+      focused.emit('page-title-updated', { preventDefault() { blocked = true; } }, 'Tanki Online');
+      assert.ok(blocked);
+      assert.equal(win.getTitle(), 'Tanki Online');
+      assert.equal(other.getTitle(), 'Tanki Online – Two');
+      assert.equal(win.webContents, wc);
+      assert.equal(other.webContents, second);
+    }
+  } finally { s.cleanup(); }
+});
 
 test('replay shortcuts use the game bindings but send notes and F9 only to the replay', async () => {
   const { s, win, wc } = await client();

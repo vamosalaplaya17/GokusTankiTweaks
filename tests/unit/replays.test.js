@@ -622,6 +622,65 @@ test('main.js: only from the game\'s page, the replay goes with its match histor
   } finally { s.cleanup(); }
 });
 
+test('battle bookmark numbers are shared across windows and restarts, including discarded recordings', async () => {
+  const s = load('src/main.js');
+  const start = (app, page, key) => {
+    app.send('tk:history-put', page, { key, start: 1, map: 'Sandbox' });
+    app.send('tk:replay-data', page, { key, first: true, at: 1, from: 1000, end: 10000, bytes: new Uint8Array(100) });
+  };
+  try {
+    const a = s.page(1), b = s.page(2);
+    const mark = (p, key, ms = 4567) => s.invoke('tk:replay-bookmark', p, key, ms);
+    assert.equal(await mark(a, KEY), null);
+    s.send('tk:settings-set', a, { replayMode: 'always' });
+    start(s, a, KEY);
+    start(s, b, KEY2);
+    assert.equal(await mark(s.page(1, 'https://example.com/'), KEY), null);
+    assert.equal(await mark(a, KEY2), null);
+    assert.equal(await mark(a, KEY, -1), null);
+    assert.deepEqual(await Promise.all([mark(a, KEY), mark(b, KEY2)]), [1, 2]);
+    s.send('tk:settings-set', a, { replayMode: 'never' });
+    assert.equal(await mark(a, KEY), null);
+    s.send('tk:settings-set', a, { replayMode: 'manual' });
+    assert.equal(await mark(a, KEY, 6789), 3);
+    s.send('tk:replay-data', a, { key: KEY, over: true, bytes: new Uint8Array() });
+    assert.equal(await mark(a, KEY), null);
+    assert.equal(await s.invoke('tk:replay-keep', a, KEY, 'drop'), 'gone');
+    s.app('will-quit');
+    const restart = load('src/main.js', { dir: s.dir });
+    try {
+      const pg = restart.page(1);
+      restart.send('tk:settings-set', pg, { replayMode: 'always' });
+      start(restart, pg, KEY);
+      assert.equal(await restart.invoke('tk:replay-bookmark', pg, KEY, 2000), 4);
+    } finally { restart.app('will-quit'); restart.cleanup(); }
+  } finally { s.cleanup(); }
+});
+
+test('battle bookmarks respect the saved moment limit and stop after a write failure', t => {
+  const dir = tmp(), errors = [];
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let number = 0, full = false;
+  const next = () => ++number;
+  const store = shelf(dir, { failed: (...args) => errors.push(args), write(...args) {
+    if (full) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    return fs.writeSync(...args);
+  } });
+  const start = key => store.data(1, { key, first: true, at: 1, from: 1, end: 10000, bytes: new Uint8Array(100) });
+  start(KEY);
+  for (let i = 0; i < 100; i++) assert.equal(store.bookmark(1, KEY, i, next), i + 1);
+  assert.equal(store.bookmark(1, KEY, 120, next), 'full');
+  assert.equal(number, 100);
+  start(KEY2);
+  assert.equal(R.metaOf(store.byName(KEY)).meta.bookmarks.length, 100);
+  full = true;
+  assert.equal(store.bookmark(1, KEY2, 100, next), null);
+  assert.equal(store.bookmark(1, KEY2, 200, next), null);
+  assert.deepEqual(errors, [[1, KEY2, 'full', true]]);
+  full = false;
+  store.finish(1);
+});
+
 test('a missing recorder warns once per active round, never in the lobby or with recording off', () => {
   const rec = recorder();
   delete rec.window.__tkRec;

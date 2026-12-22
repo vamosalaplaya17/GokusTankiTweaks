@@ -261,7 +261,50 @@ html[data-tk-setov] #app-root:has([data-tk-panel]) > canvas:not(#tankPreviewCanv
 html[data-tk-setov] body:has([data-tk-panel]):not(:has(.BattleComponentStyle-canvasContainer [data-tk-panel])) #tk-menucopy[data-tk-for="menu"] { display: block; }
 /* Keep the list above the battle canvas. Isolate the preview and tabs so they can't paint over the panel. */
 #tk-battlelistcopy { display: none; position: absolute; inset: 0; isolation: isolate; overflow: hidden; background: #000; pointer-events: none; }
-html[data-tk-setov] .BattleComponentStyle-canvasContainer:has([data-tk-panel]) > #tk-battlelistcopy { display: block; }
+html[data-tk-setov] .BattleComponentStyle-canvasContainer:has([data-tk-panel]) > #tk-battlelistcopy,
+html[data-tk-setov] #tk-battlelistcopy[data-tk-for="clan"] { display: block; }
+/* Keep the snapshot laid out for scroll restoration. Hide it while the real list is visible. */
+.BattleComponentStyle-canvasContainer:has(.ProBattlesComponentStyle-battlesContainer, .ProBattlesComponentStyle-scrollBattlePick) > #tk-battlelistcopy[data-tk-for="clan"] { visibility: hidden; }
+html[data-tk-setov] #tk-battlelistcopy[data-tk-clan-open] + div:has(.BreadcrumbsComponentStyle-headerContainer) {
+  background: transparent !important; backdrop-filter: blur(.75em) brightness(.55) saturate(.9);
+}
+/* The game changes only Info's outer margin on short screens. Members
+   also adds a second margin above its search row. */
+html[data-tk-setov] #tk-battlelistcopy[data-tk-clan-open] + div
+  :is(.ClanInfoComponentStyle-horizontalWrapperClan, .FriendListComponentStyle-containerMembers) {
+  margin-top: .625em !important;
+}
+html[data-tk-setov] #tk-battlelistcopy[data-tk-clan-open] + div
+  :is(.ClanInfoComponentStyle-containerParametersClan, .FriendListComponentStyle-containerMembers) {
+  --tk-clan-pad: .7em;
+  position: relative; isolation: isolate;
+  & > :first-child { anchor-name: --tk-clan-head; margin-top: var(--tk-clan-pad) !important; }
+  & > :last-child:not(:first-child) { anchor-name: --tk-clan-end; }
+  &::after {
+    content: ""; position: absolute; z-index: -1; pointer-events: none;
+    top: anchor(--tk-clan-head top, 0px); bottom: anchor(--tk-clan-end bottom, 0px);
+    left: anchor(--tk-clan-head left, 0px); right: anchor(--tk-clan-head right, 0px);
+    margin: calc(-1 * var(--tk-clan-pad)); border-radius: .9em;
+    background: #101419; border: 1px solid rgba(255,255,255,.1); box-shadow: 0 1.5em 4.5em rgba(0,0,0,.55);
+  }
+  & > :is(.ClanHeaderComponentStyle-blockInform, .ClanInfoComponentStyle-messageClan) { border-radius: .45em; }
+}
+/* The native Members table extends 1.125em past the search row for its
+   scrollbar. Reserve that space inside the card and keep column edges aligned. */
+html[data-tk-setov] #tk-battlelistcopy[data-tk-clan-open] + div
+  .FriendListComponentStyle-containerMembers > .TableComponentStyle-table {
+  & > .TableComponentStyle-tBody { width: 71.25em !important; }
+  & > thead, & > thead > tr, & > tbody tr { width: calc(71.25em - 1.125em) !important; }
+}
+html[data-tk-setov] #tk-battlelistcopy[data-tk-return] + div:has(.BreadcrumbsComponentStyle-headerContainer) {
+  visibility: hidden; pointer-events: none;
+}
+html[data-tk-setov] #tk-battlelistcopy[data-tk-return]::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 1.6em; height: 1.6em;
+  border: .2em solid #ffffff45; border-top-color: white; border-radius: 50%; z-index: 9999;
+  opacity: 0; animation: tk-list-load .75s linear .15s infinite;
+}
+@keyframes tk-list-load { from { opacity: 1; transform: translate(-50%, -50%); } to { opacity: 1; transform: translate(-50%, -50%) rotate(1turn); } }
 /* (the card: a layer behind the block's contents, measured from them (panelMeasure: --tk-pl / -pt / -pw / -ph); the game's
    block keeps its own sizes: padding on it squeezed Invitations (rows cut off, INVITE outside), and the friends list's
    column is centred by its size) */

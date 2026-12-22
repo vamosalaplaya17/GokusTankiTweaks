@@ -747,6 +747,7 @@ function railHealth(list, me) {
     return s;
   };
   const s = run();
+  s.shots = shots; // Also keep the shooter and firing time for playback corrections.
   s.ok = s.good >= 3 && s.bad * 50 <= s.good;
   const who = [...shots.keys()].filter((id) => id !== mine && tanks.has(id)), all = who.flatMap((id) => shots.get(id)), n = who.map((id) => shots.get(id).length);
   s.guns = { ids: who.map((id) => { const v = BigInt(`0x${id}`); return [v, v >> 32n].map((y) => Number(BigInt.asIntN(32, y))).join(); }), at: Uint32Array.from([0, ...n.map(((sum) => (x) => (sum += x))(0))]),
@@ -874,16 +875,51 @@ function steady(l, adaptive = false) {
   return taken;
 }
 
+// A remote turret can sit centred for a second, then catch up in a series of
+// huge steps (over 120 degrees in 160 ms). Spread just this correction over
+// the nearby held poses. Work in unwrapped angles to keep the direction.
+function paceGun(l, angle, shots) {
+  const near = i => l[i][0] > l[i - 1][0] && l[i][0] - l[i - 1][0] < STEADY.hold;
+  for (let i = 1; i < l.length; i++) {
+    if (Math.abs(angle[i] - angle[i - 1]) < 0.16 || Math.abs(l[i - 1][8]) > 0.04 || !near(i)) continue;
+    const start = l[i - 1][0], base = angle[i - 1];
+    let b = i;
+    while (b + 1 < l.length && near(b + 1) && l[b + 1][0] <= start + 160) b++;
+    if (Math.abs(angle[b] - base) < 0.85) continue;
+    // Let the catch-up settle, stopping at a reversal or a new turn.
+    const sign = Math.sign(angle[b] - base);
+    while (b + 1 < l.length && near(b + 1) && l[b + 1][0] <= start + 350 && sign * (angle[b + 1] - angle[b]) >= -0.01) b++;
+    const target = angle[b], half = Math.min(1100, Math.abs(target - base) * 350);
+    let a = i - 1;
+    while (a > 0 && near(a) && l[a - 1][0] >= start - half && Math.abs(angle[a - 1] - base) < 0.04) a--;
+    if (start - l[a][0] < 250) continue;
+    while (b + 1 < l.length && near(b + 1) && l[b + 1][0] <= start + half + 150 && Math.abs(angle[b + 1] - target) < 0.08) b++;
+    // Leave the samples used to interpolate an actual shot untouched.
+    if (shots?.some(([ms, kind]) => kind === 2 && ms >= l[a][0] - STEADY.hold && ms <= l[b][0] + STEADY.hold)) continue;
+    const dt = l[b][0] - l[a][0], turn = angle[b] - angle[a];
+    for (let j = a + 1; j < b; j++) {
+      // Constant speed with a short acceleration and braking ramp.
+      const u = (l[j][0] - l[a][0]) / dt, ramp = 0.15;
+      const x = u < ramp ? u * u / (2 * ramp) : u > 1 - ramp ? 1 - ramp - (1 - u) ** 2 / (2 * ramp) : u - ramp / 2;
+      const next = angle[a] + turn * x / (1 - ramp);
+      l[j][8] += next - angle[j];
+      angle[j] = next;
+    }
+    i = b;
+  }
+}
+
 // Average the turret over equal time before and after each pose. Weight by elapsed
 // time, since fast turns have many more recorded samples than steady movement.
 // Keep short isolated reactions and the endpoints at gaps and life changes intact.
-function settleGun(l) {
+function settleGun(l, shots) {
   const tau = 2 * Math.PI, radius = 45;
   const angle = new Float64Array(l.length);
   for (let i = 1; i < l.length; i++) {
     const delta = l[i][8] - l[i - 1][8];
     angle[i] = angle[i - 1] + delta - tau * Math.round(delta / tau);
   }
+  paceGun(l, angle, shots);
   for (let i = 1; i + 1 < l.length; i++) {
     const start = l[i][0] - radius, end = l[i][0] + radius;
     let a = i, b = i;
@@ -932,7 +968,7 @@ function lostWays(l, died = []) {
  * -> [[ms, x y z, rotation w x y z, turret, barrel]]. -> { ids ("low,high"), at (at[i] .. at[i + 1] = its samples), ms, v (9 each, like tank), cutAt, cuts (ms: it was
  * killed / came back, or the recorder's game lost its way there: lostWays(); cutAt[i] .. cutAt[i + 1]) }; a file without them: no ids. Where a tank has none (dead, far before the first one) the curve through what was sent stays.
  */
-function drawnTanks(by, list, adaptive) {
+function drawnTanks(by, list, adaptive, shots) {
   const ids = [], at = [0], ms = [], v = [], cutAt = [0], cuts = [], died = new Map([...by.keys()].map((k) => [k, []]));
   for (const x of list) if (x.kind === 2 && (x.method === KILLED || x.method === SPAWNED) && died.has(x.obj)) died.get(x.obj).push(x.ms);
   for (const [hex, l] of by) {
@@ -949,7 +985,7 @@ function drawnTanks(by, list, adaptive) {
         while (end < l.length && l[end][0] < cut) end++;
         const life = l.slice(start, end);
         steady(life, true);
-        settleGun(life);
+        settleGun(life, shots.get(hex));
         start = end;
       }
     }
@@ -1247,7 +1283,7 @@ function tape(all, about = {}) {
   const player = whose(meta);
   correctDamage(player.my, rail.indicators, from);
   return { space: new Uint8Array(first.data.subarray(33, 41)), ms: Float64Array.from(ms), kind: Uint8Array.from(kind), light: Uint8Array.from(light), until: Float64Array.from(until), at, bytes: new Uint8Array(Buffer.concat(parts)),
-    adaptive, camMs: Float64Array.from(camMs), cam: Float32Array.from(cam), tankMs: Float64Array.from(way, (x) => x[0]), tank: Float32Array.from(way.flatMap((x) => x.slice(1))), tankCuts: Float64Array.from(tankCuts), reborn: Float64Array.from(reborn, (x) => x[0]), rebornOf: Uint16Array.from(reborn, (x) => x[1]), ways: otherWays(places, adaptive, drawn, from), again: placedAgain(places), kills: fights(list, from), lives: lives(list), marks: highlights(list, me, meta, from), seen: drawnTanks(drawn, list, adaptive), aims: shotAims(list, adaptive ? drawn : null, mine),
+    adaptive, camMs: Float64Array.from(camMs), cam: Float32Array.from(cam), tankMs: Float64Array.from(way, (x) => x[0]), tank: Float32Array.from(way.flatMap((x) => x.slice(1))), tankCuts: Float64Array.from(tankCuts), reborn: Float64Array.from(reborn, (x) => x[0]), rebornOf: Uint16Array.from(reborn, (x) => x[1]), ways: otherWays(places, adaptive, drawn, from), again: placedAgain(places), kills: fights(list, from), lives: lives(list), marks: highlights(list, me, meta, from), seen: drawnTanks(drawn, list, adaptive, rail.shots), aims: shotAims(list, adaptive ? drawn : null, mine),
     zoomMs: Float64Array.from(zoomMs), zoom: Float32Array.from(zoom), fillMs: Float64Array.from(fillMs), fill: Float32Array.from(fill),
     aimMs: Float64Array.from(aimMs), aim: Float32Array.from(aim), dotMs: Float64Array.from(dotMs), dot: Float32Array.from(dot), userMs: Float64Array.from(userMs), user: Float64Array.from(user), fpsMs: Float64Array.from(fpsMs), fps: Float64Array.from(fps), from, end, trim, rail: { ok: rail.ok, says: rail.says, guns: rail.ok ? rail.guns : null }, ...player };
 }
@@ -1268,18 +1304,23 @@ function numbers(my) {
   const some = (o, key) => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).filter(([k, v]) => key.test(k) && Number.isFinite(v)));
   return { ...some(my, /^(dealt|hits|crits|taken|healed|dist)$/), sup: some(my.sup, /^[A-Z_]{1,30}$/), multi: some(my.multi, /^\d{1,2}$/) };
 }
+/** The same signed low/high pair is used by the manager and the running game's tank map. */
+function playerKey(hex) {
+  if (typeof hex !== 'string' || !/^[0-9a-f]{1,16}$/i.test(hex)) return '';
+  const v = BigInt('0x' + hex);
+  return v ? [v, v >> 32n].map(y => Number(BigInt.asIntN(32, y))).join() : '';
+}
 /** Whose eyes: the recorder's id as the game's number ([low, high], null = not in the file), is he in team Alfa, his numbers. */
 function whose(meta) {
   const e = meta.entry && typeof meta.entry === 'object' ? meta.entry : {};
   const p = (Array.isArray(e.players) ? e.players : []).find((x) => x && x.me === true) || {};
-  const id = [p.id, e.acc].find((x) => typeof x === 'string' && /^[0-9a-f]{1,16}$/.test(x));
+  const id = [p.id, e.acc].find((x) => typeof x === 'string' && /^[0-9a-f]{1,16}$/i.test(x));
   const n = id ? BigInt(`0x${id}`) : 0n;
   // (everybody's name, also of those who left before the moment one looks at: the highlights' texts)
   const names = {}, sides = {};
   for (const q of (Array.isArray(e.players) ? e.players : []).slice(0, 100)) {
-    if (!q || typeof q.id !== 'string' || !/^[0-9a-f]{1,16}$/.test(q.id) || typeof q.name !== 'string') continue;
-    const v = BigInt(`0x${q.id}`);
-    const key = [v, v >> 32n].map((y) => Number(BigInt.asIntN(32, y))).join();
+    const key = playerKey(q?.id);
+    if (!key || typeof q.name !== 'string') continue;
     names[key] = q.name.slice(0, 40);
     if (['TEAM_A', 'TEAM_B'].includes(p.team) && ['TEAM_A', 'TEAM_B'].includes(q.team)) sides[key] = q.team === p.team ? 1 : 2;
   }
@@ -1308,4 +1349,4 @@ function maxPeople(list, map) {
   return 0;
 }
 
-module.exports = { lostWays, tape, lives, lifeNeeds, highlights, teamsFull, PEOPLE, MARK, FLAG, GOLD, FINISH, laterRound, ROUND, steady, STEADY, maxPeople, railHealth, frame, LOADED, OWN, SHOTS, FIRE, SHAFT, SCOPE, MOVES, ALIAS, KILLED, SPAWNED };
+module.exports = { playerKey, lostWays, tape, lives, lifeNeeds, highlights, teamsFull, PEOPLE, MARK, FLAG, GOLD, FINISH, laterRound, ROUND, steady, STEADY, maxPeople, railHealth, frame, LOADED, OWN, SHOTS, FIRE, SHAFT, SCOPE, MOVES, ALIAS, KILLED, SPAWNED };

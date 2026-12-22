@@ -104,6 +104,66 @@ function blLoaded(store) {
   try { return !!(window.__tkNav && store && window.__tkNav.loaded(store)); } catch (e) { return false; }
 }
 
+// A foreign clan replaces the list. Native Back can therefore resume the
+// battle. Replace the clan explicitly, keeping the pause session intact.
+// The game's list renderer draws nothing until BattlesSelect is loaded.
+function blReturnFromClan(visit, store) {
+  const nav = window.__tkNav, source = lobbyStore(), start = Date.now();
+  const screen = gameScreen(store);
+  visit.pending = true;
+  const cancel = () => {
+    visit.pending = false;
+    visit.host?.removeAttribute('data-tk-return');
+  };
+  let asked = false;
+  const active = () => window.__tkNav === nav && lobbyStore() === source && nav.inBattle(store) && !hud._accBusy && !endScreenUp();
+  const open = () => {
+    try {
+      if (hud._blClan !== visit || !store || !active() || !/^Lobby\.Clans\./.test(screen) || gameScreen(store) !== screen) {
+        cancel();
+        return;
+      }
+      if (!nav.loaded(store)) {
+        const elapsed = Date.now() - start;
+        if (elapsed >= 10000) {
+          cancel();
+          toast('Battle list did not load. Try Back again.', 3000);
+          return;
+        }
+        // Show the inert list immediately. Keep the real clan mounted until
+        // the live rows are available, or bring it back if loading fails.
+        if (!asked) {
+          asked = true;
+          visit.host?.setAttribute('data-tk-return', '');
+          ipcRenderer.send('tk:log', 'battle clan: requesting the dropped list');
+          nav.request(store);
+        }
+        setTimeout(open, elapsed < 1000 ? 16 : 100);
+        return;
+      }
+      ipcRenderer.send('tk:log', 'battle clan: opening the loaded list');
+      backFromPanel(store, nav, nav.list(false), visit.pick);
+      const list = screenNow(store);
+      setTimeout(() => {
+        cancel();
+        try {
+          if (hud._blClan || !hud._blOn || !active() || screenNow(store) !== list) return;
+          const current = gameScreen(store), loaded = blLoaded(store);
+          const visible = !!document.querySelector('.ProBattlesComponentStyle-battlesContainer, .ProBattlesComponentStyle-scrollBattlePick');
+          ipcRenderer.send('tk:log', `battle clan +1s: ${current}, loaded=${loaded}, list=${visible}`);
+          // A second unload after mounting needs its own request, even if Back had to load the list.
+          if (!loaded && !visible && current === 'Lobby.Battles.List') nav.request(store);
+        } catch (err) { hud.warn('battle list after clan', err); }
+      }, 1000);
+    } catch (err) {
+      cancel();
+      hud.warn('battle clan return', err);
+      toast('Couldn’t open the battle list. Try Back again.', 3000);
+    }
+  };
+  open();
+}
+
 /** A game number that may be a Kotlin Long (two 32-bit halves) as a plain number. */
 function longNum(v) {
   if (typeof v === 'number') return v;
@@ -199,9 +259,11 @@ function goToBattle(store, b) {
   hud._blStore = store;
   hookJoin(store); hookJoin(hud._store);
   try {
+    // Replace Friends. The list itself removes older list entries on mount.
+    const fromFriends = /^Lobby\.Friends\./.test(gameScreen(store));
     store.cas(nav.selectFormat(b.format));
     store.cas(nav.select(b.battle));
-    store.cas(nav.list());
+    store.cas(nav.list(!fromFriends));
   } catch (e) { hud.warn('go to battle', e); }
 }
 

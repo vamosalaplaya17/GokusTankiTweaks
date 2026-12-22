@@ -115,7 +115,7 @@ test('messages: only the game\'s own page is answered (fromGame / profAcct), but
 });
 
 // (the build has only src/ without the page's parts: what an installed client loads must be in there)
-test('the build: every file of ours the client loads is packed; the source-only ones sit behind app.isPackaged', () => {
+test('the build: every file of ours the client loads is packed; the source-only ones sit behind fromSource', () => {
   const files = JSON.parse(read('package.json')).build.files;
   assert.ok(files.includes('src/**/*') && files.includes('package.json'));
   const outside = [];
@@ -125,7 +125,7 @@ test('the build: every file of ours the client loads is packed; the source-only 
       const rel = path.relative(ROOT, file).replace(/\\/g, '/');
       if (rel === 'package.json' || (rel.startsWith('src/') && !rel.startsWith('src/page/'))) continue;
       const before = read('src/' + f).slice(Math.max(0, m.index - 700), m.index);
-      if (!/app\.isPackaged/.test(before)) outside.push(`${f}: ${rel}`);
+      if (!/\bfromSource\b/.test(before)) outside.push(`${f}: ${rel}`);
     }
   }
   assert.deepStrictEqual(outside, []);

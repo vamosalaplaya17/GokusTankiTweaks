@@ -71,6 +71,41 @@ test('screenshot: a PNG in its folder, names a file can have, never one over ano
   } finally { s.cleanup(); }
 });
 
+test('results screenshots frame the panel at the original resolution and ease off for tall scoreboards', async () => {
+  const { s, st, page } = client();
+  try {
+    const crops = [];
+    st.shot = picture(1920, 1080);
+    st.shot.crop = rect => {
+      crops.push({ ...rect });
+      return { resize: ({ width, height }) => ({
+        ...picture(width, height), toPNG: () => Buffer.from(`zoom ${width}x${height}`),
+        resize: ({ width }) => ({ toJPEG: () => Buffer.from(`thumb ${width}`) }),
+      }) };
+    };
+    const shoot = async frame => {
+      const pg = page(1), calls = [];
+      pg.sender.capturePage = async rect => { calls.push(rect && { ...rect }); return rect ? picture(1, 1) : st.shot; };
+      const saved = s.invoke('tk:shot', pg, 'Battle', frame);
+      await Promise.resolve();
+      s.flush();
+      const { file } = await saved;
+      assert.deepEqual(calls, [{ x: 0, y: 0, width: 1, height: 1 }, undefined]);
+      return fs.readFileSync(file, 'utf8');
+    };
+    const panel = { left: .2, right: .8, top: .15, bottom: .75 };
+    assert.equal(await shoot(panel), 'zoom 1920x1080');
+    assert.deepEqual(crops[0], { x: 192, y: 54, width: 1536, height: 864 });
+    assert.equal(s.fake.sent[0][2], `data:image/jpeg;base64,${Buffer.from('thumb 240').toString('base64')}`);
+    await shoot({ ...panel, top: .01, bottom: .9 });
+    assert.equal(crops[1].y, 0);
+    assert.ok(crops[1].height >= .93 * 1080 && crops[1].height < 1080);
+    assert.equal(await shoot({ ...panel, top: .01, bottom: .99 }), 'PNG 1920');
+    assert.equal(await shoot({ ...panel, right: NaN }), 'PNG 1920');
+    assert.equal(crops.length, 2);
+  } finally { s.cleanup(); }
+});
+
 test('taskbar flash: only in the background, off with flashAway, over once the window is in front', () => {
   const { s, w, page, focus } = client([1, 2]);
   try {

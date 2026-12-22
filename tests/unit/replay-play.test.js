@@ -181,6 +181,10 @@ test('tape: a later round: the fighting before it is left out, what builds the b
   const t = tape(list, meta), all = steps(t).filter((s) => s.kind === 0).map((s) => s.b.toString('hex'));
   assert.equal(t.from, 35500);
   assert.equal(t.trim, c.says);
+  const saved = page(t, null, (_w, _d, p) => {
+    p.T = { watch: { items: [{ at: 6000, relative: true, note: 'Bookmark 22' }] } };
+  });
+  assert.equal(saved.window.__tkReplay.marks().find(m => m.k === 'bookmark').t, 41500);
   assert.equal(all.filter((b) => b.includes(KILLED)).length, 1);
   assert.ok(!all.some((b) => b.includes(RAIL[1])));
   // not a later round: it begins in the first two minutes, nothing says where, no fighting before it, nothing but fighting kept by something else in its packet
@@ -529,6 +533,35 @@ test('adaptive remote playback spaces uneven reports of a steady turn in place',
   const { ways } = tape([...START, ...reports], { motion: 1 });
   assert.equal(ways.ms.length, reports.length);
   assert.ok(ways.ms.every((ms, i) => Math.abs(ms - 2000 - i * 150) < 30), String(ways.ms));
+});
+
+test('adaptive remote turret catch-up uses the held time around the turn, without moving a shot or crossing a gap', () => {
+  // After a long hold straight ahead the remote model catches up in steps
+  // every 30 ms, then holds the new direction. The barrel elevation is separate.
+  const steps = [0, -0.48, -1.06, -1.59, -2.01, -2.33, -2.57, -2.73, -2.84, -2.92, -2.97, -3.01, -3.05];
+  const poses = [];
+  for (let ms = 1000; ms <= 3450; ms += ms < 2000 || ms >= 2360 ? 100 : 30) {
+    const a = steps[Math.max(0, Math.min(steps.length - 1, (ms - 2000) / 30))];
+    poses.push({ ...tank(ms, 40, [a, 0.2]), kind: 9, id: TARGET });
+  }
+  const angles = (samples, extra = []) => {
+    const { seen } = tape([...START, cam(1000), ...samples, ...extra, inn(3800, [0])].sort((a, b) => a.ms - b.ms), { motion: 1 });
+    return Array.from(seen.ms, (ms, i) => {
+      assert.equal(seen.v[i * 9 + 8], Math.fround(0.2));
+      return seen.v[i * 9 + 7];
+    });
+  };
+  const turned = angles(poses);
+  assert.equal(turned[0], 0);
+  assert.equal(turned.at(-1), Math.fround(-3.05));
+  assert.ok(turned.every((v, i) => !i || (v <= turned[i - 1] && turned[i - 1] - v < (poses[i].ms - poses[i - 1].ms) * 0.002)));
+  assert.equal(poses[10].turret[0], 0);
+  const shotAt = pack(2120, ['ffffffff80000009', RAIL[1], bytes(TARGET, f32(2000), f32(500), f32(300))]);
+  const firing = angles(poses, shotAt);
+  assert.equal(firing[8], 0, 'do not start earlier when the correction includes a shot');
+  assert.ok(firing[14] < -1.9);
+  assert.equal(angles(poses.filter(x => x.ms !== 1900))[8], 0, 'a sampling gap breaks the hold');
+  assert.equal(angles(poses, [inn(1995, bytes(TARGET, SPAWNED, [0])), cmd(1995, TARGET, SPAWNED, 16)])[8], 0);
 });
 
 test('adaptive remote corrections smooth the short way around a turret wrap and stop at life boundaries', () => {
@@ -1538,40 +1571,62 @@ test('replay page: F6 / F7 = another player, from behind his turret; F2 starts t
   assert.deepEqual([S().who, P.cam[0], P.window.__tkHud.away(), P.window.__tkHud._away], [null, mine[0], false, null], 'what the recorder saw, with his HUD');
   assert.equal(S().errors, 0);
 });
-test('replay page: the radar is the watched one\'s: another player\'s centred on his tank in his team\'s colours (Legacy Team Colors: the same in every view), the spectator\'s on him, each with its switch; team chat only through the recorder\'s team\'s eyes', async () => {
+test('replay page: the timeline has one radar control and restores its hidden state before changing views', async () => {
+  const P = page(tape(LONG()), null, (w, d, p) => {
+    followed(w, d, p);
+    w.__tkRpRadar = 1;
+    p.T = { see: { radar: false } };
+  });
+  await connect(P); say(P, 1);
+  for (const f of P.watchers) f();
+  P.draws();
+  await P.run(100, 8);
+  const R = P.window.__tkReplay, H = P.window.__tkHud, html = R.bar().root.innerHTML;
+  assert.deepEqual([...H._away], ['radar']);
+  assert.equal(html.match(/data-k="radar"/g)?.length, 1);
+  assert.match(html, /Show radar/);
+  const controls = [...html.matchAll(/data-do="(set|marks|cam|players|shelf|hide)"/g)].map(m => m[1]);
+  assert.deepEqual(controls, ['set', 'marks', 'cam', 'players', 'hide', 'shelf']);
+  const button = { dataset: { do: 'see', k: 'radar', s: '0' } };
+  hit(P, 'click', { composedPath: () => [button, R.bar().host] });
+  assert.equal(R.see().radar, true);
+  assert.equal(H._away, null);
+});
+test('replay page: one radar switch follows either team and the spectator, and team chat stays private', async () => {
   const { P, S, who } = await following(), H = P.window.__tkHud, R = P.window.__tkReplay, K = (code) => hit(P, 'keydown', { code });
   class V3 { constructor(x, y, z) { Object.assign(this, { x, y, z }); } }
   const v = new V3(1, 2, 3), tank = (lo) => ({ tkId: { lo, hi: 7 } }), mine = tank(1), xyz = (o) => [o.x, o.y, o.z];
   const away = () => (H._away ? [...H._away].sort() : []), REST = ['aimDot', 'effects', 'emoteButton', 'overdrive', 'ownBars', 'sideButtons', 'supplies'];
   P.window.__tkRpRadar = 1;
   let redrawn = 0; P.window.__tkRpChat = () => { redrawn++; }; // (patch replayTeamChat: the chat on the picture made anew, team lines left out)
-  assert.deepEqual([R.see().radar, H.radarAt(v) === v, H.radarAt(v, tank(2), mine) === v, xyz(H.radarAt(v, mine, mine))[0], H.teamLine()], [[true, true], true, true, 1e9, true],
+  assert.deepEqual([R.see().radar, H.radarAt(v) === v, H.radarAt(v, tank(2), mine) === v, xyz(H.radarAt(v, mine, mine))[0], H.teamLine()], [true, true, true, 1e9, true],
     'his own view: the game\'s, his own tank without a mark as in the game; his team chat');
-  assert.equal(H.radarFoe(), false, 'his colours');
+  R.setSee('radar', 0, false);
+  assert.deepEqual(away(), ['radar'], 'the recorder can hide the radar too');
+  R.setSee('radar', 0, true);
+  assert.deepEqual(away(), []);
   K('F6'); await P.run(16, 8);
   assert.equal(who(), 'Anna');
   const mid = H.radarAt(v);
   assert.ok(mid instanceof V3 && mid !== v && xyz(v).join() === '1,2,3', 'a vector of the same kind, his left as it was');
   assert.deepEqual([xyz(mid), xyz(H.radarAt(v, mine, mine)), xyz(H.radarAt(v, tank(2), mine))[0], away(), H.teamLine()], [[5000, 0, 100], [5000, 0, 100], 1e9, REST, true],
     'Anna\'s view: her radar, centred on her tank, the recorder\'s with a mark, hers without; nothing else of his; his team\'s chat is hers too');
-  assert.equal(H.radarFoe(), false, 'a teammate\'s colours are the recorder\'s');
   assert.equal(redrawn, 0, 'a team line was drawn, and she may see it: the chat stays');
   K('F6'); await P.run(16, 8);
-  assert.deepEqual([who(), xyz(H.radarAt(v)), H.teamLine(), H.radarFoe()], ['Zed', [0, 9000, 100], false, true], 'an enemy\'s: his radar in his colours (his team blue), not the recorder\'s team chat');
+  assert.deepEqual([who(), xyz(H.radarAt(v)), H.teamLine()], ['Zed', [0, 9000, 100], false], 'follow the opposing tank without exposing team chat');
   assert.equal(redrawn, 1, 'the team lines that were up go with the view: the chat is made anew, once');
-  P.window.__tkTeamLegacy = () => true;
-  assert.equal(H.radarFoe(), false, 'Legacy Team Colors: Alfa red, Bravo blue whoever is watched');
-  delete P.window.__tkTeamLegacy;
   R.setSee('radar', 0, false);
-  assert.deepEqual([away(), R.see().radar], [[...REST, 'radar'].sort(), [false, true]], 'switched off: no radar there');
+  assert.deepEqual([away(), R.see().radar], [[...REST, 'radar'].sort(), false], 'off for the followed player');
   K('F2');
-  assert.deepEqual([away(), H.teamLine(), H.radarFoe()], [REST, false, false], 'the spectator: a radar of his own (the recorder\'s colours), no team chat');
+  assert.ok(away().includes('radar'), 'stays off when changing camera');
+  R.setSee('radar', 0, true);
+  assert.deepEqual([away(), H.teamLine()], [REST, false], 'the spectator has a radar and no team chat');
   assert.equal(redrawn, 1, 'no team line was drawn since: not again');
   assert.deepEqual(xyz(H.radarAt(v)), [S().spot.p[0], S().spot.p[1], 100], 'centred on him, as high as the tank nearest to him');
   assert.equal(xyz(H.radarAt(v, tank(2), mine))[0], S().spot.p[0], 'every tank has its mark');
-  R.setSee('radar', 1, false);
+  R.setSee('radar', 0, false);
   assert.deepEqual(away(), [...REST, 'radar'].sort(), 'switched off');
-  delete P.window.__tkRpRadar; R.setSee('radar', 1, true);
+  delete P.window.__tkRpRadar; R.setSee('radar', 0, true);
   assert.ok(away().includes('radar'), 'a script that can\'t: never the recorder\'s radar in another view');
   K('F1'); await P.run(30, 8); K('F1'); await P.run(30, 8);
   assert.deepEqual([S().who, H._away, H.radarAt(v) === v, H.teamLine()], [null, null, true, true], 'back to the recorder: all his');
@@ -2007,7 +2062,7 @@ test('replay page: the settings\' two single switches: "Hide chat" takes the cha
   const { P, S } = await following(), H = P.window.__tkHud, R = P.window.__tkReplay;
   assert.deepEqual([H._away == null, R.seeCan('hide', 0), R.seeCan('hide', 1)], [true, true, true]);
   R.setSee('hide', 0, true);
-  assert.deepEqual([[...H._away], P.said.at(-1).join(' ')], [['chatHistory'], 'see {"hp":[true,false],"gun":[false,false],"far":[true,false],"hide":[true,false],"radar":[true,true],"info":[true,true]}'], 'his own view: only the chat is away');
+  assert.deepEqual([[...H._away], P.said.at(-1).join(' ')], [['chatHistory'], 'see {"hp":[true,false],"gun":[false,false],"far":[true,false],"hide":[true,false],"radar":true,"info":[true,true]}'], 'his own view: only the chat is away');
   K(P, 'F2'); await P.run(16, 8);
   assert.ok(H._away.has('chatHistory') && H._away.has('radar') && H._away.size === 9, 'the spectator: with the rest');
   K(P, 'F1'); await P.run(16, 8);
@@ -2042,7 +2097,7 @@ test('replay page: the bars\' settings, a switch for the viewer\'s team and one 
   // a battle without a Railgun: an enemy's health isn't known, whatever is set (Goku 1 and Anna 2 against Zed 3 and bert 4)
   {
     const { P, S, who } = await following([], ME), H = P.window.__tkHud, R = P.window.__tkReplay;
-    assert.deepEqual(R.see(), { hp: [true, false], gun: [false, false], far: [true, false], hide: [false, false], radar: [true, true], info: [true, true] }, 'as the game is');
+    assert.deepEqual(R.see(), { hp: [true, false], gun: [false, false], far: [true, false], hide: [false, false], radar: true, info: [true, true] }, 'as the game is');
     assert.deepEqual([H.bar(id(2), true), H.bar(id(3), false), H.gunBar(id(2), true)], [true, false, null], 'his view: his team\'s HP, no enemy\'s');
     R.setSee('hp', 1, true); R.setSee('gun', 0, true); R.setSee('gun', 1, true);
     assert.deepEqual([H.bar(id(3), false), H.gunBar(id(2), true), H.gunBar(id(3), false), cans(R)], [false, null, null, '10 00 11'], 'nothing that isn\'t known, and the menu says which switch does something');
@@ -2068,7 +2123,7 @@ test('replay page: the bars\' settings, a switch for the viewer\'s team and one 
   const { P, S, who } = await following([...more, { kind: 6, ms: 1000, fill: 0.5 }, { kind: 6, ms: 38000, fill: 0.5 }], ME), H = P.window.__tkHud, R = P.window.__tkReplay;
   assert.deepEqual([H.bar(id(2), true), H.bar(id(3), false), H.plate(false, false, 9000), H.gunBar(id(4), false), cans(R)], [true, false, false, null, '11 11 11'], 'his view: as he had it');
   R.setSee('hp', 1, true);
-  assert.deepEqual([H.bar(id(3), false), H.plate(false, false, 9000), P.said.at(-1).join(' ')], [true, false, 'see {"hp":[true,true],"gun":[false,false],"far":[true,false],"hide":[false,false],"radar":[true,true],"info":[true,true]}'], 'enemies\' bars, on their plates; kept for the next replay');
+  assert.deepEqual([H.bar(id(3), false), H.plate(false, false, 9000), P.said.at(-1).join(' ')], [true, false, 'see {"hp":[true,true],"gun":[false,false],"far":[true,false],"hide":[false,false],"radar":true,"info":[true,true]}'], 'enemies\' bars, on their plates; kept for the next replay');
   R.setSee('hp', 1, false); R.setSee('gun', 1, true);
   // bert shot at 6.3 s: 2.6 s to reload. Zed: full again long after his shot, running empty in 1.1 s from 9.8 s on, full again when no shot came
   while (S().pos < 6900) await P.run(8, 8);
@@ -2283,7 +2338,7 @@ test('replay page: the recorder\'s rank and XP in the game\'s box at the top lef
   old.P.window.__tkHud._store.bas_1 = { eq_1: u2 };
   await old.P.run(200, 8);
   assert.deepEqual([u2.mq_1, u2.uq_1, at2.size, old.P.window.__tkReplay.seeCan('info', 0), old.S().errors], [0, '', 0, false, 0]);
-  assert.ok(read('src/replay-window.js').includes('html:not([data-tk-rp-info]) .UserInfoContainerStyle-userTitleContainer { display: none !important; }'));
+  assert.ok(read('src/replay-page.js').includes('html:not([data-tk-rp-info]) .UserInfoContainerStyle-userTitleContainer { display: none !important; }'));
 });
 test('replay page: the recorder\'s FPS and ping in the game\'s box, in his own view, with its switch; what the game writes there is his again at once; an older file: never', async () => {
   const FP = [{ kind: 11, ms: 500, fps: [144, 31, 0x76ff33, 0x76ff33] }, { kind: 11, ms: 20000, fps: [38, -1, 0xffcc00, -1] }];
@@ -2433,6 +2488,13 @@ test('replay window: the replay\'s switches (flight, bars, chat / tooltips, high
   assert.deepEqual(a.fns.SWITCH.flying({ pace: 'x' }), { pace: 1, smooth: false });
   assert.deepEqual(a.fns.SWITCH.marks({ kills: false, flags: true, bad: 3, 'Not-ok': true }), { kills: false, flags: true });
   assert.deepEqual(a.fns.SWITCH.see({ hp: [true, false], gun: [1, 0], hide: [false, true, false] }), { hp: [true, false] });
+  for (const [radar, expected] of [[false, false], [true, true], [[false, false], false], [[false, true], true], [[true, false], true]]) {
+    assert.deepEqual(a.fns.SWITCH.see({ radar }), { radar: expected });
+  }
+  const display = { radar: false, hide: [true, false], info: [false, true] };
+  const snapshot = a.fns.SWITCH.see(display);
+  display.hide[0] = false;
+  assert.deepEqual(snapshot, { radar: false, hide: [true, false], info: [false, true] });
   a.fns.readView();
   assert.deepEqual(a.exports.view(), { flying: { pace: 1, smooth: false }, see: {}, marks: {}, shelf: { open: false, group: 'all', auto: false, repeat: false, shuffle: false, showLeft: true, showZero: true, showOther: true } }, 'nothing kept yet');
   a.exports.view({ flying: { pace: 2, smooth: true }, see: { hide: [true, false] }, marks: { flags: true, x: 'no' }, shelf: { open: true, group: 'fav', auto: true, shuffle: 'yes', showZero: false, showOther: false, showLeft: 'no' } });
@@ -2526,7 +2588,9 @@ test('the replay window\'s patches: each found once in today\'s script, the resu
   assert.equal(r.code.split('window.__tkRpLook&&window.__tkRpLook()||').length - 1, 1, 'no frame limit for a camera that moves while it stands');
   assert.equal(r.code.split('window.__tkHud.away()').length - 1, 6, 'from outside: no reticle, no faded tank, its bars over it or gone, none of the player\'s own sounds, none of his damage numbers');
   assert.equal(r.code.split('titlesOff())||window.__tkHud.away())),n.').length - 1, 1, 'his damage numbers: hidden with V and from outside');
-  assert.deepEqual(['window.__tkHud.radarAt?', 'window.__tkRpRadar=1', '!window.__tkHud.teamLine())return;', 'window.__tkHud.radarFoe()?i.equals('].map((x) => r.code.split(x).length - 1), [4, 1, 1, 1], 'the radar\'s middle, asked at both places and for each mark; team lines');
+  assert.deepEqual(['window.__tkHud.radarAt?', 'window.__tkRpRadar=1', '!window.__tkHud.teamLine())return;'].map((x) => r.code.split(x).length - 1), [4, 1, 1], 'the radar\'s middle, asked at both places and for each mark; team lines');
+  const marker = /function [\w$]+\(t,n\)\{var i=[\w$]+\([\w$]+\(t\),n\);if\(null==i\)return [\w$]+;var r=i,e=t\.[\w$]+,u=[^;]+?,s=\(window\.__tkHud\.radarAt\?/g;
+  assert.equal(r.code.match(marker)?.length, 1, 'radar dots keep the original team relation when the camera moves to an opposing tank');
   assert.equal((r.code.match(/return function\(t,n\)\{if\(window\.__tkHud\.teamLine&&!window\.__tkHud\.teamLine\(\)\)return;t\.[\w$]+=t\.[\w$]+\(\)\.[\w$]+\(\);var i=new [\w$]+\(n\.[\w$]+,n\.[\w$]+\);[\w$]+\(t\)\.[\w$]+\(i\)\}\(t,n\),[\w$]+\};return n\.callableName="onTeamMessage"/g) || []).length, 1, 'a team line is left out where the chat on the picture takes it (the chat itself keeps it)');
   assert.equal((r.code.match(/\}\(window\.__tkRpChats=window\.__tkRpChats\|\|\[\]\)\.indexOf\(this\)<0&&window\.__tkRpChats\.push\(this\);window\.__tkRpChats\.length>6&&window\.__tkRpChats\.splice\(0,window\.__tkRpChats\.length-6\);window\.__tkRpChat=function\(\)\{var a=window\.__tkRpChats\|\|\[\],k,o,q=function\(o\)\{var c=o\.([\w$]+);o\.\1=function\(\)\{\};try\{([\w$]+)\(o\)\}finally\{o\.\1=c\}\};window\.__tkRpChatDue=0;for\(k=0;k<a\.length;k\+\+\)try\{q\(a\[k\]\)\}catch\(e\)\{\}if\(a\.length\)try\{o=a\[a\.length-1\],o\.\1\(o\.[\w$]+\)\}catch\(e\)\{\}\};\(function\(o\)\{var c=o\.\1;o\.\1=function\(\)\{\};try\{\2\(o\)\}finally\{o\.\1=c\}\}\)\(this\);window\.__tkRpChatDue\|\|\(window\.__tkRpChatDue=1,Promise\.resolve\(\)\.then\(function\(\)\{window\.__tkRpChatDue&&window\.__tkRpChat\(\)\}\)\)\},/g) || []).length, 1, 'the chat on the picture: an element is made anew without asking for its lines, then every element anew and the lines asked for once (two elements: no line twice)');
   assert.equal(r.code.split(',{tkSelf:!0})').length - 1, 2, 'the scope\'s two sounds are his own');
@@ -3000,6 +3064,62 @@ async function shelfPage(sw, bad = {}) {
 }
 const opened = (P) => (P.asked || []).filter((a) => a[0] === 'tk:rp-open').map((a) => a[1]);
 
+test('battle bookmarks use the playable round offset once, jump exactly and stay visible when following another tank', async () => {
+  const t = tape([...START, cam(1400, 50, 0.6), inn(24000, [9])], { start: 1000, from: 4100 });
+  assert.equal(t.from, 3100);
+  const point = { at: 4800, note: 'Bookmark 19', end: 0, relative: true };
+  const P = page(t, null, (w, d, p) => {
+    followed(w, d, p);
+    p.T = { id: SHELF_IDS[0], moments: { from: t.from }, startAt: point, watch: { from: 0, items: [
+      point, { at: 14500, end: 0, note: 'Defence' }, { at: 16000, end: 18000, note: 'Clip' },
+    ] } };
+    p.answer = ch => ch === 'tk:rp-list' ? { cards: [] } : true;
+  });
+  for (const f of P.watchers) f();
+  await connect(P);
+  say(P, 1);
+  const R = P.window.__tkReplay;
+  await P.run(1500, 8);
+  const labels = () => R.marks().map(m => [m.t, R.groupText(m)]);
+  assert.deepEqual(labels(), [[7900, 'Bookmark 19'], [14500, 'Defence']]);
+  assert.ok(R().pos >= 7900 && R().pos <= 9400, `saved jump at ${R().pos}`);
+  R.follow({ id: '2,7', name: 'Anna' });
+  assert.deepEqual(labels(), [[7900, 'Bookmark 19'], [14500, 'Defence']]);
+  hit(P, 'keydown', { code: 'ArrowDown' });
+  await P.run(400, 8);
+  assert.ok(R().pos >= 14500 && R().pos < 15000, `marker jump at ${R().pos}`);
+  R.setMark('bookmark', false);
+  assert.deepEqual(labels(), []);
+});
+
+test('saved clip playback follows switches and interpolates free flight until a manual camera change', async () => {
+  const camera = [{ at: 1500, id: '2,7', high: .3 }, { at: 3500, eye: [0, 100, 550, -.3, 0] },
+    { at: 3600, eye: [100, 100, 550, -.3, 0] }, { at: 4500, id: '' }, { at: 6000, id: '3,7' }];
+  const P = page(tape([...START, inn(11000, [9])]), null, (w, d, p) => {
+    followed(w, d, p);
+    p.T = { id: SHELF_IDS[0], moments: {}, startAt: { at: 1500, end: 7500, camera } };
+    p.answer = ch => ch === 'tk:rp-list' ? { cards: [] } : true;
+  });
+  for (const f of P.watchers) f();
+  await connect(P);
+  say(P, 1);
+  const state = P.window.__tkReplay;
+  await P.run(1500, 8);
+  assert.equal(state().who, '2,7');
+  await P.run(3550 - state().pos, 5);
+  assert.equal(state().eyes, 2);
+  assert.ok(Math.abs(state().spot.p[0] - 50) < 10);
+  await P.run(1200, 8);
+  assert.equal(state().eyes, 1);
+  assert.equal(state().who, null);
+  state.follow({ id: '4,7', name: 'bert' });
+  await P.run(1600, 8);
+  assert.equal(state().who, '4,7');
+  await P.run(1600, 8);
+  assert.ok(state().paused);
+  assert.equal(state().errors, 0);
+});
+
 test('flag journey playback hands the camera to the new carrier without a seek, then stops', async () => {
   const P = page(tape([...START, inn(11000, [9])]), null, (w, d, p) => {
     filmed(w, d, p);
@@ -3082,6 +3202,11 @@ test('replay page: R opens and closes the panel; the bar fits in left of it (the
   await P.run(50, 8);
   assert.equal(host.style.right, '380px');
   assert.equal(props['--room'], '1220px');
+  P.window.innerWidth = 800;
+  s.host.getBoundingClientRect = () => ({ left: 420, width: 380, top: 0, height: 500 });
+  await P.run(50, 8);
+  assert.equal(props['--room'], '420px', 'resizing with the manager fixed still resizes the timeline');
+  P.window.innerWidth = 1600;
   s.host.getBoundingClientRect = () => ({ left: 1400, width: 380, top: 0, height: 900 }); // (sliding out)
   await P.run(50, 8);
   assert.equal(host.style.right, '200px');

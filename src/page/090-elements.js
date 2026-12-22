@@ -203,7 +203,7 @@ const MENU_AREAS = [
   ] },
   { id: 'garage', title: 'Garage', icon: 'garage', sections: [
     { title: 'Garage', icon: 'garage', items: [
-      { feature: 'garageTools', label: 'Garage tools', hint: 'item search, tab bar under the items, Paints card; augment / skin / shot colour search, one "n more to unlock" card', patches: ['battleList', 'gameStore'] },
+      { feature: 'garageTools', label: 'Garage tools', hint: 'tank presets, item search, tab bar under the items, Paints card, augment / skin / shot colour search, one "n more to unlock" card', patches: ['battleList', 'gameStore'] },
       { feature: 'tankSpin', label: 'Fast tank spin', hint: 'flick the tank in the hangar with the mouse: it spins much faster and for much longer', patches: ['tankSpin'] },
     ] },
   ] },

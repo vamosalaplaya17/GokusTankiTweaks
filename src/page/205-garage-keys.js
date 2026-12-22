@@ -1,7 +1,7 @@
 /*
  * Garage number keys (0.2.25, his roadmap; setting numberKeys, labels and key handling shared with the other number keys:
  * numKeyTargets). The overview: its cards in the order they stand there (1 drones, 2 grenades, 3 turrets, 4 hulls), 5
- * protection, 6 the client's paint box. The protection tab: 1-4 pick a slot (only unlocked ones; the same key again drops
+ * protection, 6 the client's paint box, 7 presets. The protection tab: 1-4 pick a slot (only unlocked ones; the same key again drops
  * the pick), a click on a slot picks it too: the next module equipped (Space, double click, the game's button) goes into it and replaces what's there, also
  * with another slot free (patch protSlots: the game itself only ever fills free slots, and asks for one when all are
  * full: the keys answer that too). After that the game goes on to the next free slot by itself, as always. Delete with a
@@ -67,6 +67,7 @@ function garageFront(el) {
 }
 /** The garage's number keys right now (as numKeyTargets), or null. */
 function garageKeyTargets() {
+  if (garagePanel) return [];
   if (prot.pick != null && !document.querySelector(PROT_SLOT)) prot.pick = null; // (left the screen)
   const cards = document.querySelector('.MountedItemsStyle-containerBlockGarage');
   const slots = cards ? [] : protSlots();
@@ -100,6 +101,8 @@ function garageKeyTargets() {
   }
   const paint = document.querySelector('[data-tk-paintbox]');
   if (paint && paint.getClientRects().length) out.push({ n: list.length + 2, host: paint, el: paint, pos: 'position:absolute;top:2px;right:2px;' });
+  const presets = document.querySelector('[data-tk-loadouts]');
+  if (presets && presets.getClientRects().length) out.push({ n: 7, host: presets.querySelector('span'), el: presets, inline: true });
   return out;
 }
 // (a slot clicked with the mouse is picked like by its key (his wish 0.2.25: the module in the slot you selected is

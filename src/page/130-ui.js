@@ -3,6 +3,7 @@
 const SNAP = 10;        // px distance at which elements snap to the center lines
 const MIN_SCALE = 0.3;
 const MAX_SCALE = 4;
+const BOOKMARK_NOTICE_MS = 1800;
 
 const UI_CSS = `
   :host { all: initial; }
@@ -456,6 +457,15 @@ const UI_CSS = `
     padding: 12px 22px; border-radius: 10px; background: rgba(12, 20, 30, .88); box-shadow: 0 6px 20px rgba(0,0,0,.45);
     font: 500 17px/1.2 'RubikRegular', 'Rubik', 'Segoe UI', sans-serif; opacity: 0; transition: opacity .15s, transform .15s; }
   .tk-bltoast.on { opacity: 1; transform: translate(-50%, 0); }
+  .tk-bookmark { position: fixed; right: 24px; bottom: 32px; z-index: 2000003; pointer-events: none;
+    display: flex; align-items: center; gap: 5px; padding: 12px 16px; border-radius: 10px;
+    color: #f2f5fb; background: rgba(14, 16, 22, .94); border: 1px solid rgba(180,161,255,.32);
+    box-shadow: 0 5px 16px rgba(0,0,0,.4); font: 500 15px/1.2 'RubikMedium', 'Rubik', 'Segoe UI', sans-serif;
+    animation: tk-bookmark-in ${BOOKMARK_NOTICE_MS}ms ease both; }
+  .tk-bookmark::before { content: ''; margin-right: 5px; width: 12px; height: 16px; background: #b4a1ff;
+    clip-path: polygon(0 0,100% 0,100% 100%,50% 75%,0 100%); }
+  .tk-bookmark b { color: #cabbff; font-variant-numeric: tabular-nums; }
+  @keyframes tk-bookmark-in { 0%, 100% { opacity: 0; transform: translateY(5px); } 6%, 89% { opacity: 1; transform: none; } }
   .tk-back svg { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
   .copylayer .copy {
     position: fixed; pointer-events: auto; flex: none; width: 20px; height: 20px; padding: 0; display: grid; place-items: center;

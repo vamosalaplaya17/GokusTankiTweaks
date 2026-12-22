@@ -361,6 +361,28 @@ test('main.js: Always keeps by the switches (score 0, left early), Manual asks, 
   assert.match(main, /await replays\.move\(to, [^\n]+\n\s+\(\) => replayKeepWrite\(\{ dir: custom \? to : '', max: replayKeepNow\(\)\.max \}\)\);/);
 });
 
+test('Manual reminder recovers the count from each pending file, including after a restart', async () => {
+  const { load } = require('./sandbox.js');
+  const s = load('src/main.js', { expose: ['replays'] });
+  try {
+    const key = `${HEX}-1700000000001`, pg = s.page(7);
+    s.send('tk:settings-set', pg, { replayMode: 'manual' });
+    s.send('tk:history-put', pg, { ...ENTRY, key, result: 'left', start: 1700000000001, end: 1700000123001 });
+    const store = s.fns.replays;
+    for (const n of [2, 1]) {
+      rec(store, key);
+      for (let i = 0; i < n; i++) assert.ok(await s.invoke('tk:replay-bookmark', pg, key, 1000 + i));
+      end(store, key);
+    }
+    const pending = await s.invoke('tk:replay-pending', pg);
+    assert.deepEqual(pending.map(p => p.bookmarks).sort(), [1, 2]);
+    s.flush(); // Let the deferred match history write finish before reopening.
+    const restart = load('src/main.js', { dir: s.dir });
+    try { assert.deepEqual(await restart.invoke('tk:replay-pending', restart.page(9)), pending); }
+    finally { restart.cleanup(); }
+  } finally { s.cleanup(); }
+});
+
 test('Manual: a zero-point exit is discarded without affecting history or another round waiting for Keep', async () => {
   const { load } = require('./sandbox.js');
   const s = load('src/main.js', { expose: ['replays', 'replayDir'], electron: { webContents: { fromId: () => null } } });

@@ -86,6 +86,7 @@ function savePayload() {
       friendsKey: ownKey('friendsKey', FRIENDS_KEY),
       garageKey: ownKey('garageKey', GARAGE_KEY),
       historyKey: ownKey('historyKey', HISTORY_KEY),
+      bookmarkKey: ownKey('bookmarkKey', BOOKMARK_KEY),
       accountsKey: ownKey('accountsKey', ACCOUNTS_KEY),
       copyLinkKey: ownKey('copyLinkKey', COPY_LINK_KEY),
       hudWheel: Array.isArray(settings.hudWheel) ? settings.hudWheel.filter((x) => typeof x === 'string') : [],

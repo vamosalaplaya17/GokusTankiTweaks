@@ -37,6 +37,8 @@ const TWEAK_KEYS = [
     off: () => false },
   { id: 'historyKey', setting: 'historyKey', label: 'Match history', tip: 'Main menu and battle list: opens / closes your match history', def: HISTORY_KEY,
     off: () => settings.matchHistory === false },
+  { id: 'bookmarkKey', setting: 'bookmarkKey', label: 'Replay bookmark', tip: 'Mark this moment while recording a battle. In Manual mode, keep the replay to keep its bookmarks.', def: BOOKMARK_KEY,
+    off: () => !recOn() },
   { id: 'copyLinkKey', setting: 'copyLinkKey', label: 'Copy battle link', tip: 'Battle list: the selected battle’s Copy link', def: COPY_LINK_KEY,
     off: () => false },
   { id: 'accountsKey', setting: 'accountsKey', label: 'Account switcher', tip: 'Opens / closes the account switcher (its button in the top bar)', def: ACCOUNTS_KEY,
@@ -51,6 +53,8 @@ const TWEAK_KEYS = [
     off: spotifyKeysOff },
 ];
 for (const d of TWEAK_KEYS) if (d.setting && !d.get) d.get = () => ownKey(d.setting, d.def);
+// An older profile may already use Alt+B for another action.
+if (sameShortcut(ownKey('bookmarkKey', BOOKMARK_KEY), BOOKMARK_KEY) && keyConflict('bookmarkKey', BOOKMARK_KEY)) settings.bookmarkKey = null;
 let keyWait = null; // { id, cell } while a row waits for a key
 function controlsTick() {
   if (keyWait && !keyWait.cell.isConnected) keyWait.done(); // (the settings are gone: the next key is no longer its)

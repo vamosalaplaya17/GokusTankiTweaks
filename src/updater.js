@@ -21,6 +21,7 @@
  */
 
 const { app, BrowserWindow } = require('electron');
+const { fromSource, buildType } = require('./runtime');
 const { execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -185,7 +186,7 @@ function register(ipcMain, logger, fromGame = () => false) {
  * without a release. Never in the installed client.
  */
 // (several versions, "0.2.10,0.2.11": the first shows after the start, checking again finds the next: the refresh arrow, 0.2.10)
-const FAKE_LIST = app.isPackaged ? [] : String(process.env.TK_FAKE_UPDATE || '').split(',').map((x) => x.trim()).filter((x) => /^\d+\.\d+\.\d+$/.test(x));
+const FAKE_LIST = !fromSource ? [] : String(process.env.TK_FAKE_UPDATE || '').split(',').map((x) => x.trim()).filter((x) => /^\d+\.\d+\.\d+$/.test(x));
 const FAKE = FAKE_LIST[0] || null;
 function fakeCheck(manual) {
   if (state.status === 'downloading' || state.rechecking) return;
@@ -212,9 +213,8 @@ function fakeDownload() {
 function start() {
   if (FAKE) { log(`update: test mode, pretending ${FAKE} is out`); setTimeout(() => set({ status: 'available', version: FAKE, skipped: false }), 8000); return; }
   // (test, source only: TK_FAKE_UPDATE=paused shows the "updates paused" line of a client that can't reach the releases)
-  if (!app.isPackaged && process.env.TK_FAKE_UPDATE === 'paused') { set({ status: 'unavailable', paused: true }); return; }
-  if (!app.isPackaged) { set({ status: 'source' }); return; }
-  if (process.env.PORTABLE_EXECUTABLE_DIR) { set({ status: 'portable' }); return; }
+  if (fromSource && process.env.TK_FAKE_UPDATE === 'paused') { set({ status: 'unavailable', paused: true }); return; }
+  if (buildType !== 'installed') { set({ status: buildType }); return; }
   try {
     ({ autoUpdater: updater } = require('electron-updater'));
   } catch (err) {

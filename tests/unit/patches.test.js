@@ -8,7 +8,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { applyPatches } = require('../../src/patcher.js');
+const { applyPatches, ALL_PATCHES } = require('../../src/patcher.js');
 const { gameScript } = require('./game-script.js');
 const { preloadFns } = require('./preload-fns.js');
 
@@ -38,6 +38,33 @@ function navMembers(code) {
   }
   return names;
 }
+
+test('a late score limit lays out both progress bars in the last viewport without a resize', () => {
+  const patch = ALL_PATCHES().find(p => p.id === 'scoreLimitLayout');
+  const code = 'x$(Panel).limits=function(t,n){this.left.set(n),this.right.set(n),this.left.show(n>0),this.right.show(n>0)},' +
+    'x$(Panel).icons=function(t){this.left.icon(t),this.right.icon(t);var n=this.view;null==n||this.b4q(n,this.ui.screen.context)}';
+  const row = () => ({ set(limit) { this.limit = limit; }, show(on) { this.on = on; }, x: 0 });
+  const context = {}, view = { width: 1920 };
+  let layouts = 0;
+  const panel = { left: row(), right: row(), ui: { screen: { context } }, b4q(size, ctx) {
+    assert.strictEqual(size, view);
+    assert.strictEqual(ctx, context);
+    layouts++;
+    this.view = size;
+    if (this.left.on) this.left.x = size.width / 2 - 112;
+    if (this.right.on) this.right.x = size.width / 2 + 12;
+  } };
+  const patched = patch.apply(code);
+  vm.runInNewContext(patched.code, { x$: x => x, Panel: panel });
+  panel.limits(0, 0);
+  assert.equal(layouts, 0, 'no viewport until the first layout');
+  panel.b4q(view, context);
+  panel.limits(0, 7);
+  assert.deepEqual([panel.left.x, panel.right.x], [848, 972]);
+  assert.equal(layouts, 2, 'one layout after both bars are visible');
+  assert.equal(patch.apply(code + ';' + code).matches, 2);
+  assert.equal(patch.apply(code.replace('this.view', 'null')).matches, 0);
+});
 
 test('patches on the current game script', async (t) => {
   const { name, code, offline } = await gameScript();
@@ -257,6 +284,53 @@ test('patches on the current game script', async (t) => {
     assert.equal(args.length - 1, idx, 'the garage icon is that parameter');
   });
 
+  await t.test('Go to battle replaces Friends without changing the selected format or other origins', () => {
+    class L {}
+    class G { constructor(screen, history) { this.screen = screen; this.history = history; } }
+    const list = vm.runInNewContext('(' + navMembers(first.code).find(m => m.name === 'list').body + ')', { L, G });
+    assert.equal(list().history, true);
+    const nav = { list, selectFormat: format => ({ format }), select: battle => ({ battle }) };
+    const { goToBattle } = preloadFns(['goToBattle'], {
+      hud: {}, window: { __tkNav: nav }, hookJoin() {}, gameScreen: store => store.screen,
+    });
+    for (const screen of ['Lobby.Friends.List', 'Lobby.Friends.Request', 'Lobby.Home', 'Lobby.Clans.Info']) {
+      const actions = [];
+      goToBattle({ screen, cas: a => actions.push(a) }, { format: 4, battle: 23 });
+      assert.deepEqual(actions, [{ format: 4 }, { battle: 23 }, new G(new L(), !screen.startsWith('Lobby.Friends.'))]);
+    }
+  });
+
+  await t.test('the player menu captures the list before any of the three clan actions', () => {
+    const own = first.code.match(/\.battleClanOpening\(!0\);return [\w$]+\.cas\(new [\w$]+\([\w$]+,[\w$]+,function\(/g);
+    assert.equal(own?.length, 1, 'capture before the clan mate loader');
+    const m = first.code.match(/function\(\)\{window\.__tkHud&&window\.__tkHud\.battleClanOpening&&window\.__tkHud\.battleClanOpening\(\);return ([\w$]+)\.was\(\)\.cas\(([\w$]+)\(\)\),\1\.was\(\)\.cas\(([\w$]+)\),\1\.was\(\)\.cas\(new ([\w$]+)\(\1\.lau_1\.([\w$]+)\)\),([\w$]+)\}/);
+    assert.ok(m);
+    const calls = [];
+    const open = vm.runInNewContext('(' + m[0] + ')', {
+      window: { __tkHud: { battleClanOpening: () => calls.push('capture') } },
+      [m[1]]: { was: () => ({ cas: a => calls.push(a) }), lau_1: { [m[5]]: 12 } },
+      [m[2]]: () => 'close', [m[3]]: 'load', [m[4]]: class Show { constructor(id) { this.id = id; } }, [m[6]]: null,
+    });
+    open();
+    assert.deepEqual(calls.slice(0, 3), ['capture', 'close', 'load']);
+    assert.equal(calls[3].id, 12);
+  });
+
+  await t.test('the clan Back breadcrumb delegates in battle and still opens Home in the lobby', () => {
+    const m = first.code.match(/function\(\)\{return window\.__tkHud&&window\.__tkHud\.backFromBattleClan&&window\.__tkHud\.backFromBattleClan\(([\w$]+)\.was\(\)\)\|\|\1\.was\(\)\.cas\(new ([\w$]+)\(([\w$]+)\(\)\)\),([\w$]+)\}/);
+    assert.ok(m);
+    const actions = [], store = { cas: action => actions.push(action.screen) };
+    const window = {};
+    const back = vm.runInNewContext('(' + m[0] + ')', { window, [m[1]]: { was: () => store },
+      [m[2]]: class GoTo { constructor(screen) { this.screen = screen; } }, [m[3]]: () => 'Home', [m[4]]: null });
+    back();
+    window.__tkHud = { backFromBattleClan: () => false };
+    back();
+    window.__tkHud.backFromBattleClan = s => { assert.equal(s, store); actions.push('list'); return true; };
+    back();
+    assert.deepEqual(actions, ['Home', 'Home', 'list']);
+  });
+
   await t.test('__tkNav has every member the client calls, none empty', () => {
     const members = navMembers(first.code);
     assert.ok(members && members.length, 'window.__tkNav not found in the patched script');
@@ -266,6 +340,33 @@ test('patches on the current game script', async (t) => {
     // (a sub-API that couldn't be resolved comes out as an empty function: the patch says ok, the feature gets nothing)
     const empty = members.filter((m) => /^function\([^)]*\)\{(return(''|""|null|void 0|!1)?;?)?\}$/.test(m.body)).map((m) => m.name);
     assert.deepStrictEqual(empty, [], 'empty __tkNav members');
+  });
+
+  await t.test('garage GS comes from the loaded User with the same categories as the overview', () => {
+    const source = navMembers(first.code).find(m => m.name === 'garageScores').body;
+    const read = vm.runInNewContext('(' + source + ')');
+    const slot = source.match(/s\.bas_1\.([\w$]+)/)[1];
+    const user = {}, store = { bas_1:{ [slot]:user } };
+    const start = code.indexOf('return"User(');
+    const fields = Object.fromEntries([...code.slice(start, code.indexOf('"}', start)).matchAll(/(\w+)="\+this\.([\w$]+)/g)]
+      .map(m => [m[1], m[2]]));
+    assert.equal(read(store), null);
+    Object.assign(user, { [fields.isUserPropertiesLoaded]:true, [fields.gearScore]:9001, [fields.weaponGS]:4259,
+      [fields.hullGS]:3200, [fields.droneGS]:951, [fields.bazookaGS]:0, [fields.resistanceGS]:591 });
+    assert.deepEqual({ ...read(store) }, { total:9001, WEAPON:4259, ARMOR:3200, DRONE:951, BAZOOKA:0, modules:591 });
+  });
+
+  await t.test('garage preview resources expose skin artwork and use the native image URL getter', () => {
+    const members = navMembers(first.code);
+    const source = name => members.find(m => m.name === name).body;
+    const items = source('garageItems');
+    assert.match(items, /row\.skinPreview=x\.[\w$]+/);
+    assert.match(items, /device:z,[^{}]*preview:z\.[\w$]+/);
+    const getter = source('garageImageUrl');
+    const key = getter.match(/x\.([\w$]+)\(\)/)[1];
+    const url = vm.runInNewContext('(' + getter + ')');
+    assert.equal(url({ [key]:() => 'https://fixture/image.svg' }), 'https://fixture/image.svg');
+    assert.equal(url({}), null);
   });
 
   await t.test('CTF events still reach the clocks when flag messages are muted', () => {
@@ -329,7 +430,7 @@ test('patches on the current game script', async (t) => {
     const { HOOK_ELSE, perfHook } = preloadFns(['HOOK_ELSE', 'PERF', 'perfItem', 'perfAdd', 'hookErrs', 'hookFailed', 'perfHooks', 'perfHook'],
       { performance, ipcRenderer: { send: (c, text) => log.push(text) } });
     // asked "on?" / "anything?" (no = the game as it is) or no answer taken: undefined is right
-    const NONE = ['accountsInPause', 'barOut', 'battleScreen', 'cam', 'chatColorInt', 'chatFont', 'chatStore', 'createInline', 'ctfBlink', 'devicesCentered', 'dmgOut', 'drawn',
+    const NONE = ['accountsInPause', 'backFromBattleClan', 'barOut', 'battleClanOpening', 'battleScreen', 'cam', 'chatColorInt', 'chatFont', 'chatStore', 'createInline', 'ctfBlink', 'devicesCentered', 'dmgOut', 'drawn',
       'endBodies', 'endChat', 'engineDir', 'flagEvent', 'flagFormat', 'flagMs', 'flagText', 'gameStore', 'inviteMissing', 'inviteReceived', 'inviteReply', 'keepBattle', 'keepHangar', 'laidOut', 'legacyTeams', 'listFooterOn', 'logoutAsk',
       'menuBattle', 'msgMs', 'myAlive', 'myHp', 'mySpawn', 'odCharge', 'onHudCreate', 'onScale', 'openAccountsMid', 'openBattleList', 'pauseKey', 'protTake', 'recAim', 'recCommand', 'recDot', 'recOther', 'recPacket', 'recReload', 'recTank', 'recWho', 'rememberOff',
       'selfExtras', 'selfMenu', 'settingsAction', 'subKeep', 'supCount', 'tabAway', 'titlesOff', 'warn'];

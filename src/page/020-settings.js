@@ -140,6 +140,7 @@ var HUD_HIDE_KEY = { code: 'KeyV' };
 var HUD_WHEEL_KEY = { code: 'KeyH', alt: true };
 var FRIENDS_KEY = { code: 'KeyF' }; // (opens the friends list in the lobby, friendsKeyScreen)
 var HISTORY_KEY = { code: 'KeyM' }; // (main menu, battle list: opens / closes the match history)
+var BOOKMARK_KEY = { code: 'KeyB', alt: true };
 var GARAGE_KEY = { code: 'KeyG' }; // (main menu, battle list: opens the garage, garageKeyScreen)
 var ACCOUNTS_KEY = { code: 'F2' }; // (opens / closes the account switcher, 0.2.18)
 var COPY_LINK_KEY = { code: 'KeyC', ctrl: true }; // (the battle preview's Copy link, copyLinkTarget)
@@ -148,7 +149,9 @@ var PAUSE_KEYS = { invite: { code: 'KeyF', label: 'F' }, list: { code: 'KeyB', l
 // (the results screen, any of its pages: pro battles show the table at once, matchmaking opens on MISSIONS (0.2.14); its
 // ESC / SPACE bar is on every page)
 var RESULTS_SEL = '.BattleKillBoardComponentStyle-tableContainer, [class*="BattleResultNavigationComponentStyle-"]';
-const hidOwn = (id) => !!prof().hidden[id] || (!!hud._away && hud._away.has(id)) || (!!hud._endHide && END_HIDE.has(id) && !!document.querySelector(RESULTS_SEL));
+// A replay uses its Show radar switch in every view, keeping the recorded
+// preset's position and size. Live battles still use the preset's visibility.
+const hidOwn = (id) => (!(id === 'radar' && hud.radarAt) && !!prof().hidden[id]) || (!!hud._away && hud._away.has(id)) || (!!hud._endHide && END_HIDE.has(id) && !!document.querySelector(RESULTS_SEL));
 const hidNow = (id) => !!hud._allHidden || hidOwn(id);
 // (where a part is LAID OUT out of the picture: not for the hide HUD key, which hides the game's whole 2D layer (patch hideOverlay): the parts stay in their places and nothing is
 // built anew. The rebuild lost the bars' place in Shaft's scope: they came back in the top left corner.)

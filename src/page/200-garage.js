@@ -44,8 +44,29 @@ function itemPic(i) {
   return `${hud._resHost}/${oct(idHi >>> 0)}/${oct(lo >>> 16)}/${oct((lo >>> 8) & 255)}/${oct(lo & 255)}/${version}/image.webp`;
 }
 
+// The overview hasn't mounted the game's menu styles yet. Use the same geometry
+// and fonts for the extra tab and for the menu opened directly with 7.
+const GARAGE_BAR_CSS = `
+[data-tk-gbar] .tk-garage-menu {display:flex; align-items:center; justify-content:center; width:calc(100% - 6em); height:4em}
+[data-tk-gbar] .tk-garage-tabs {display:flex; height:4em; padding-left:.2em; overflow-x:auto; scrollbar-width:none}
+[data-tk-gbar] :is([data-tk-loadout-tab], .tk-garage-tabs > div) {display:flex; position:relative; align-items:center;
+  justify-content:center; margin:0 1.25em; font:500 1em BaseFontBold,FallbackFontBold; text-transform:uppercase;
+  color:white; white-space:nowrap; cursor:pointer; height:inherit}
+[data-tk-gbar] :is([data-tk-loadout-tab], .tk-garage-tabs > div):is(:hover,.-activeMenu) {color:#76ff33}
+[data-tk-gbar] [data-tk-loadout-tab].-activeMenu::after {content:""; position:absolute; bottom:0; width:100%;
+  height:1px; background:#76ff33; box-shadow:0 0 .375em #76ff33; filter:drop-shadow(0 0 .375em #76ff33)}
+`;
+
+function garageOverviewMenu(names) {
+  const key = text => h('div', { class:'-buttonQE' }, h('span', {}, text));
+  const tabs = names.map(name => h('div', { class:'MenuComponentStyle-mainMenuItem' }, name));
+  return h('div', { class:'tk-garage-menu' }, key('Q'), h('div', { class:'tk-garage-tabs' }, ...tabs), key('E'));
+}
+
 /** A: the tab bar again under the carousel (the mouse is down there); the carousel moves up for it. */
 function garageBar() {
+  // Keep the existing bar until the selected item page has mounted its carousel.
+  if (garagePanel?.toTab != null) return;
   const menu = document.querySelector('.GarageMenuComponentStyle-garageMenuContainer .MenuComponentStyle-blockButtonsQECommunity');
   const list = document.querySelector('.ListItemsComponentStyle-itemsListContainer');
   let bar = document.querySelector('[data-tk-gbar]');
@@ -56,7 +77,7 @@ function garageBar() {
     hide = document.createElement('style');
     hide.id = 'tk-gbar-css';
     // (the lift is a rule, so a newly shown carousel is up there right away, no jump)
-    hide.textContent = 'body:has([data-tk-gbar]) .GarageMenuComponentStyle-garageMenuContainer { visibility: hidden !important; }'
+    hide.textContent = GARAGE_BAR_CSS + 'body:has([data-tk-gbar]) .GarageMenuComponentStyle-garageMenuContainer { visibility: hidden !important; }'
       + ' body:has([data-tk-gbar]) .PaintsCollectionComponentStyle-blockPaints,'
       + ' body:has([data-tk-gbar]) .ListItemsComponentStyle-itemsListContainer:not(.PaintsCollectionComponentStyle-blockPaints .ListItemsComponentStyle-itemsListContainer)'
       // (protection: the slots + UNEQUIP ALL sit right above the carousel, so they go up with it)
@@ -70,12 +91,14 @@ function garageBar() {
     document.head.append(hide);
   } else if (settings.garageTools === false && hide) hide.remove();
   if (shifted) { shifted.style.translate = ''; shifted.removeAttribute('data-tk-gshift'); } // (0.1.97's way)
-  if (!menu || !list || settings.garageTools === false) {
+  if ((!garagePanel && (!menu || !list)) || settings.garageTools === false) {
     if (bar) bar.remove();
     return;
   }
-  const items = [...menu.querySelectorAll('.MenuComponentStyle-mainMenuItem')];
-  const sig = items.map((t) => `${t.textContent}|${t.classList.contains('-activeMenu')}`).join(',');
+  const items = garageTabs();
+  const names = items.length ? items.map(t => t.textContent.trim()) :
+    settings.garageTabNames || ['Turrets', 'Hulls', 'Grenades', 'Drones', 'Protection', 'Supplies', 'Paints'];
+  const sig = [!!menu, !!garagePanel, items.findIndex(t => t.classList.contains('-activeMenu')), ...names].join('|');
   if (!bar) {
     bar = document.createElement('div');
     bar.setAttribute('data-tk-gbar', '');
@@ -84,28 +107,52 @@ function garageBar() {
     bar.addEventListener('click', (e) => {
       e.preventDefault(); e.stopPropagation();
       const m = document.querySelector('.GarageMenuComponentStyle-garageMenuContainer .MenuComponentStyle-blockButtonsQECommunity');
-      if (!m) return;
       const qe = e.target.closest('.-buttonQE'), tab = e.target.closest('.MenuComponentStyle-mainMenuItem');
-      if (qe) { const all = [...bar.querySelectorAll('.-buttonQE')]; const orig = [...m.querySelectorAll('.-buttonQE')][all.indexOf(qe)]; if (orig) orig.click(); }
-      else if (tab) { const all = [...bar.querySelectorAll('.MenuComponentStyle-mainMenuItem')]; const orig = [...m.querySelectorAll('.MenuComponentStyle-mainMenuItem')][all.indexOf(tab)]; if (orig) orig.click(); }
+      if (e.target.closest('[data-tk-loadout-tab]')) return openGaragePresets();
+      if (qe) {
+        const i = [...bar.querySelectorAll('.-buttonQE')].indexOf(qe);
+        if (garagePanel) return garagePresetTab(i === 0 ? 6 : 0);
+        if (garagePresetEdge(i === 0)) return openGaragePresets();
+        m?.querySelectorAll('.-buttonQE')[i]?.click();
+      } else if (tab) {
+        const i = [...bar.querySelectorAll('.MenuComponentStyle-mainMenuItem')].indexOf(tab);
+        if (garagePanel) return garagePresetTab(i);
+        garageTabs()[i]?.click();
+      }
     });
     document.body.append(bar);
   }
   if (bar._sig !== sig) { // a copy of the game's bar (its look); clicks go to the game's own tabs
     bar._sig = sig;
     bar.textContent = '';
-    const copy = menu.cloneNode(true);
+    const copy = menu ? menu.cloneNode(true) : garageOverviewMenu(names);
+    const first = copy.querySelector('.MenuComponentStyle-mainMenuItem');
+    if (first && window.__tkNav?.garageStatus) {
+      const tab = h('div', { 'data-tk-loadout-tab': '' }, 'Presets');
+      if (garagePanel) {
+        copy.querySelector('.-activeMenu')?.classList.remove('-activeMenu');
+        copy.querySelector('.-menuItemActive')?.remove();
+        tab.classList.add('-activeMenu');
+      }
+      first.before(tab);
+    }
     copy.querySelectorAll('.MenuComponentStyle-mainMenuItem, .-buttonQE').forEach((x) => { x.style.cursor = 'pointer'; });
     bar.append(copy);
   }
   // the bar right above the info line at the bottom; the carousel (with the paints' rarity row) up
   // just enough to sit above it. (CSS translate, apart from the transform the game animates)
-  const mr = menu.getBoundingClientRect();
-  const fs = parseFloat(getComputedStyle(menu).fontSize) || 16;
+  const fs = parseFloat(getComputedStyle(menu || bar).fontSize) || 16;
+  const mr = menu ? menu.getBoundingClientRect() : { left:3 * fs, width:innerWidth - 6 * fs, height:4 * fs };
   const gap = Math.round(0.3 * fs);
   const info = document.querySelector('.ClientInfoComponentStyle-container') || document.querySelector('.ClientInfoComponentStyle-main');
   const infoTop = info && info.getBoundingClientRect().height ? info.getBoundingClientRect().top : innerHeight;
   const barTop = Math.round(infoTop - gap - mr.height);
+  const want = { left: `${Math.round(mr.left)}px`, top: `${barTop}px`, width: `${Math.round(mr.width)}px`, height: `${Math.round(mr.height)}px` };
+  for (const k in want) if (bar.style[k] !== want[k]) bar.style[k] = want[k];
+  if (garagePanel) {
+    garagePanel.el.style.setProperty('--gp-nav', `${innerHeight - barTop + gap}px`);
+    return;
+  }
   // (z-index needs a positioned element: the carousel block gets position relative if it has none)
   const block = list.closest('.PaintsCollectionComponentStyle-blockPaints') || list;
   if (getComputedStyle(block).position === 'static') block.style.position = 'relative';
@@ -114,8 +161,6 @@ function garageBar() {
   const bottom0 = list.getBoundingClientRect().bottom + cur; // (where the game has it)
   const lift = Math.max(0, Math.round(bottom0 - (barTop - gap)));
   if (Math.abs(lift - cur) >= 1) root.style.setProperty('--tk-glift', `${lift}px`);
-  const want = { left: `${Math.round(mr.left)}px`, top: `${barTop}px`, width: `${Math.round(mr.width)}px`, height: `${Math.round(mr.height)}px` };
-  for (const k in want) if (bar.style[k] !== want[k]) bar.style[k] = want[k];
 }
 
 /**
@@ -182,6 +227,7 @@ function paintBoxFollow() {
     const want = { left: `${Math.round(r.right - inset - w)}px`, top: `${Math.round(r.top + inset)}px`, width: `${w}px`, height: `${h}px`,
       opacity: String(Math.round(fadeOf(card) * 1000) / 1000) };
     for (const k in want) if (pb.style[k] !== want[k]) pb.style[k] = want[k];
+    if (pb._presets?.isConnected) placeGaragePresets(pb._presets, r, want.opacity);
     hud._pbFollow = requestAnimationFrame(step);
   };
   step(); // (placed at once: a new box doesn't show in the corner for a frame)
@@ -279,6 +325,7 @@ function tweakedPlank() {
     }
   }
   p._logo = logo;
+  if (p.inert !== (cover === 'loading')) p.inert = cover === 'loading';
   const op = cover === 'dim' ? '.35' : '';
   if (p.style.opacity !== op) p.style.opacity = op;
 }

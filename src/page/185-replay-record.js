@@ -262,6 +262,7 @@ function recNumbers(w, kind, ms, v, anchor = false) {
   const had = w.had[kind];
   if (!anchor && had.every((x, i) => x === v[i])) return;
   recHead(w, kind, ms);
+  if (kind === 3) w.firstCamera ??= w.last;
   v.forEach((x, i) => { const d = x - had[i]; recNum(w, d < 0 ? -d * 2 - 1 : d * 2); });
   w.had[kind] = v;
 }
@@ -443,6 +444,37 @@ function recFps() {
   const v = [n(l[0]), n(l[1]), rgb(l[0]), rgb(l[1])];
   return v[0] < 0 ? null : v;
 }
+function bookmarkRound() {
+  const c = REC.cur, m = hud._match;
+  if (!c?.key || c.key !== m?.key || m.result || m._continued || m._staleDone || !recOn()) return null;
+  if (c.between || c.roundAt != null || c.resAt || c.failedKey === c.key || c.pend.some(p => p.finish)) return null;
+  return c;
+}
+
+async function recBookmark(c) {
+  // Match replay-tape's time zero. Earlier rounds can be trimmed differently
+  // at playback, so store the elapsed time, not the connection's clock.
+  const now = Math.round(performance.now() - c.t0), key = c.key;
+  if (c.first) recSend(c, false);
+  if (c.off) return;
+  const from = Math.max(0, c.out.firstCamera || 0, Math.round(c.start - c.at));
+  const elapsed = Math.max(0, now - from);
+  const n = await ipcRenderer.invoke('tk:replay-bookmark', key, elapsed).catch(() => null);
+  // The result may arrive while the write is in flight. Count the mark for
+  // that round even if it's too late to show its confirmation in battle.
+  const match = hud._match;
+  if (Number.isSafeInteger(n) && match?.key === key) match._bookmarks = (match._bookmarks || 0) + 1;
+  if (bookmarkRound() !== c || c.key !== key) return;
+  if (n === 'full') return toast('This replay already has 100 saved moments', 2500);
+  if (!Number.isSafeInteger(n)) return toast('Couldn’t save bookmark', 2500);
+  ensureHost();
+  root.querySelector('.tk-bookmark')?.remove();
+  const time = fmtDur(Math.floor(elapsed / 1000) * 1000).padStart(5, '0');
+  const notice = h('div', { class: 'tk-bookmark', role: 'status' }, `Bookmark ${n} set at `, h('b', {}, time));
+  root.append(notice);
+  setTimeout(() => notice.remove(), BOOKMARK_NOTICE_MS);
+}
+
 /** What's new goes to main.js (over: the recording ends with it). */
 function recSend(c, over) {
   recFlushMotion(c);
@@ -495,6 +527,9 @@ function recTick() {
     c.roundAt = null;
     c.first = c.had = true;
     c.sent = 0;
+    // After a reconnect, Save replay also keeps earlier parts of this round.
+    const previous = recPend.filter(p => p.key === m.key);
+    if (previous.length) m._bookmarks = pendingBookmarks(previous);
     // Keep recent keys for late failure notices after Continue. Lobby decisions
     // for older rounds live separately until they have left the pending list.
     if (recKeys.size >= 16) recKeys.delete(recKeys.values().next().value);
@@ -523,7 +558,8 @@ const endKeepSeen = new Set(); // (the rounds whose end screen showed Save repla
  * begins (main.js throws them away then) or the client closes.
  */
 const KEEP_NOTE_MS = 15000;
-let recPend = []; // (main.js tk:replay-pending: [{ key, map, mode, duration }])
+let recPend = []; // (main.js tk:replay-pending: [{ key, map, mode, duration, bookmarks }])
+const pendingBookmarks = list => list.reduce((n, p) => n + (p.bookmarks || 0), 0);
 const recPendLabel = (p) => [p.map, modeShort(p.mode), p.duration == null ? '' : fmtDur(p.duration)].filter(Boolean).join(' ');
 let recPendRequest = 0;
 const recPendAsk = () => {
@@ -538,7 +574,23 @@ const recPendAsk = () => {
 };
 ipcRenderer.on('tk:replay-pending', recPendAsk);
 recPendAsk();
-const KEEP_NOTE_ICON = '<svg viewBox="0 0 24 24" style="fill:currentColor;stroke:none"><path d="M8.500 5.500v13l10-6.500z"/></svg>';
+const KEEP_NOTE_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+  + '<path d="M3 4v5h5M3.3 8.6A9 9 0 1 1 3.2 15"/><path fill="currentColor" stroke="none" d="M10 7.8v8.4l6.5-4.2z"/></svg>';
+const BOOKMARK_COUNT_CSS = `
+[data-tk-bookmarks] { display: inline-flex; align-items: center; justify-content: center; gap: .36em; flex: none;
+  white-space: nowrap; line-height: 1; font-variant-numeric: tabular-nums; color: #e3dcff; }
+[data-tk-bookmarks] svg { width: .84em; height: 1.05em; fill: #bca8ff; stroke: none; }`;
+function replayBookmarkBadge(parent, n) {
+  const old = parent.querySelector('[data-tk-bookmarks]');
+  if (!n) { old?.remove(); return; }
+  if (old?.dataset.tkBookmarks === String(n)) return;
+  const badge = old || document.createElement('span');
+  badge.dataset.tkBookmarks = String(n);
+  badge.setAttribute('aria-label', n === 1 ? '1 bookmark' : `${n} bookmarks`);
+  badge.innerHTML = '<svg aria-hidden="true" viewBox="0 0 12 16"><path d="M2 0h8a2 2 0 0 1 2 2v13a.75.75 0 0 1-1.2.6L6 12 1.2 15.6A.75.75 0 0 1 0 15V2a2 2 0 0 1 2-2Z"/></svg>';
+  badge.prepend('×' + n);
+  if (!old) parent.append(badge);
+}
 function recPendNotice() {
   let el = document.querySelector('[data-tk-keepnote]');
   if (el && el._going) el = null;
@@ -554,11 +606,18 @@ function recPendNotice() {
   if (!l.length) { if (el) updHide(el); return; }
   if (!document.getElementById('tk-keepnote-css')) {
     const st = document.createElement('style'); st.id = 'tk-keepnote-css';
-    st.textContent = UPD_CSS.split('[data-tk-update]').join('[data-tk-keepnote]')
-      + '[data-tk-keepnote] .tm { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: rgba(118,255,51,.75); transform-origin: left; }';
+    st.textContent = UPD_CSS.split('[data-tk-update]').join('[data-tk-keepnote]') + BOOKMARK_COUNT_CSS + `
+[data-tk-keepnote] { background: linear-gradient(135deg,#1d2025,#0e1013); }
+[data-tk-keepnote]::before { display: none; }
+[data-tk-keepnote] .ic { border-radius: 10px; }
+[data-tk-keepnote] .title { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+[data-tk-keepnote] [data-tk-bookmarks] { padding: 5px 8px; border-radius: 6px; font-size: 13px; font-weight: 600;
+  background: rgba(181,156,255,.12); box-shadow: inset 0 0 0 1px rgba(181,156,255,.25); }
+[data-tk-keepnote] .tm { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: rgba(118,255,51,.75); transform-origin: left; }`;
     document.head.append(st);
   }
-  const key = l.map((p) => p.key).join(',');
+  const bookmarks = pendingBookmarks(l);
+  const key = l.map((p) => p.key).join(',') + '/' + bookmarks;
   const fresh = !el;
   if (!el) {
     el = document.createElement('div');
@@ -573,9 +632,10 @@ function recPendNotice() {
   if (el._key === key) return;
   el._key = key;
   const n = l.length;
-  el.innerHTML = `<div class="row"><div class="ic">${KEEP_NOTE_ICON}</div><div class="tx"><div class="t"></div><div class="s"></div></div></div>`
+  el.innerHTML = `<div class="row"><div class="ic">${KEEP_NOTE_ICON}</div><div class="tx"><div class="title"><div class="t"></div></div><div class="s"></div></div></div>`
     + '<div class="b"><button class="main" data-a="keep">Keep</button><button data-a="drop">Discard</button></div><div class="tm"></div>';
   el.querySelector('.t').textContent = n === 1 ? 'Keep the replay?' : `Keep ${n} replays?`;
+  replayBookmarkBadge(el.querySelector('.title'), bookmarks);
   el.querySelector('.s').textContent = l.slice(0, 3).map(recPendLabel).join(' · ') + (n > 3 ? ' …' : '');
   if (fresh) requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('in')));
   const answer = async (how) => {

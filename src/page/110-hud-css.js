@@ -355,7 +355,10 @@ function trimHtml() {
     if (!l || !l.W || l.rx0 === undefined) continue;
     const t = htmlTrim[el.id] && htmlTrim[el.id].size === key ? htmlTrim[el.id] : null;
     if (t && t.done) continue;
-    if (innerWidth === l.W && innerHeight === l.H) { htmlTrim[el.id] = { x: 0, y: 0, size: key, done: true }; if (t && (t.x || t.y)) changed = true; continue; }
+    // The replay's top-right controls can differ in height even at the
+    // recording resolution. Measure the FPS box against its saved corner.
+    const replayFps = el.id === 'fps' && window.__tkRpSkip;
+    if (!replayFps && innerWidth === l.W && innerHeight === l.H) { htmlTrim[el.id] = { x: 0, y: 0, size: key, done: true }; if (t && (t.x || t.y)) changed = true; continue; }
     const node = document.querySelector(el.sel);
     if (!node) continue;
     const r = node.getBoundingClientRect();

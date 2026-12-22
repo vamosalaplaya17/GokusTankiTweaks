@@ -297,25 +297,51 @@ test('shelf: the folder can\'t be read (a chosen one on a drive that\'s gone): s
 test('replay window: closed while the next replay is being opened from the manager: no new window for it; open still: it plays in the same one', async () => {
   const wins = [];
   class Win {
-    constructor() { this.on_ = {}; this.dead = false; this.webContents = { ipc: { on() {}, handle() {} }, setWindowOpenHandler() {}, on() {}, send() {}, setAudioMuted() {}, loadURL: async () => {}, insertCSS: async () => {} }; wins.push(this); }
-    on(n, f) { this.on_[n] = f; } setTitle() {} isDestroyed() { return this.dead; } isMinimized() { return false; } focus() {}
-    close() { this.dead = true; if (this.on_.closed) this.on_.closed(); }
+    constructor(options) { this.options = options; this.on_ = {}; this.dead = false; this.webContents = { ipc: { on() {}, handle() {} }, setWindowOpenHandler() {}, on() {}, send() {}, setAudioMuted() {}, loadURL: async () => {}, insertCSS: async () => {} }; wins.push(this); }
+    once(n, f) { this.on(n, f); }
+    isVisible() { return !!this.shown; }
+    show() { this.shown = true; }
+    isFocused() { return !!this.focused; }
+    isMinimized() { return !!this.minimized; }
+    restore() { this.minimized = false; }
+    focus() { this.focused = true; }
+    on(n, f) { this.on_[n] = f; } setTitle() {} isDestroyed() { return this.dead; }
+    close() { this.on_.close?.(); this.dead = true; if (this.on_.closed) this.on_.closed(); }
   }
   const ses = { protocol: { handle() {} }, webRequest: { onBeforeRequest() {} }, setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, on() {}, clearStorageData: async () => {}, fetch: async () => ({ ok: false, status: 500, text: async () => '', headers: { get: () => null } }) };
   const { exports: W, cleanup } = load('src/replay-window.js', { electron: { BrowserWindow: Win, session: { fromPartition: () => ses } },
     stubs: { './replays': { NAME: R.NAME, read: () => ({ meta: { script: 'main.01e07fd1.js', key: `${HEX}-1700000000000` }, raw: Buffer.alloc(0), cut: false }), records: () => [] },
       './replay-tape': { tape: () => ({ rail: { says: '' }, end: 1000, from: 0, ms: [], camMs: [] }), maxPeople: () => 0 } } });
-  const o = { log: () => {}, script: async () => 'code', game: {}, client: null, shelf: { picOk: () => false } };
+  let returns = 0;
+  const from = { isDestroyed: () => false, isVisible: () => true, isMinimized: () => false, focus: () => returns++,
+    getBounds: () => ({ x: 0, y: 0, width: 1920, height: 1080 }) };
+  const o = { from, log: () => {}, script: async () => 'code', game: {}, client: null, shelf: { picOk: () => false } };
   assert.equal(W.openShelf(o), '');
   assert.equal(wins.length, 1);
+  const { options } = wins[0];
+  assert.equal(options.show, false);
+  assert.equal(options.webPreferences.partition, 'persist:tkreplay');
+  assert.deepEqual([options.x, options.y, options.width, options.height], [144, 81, 1632, 918]);
+  assert.ok(!wins[0].isVisible());
+  wins[0].on_['ready-to-show']();
+  assert.ok(wins[0].isVisible() && W.is(wins[0]) && W.is(wins[0].webContents));
+  wins[0].minimized = true;
   assert.equal(await W.open({ ...o, bytes: Buffer.alloc(1), id: `${HEX}-1700000000000`, check: async () => '' }), '');
   assert.equal(wins.length, 1, 'the next replay in the same window');
+  assert.ok(wins[0].isMinimized() && !wins[0].focused, 'autoplay never steals focus');
+  assert.equal(await W.open({ ...o, bytes: Buffer.alloc(1), id: `${HEX}-1700000000000` }), '');
+  assert.ok(!wins[0].isMinimized() && wins[0].focused, 'Match History brings the existing replay window forward');
   // (he closes it while the game's server is asked about the script: up to 8 s)
   assert.equal(await W.open({ ...o, bytes: Buffer.alloc(1), id: `${HEX}-1700000000000`, check: async () => { wins[0].close(); return ''; } }), '');
   assert.equal(wins.length, 1, 'before: a second window opened by itself');
+  assert.equal(returns, 1, 'closing the active player returns focus to the game');
   // (from the match history, no window: one is made)
   assert.equal(await W.open({ ...o, bytes: Buffer.alloc(1), id: `${HEX}-1700000000000` }), '');
   assert.equal(wins.length, 2);
+  W.close();
+  wins[1].on_['ready-to-show']();
+  assert.ok(wins[1].dead && !wins[1].isVisible(), 'late ready event cannot reopen a closed replay');
+  assert.equal(returns, 1, 'closing a background player never steals focus');
   cleanup();
 });
 
@@ -346,6 +372,43 @@ async function panel({ cards = IDS.map((id) => card(id)), id = IDS[1], T = {}, a
   const later = (ms) => { P.now += ms; const due = P.timers.filter((t) => t[0] <= P.now); P.timers = P.timers.filter((t) => t[0] > P.now); for (const t of due) t[1](); };
   return { s, P, q, click, later, ...D };
 }
+
+test('battle bookmarks follow Manual Keep and automatic saves into the library and stay deleted after restart', async t => {
+  const dir = tmp(), ud = tmp();
+  t.after(() => { for (const folder of [dir, ud]) fs.rmSync(folder, { recursive: true, force: true }); });
+  const [id, other] = IDS;
+  const store = storeIn(dir, { [id]: ENTRY(), [other]: ENTRY() }, {
+    asks: wc => wc === 7, decide: (_, wc) => wc === 7 ? 'ask' : 'keep',
+  });
+  const open = () => shelfOf({ store, userData: () => ud, log() {} });
+  let number = 39;
+  for (const [wc, key] of [[7, id], [8, other]]) {
+    store.data(wc, { key, first: true, at: 1000, from: 1500, end: 31000, bytes: new Uint8Array(100) }, { script: 'main.01e07fd1.js' });
+    for (const ms of [12500, 20200]) store.bookmark(wc, key, ms, () => ++number);
+    store.finish(wc);
+  }
+  assert.deepEqual((await open().list()).map(c => c.id), [other]);
+  assert.equal(store.keep(id, 'keep', 0, 7), 'kept');
+  const shelf = open(), cards = await shelf.list();
+  const first = { at: 12500, end: 0, note: 'Bookmark 40', relative: true };
+  const second = { at: 20200, end: 0, note: 'Bookmark 41', relative: true };
+  assert.deepEqual(cards.find(c => c.id === id).bookmarks, { from: 0, items: [first, second] });
+  assert.deepEqual(open().watch(id).items, [first, second]);
+  assert.equal(shelf.watch(other).items[0].note, 'Bookmark 42');
+  const ui = await panel({ cards, alone: true });
+  const tab = [...ui.s.root.querySelectorAll('.pages button')].find(x => x.textContent === 'Bookmarks');
+  ui.s.click(tab.path(), {});
+  const row = [...ui.s.root.querySelectorAll('.moment')].find(b => b.textContent.includes('Bookmark 40'));
+  assert.match(row.textContent, /Bookmark 40.*0:12/);
+  assert.doesNotMatch(row.textContent, /Bookmark.*Bookmark/);
+  ui.s.click(row.path(), {});
+  assert.deepEqual(ui.P.asked.find(x => x[0] === 'tk:rp-open'), ['tk:rp-open', id, first]);
+  assert.ok(shelf.removeBookmark(id, first));
+  assert.deepEqual(open().watch(id).items, [second]);
+  assert.ok(open().removeBookmark(id, second));
+  assert.equal((await open().list()).find(c => c.id === id).bookmarks, undefined);
+  assert.equal(open().watch(id).items.length, 0);
+});
 
 test('shelf: old progress is ignored while bookmarks and clips survive without changing the recording or star', async () => {
   const dir = tmp(), ud = tmp(), id = IDS[0];
@@ -381,6 +444,116 @@ test('shelf: old progress is ignored while bookmarks and clips survive without c
     assert.ok(next.remove(id));
     assert.equal(open().watch(id).items.length, 0);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(ud, { recursive: true, force: true }); }
+});
+
+const exportVideo = require('../../src/replay-video');
+const exportData = { exportProfiles: exportVideo.profiles, exportOptions: exportVideo.settings() };
+test('equal clip bounds can retain different cameras after a restart and independent deletion', async () => {
+  const dir = tmp(), ud = tmp(), id = IDS[0];
+  try {
+    const store = storeIn(dir, { [id]: ENTRY() });
+    write(store, id, null);
+    const open = () => shelfOf({ store, userData: () => ud, log() {} });
+    const base = { at: 2000, end: 8000, note: 'Same' };
+    const a = { ...base, clipId: crypto.randomUUID(), camera: [{ at: 2000, id: '-1,2', high: .3 }] };
+    const b = { ...base, clipId: crypto.randomUUID(), camera: [{ at: 2000, eye: [3, 5, 6, .2, -.4] }, { at: 3000, id: '' }] };
+    const invalid = [{ at: 2500, id: '' }, { at: 3100, eye: [NaN, 1, 2, 3, 4] }, { at: 3400, id: 'x' }, { at: 9000, id: '' }];
+    assert.ok(open().watch(id, { items: [a, { ...b, camera: [...b.camera, ...invalid] }] }));
+    const saved = open();
+    assert.deepEqual(saved.watch(id).items, [a, b]);
+    const rows = (await saved.list())[0].bookmarks.items;
+    assert.equal(rows[1].camera, undefined);
+    assert.equal(rows[1].clipId, b.clipId);
+    assert.ok(saved.removeBookmark(id, rows[1]));
+    assert.deepEqual(open().watch(id).items, [a]);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(ud, { recursive: true, force: true }); }
+});
+
+test('full replay picker uses tank IDs, starts on the recorder and never overrides a saved clip', async () => {
+  const id = IDS[0], clip = { at: 5, end: 6000, clipId: crypto.randomUUID() };
+  const players = cardOf({ name: id, key: id }, { entry: ENTRY({ players: [
+    { name: 'Me', id: '10', me: true }, { name: 'Other', id: '2ffffffff' }, { name: 'Bad', id: 'not-an-id' },
+  ] }) }, 2).players;
+  const cards = [card(id, { players, bookmarks: { items: [clip] } })];
+  const { s, q, click, P, window, fire } = await panel({ alone: true, cards, T: exportData, answer: { 'tk:rp-export': () => '' } });
+  window.VideoEncoder = window.AudioEncoder = { isConfigSupported: async () => ({ supported: true }) };
+  await click('.card .mp4');
+  const select = q('.exportView select');
+  assert.deepEqual([...select.querySelectorAll('option')].map(x => x.value), ['', '-1,2']);
+  select.value = '-1,2';
+  fire(select, 'change');
+  await click('.exportStart');
+  assert.deepEqual(P.asked.at(-1), ['tk:rp-export', id, null, { ...exportData.exportOptions, player: '-1,2' }]);
+  s.click([...s.root.querySelectorAll('.pages button')].find(x => x.textContent === 'Bookmarks').path(), {});
+  await click('.tools .mp4');
+  assert.ok(!q('.exportView'));
+  await click('.exportStart');
+  assert.deepEqual(P.asked.at(-1), ['tk:rp-export', id, clip, exportData.exportOptions]);
+});
+
+test('MP4 settings apply to both the replay and saved clips, without starting playback, with a cancellable progress row', async () => {
+  const id = IDS[0], clip = { at: 13000, end: 17700, note: 'Test' };
+  const cards = [card(id, { bookmarks: { from: 10000, items: [{ at: 10100, end: 0 }, clip] } })];
+  const { s, q, click, P, window } = await panel({ alone: true, cards, T: exportData, answer: { 'tk:rp-export': () => '' } });
+  window.VideoEncoder = window.AudioEncoder = { isConfigSupported: async () => ({ supported: true }) };
+  await click('.card .mp4');
+  assert.ok(s.small() && s.wantsEsc());
+  assert.ok(!P.asked.some(([ch]) => ch === 'tk:rp-export'));
+  const option = label => [...s.root.querySelectorAll('.exportChoices button')].find(x => x.textContent === label);
+  const chosen = label => option(label).getAttribute('aria-pressed') === 'true';
+  assert.ok(['1080p', '60 fps', 'H.264', 'Ultra'].every(chosen));
+  assert.match(q('.exportEstimate b').textContent, /361 MB/);
+  const changes = ['720p', '30 fps', 'H.265 / HEVC', 'High'];
+  for (const label of changes) s.click(option(label).path(), {});
+  assert.ok(changes.every(chosen));
+  assert.match(q('.exportLabel small').textContent, /9 Mbps/);
+  await click('.exportStart');
+  const options = { encoder: 'HEVC', height: 720, fps: 30, quality: 1 };
+  assert.deepEqual(P.asked.at(-1), ['tk:rp-export', id, null, options]);
+  assert.ok(!s.small());
+  s.videoState({ text: 'Exporting replay', percent: 35 });
+  assert.equal(q('.videoState progress').value, 35);
+  await click('.videoState .cancel');
+  assert.deepEqual(P.asked.at(-1), ['tk:rp-export-cancel']);
+  s.videoState({ text: 'Export cancelled', done: true });
+  s.click([...s.root.querySelectorAll('.pages button')].find(x => x.textContent === 'Bookmarks').path(), {});
+  assert.equal(s.root.querySelectorAll('.mp4').length, 1);
+  await click('.tools .mp4');
+  assert.ok(changes.every(chosen));
+  assert.match(q('.exportEstimate b').textContent, /5 MB/);
+  await click('.exportStart');
+  assert.deepEqual(P.asked.at(-1), ['tk:rp-export', id, { at: 13000, end: 17700 }, options]);
+  assert.ok(!P.asked.some(([ch]) => ch === 'tk:rp-open' || ch === 'tk:rp-del'));
+});
+
+test('export sheet handles unavailable encoders, Escape and dismissal without starting an export', async () => {
+  const { s, q, click, P, window } = await panel({ T: { ...exportData, exportOptions: { ...exportData.exportOptions, encoder: 'HEVC' } } });
+  window.AudioEncoder = { isConfigSupported: async ({ codec }) => ({ supported: codec === 'mp4a.40.2' }) };
+  window.VideoEncoder = { isConfigSupported: async ({ codec }) => ({ supported: codec.startsWith('avc1') }) };
+  await click('.card .mp4');
+  const encoders = [...s.root.querySelectorAll('.exportChoices button')].filter(x => x.textContent.startsWith('H.'));
+  assert.ok(encoders[1].disabled);
+  assert.equal(encoders[0].getAttribute('aria-pressed'), 'true');
+  assert.ok(s.esc(false));
+  assert.ok(!q('.exportForm'));
+  await click('.card .mp4');
+  await click('.exportClose');
+  assert.ok(!q('.exportForm'));
+  await click('.card .mp4');
+  s.outside();
+  assert.ok(!s.small());
+  let resolve;
+  window.AudioEncoder = { isConfigSupported: () => new Promise(done => { resolve = done; }) };
+  await click('.card .mp4');
+  s.outside();
+  resolve({ supported: true });
+  await new Promise(done => setImmediate(done));
+  assert.ok(!s.small(), 'a late codec check cannot reopen a dismissed sheet');
+  window.AudioEncoder = undefined;
+  await click('.card .mp4');
+  assert.ok(!q('.exportForm'));
+  assert.match(s.state().flash, /unavailable/);
+  assert.ok(!P.asked.some(([ch]) => ch === 'tk:rp-export'));
 });
 
 test('a late Library refresh cannot restore a previous account or change its autoplay queue', async () => {

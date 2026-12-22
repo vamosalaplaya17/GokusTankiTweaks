@@ -24,7 +24,8 @@ const KEEP = 30;
 const RECOVER = 15000;  // (ms: a page that answers again before that only hung for a moment, its file goes)
 const SAME = 10000;     // (ms: what ends within that of the last crash belongs to it, e.g. the page after the graphics process)
 const LOG_LINES = 400;
-const TEST = process.env.TK_TEST === '1' && !app.isPackaged;
+const { fromSource, buildType } = require('./runtime');
+const TEST = process.env.TK_TEST === '1' && fromSource;
 
 const dir = () => path.join(app.getPath('userData'), TEST ? 'crash-logs-test' : 'crash-logs');
 const dumpDir = () => app.getPath('crashDumps');
@@ -194,8 +195,7 @@ function pcLines() {
   return out;
 }
 function clientLine() {
-  const how = app.isPackaged ? (process.env.PORTABLE_EXECUTABLE_DIR ? 'portable' : 'installed') : 'source';
-  return `${app.getVersion()} (${how}), Electron ${process.versions.electron}, Chromium ${process.versions.chrome}`;
+  return `${app.getVersion()} (${buildType}), Electron ${process.versions.electron}, Chromium ${process.versions.chrome}`;
 }
 async function askGpu() {
   try {

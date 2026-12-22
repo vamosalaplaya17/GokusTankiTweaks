@@ -83,7 +83,7 @@ async function startup(tmp) {
     const count = report.match(/:ok\b/g).length;
     assert(count > 50);
     console.log('Packaged patch checks passed: ' + count);
-    const page = app.windows().find(p => p.url().includes('tankionline.com'));
+    const page = app.context().pages().find(p => p.url().includes('tankionline.com'));
     await page.waitForFunction(() => !!window.__tkHud, null, { timeout: 25000 });
     assert.equal(await page.evaluate(() => !!window.__tkTest), false);
     // The loading screen can show F8 even when the game never reaches login.
@@ -108,8 +108,8 @@ async function startup(tmp) {
       if (!await password.isVisible()) await signIn.click({ timeout: 5000 });
       await password.waitFor({ timeout: 10000 });
     } else assert.equal(state, 'login', 'Packaged startup after ' + loads() + ' game loads: ' + state);
-    await app.evaluate(({ BrowserWindow }) => {
-      const wc = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('tankionline.com')).webContents;
+    await app.evaluate(({ webContents }) => {
+      const wc = webContents.getAllWebContents().find(w => w.getURL().includes('tankionline.com'));
       for (const type of ['keyDown', 'keyUp']) wc.sendInputEvent({ type, keyCode: 'F8' });
     });
     const panel = page.locator('#tk-hud-ui .panel').first();

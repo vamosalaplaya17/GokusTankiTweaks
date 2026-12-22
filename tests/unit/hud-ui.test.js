@@ -48,7 +48,7 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
       };
       // Drive periodic updates explicitly. Timers, CSS and DOM observers still
       // run in Chromium. Expose helpers only in this test's local copy.
-      const expose = 'return { hud, settings, ipcRenderer, applyCss, flagIconsWatch, paintFlagTimer, tabTimerDraw, tabAway, tabAwayRows, myStatsPanel, endShotButton, recKeys, recPendAsk, inviteBox, pmCodePanel, pmRender, playQuick, playFavourite, readPickWindow, menuLinkBox, checkLobbyMenu, historyButton, numKeyTargets, settingsOverlay, menuCopyTake, battleListCopy, panelMeasure, setCrawl, blItems, blKeysDown, clientSortRows, openBattleLink, garageSearch, altSearch, tapCard, pressCard, openPaints, wheelSt, fieldDowns, watchList, sp, openSpotify, closeSpotify, spPoll, openPresets, closePresets, optionsAll, presetSave, presetPickList, footerTick, copyPlace, chatLogCard, chatLookCss, webFontLoad, openMenu, openHistory, openEditor, layoutPick, boxes };';
+      const expose = 'return { hud, settings, ipcRenderer, applyCss, flagIconsWatch, paintFlagTimer, tabTimerDraw, tabAway, tabAwayRows, myStatsPanel, endShotButton, REC, recWriter, recKeys, recPendAsk, inviteBox, pmCodePanel, pmRender, playQuick, playFavourite, readPickWindow, menuLinkBox, tweakedPlank, checkLobbyMenu, historyButton, numKeyTargets, numKeyTick, settingsOverlay, menuCopyTake, battleListCopy, panelMeasure, setCrawl, blItems, blKeysDown, clientSortRows, openBattleLink, garageSearch, garagePresetTick, altSearch, tapCard, pressCard, openPaints, wheelSt, fieldDowns, watchList, sp, openSpotify, closeSpotify, spPoll, openPresets, closePresets, optionsAll, presetSave, presetPickList, footerTick, copyPlace, chatLogCard, chatLookCss, webFontLoad, openMenu, openHistory, openEditor, layoutPick, boxes };';
       window.realInterval = window.setInterval;
       window.setInterval = () => 0;
       window.ui = new Function('require', source + '\n' + expose)(() => ({ ipcRenderer }));
@@ -326,6 +326,31 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
     assert.deepEqual(report, { fallback: true, result: '#2 / 3', hasTeam: false });
   });
 
+  test('results screenshot includes the footer and hides both controls even if Save replay is rebuilt', async () => {
+    await page.evaluate(results, { count: 4 });
+    await page.evaluate(() => {
+      ui.hud._match._bookmarks = 3;
+      ui.ipcRenderer.invoke = async (channel, name, frame) => {
+        if (channel !== 'tk:shot') return null;
+        const table = document.querySelector('.BattleKillBoardComponentStyle-tableContainer').getBoundingClientRect();
+        const footer = document.querySelector('[data-tk-mystats]').getBoundingClientRect();
+        const hidden = q => getComputedStyle(document.querySelector(q)).visibility === 'hidden';
+        window.captured = {
+          framed: frame.left === table.left / innerWidth && frame.right === table.right / innerWidth &&
+            frame.top === table.top / innerHeight && frame.bottom === footer.bottom / innerHeight,
+          clean: hidden('[data-tk-endshot]') && hidden('[data-tk-endkeep]') && hidden('[data-tk-bookmarks]'),
+        };
+        throw new Error('test failed capture');
+      };
+      document.querySelector('[data-tk-endshot]').click();
+      document.querySelector('[data-tk-endkeep]').remove();
+      draw();
+    });
+    await page.locator('[data-tk-shotnote][data-done]').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.captured), { framed: true, clean: true });
+    assert.ok(await page.locator('[data-tk-endkeep]').isVisible(), 'restored even if saving failed');
+  });
+
   test('the screenshot preview expands left and leaves Save replay in place', async () => {
     await page.evaluate(results, { count: 4 });
     await page.evaluate(() => {
@@ -347,6 +372,45 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
       });
     });
     assert.ok(fits);
+  });
+
+  test('bookmarked results count only accepted presses, keep both controls aligned through Save and Undo, then reset', async () => {
+    await page.evaluate(results, { count: 4 });
+    const report = await page.evaluate(async () => {
+      const { hud, REC, ipcRenderer } = ui;
+      const match = hud._match;
+      match.result = null;
+      REC.cur = { key: match.key, out: ui.recWriter(), pend: [], at: 1, start: 2000, t0: performance.now() - 15300 };
+      let finish;
+      const replies = [203, null, 204, new Promise(resolve => { finish = resolve; })];
+      ipcRenderer.invoke = async (ch, key, how) => ch === 'tk:replay-bookmark' ? replies.shift() : how === 'keep' ? 'kept' : 'waits';
+      const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+      for (let i = 0; i < 4; i++) {
+        window.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code: 'KeyB', altKey: true }));
+        await flush();
+      }
+      match.result = 'win';
+      draw();
+      const save = document.querySelector('[data-tk-endkeep]');
+      const badge = () => save.querySelector('[data-tk-bookmarks]');
+      const before = badge().textContent;
+      finish(205);
+      await flush();
+      draw();
+      const states = [];
+      const rect = el => el.getBoundingClientRect();
+      const shot = document.querySelector('[data-tk-endshot]'), left = rect(shot).left;
+      for (let i = 0; i < 3; i++) {
+        if (i) { save.click(); await flush(); draw(); }
+        states.push([save.getAttribute('aria-pressed'), badge().textContent, !!badge().querySelector('svg'),
+          rect(shot).left === left && rect(shot).right < rect(save).left && rect(badge()).right < rect(save).right]);
+      }
+      hud._match = { key: 'next', result: 'win' };
+      ui.recKeys.add('next');
+      draw();
+      return { before, states, cleared: !document.querySelector('[data-tk-endkeep] [data-tk-bookmarks]') };
+    });
+    assert.deepEqual(report, { before: '×2', states: ['false', 'true', 'false'].map(on => [on, '×3', true, true]), cleared: true });
   });
 
   test('a delayed manual save cannot mark the following round as saved', async () => {
@@ -732,6 +796,320 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
     });
   }
 
+  test('the first Clan load keeps the lobby controls and number labels visible but inert until Home is replaced', async () => {
+    await page.evaluate(lobby);
+    const report = await page.evaluate(async () => {
+      const app = document.querySelector('#app-root');
+      app.insertAdjacentHTML('beforeend', '<div class="UserInfoContainerStyle-blockForIconTankiOnline">' +
+        '<img src="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E#iconTankiOnline" style="position:fixed;left:600px;top:10px;width:180px;height:80px"></div>' +
+        '<button class="FooterComponentStyle-clanButton">Clan</button>');
+      ui.hud._plankDone = true;
+      ui.tweakedPlank();
+      // Include the optional event tile so this lobby has all five numbers.
+      ui.settings.playTiles = { quick: { name: 'Quick' }, pro: { name: 'Pro' }, modes: { name: 'Modes' }, event: { name: 'Event' } };
+      draw();
+      ui.hud._numLook = { bg: 'black', color: 'white', radius: '2px', font: 'Arial', weight: '600', h: 14, fs: 11 };
+      ui.numKeyTick();
+      const badges = [...document.querySelectorAll('[data-tk-numkey]')];
+      const parts = ['playrow', 'quickrow', 'menulink', 'plank'].map(id => document.querySelector('[data-tk-' + id + ']'));
+      const visible = el => el.isConnected && getComputedStyle(el).visibility === 'visible';
+      app.querySelector('button.FooterComponentStyle-clanButton').click();
+      const loader = document.createElement('div');
+      loader.className = 'LobbyLoaderComponentStyle-container';
+      loader.style.cssText = 'position:fixed;inset:0;z-index:100';
+      document.body.append(loader);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      draw(); ui.tweakedPlank(); ui.numKeyTick();
+      const kept = parts.every(x => visible(x) && x.inert) && !ui.numKeyTargets();
+      const labels = badges.filter(visible).map(x => x.textContent);
+      app.replaceChildren();
+      loader.remove();
+      draw(); ui.tweakedPlank(); ui.numKeyTick();
+      return { kept, labels, gone: [...parts, ...badges].every(x => !x.isConnected) };
+    });
+    assert.deepEqual(report, { kept: true, labels: ['1', '2', '3', '4', '5'], gone: true });
+  });
+
+  test('a quick lobby clan load skips the flash and a slow one still shows progress', async () => {
+    await page.evaluate(panelScene);
+    const report = await page.evaluate(async () => {
+      appRoot.innerHTML = '<button class="FooterComponentStyle-clanButton"><span>Clan</span></button>';
+      const mount = () => {
+        const loader = document.createElement('div');
+        loader.className = 'LobbyLoaderComponentStyle-container';
+        appRoot.append(loader);
+        return loader;
+      };
+      const click = () => appRoot.querySelector('span').click();
+      appRoot.querySelector('button').onclick = mount;
+      click();
+      await frame();
+      const quick = appRoot.lastChild, opacity = el => getComputedStyle(el).opacity;
+      const hidden = opacity(quick) === '0' && getComputedStyle(quick).pointerEvents === 'auto';
+      quick.remove();
+      const other = mount();
+      await frame();
+      const unaffected = opacity(other) === '1';
+      other.remove();
+      click();
+      await frame();
+      const slow = appRoot.lastChild;
+      const initial = opacity(slow);
+      await new Promise(resolve => setTimeout(resolve, 680));
+      return { hidden, unaffected, initial, delayed: opacity(slow), visit: !!ui.hud._blClan };
+    });
+    assert.deepEqual(report, { hidden: true, unaffected: true, initial: '0', delayed: '1', visit: false });
+  });
+
+  test('a quick lobby clan reopen keeps the cached Info visible only while its column is empty', async () => {
+    await page.evaluate(panelScene);
+    const report = await page.evaluate(async () => {
+      const current = { name: 'Lobby.Home' };
+      window.__tkNav = { loaded: () => true };
+      ui.hud._store = { bas_1: { screen: { current, toString: () => 'Screen(current=...)' } } };
+      appRoot.innerHTML = '<button class="FooterComponentStyle-clanButton">Clan</button><section></section>';
+      appRoot.firstChild.click();
+      current.name = 'Lobby.Clans.Info';
+      const column = appRoot.lastChild;
+      column.innerHTML = '<header>Clan</header><nav>Tabs</nav><div class="ClanInfoComponentStyle-horizontalWrapperClan">Cached</div>';
+      await frame();
+      column.replaceChildren();
+      await frame();
+      const held = column.querySelector('[inert]')?.textContent;
+      column.insertAdjacentHTML('beforeend', '<header>Clan</header><div class="ClanInfoComponentStyle-horizontalWrapperClan">Updated</div>');
+      await frame();
+      return { held, fresh: column.textContent, copies: column.querySelectorAll('[inert]').length };
+    });
+    assert.deepEqual(report, { held: 'ClanTabsCached', fresh: 'ClanUpdated', copies: 0 });
+  });
+
+  test('the clan background aligns Info and Members below the tabs with equal top and side insets', async () => {
+    await page.evaluate(panelScene);
+    const report = await page.evaluate(async () => {
+      const battle = screenLayer(appRoot, '');
+      battle.className = 'BattleComponentStyle-canvasContainer';
+      const list = screenLayer(battle, '<div class="ProBattlesComponentStyle-battlesContainer"></div>');
+      ui.hud.battleScreen(true);
+      ui.hud.battleScreen(false, true);
+      list.remove();
+      const layer = screenLayer(battle, '<div class="BreadcrumbsComponentStyle-headerContainer"></div>');
+      const results = [];
+      for (const info of [true, false]) {
+        const panel = document.createElement('section');
+        panel.className = info ? 'ClanInfoComponentStyle-containerParametersClan' : 'FriendListComponentStyle-containerMembers';
+        panel.style.cssText = 'display:flex;flex-direction:column;align-items:center;height:530px;font-size:12px;margin:0 auto;width:' + (info ? '71.25em' : '100%');
+        panel.innerHTML = '<header style="width:71.25em;height:72px;margin-top:' + (info ? 0 : 10) + 'px"></header>' +
+          '<div style="width:71.25em;height:300px;margin-top:8px;overflow:auto"></div>';
+        const outer = info ? document.createElement('div') : panel;
+        if (info) {
+          outer.className = 'ClanInfoComponentStyle-horizontalWrapperClan';
+          outer.style.cssText = 'display:flex;font-size:12px;margin-top:.5em';
+          outer.append(panel);
+        } else panel.style.marginTop = '10px';
+        layer.append(outer);
+        await frame();
+        const box = () => panel.lastChild.getBoundingClientRect().toJSON();
+        const before = box(), bg = getComputedStyle(panel, '::after');
+        const head = panel.firstChild.getBoundingClientRect(), bounds = panel.getBoundingClientRect();
+        const top = bounds.top + parseFloat(bg.top) + parseFloat(bg.marginTop);
+        const left = bounds.left + parseFloat(bg.left) + parseFloat(bg.marginLeft);
+        const painted = { color: bg.backgroundColor, width: Math.round(parseFloat(bg.width)),
+          gap: +(top - layer.firstChild.getBoundingClientRect().bottom).toFixed(1),
+          insets: [head.top - top, head.left - left, -parseFloat(bg.marginRight)].map(n => +n.toFixed(1)),
+          height: Math.round(parseFloat(bg.height)), mouse: bg.pointerEvents };
+        ui.settings.settingsOverlay = false;
+        ui.settingsOverlay();
+        const after = box();
+        results.push({ ...painted, off: getComputedStyle(panel, '::after').content,
+          stable: ['left', 'width', 'height'].every(key => before[key] === after[key]) });
+        ui.settings.settingsOverlay = true;
+        ui.settingsOverlay();
+        outer.remove();
+      }
+      return results;
+    });
+    for (const card of report) assert.deepEqual(card, {
+      color: 'rgb(16, 20, 25)', width: 870, height: 395, gap: 7.5, insets: [8.4, 8.4, 8.4], mouse: 'none', off: 'none', stable: true,
+    });
+  });
+
+  test('the clan background contains the Members scrollbar and aligns virtual rows to their header', async () => {
+    await page.evaluate(panelScene);
+    const report = await page.evaluate(async () => {
+      const battle = screenLayer(appRoot, '');
+      battle.className = 'BattleComponentStyle-canvasContainer';
+      const list = screenLayer(battle, '<div class="ProBattlesComponentStyle-battlesContainer"></div>');
+      ui.hud.battleScreen(true);
+      ui.hud.battleScreen(false, true);
+      list.remove();
+      const layer = screenLayer(battle, '<div class="BreadcrumbsComponentStyle-headerContainer"></div>' +
+        '<section class="FriendListComponentStyle-containerMembers" style="font-size:14px;display:flex;flex-direction:column;align-items:center">' +
+        '<header style="width:71.25em;height:50px"></header>' +
+        '<table class="TableComponentStyle-table" style="display:flex;flex-direction:column;width:72.375em;margin-left:1.125em">' +
+        '<thead><tr style="display:flex;width:71.25em"><th>Name</th></tr></thead>' +
+        '<tbody class="TableComponentStyle-tBody" style="display:block;width:72.375em;height:350px;overflow:auto"></tbody></table></section>');
+      const body = layer.querySelector('tbody');
+      const rows = document.createElement('div');
+      for (let i = 0; i < 32; i++) {
+        const row = document.createElement('tr');
+        row.style.cssText = 'display:flex;width:71.25em;height:35px';
+        rows.append(row);
+      }
+      body.append(rows);
+      await frame();
+      body.scrollTop = 170;
+      const right = sel => layer.querySelector(sel).getBoundingClientRect().right;
+      return { inside: right('tbody') === right('header'), aligned: right('tbody tr') === right('thead tr'),
+        fits: body.scrollWidth === body.clientWidth, scroll: body.scrollTop };
+    });
+    assert.deepEqual(report, { inside: true, aligned: true, fits: true, scroll: 170 });
+  });
+
+  test('a clan request covers the gap before Info and shows the same inert list immediately on Back', async () => {
+    await page.evaluate(panelScene);
+    const report = await page.evaluate(async () => {
+      const battle = screenLayer(appRoot, '');
+      battle.className = 'BattleComponentStyle-canvasContainer';
+      const header = '<div class="BreadcrumbsComponentStyle-headerContainer">Header</div>';
+      const list = screenLayer(battle, header + '<div class="ProBattlesComponentStyle-battlesContainer" style="height:80px;overflow:auto"><div style="height:800px">Battle</div></div>');
+      list.lastChild.scrollTop = 264;
+      const current = { name: 'Lobby.Battles.List' };
+      window.loaded = true;
+      window.actions = [];
+      window.__tkNav = { inBattle: () => true, loaded: () => window.loaded, request: () => actions.push('request'),
+        list: history => history === false ? 'list' : 'push' };
+      const store = ui.hud._store = { bas_1: { screen: { current, toString: () => 'Screen(current=...)' } }, cas(action) {
+        actions.push(action);
+        current.name = 'Lobby.Battles.List';
+        ui.hud.battleScreen(false);
+        ui.hud.battleScreen(true);
+        layer.replaceWith(list);
+      } };
+      ui.hud.battleScreen(true);
+      ui.hud.battleClanOpening();
+      const copy = document.querySelector('#tk-battlelistcopy');
+      const visible = () => !!copy?.getClientRects().length && getComputedStyle(copy).visibility === 'visible';
+      const covered = !visible() && !canBlur(list);
+      window.loaded = false;
+      list.remove();
+      ui.hud.battleScreen(false);
+      ui.hud.battleScreen(true);
+      await frame();
+      const gap = visible() && copy.inert && copy.shadowRoot.querySelector('.ProBattlesComponentStyle-battlesContainer').scrollTop === 264;
+      current.name = 'Lobby.Clans.Info';
+      ui.hud.battleScreen(false, true);
+      await frame();
+      const beforeHeader = visible();
+      const layer = screenLayer(battle, header + '<div>Info</div>');
+      await frame();
+      const info = visible() && canBlur(layer) && copy.nextElementSibling === layer;
+      ui.hud.backFromBattleClan(store);
+      ui.hud.backFromBattleClan(store);
+      await frame();
+      const returning = visible() && copy.inert && getComputedStyle(layer).visibility === 'hidden';
+      window.loaded = true;
+      return { covered, gap, beforeHeader, info, returning };
+    });
+    assert.deepEqual(report, { covered: true, gap: true, beforeHeader: true, info: true, returning: true });
+    await page.waitForFunction(() => actions.length === 2);
+    assert.deepEqual(await page.evaluate(() => [actions, ui.hud._blOn, !!document.querySelector('#tk-battlelistcopy')]),
+      [['request', 'list'], true, false]);
+  });
+
+  for (const close of ['Back', 'Escape', 'Back without blur', 'Back from Info', 'outside click']) test('in-battle clan returns to the list with ' + close, async () => {
+    await page.evaluate(panelScene);
+    const overlay = close !== 'Back without blur';
+    const report = await page.evaluate(async ({ overlay, close }) => {
+      ui.settings.settingsOverlay = overlay;
+      ui.settingsOverlay();
+      const battle = screenLayer(appRoot, '');
+      battle.className = 'BattleComponentStyle-canvasContainer';
+      const list = screenLayer(battle, '<div class="ProBattlesComponentStyle-battlesContainer">Selected battle</div>');
+      const current = { name: 'Lobby.Battles.List' };
+      window.actions = [];
+      // The clan reply has replaced the list. Native Back would resume play.
+      window.__tkNav = { inBattle: () => true, loaded: () => true, back: () => 'play', toBattle: () => 'play',
+        list: history => history === false ? 'replace with list' : 'push list' };
+      ui.hud._store = { bas_1: { screen: { current, toString: () => 'Screen(current=...)' } }, cas(action) {
+        actions.push(action);
+        if (action === 'replace with list') {
+          current.name = 'Lobby.Battles.List';
+          ui.hud.battleScreen(true);
+          layer.replaceWith(list);
+        } else if (action === 'play') {
+          current.name = 'Battle';
+          ui.hud.battleScreen(false);
+          list.remove();
+        }
+      } };
+      ui.hud.battleScreen(true);
+      current.name = 'Lobby.Clans.Info';
+      ui.hud.battleScreen(false, true);
+      list.remove();
+      const header = '<div class="BreadcrumbsComponentStyle-headerContainer"><button class="BreadcrumbsComponentStyle-backButton">Back</button></div>';
+      let layer = screenLayer(battle, header + '<div class="ClanInfoComponentStyle-horizontalWrapperClan">Clan</div>');
+      await frame();
+      const copy = document.querySelector('#tk-battlelistcopy');
+      const info = canBlur(layer);
+      if (close !== 'Back from Info') {
+        current.name = 'Lobby.Clans.Members';
+        ui.hud.battleScreen(false, true);
+        layer.remove();
+        await frame();
+        layer = screenLayer(battle, header + '<div class="FriendListComponentStyle-containerMembers" style="display:flex;flex-direction:column;align-items:center">' +
+          '<div class="ClanCommonStyle-information" style="width:700px">Members</div><div style="width:700px;height:400px"></div></div>');
+      }
+      layer.querySelector('button').onclick = () => {
+        if (!window.__tkHud.backFromBattleClan(ui.hud._store)) actions.push('Home');
+      };
+      await frame();
+      const kept = copy?.shadowRoot.textContent === 'Selected battle' && copy.inert && copy.nextElementSibling === layer &&
+        !!copy.getClientRects().length && copy === document.querySelector('#tk-battlelistcopy');
+      return { info, kept, members: canBlur(layer), bar: ui.hud._blOn };
+    }, { overlay, close });
+    assert.deepEqual(report, { info: overlay, kept: overlay, members: overlay, bar: false });
+    if (close === 'Escape') await page.keyboard.press('Escape');
+    else if (close === 'outside click') {
+      await page.mouse.click(640, 250);
+      await page.mouse.click(285, 250);
+      assert.deepEqual(await page.evaluate(() => actions), []);
+      await page.mouse.click(150, 250);
+    }
+    else await page.locator('.BreadcrumbsComponentStyle-backButton').click();
+    assert.deepEqual(await page.evaluate(() => [actions, ui.hud._blOn, !!document.querySelector('#tk-battlelistcopy'),
+      window.__tkHud.backFromBattleClan(ui.hud._store)]), [['replace with list'], true, false, false]);
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await page.evaluate(() => [actions, ui.hud._blOn]), [['replace with list', 'play'], false]);
+  });
+
+  test('clan Back restores the selected battle even when panel blur is off', async () => {
+    await page.evaluate(panelScene);
+    const report = await page.evaluate(async () => {
+      ui.settings.settingsOverlay = false;
+      const current = { name:'Lobby.Battles.List' };
+      const actions = [];
+      let selected = 7;
+      window.__tkNav = { inBattle:() => true, loaded:() => true, allBattles:() => [{ battle:7 }],
+        selected:(_, id) => id === selected, hasBattle:(_, id) => id === 7, select:id => id, list:() => 'list' };
+      const store = ui.hud._store = { bas_1:{ screen:{ current, toString:() => 'Screen(current=...)' } }, cas(action) {
+        actions.push(action);
+        if (action === 'list') {
+          current.name = 'Lobby.Battles.List';
+          ui.hud.battleScreen(true);
+        } else selected = action;
+      } };
+      ui.hud.battleScreen(true);
+      ui.hud.battleClanOpening();
+      current.name = 'Lobby.Clans.Info';
+      selected = null;
+      ui.hud.battleScreen(false, true);
+      ui.hud.backFromBattleClan(store);
+      await frame();
+      return { actions, copy:!!document.getElementById('tk-battlelistcopy') };
+    });
+    assert.deepEqual(report, { actions:['list', 7], copy:false });
+  });
+
   test('Friends keeps the battle card through the blurred snapshot and Esc back to the list', async () => {
     await page.evaluate(panelScene);
     await page.evaluate(async () => {
@@ -988,6 +1366,258 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
     });
     assert.deepEqual(report, { submits: 1, friends: 0, clicks: [], clear: true });
   });
+  test('garage presets preview on selection and equip by button, double-click or Space', async () => {
+    await page.evaluate(() => {
+      const rows = ['WEAPON', 'ARMOR', 'PAINT', 'PAINT'].map((category, i) => ({
+        category, name:'Part ' + i, base:i, id:i, item:i, mounted:i !== 3, mountable:true, owned:true, skins:[], shots:[],
+      }));
+      Object.assign(rows[0], { mod:6, level:19 });
+      window.mounts = [];
+      window.preview = [];
+      window.augmentsLoaded = false;
+      window.changePaint = () => { rows[2].mounted = false; rows[3].mounted = true; };
+      ui.hud._accMe = { key:'garage-fixture' };
+      ui.hud._store = {
+        bas_1:{ screen:{ current:{ name:'Garage' }, toString:() => 'Screen(current=Garage)' } },
+        cas:([kind, item]) => {
+          if (kind === 'preview') return preview.push(item);
+          mounts.push([kind, item]);
+          rows[2].mounted = item === 2;
+          rows[3].mounted = item === 3;
+        },
+      };
+      window.__tkNav = {
+        loaded:() => true, garageStatus:() => ({ slots:4, loaded:true, augmentsLoaded:window.augmentsLoaded }), garageItems:() => rows,
+        garageScores:() => window.garageGS,
+        garagePreview:x => ['preview', x], garageEquip:(...args) => args,
+      };
+      document.body.insertAdjacentHTML('beforeend', '<div class="BreadcrumbsComponentStyle-headerContainer">' +
+        '<div class="BreadcrumbsComponentStyle-rootTitle" style="position:fixed;left:45%;width:10%;height:64px"></div>' +
+        '<div class="BreadcrumbsComponentStyle-rightButtonsContainer" style="position:fixed;right:0;width:20%;height:64px"></div></div>' +
+        '<button class="BreadcrumbsComponentStyle-backButton">Back</button>' +
+        '<div class="GarageCommonStyle-garageContainer"><div class="MountedItemsStyle-containerBlockGarage">' +
+        '<div class="GarageComponentStyle-tankPreview" style="position:fixed;left:35%;width:30%;top:20%;height:45%"></div>' +
+        '<div style="width:220px;height:120px" class="MountedItemsStyle-commonBlockForTurretsHulls"></div>'.repeat(2) + '</div></div>');
+      ui.garagePresetTick();
+    });
+    const gp = page.locator('[data-tk-gp]');
+    const dialog = page.locator('[data-tk-gsave-dialog]');
+    const presets = page.locator('[data-tk-loadouts]');
+    assert.equal(await page.locator('[data-tk-gsave]').count(), 0);
+    assert.equal(await page.evaluate(() => ui.numKeyTargets().find(t => t.n === 7)?.host.matches('[data-tk-loadouts] > span')), true);
+    await presets.hover();
+    assert.equal(await presets.locator('span').first().evaluate(el => getComputedStyle(el).color), 'rgb(118, 255, 51)');
+    await presets.click();
+    const search = gp.locator('.gp-search input');
+    assert.equal(await search.isVisible(), false);
+    assert.equal(await gp.locator('[data-tk-gsave]').isDisabled(), true);
+    assert.equal(await gp.locator('.gp-note').textContent(), 'Loading augments…');
+    await page.evaluate(() => { window.augmentsLoaded = true; ui.garagePresetTick(); });
+    assert.equal(await gp.locator('[data-tk-gsave]').isEnabled(), true);
+    await gp.locator('[data-tk-gsave]').click({ timeout:3000 });
+    await dialog.locator('input').fill('Test <build>');
+    await dialog.getByRole('button', { name:'Save preset' }).click();
+    assert.equal(await dialog.count(), 0);
+    assert.equal(await gp.locator('.gp-name').textContent(), 'Test <build>');
+    const gs = gp.locator('.gp-gs strong');
+    assert.equal(await gs.textContent(), 'GS —');
+    await page.evaluate(() => {
+      window.garageGS = { total:9001, WEAPON:5501, ARMOR:3500, DRONE:0, BAZOOKA:0, modules:0 };
+      ui.garagePresetTick();
+    });
+    assert.equal(await gs.textContent(), 'GS 9\u2009001');
+    assert.equal(await gs.evaluate(node => getComputedStyle(node).color), 'rgb(255, 0, 0)');
+    await gp.locator('[data-tk-gsave]').click();
+    await dialog.locator('input').fill('  TEST    <build> ');
+    assert.equal(await dialog.getByRole('button', { name:'Save preset' }).isDisabled(), true);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    assert.equal(await gp.count(), 0);
+    await page.keyboard.press('7');
+    assert.equal(await page.evaluate(() => document.elementFromPoint(innerWidth / 2, innerHeight / 2).className), 'GarageComponentStyle-tankPreview');
+    assert.equal(await page.locator('[data-tk-gbar] [data-tk-loadout-tab].-activeMenu').count(), 1);
+    assert.equal(await gp.locator('footer > [data-tk-gsave]').count(), 1);
+    assert.equal(await page.locator('[data-tk-gbar] [data-tk-gsave]').count(), 0);
+    const fits = await page.evaluate(() => {
+      const bounds = selector => document.querySelector(selector).getBoundingClientRect();
+      const save = bounds('[data-tk-gsave]'), card = bounds('.gp-track .gp-card');
+      const left = bounds('[data-tk-gp] aside'), right = bounds('.gp-right');
+      return save.width > 0 && card.right < save.left && save.bottom <= bounds('[data-tk-gbar]').top
+        && Math.abs((card.left + save.right) / 2 - innerWidth / 2) < 6
+        && left.top === right.top && left.bottom === right.bottom;
+    });
+    assert.equal(fits, true);
+    assert.equal(await gp.locator('.gp-arrow:visible').count(), 0);
+    assert.equal(await gp.locator('.gp-card .gp-gear').count(), 2);
+    const centered = await gp.locator('.gp-gear > div').evaluateAll(groups => groups.map((group, i) => {
+      const first = group.firstElementChild.getBoundingClientRect(), last = group.lastElementChild.getBoundingClientRect();
+      const model = group.closest('.gp-card').querySelector('.gp-model').children[i % 2].getBoundingClientRect();
+      return Math.abs(first.left + last.right - model.left - model.right) < 2;
+    }));
+    assert.deepEqual(centered, [true, true, true, true]);
+    assert.equal(await gp.locator('.gp-skin').count(), 0);
+    assert.deepEqual(await gp.locator('.gp-grade').allTextContents(), ['MK7-19']);
+    const details = gp.locator('.gp-details');
+    assert.deepEqual(await details.locator('.gp-detail').allTextContents(), ['No augment', 'Default shot color', 'No augment']);
+    assert.equal(await details.first().getByRole('group', { name:'Shot color' }).count(), 1);
+    assert.equal(await details.first().evaluate(row => {
+      const [a, b] = [...row.children].map(c => c.getBoundingClientRect());
+      const singleLine = [...row.querySelectorAll('span')].every(el => el.offsetHeight <= Math.ceil(parseFloat(getComputedStyle(el).lineHeight)));
+      return singleLine && a.right < b.left && a.top === b.top && row.scrollWidth <= row.clientWidth;
+    }), true);
+    assert.equal(await gp.locator('[data-part=BAZOOKA].gp-empty strong').textContent(), 'None');
+    assert.equal(await gp.locator('.gp-protection small span').textContent(), '0 / 4');
+    assert.equal(await gp.locator('.gp-slot.gp-empty').count(), 4);
+    await page.locator('[data-tk-gsave]').click();
+    await dialog.locator('input').fill('Second');
+    await page.keyboard.press('Enter');
+    assert.equal(await gp.locator('.gp-name').textContent(), 'Second');
+    await gp.getByText('Rename', { exact:true }).click();
+    await gp.locator('.gp-confirm input').fill('TEST <BUILD>');
+    assert.equal(await gp.locator('.gp-primary').isDisabled(), true);
+    await gp.locator('.gp-confirm input').fill('second');
+    await gp.locator('.gp-primary').click();
+    assert.equal(await gp.locator('.gp-name').textContent(), 'second');
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(await gp.locator('.gp-name').textContent(), 'Test <build>');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await gp.locator('.gp-name').textContent(), 'second');
+    await gp.getByText('Delete', { exact:true }).click();
+    await gp.getByText('Delete', { exact:true }).click();
+    await page.keyboard.press('Escape');
+    assert.equal(await gp.count(), 0);
+    await page.evaluate(() => changePaint());
+    await page.locator('[data-tk-loadouts]').click();
+    assert.equal(await gp.locator('.gp-name').textContent(), 'Test <build>');
+    assert.equal(await gs.textContent(), 'GS 9\u2009001');
+    assert.deepEqual(await page.evaluate(() => preview.slice(-3)), [0, 1, 2]);
+    await gp.locator('[data-tk-gsave]').click();
+    assert.match(await dialog.locator('.gp-current').textContent(), /Part 3/); // equipped paint, even while previewing Part 2
+    await dialog.locator('input').fill('Current');
+    await page.keyboard.press('Space');
+    assert.equal(await dialog.locator('input').inputValue(), 'Current ');
+    await dialog.getByRole('button', { name:'Save preset' }).click();
+    assert.deepEqual(await page.evaluate(() => preview.slice(-3)), [0, 1, 3]);
+    assert.deepEqual(await page.evaluate(() => mounts), []);
+
+    const cards = gp.locator('.gp-track .gp-card');
+    assert.deepEqual(await gs.allTextContents(), ['GS 9\u2009001', 'GS 9\u2009001']);
+    await page.evaluate(() => {
+      Object.assign(window.garageGS, { total:9999, WEAPON:6499 });
+      ui.garagePresetTick();
+    });
+    assert.equal(await gs.first().evaluate(node => getComputedStyle(node).backgroundClip), 'text');
+    assert.equal(await cards.locator('.gp-card-title').evaluateAll(titles => titles.every(title =>
+      title.scrollWidth <= title.clientWidth && title.querySelector('b').scrollWidth <= title.querySelector('b').clientWidth)), true);
+    await page.keyboard.press('Control+f');
+    assert.equal(await search.evaluate(el => el === document.activeElement), true);
+    await page.keyboard.type('CuRrEnt part 3');
+    assert.equal(await cards.count(), 1);
+    assert.equal(await cards.locator('em').textContent(), '02');
+    assert.equal(await search.evaluate(el => el === document.activeElement), true);
+    await search.fill('missing');
+    assert.equal(await cards.count(), 0);
+    assert.equal(await gp.locator('.gp-no-results').isVisible(), true);
+    assert.equal(await gp.locator('.gp-state button').count(), 0);
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Space');
+    assert.deepEqual(await page.evaluate(() => mounts), []);
+    await gp.getByRole('button', { name:'Clear search' }).click();
+    assert.equal(await cards.count(), 2);
+    await search.fill('part');
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await gp.locator('.gp-name').textContent(), 'Current');
+    await page.keyboard.press('Escape');
+    assert.equal(await search.inputValue(), '');
+    assert.equal(await gp.isVisible(), true);
+    assert.deepEqual(await page.evaluate(() => mounts), []);
+    await cards.first().dblclick({ delay:60 });
+    assert.deepEqual(await page.evaluate(() => mounts), [['mount', 2]]);
+    await page.keyboard.press('Space'); // already equipped
+    await search.fill('current');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('ArrowLeft');
+    await cards.last().click();
+    assert.equal(await gp.locator('.gp-name').textContent(), 'Current');
+    assert.equal(await gp.locator('.gp-state button').getAttribute('aria-keyshortcuts'), 'Space');
+    await page.evaluate(() => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { code:'Space', repeat:true, bubbles:true })));
+    assert.deepEqual(await page.evaluate(() => mounts), [['mount', 2]]);
+    await page.keyboard.press('Space');
+    assert.deepEqual(await page.evaluate(() => mounts), [['mount', 2], ['mount', 3]]);
+    assert.equal(await search.inputValue(), 'current');
+    await gp.getByRole('button', { name:'Clear search' }).click();
+    await page.keyboard.press('ArrowRight');
+    assert.deepEqual(await page.evaluate(() => preview.slice(-3)), [0, 1, 2]);
+    await page.keyboard.press('Space');
+    assert.deepEqual(await page.evaluate(() => mounts), [['mount', 2], ['mount', 3], ['mount', 2]]);
+    await page.keyboard.press('ArrowLeft');
+    await gp.locator('.gp-primary').click();
+    assert.equal(await gp.locator('.gp-primary').textContent(), 'Equipped');
+    await gp.getByText('Delete', { exact:true }).click();
+    await gp.getByText('Delete', { exact:true }).click();
+    await gp.locator('.gp-primary').click();
+    assert.deepEqual(await page.evaluate(() => mounts.map(([, item]) => item)), [2, 3, 2, 3, 2]);
+    assert.equal(await gp.locator('.gp-primary').textContent(), 'Equipped');
+    await gp.getByText('Delete', { exact:true }).click();
+    await gp.getByText('Delete', { exact:true }).click();
+    assert.equal(await gp.locator('.gp-card').count(), 1);
+    assert.equal(await gp.locator('.gp-name').textContent(), 'Current setup');
+    assert.equal(await gp.locator('.gp-plus').isVisible(), true);
+    assert.equal(await gp.locator('.gp-arrow:visible').count(), 0);
+    await page.locator('.BreadcrumbsComponentStyle-backButton').click();
+    assert.equal(await gp.count(), 0);
+    assert.equal(await presets.isVisible(), true);
+    assert.equal(await page.locator('[data-tk-gsave]').count(), 0);
+
+    // On the first visit there are no item tabs yet. The store changes screens
+    // before the menu and carousel mount, sometimes on separate frames.
+    await presets.click();
+    const bar = page.locator('[data-tk-gbar]');
+    await page.evaluate(() => {
+      window.openedCards = [];
+      document.querySelectorAll('.MountedItemsStyle-commonBlockForTurretsHulls').forEach((card, i) => {
+        card.onclick = () => {
+          window.openedCards.push(i);
+          ui.hud._store.bas_1.screen.current.name = 'Garage.ItemInfo';
+        };
+      });
+    });
+    await bar.locator('.MenuComponentStyle-mainMenuItem').nth(1).click();
+    assert.deepEqual(await page.evaluate(() => window.openedCards), [1]);
+    assert.equal(await gp.isVisible(), true);
+    assert.equal(await presets.isVisible(), false);
+    assert.equal(await bar.isVisible(), true);
+    await page.evaluate(() => {
+      document.querySelector('.GarageCommonStyle-garageContainer').innerHTML =
+        '<div class="GarageMenuComponentStyle-garageMenuContainer"><div class="MenuComponentStyle-blockButtonsQECommunity" style="height:48px">' +
+        '<div class="MenuComponentStyle-mainMenuItem">Turrets</div><div class="MenuComponentStyle-mainMenuItem -activeMenu">Hulls</div></div></div>';
+      ui.garagePresetTick();
+    });
+    assert.equal(await gp.isVisible(), true);
+    assert.equal(await bar.locator('.-activeMenu').textContent(), 'Presets');
+    await page.evaluate(() => {
+      document.querySelector('.GarageCommonStyle-garageContainer').insertAdjacentHTML('beforeend',
+        '<div class="ListItemsComponentStyle-itemsListContainer" style="position:fixed;bottom:0;height:100px"></div>');
+      ui.garagePresetTick();
+    });
+    assert.equal(await gp.count(), 0);
+    assert.equal(await bar.locator('.-activeMenu').textContent(), 'Hulls');
+    assert.equal(await bar.locator('[data-tk-loadout-tab] + [data-tk-gsave]').count(), 1);
+    const list = await page.locator('.ListItemsComponentStyle-itemsListContainer').boundingBox();
+    assert.ok(list.y + list.height <= (await bar.boundingBox()).y);
+    await page.evaluate(() => {
+      document.querySelector('[data-tk-gbar]').remove();
+      document.querySelector('.GarageCommonStyle-garageContainer').innerHTML =
+        '<div class="MenuComponentStyle-blockButtonsQECommunity" style="position:fixed;left:650px;top:80px">' +
+        '<span class="-buttonQE">Q</span> Augments <span class="-buttonQE">E</span></div>';
+      ui.garagePresetTick();
+    });
+    const save = await page.locator('[data-tk-gsave]').boundingBox();
+    const end = await page.locator('.-buttonQE').last().boundingBox();
+    assert.ok(save.x > end.x + end.width && save.x + save.width < 1280);
+    assert.ok(Math.abs(save.y + save.height / 2 - end.y - end.height / 2) < 1);
+  });
+
   test('garage search and augment results stay in bounds through resize, scaling and fullscreen layout changes', async () => {
     const cdp = await page.context().newCDPSession(page);
     try {
@@ -1525,6 +2155,80 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
     assert.match(report.current, /Arial/);
   });
 
+  test('battle bookmark shortcut fires once per press, respects typing and recording mode, and fades at bottom right', async () => {
+    const report = await page.evaluate(async () => {
+      const { hud, REC, settings, ipcRenderer } = ui;
+      const calls = [];
+      const key = '2aaaaabafef60001-1700000000000';
+      ipcRenderer.send = ch => { if (ch === 'tk:replay-data') calls.push('started'); };
+      ipcRenderer.invoke = async (ch, k, ms) => {
+        if (ch !== 'tk:replay-bookmark' || k !== key) return null;
+        calls.push(Math.floor(ms / 1000));
+        return 40 + calls.length;
+      };
+      const press = (opts = {}) => !window.dispatchEvent(new KeyboardEvent('keydown', {
+        bubbles: true, cancelable: true, key: 'b', code: 'KeyB', altKey: true, ...opts,
+      }));
+      const skipped = [press()];
+      settings.replayMode = 'manual';
+      hud._match = { key };
+      const c = REC.cur = { key, out: ui.recWriter(), pend: [], first: true, at: 1000, start: 3100, t0: performance.now() - 224200 };
+      const input = document.body.appendChild(document.createElement('input'));
+      input.focus();
+      skipped.push(press());
+      input.remove();
+      skipped.push(press({ isComposing: true }), press({ ctrlKey: true }), press({ altKey: false }));
+      settings.replayMode = 'never';
+      skipped.push(press());
+      settings.replayMode = 'always';
+      c.failedKey = key;
+      skipped.push(press());
+      c.failedKey = null;
+      hud._match.result = 'win';
+      skipped.push(press());
+      hud._match.result = null;
+      const caught = press();
+      for (let i = 0; i < 10; i++) press({ repeat: true });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const root = document.querySelector('#tk-hud-ui').shadowRoot;
+      const first = root.querySelector('.tk-bookmark').textContent;
+      settings.bookmarkKey = { code: 'KeyJ', ctrl: true };
+      settings.replayMode = 'manual';
+      skipped.push(press());
+      c.out.firstCamera = 4200;
+      c.t0 = performance.now() - 9200;
+      press({ code: 'KeyJ', key: 'j', ctrlKey: true, altKey: false });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const notes = root.querySelectorAll('.tk-bookmark'), style = getComputedStyle(notes[0]);
+      return { skipped: skipped.some(Boolean), caught, calls, first, n: notes.length, last: notes[0].textContent,
+        duration: style.animationDuration, position: [style.position, style.bottom, style.right, style.pointerEvents] };
+    });
+    assert.deepEqual(report, { skipped: false, caught: true, calls: ['started', 222, 5], n: 1,
+      first: 'Bookmark 42 set at 03:42', last: 'Bookmark 43 set at 00:05', duration: '1.8s', position: ['fixed', '32px', '24px', 'none'] });
+    await page.locator('.tk-bookmark').waitFor({ state: 'detached', timeout: 5000 });
+  });
+
+  test('Manual reminder totals only the pending bookmarks and refreshes the same notice without a zero badge', async () => {
+    const states = await page.evaluate(async () => {
+      document.body.innerHTML = '<div id="fullscreen">F11</div>';
+      ui.hud._accCell = document.querySelector('#fullscreen');
+      const pending = [{ key: 'first', map: 'Sandbox', bookmarks: 1 }];
+      ui.ipcRenderer.invoke = async ch => ch === 'tk:replay-pending' ? structuredClone(pending) : null;
+      async function read() {
+        await ui.recPendAsk();
+        const el = document.querySelector('[data-tk-keepnote]');
+        const badge = el.querySelector('[data-tk-bookmarks]');
+        return [el.querySelector('.t').textContent, badge?.textContent || '', badge?.getAttribute('aria-label') || ''];
+      }
+      const first = await read();
+      pending.push({ key: 'second', map: 'Island', bookmarks: 2 });
+      const both = await read();
+      for (const p of pending) p.bookmarks = 0;
+      return [first, both, await read()];
+    });
+    assert.deepEqual(states, [['Keep the replay?', '×1', '1 bookmark'], ['Keep 2 replays?', '×3', '3 bookmarks'], ['Keep 2 replays?', '', '']]);
+  });
+
   test('lobby F8 allows recording and Manual offers to keep a battle left before results', async () => {
     const report = await page.evaluate(async () => {
       document.body.innerHTML = '<div id="fullscreen">F11</div>';
@@ -1724,6 +2428,86 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
     assert.equal(aligned[0][1], aligned[1][1]);
   });
 
+  test('Match History keeps replay, scoreboard and delete actions independent', async () => {
+    await page.evaluate(() => {
+      const entries = ['win', 'loss', 'draw'].map((result, i) => ({
+        key: result, result, map: 'Sandbox', mode: 'CTF', start: 10000, end: 20000,
+        formatName: 'Railgun Master', custom: i === 0 ? 'A very long custom battle name' : '',
+        players: [{ name: 'Me', me: true, score: 100, kills: 4, deaths: 2 }],
+        teamMode: true, teams: { A: 7, B: 5 },
+      }));
+      ui.hud._accMe = { key: 'mine' };
+      window.actions = [];
+      ui.ipcRenderer.invoke = async (key, value) => {
+        if (key === 'tk:history-get') return entries;
+        if (key === 'tk:replay-keys') return ['win', 'draw'];
+        if (key === 'tk:replay-favs') return ['win'];
+        window.actions.push([key, value]);
+        if (key === 'tk:replay-play') return new Promise(resolve => { window.finishReplay = resolve; });
+      };
+      ui.openHistory();
+    });
+    const rows = page.locator('.tkh-row'), first = rows.first(), play = first.getByRole('button', { name: 'Watch replay' });
+    const chev = first.locator('.tkh-chev'), del = first.locator('.tkh-del');
+    await play.waitFor();
+    assert.equal(await rows.nth(1).locator('.tkh-play').count(), 0);
+    assert.equal((await play.boundingBox()).x, (await rows.last().locator('.tkh-play').boundingBox()).x);
+    // Narrow windows move the stats below the map and shorten Replay to an icon.
+    const compact = await first.evaluate(row => {
+      const panel = row.closest('.tkh-panel'), width = panel.style.width;
+      panel.style.width = '510px';
+      const box = cls => row.querySelector(cls).getBoundingClientRect();
+      const fits = box('.tkh-play').right <= box('.tkh-score').left && box('.tkh-del').right <= row.getBoundingClientRect().right
+        && box('.tkh-play').bottom <= box('.tkh-stats').top;
+      panel.style.width = width;
+      return fits;
+    });
+    assert.ok(compact);
+    // Measure within the card, since expanding a short list recentres the whole panel.
+    const title = first.locator('.tkh-map');
+    const titleTop = await title.evaluate(el => el.offsetTop);
+    await first.locator('.tkh-res').click();
+    assert.equal(await chev.getAttribute('aria-expanded'), 'true');
+    assert.equal(await title.evaluate(el => el.offsetTop), titleTop);
+    const padding = await page.locator('.tkh-board').evaluate(el => {
+      const style = getComputedStyle(el);
+      return [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft, style.gap];
+    });
+    assert.deepEqual(padding, ['8px', '8px', '8px', '10px', '8px']);
+    await play.click();
+    assert.equal(await play.isDisabled(), true);
+    await page.evaluate(() => window.finishReplay('Recording unavailable'));
+    assert.equal(await play.isEnabled(), true);
+    assert.equal(await page.locator('.tkh-toast').textContent(), 'Recording unavailable');
+    assert.equal(await chev.getAttribute('aria-expanded'), 'true');
+    await del.click();
+    assert.equal(await del.textContent(), 'Sure?');
+    assert.match(await page.locator('.tkh-toast').textContent(), /favourite replay/);
+    assert.equal(await page.locator('.tkh-board').count(), 1);
+    await page.mouse.move(1, 1);
+    await page.waitForSelector('.tkh-del.armed', { state: 'detached' });
+    assert.deepEqual(await page.evaluate(() => window.actions), [['tk:replay-play', 'win']]);
+    await rows.nth(1).locator('.tkh-chev').click();
+    assert.equal(await chev.getAttribute('aria-expanded'), 'false');
+    assert.equal(await title.evaluate(el => el.offsetTop), titleTop);
+    assert.equal(await page.locator('.tkh-board').count(), 1);
+    const old = await del.boundingBox();
+    await del.click();
+    await del.click();
+    assert.equal(await rows.count(), 2);
+    const next = await del.boundingBox();
+    assert.ok(Math.abs(old.y - next.y) < 1 && old.x === next.x);
+    await del.click({ modifiers: ['Shift'] });
+    assert.equal(await rows.count(), 1);
+    await page.getByRole('button', { name: 'Clear visible battles' }).click();
+    assert.match(await page.locator('.tkh-confirm').textContent(), /delete its replay too/i);
+    await page.locator('[data-act=cancel]').click();
+    assert.equal(await rows.count(), 1);
+    assert.deepEqual(await page.evaluate(() => window.actions), [
+      ['tk:replay-play', 'win'], ['tk:history-delete', ['win']], ['tk:history-delete', ['loss']],
+    ]);
+  });
+
   test('Match History counts overlapping filters, saves both switches and protects hidden battles', async () => {
     await page.evaluate(() => {
       const entries = [['left', 21], [null, 0], ['loss', '0'], ['win', null], ['win', 12]].map(([result, score], i) => ({
@@ -1804,15 +2588,29 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
     assert.equal(await search.isVisible(), false);
     await page.locator('.tkh-report .trend').waitFor({ timeout: 5000 });
     assert.equal(await page.locator('.tkh-filter').isVisible(), false);
+    assert.ok(await page.locator('.tkh-head .tkh-chip.cat').isVisible());
+    const layout = await page.locator('.tkh-report').evaluate(report => {
+      const box = cls => report.querySelector(cls).getBoundingClientRect();
+      const chart = box('.activity'), records = box('.records');
+      // The panel scale can round the same edge differently for adjacent grid cells.
+      const full = Math.abs(records.right - box('.overview').right) < 0.01;
+      const panel = report.closest('.tkh-panel'), width = panel.style.width;
+      panel.style.width = '540px';
+      const stacked = box('.records').top > box('.activity').bottom && report.scrollWidth === report.clientWidth;
+      panel.style.width = width;
+      return { stacked, aligned: chart.top === records.top && chart.width > records.width, full };
+    });
+    assert.deepEqual(layout, { stacked: true, aligned: true, full: true });
     const points = page.locator('.tkh-report .trend button'), detail = page.locator('.tkh-report .detail');
     assert.equal(await points.count(), 20);
     assert.match(await page.locator('.tkh-report .trend path').getAttribute('d'), /^M.*L/);
     const tip = page.locator('.graphTip');
     const graph = page.locator('.tkh-report .trend'), initial = await graph.boundingBox();
     assert.equal(await tip.isVisible(), false);
-    assert.equal(await page.locator('.yTicks span').count(), 5);
+    assert.deepEqual(await page.locator('.yTicks span').allTextContents(), ['0%', '25%', '50%', '75%', '100%']);
     await points.first().hover();
-    assert.match(await tip.textContent(), /Battle time 1:40/);
+    // The chart keeps the most recent 20 active days, starting at i = 20.
+    assert.match(await tip.textContent(), /Win rate 100% \(1 \/ 1\)/);
     const readout = await tip.boundingBox();
     assert.ok(readout.y + readout.height < initial.y);
     assert.equal((await graph.boundingBox()).y, initial.y);
@@ -1823,9 +2621,11 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
     await page.mouse.down();
     await points.first().hover();
     await page.mouse.up();
-    assert.match(await detail.textContent(), /3 matches.*Battle time 4:48/);
+    assert.match(await detail.textContent(), /3 matches.*Win rate 67% \(2 \/ 3\)/);
     await page.locator('.tkh-report .switches').getByText('K/D', { exact: true }).click();
     assert.match(await detail.textContent(), /K\/D 5.70/);
+    await page.locator('.tkh-report .switches').getByText('Battle time', { exact: true }).click();
+    assert.match(await detail.textContent(), /3 matches.*Battle time 4:48/);
     await page.locator('.tkh-report .switches').getByText('Crystals', { exact: true }).click();
     assert.match(await detail.textContent(), /3 matches.*Crystals 300/);
     await page.locator('.clearRange').click();
@@ -1839,8 +2639,32 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
     assert.ok((await tip.boundingBox()).y < (await graph.boundingBox()).y);
     await page.locator('.tkh-views button').first().click();
     assert.ok(await search.isVisible());
+    assert.ok(await page.locator('.tkh-filters .tkh-chip.cat').isVisible());
     assert.equal(await search.inputValue(), '#/battle=abc123');
     assert.equal(await page.locator('.tkh-filter').isVisible(), true);
+  });
+
+  test('Replay FPS and ping stay pinned when maximizing back to the recorded viewport', async () => {
+    await page.evaluate(() => {
+      window.__tkRpSkip = () => false;
+      document.documentElement.style.fontSize = '16px';
+      // The replay's controls give the counter a different starting Y from the live HUD.
+      document.body.innerHTML = '<div class="BattleHudFpsComponentStyle-container" style="position:fixed;right:13px;top:104px;width:92px;line-height:19px">' +
+        '<div>FPS 144</div><div>Ping 26</div></div>';
+      ui.settings.custom = true;
+      const preset = ui.settings.presets[ui.settings.preset];
+      preset.layout.fps = { dx:3, dy:-124, s:1, W:1920, H:1057, px:1, py:0, ax:1, ay:0, R0:16, rx0:1910, ry0:11, ref:'a' };
+      ui.applyCss();
+    });
+    for (const [width, height] of [[1920, 1057], [1280, 720], [1920, 1057]]) {
+      await page.setViewportSize({ width, height });
+      await page.waitForFunction(() => {
+        const [fps, ping] = document.querySelector('.BattleHudFpsComponentStyle-container').children;
+        const a = fps.getBoundingClientRect(), b = ping.getBoundingClientRect();
+        return Math.abs(a.top - 11) < 0.1 && Math.abs(innerWidth - a.right - 10) < 0.1
+          && b.top >= a.bottom && b.bottom <= innerHeight;
+      }, null, { timeout:5000 });
+    }
   });
 
   test('Moments previews plays and keeps manual saves without offering resume', async () => {
@@ -1862,14 +2686,16 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
       window.savedItems = null;
       const panel = window.replayPanel = make({ id: 'a', T: { shelf: { open: true }, moments: data, tape: { end: 1126000 }, watch },
         say() {}, changed() {}, invoke: async () => ({ cards }),
-        watch: { ready: () => true, data: watch, save() { window.savedItems = structuredClone(watch.items); }, play: x => { window.point = x; } } });
+        watch: { ready: () => true, data: watch, save() { window.savedItems = structuredClone(watch.items); }, play: x => { window.point = x; },
+          now: () => window.clipTime, beginClip: at => { window.clipStart = at; }, finishClip: () => ({ clipId: 'fixture' }) } });
       panel.root.addEventListener('click', e => panel.click(e.composedPath(), e));
     }, { code, data });
     const panel = page.locator('[data-tk-replay]');
     await panel.getByText('Events', { exact: true }).click();
     assert.deepEqual(await panel.locator('.pages button').allTextContents(), ['Library', 'Events', 'Bookmarks']);
     const momentsButton = panel.locator('.shelfTitle').getByText('Moments', { exact: true });
-    const positions = () => panel.locator('.pages button').evaluateAll(nodes => nodes.map(b => [b.offsetLeft, b.offsetTop, b.offsetWidth]));
+    const positions = () => panel.locator('.panel,.pages button,.foot').evaluateAll(nodes =>
+      nodes.map(b => [b.offsetLeft, b.offsetTop, b.offsetWidth, b.offsetHeight]));
     const initial = await positions();
     const tabs = await panel.locator('.pages button').evaluateAll(nodes => nodes.map(b => [b.clientWidth, b.scrollWidth]));
     assert.ok(tabs.every(([w, content]) => Math.abs(w - tabs[0][0]) <= 1 && content <= w), JSON.stringify(tabs));
@@ -1933,6 +2759,14 @@ describe('Offline HUD', { skip: headless && 'Electron needs a display' }, () => 
     assert.equal(await panel.locator('.pages .chosen').textContent(), 'Bookmarks');
     assert.equal(await panel.locator('.moment').count(), 1);
     await momentsButton.click();
+    await panel.locator('.momentNote').fill('Bridge');
+    await panel.locator('.create .cut').evaluate(b => { window.clipTime = 50000; b.click(); });
+    assert.equal(await page.evaluate(() => window.clipStart), 50000);
+    assert.equal(await panel.locator('.momentNote').inputValue(), 'Bridge');
+    await panel.locator('.create .saveClip').evaluate(b => { window.clipTime = 65000; b.click(); });
+    assert.deepEqual(await page.evaluate(() => window.savedItems.at(-1)), { at: 50000, end: 65000, note: 'Bridge', clipId: 'fixture' });
+    assert.equal(await panel.getByRole('button', { name: 'Export clip as MP4' }).count(), 2);
+    assert.deepEqual(await positions(), initial);
     const bars = panel.locator('.heat button'), bar = bars.nth(20), info = panel.locator('.heatInfo');
     const layout = () => info.evaluate(el => ['.player', '.seek', '.play', '.also'].map(selector => {
       const rect = el.querySelector(selector).getBoundingClientRect();

@@ -10,6 +10,15 @@ function shortcutFocus() {
   while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
   return a;
 }
+window.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229 || keyWait || !wheelKeyIs(e, ownKey('bookmarkKey', BOOKMARK_KEY))) return;
+  const c = bookmarkRound();
+  if (!c || hud._blOn || escWindow()) return;
+  const a = shortcutFocus();
+  if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  if (!e.repeat) recBookmark(c).catch(err => hud.warn('replay bookmark', err));
+}, true);
 function friendsKeyScreen() {
   // (in a battle only over its battle list (pause menu): the battle is paused there, F isn't the flag drop; 0.2.14)
   if (typeof window.__tkFriends !== 'function' || (accInBattle() && !hud._blOn)) return false;
@@ -124,12 +133,15 @@ window.addEventListener('keydown', (e) => {
   } catch (err) { return; }
   if (before !== 'Lobby.Battles.List') return;
   battleListCopy();
+  // A fast Back can put us on the list again before the fallback runs.
+  // Only retry this press on the original button, with no newer input.
+  const input = screenWatch.input;
   const focus = a ? `${a.tagName}${a.className && typeof a.className === 'string' ? '.' + a.className.split(' ')[0] : ''}` : 'none';
   setTimeout(() => {
     try {
-      if (gameScreen(store) !== before) return; // (the game took it)
+      if (screenWatch.input !== input || gameScreen(store) !== before) return;
       const t2 = inviteTarget();
-      if (!t2 || !copyLinkUsable(t2)) return;
+      if (t2?.el !== t.el || !copyLinkUsable(t2)) return;
       ipcRenderer.send('tk:log', `battle list: the game didn't take I (focus: ${focus}); Invite friends opened by the client`);
       t2.el.click();
     } catch (err) { hud.warn('invite key', err); }
@@ -249,6 +261,9 @@ function escCloseTarget() {
   if (document.querySelector('[data-tk-invhistory]') && document.querySelector('#modal-root')?.innerText.trim()) return null;
   // Friends replaces the list in the router, so _blOn is already false here. Use the same back step as in the lobby.
   if (accInBattle() && !hud._blOn) {
+    if (hud._blClan && /^Lobby\.Clans\./.test(gameScreen(lobbyStore()))) {
+      return document.querySelector('#modal-root')?.innerText.trim() ? null : 'battleClan';
+    }
     return document.getElementById('tk-battlelistcopy') && /^Lobby\.Friends\./.test(gameScreen(lobbyStore())) ? 'screen' : null;
   }
   const vis = (el) => !!el && el.getClientRects().length > 0;
@@ -257,12 +272,11 @@ function escCloseTarget() {
   if (/^Lobby\.(Friends|Clans|SelfClans)\./.test(gameScreen(lobbyStore()))) return 'screen';
   return null;
 }
-function backFromPanel(store, nav) {
-  const copy = document.getElementById('tk-battlelistcopy');
-  const pick = copy?.shadowRoot?.firstElementChild?._tkSelection;
-  store.cas(nav.back());
+function backFromPanel(store, nav, destination = nav.back(), pick) {
+  pick ??= document.getElementById('tk-battlelistcopy')?.shadowRoot?.firstElementChild?._tkSelection;
+  store.cas(destination);
   if (!pick || pick.store !== store) return;
-  // Only Esc back to this same list. Never navigate, join or replace a new selection.
+  // Only restore on the same list. Never navigate, join or replace a new selection.
   const input = screenWatch.input, until = performance.now() + 2000;
   const restore = () => {
     try {
@@ -281,6 +295,7 @@ function backFromPanel(store, nav) {
   setTimeout(restore, 0);
 }
 function escClose(kind) {
+  if (kind === 'battleClan') return hud.backFromBattleClan(lobbyStore());
   if (kind === 'news') {
     const F = window.__tkFooterF, it = (window.__tkFooter || [])[0];
     if (F && it && typeof it[F.onClick] === 'function') { it[F.onClick](); return true; }
@@ -418,7 +433,7 @@ window.addEventListener('keydown', (e) => {
  */
 // (0.2.15: also the game's own friends list search: its shared search component inside the friends screen,
 // FriendListComponentStyle-containerFriends > ... > SearchInputComponentStyle-searchInput > input; seen in his DOM)
-const SEARCH_FIELDS = ['[data-tk-hist]:not([data-closing]) .tkh-search input', '[data-tk-setsearch] input', '.tkp-search input', '[data-tk-asearch] input', '[data-tk-gsearch] input', '[data-tk-linkbox] input', '[data-tk-menulink] input',
+const SEARCH_FIELDS = ['[data-tk-hist]:not([data-closing]) .tkh-search input', '[data-tk-setsearch] input', '.tkp-search input', '[data-tk-gp] .gp-search input', '[data-tk-asearch] input', '[data-tk-gsearch] input', '[data-tk-linkbox] input', '[data-tk-menulink] input',
   '.FriendListComponentStyle-containerFriends .SearchInputComponentStyle-searchInput input',
   '[class*="FriendRequestComponentStyle-"] .SearchInputComponentStyle-searchInput input',
   // (the pause menu's Invite friends screen in a battle: the same search, in its header)

@@ -73,6 +73,44 @@ exports.register = (getPage, getDir) => {
       await shown(card(0));
     }
 
+    test('Replay menus keep the full panel, tabs and playback controls in place across long and empty lists', async () => {
+      const items = Array.from({ length: 30 }, (_, i) => ({
+        at: 135000 + i * 100, end: 144000 + i * 100, note: i ? 'Bridge' : 'A'.repeat(100),
+      }));
+      assert.ok(api.watch(data.keys[0], { from: 130000, items }));
+      await start();
+      const geometry = () => panel.evaluate(host => {
+        const root = host.shadowRoot, box = root.querySelector('.panel');
+        const layout = Array.from(root.querySelectorAll('.pages button,.foot'), node =>
+          [node.offsetLeft, node.offsetTop, node.offsetWidth, node.offsetHeight]);
+        const overflow = [...root.querySelectorAll('.list,.head,.scope,.pages button,.entry,.at,.mp4,.forget')]
+          .filter(node => node.scrollWidth > node.clientWidth + 1).map(node => node.className);
+        return { width: box.offsetWidth, height: box.offsetHeight, layout, overflow };
+      });
+      for (const [width, height, expected] of [[1280, 720, 360], [1628, 900, 407], [1920, 1080, 440]]) {
+        await page.setViewportSize({ width, height });
+        await tab('Library');
+        const initial = await geometry();
+        assert.equal(initial.width, expected);
+        assert.equal(initial.height, height - 32);
+        assert.deepEqual(initial.overflow, []);
+        await tab('Events');
+        await shown(panel.locator('.event').first());
+        assert.deepEqual(await geometry(), initial);
+        await tab('Bookmarks');
+        const saved = panel.locator('.saved').first();
+        await shown(saved);
+        assert.deepEqual(await geometry(), initial);
+        assert.ok(await saved.evaluate(row => {
+          const [play, exportButton, remove] = [...row.children].map(c => c.getBoundingClientRect());
+          return play.right <= exportButton.left && exportButton.right <= remove.left && remove.right <= row.getBoundingClientRect().right;
+        }));
+        await search().fill('no such save');
+        assert.deepEqual(await geometry(), initial);
+        await search().fill('');
+      }
+    });
+
     test('Library keeps Continue rounds distinct, saves a favourite note and deletes only the confirmed file', async () => {
       await start();
       const list = panel.locator('.card');
@@ -234,7 +272,7 @@ exports.register = (getPage, getDir) => {
     return { page, report, category };
   }
 
-  test('Statistics separates accounts, categories, team outcomes, sessions and teammates', async () => {
+  test('Statistics separates accounts, categories, team outcomes and teammates', async () => {
     const { page, report, category } = await statistics();
     const values = () => report.locator('.metrics strong').allTextContents();
     assert.deepEqual(await values(), ['4', '33%', '6:00', '2.00', '100', '200']);
@@ -242,23 +280,137 @@ exports.register = (getPage, getDir) => {
     await category('Matchmaking');
     assert.deepEqual(await values(), ['3', '33%', '4:30', '3.00', '20', '150']);
     const breakdown = report.locator('section').filter({ hasText: 'Breakdown' });
-    const rows = breakdown.locator('article');
-    assert.equal(await rows.count(), 3);
-    await press(breakdown.getByText('Maps', { exact: true }));
+    const rows = breakdown.locator('tbody tr');
+    const first = () => rows.first().locator('th,td').allTextContents();
+    assert.deepEqual(await breakdown.locator('.switches button').allTextContents(), ['Maps', 'Modes', 'Teammates']);
+    assert.equal(await breakdown.locator('[aria-pressed=true]').textContent(), 'Maps');
     assert.equal(await rows.count(), 2);
-    assert.match(await rows.first().textContent(), /Island.*2 matches.*50% wins/);
+    assert.deepEqual(await first(), ['Island', '2', '150', '50%', '1 / 2', '3.00']);
     await press(breakdown.getByText('Modes', { exact: true }));
-    assert.match(await rows.textContent(), /CTF.*3 matches/);
+    assert.deepEqual(await first(), ['CTF', '3', '150', '33%', '1 / 3', '3.00']);
     await press(breakdown.getByText('Teammates', { exact: true }));
-    assert.match(await rows.textContent(), /Ally.*3 matches.*3\.00 K\/D/);
+    assert.deepEqual(await first(), ['Ally', '3', '150', '33%', '1 / 3', '3.00']);
     await category('Solo');
     assert.deepEqual(await values(), ['1', '—', '1:30', '1.40', '80', '350']);
+    assert.match(await report.locator('.teamRate').textContent(), /No team matches/);
+    assert.equal(await report.locator('.trend button.missing').count(), 1);
+    assert.match(await report.locator('.graphReadout').textContent(), /No team matches/);
+    assert.deepEqual(await first(), ['Island', '1', '350', '—', '—', '1.40']);
     assert.equal(await breakdown.getByText('Teammates').count(), 0);
     await category('Training');
     assert.match(await report.textContent(), /No completed matches/);
     assert.equal(await report.locator('.trend, article').count(), 0);
     await category('');
     assert.equal(await page.locator('.trend button').count(), 4);
+  });
+
+  test('Statistics sorts counts and ratios independently and keeps the selected order when filtering', async () => {
+    const page = getPage();
+    await page.evaluate(() => {
+      const games = [];
+      function add(map, n, wins, score, kills, deaths, solo = false) {
+        for (let i = 0; i < n; i++) {
+          const start = Date.UTC(2026, 11, 1, 0, games.length);
+          const team = solo ? null : 'TEAM_A';
+          games.push({ key:String(start), start, end:start + 1000, map, mode:solo ? 'DM' : 'CTF',
+            result:solo ? 'dm' : i < wins ? 'win' : 'loss',
+            players:[{ me:true, name:'Me', team, score, kills, deaths }, { name:'Ally ' + map, team }] });
+        }
+      }
+      add('A', 17, 12, 300, 2, 1);
+      add('B', 5, 5, 500, 1, 1);
+      add('C', 18, 3, 100, 4, 1);
+      add('Solo', 1, 0, 200, 8, 0, true);
+      ui.ipcRenderer.invoke = async key => key === 'tk:history-get' ? games : [];
+      ui.openHistory();
+    });
+    await press(page.locator('[data-tk-stats]'));
+    const box = page.locator('.breakdown');
+    const names = () => box.locator('tbody th').allTextContents();
+    const sort = key => press(box.locator('thead').getByRole('button', { name:key, exact:true }));
+    assert.deepEqual(await names(), ['C', 'A', 'B', 'Solo']);
+    assert.deepEqual(await box.locator('tbody tr').nth(1).locator('td').allTextContents(), ['17', '300', '71%', '12 / 17', '2.00']);
+    await sort('Matches');
+    assert.deepEqual(await names(), ['Solo', 'B', 'A', 'C']);
+    assert.equal(await box.locator('[aria-sort=ascending]').textContent(), 'Matches');
+    await sort('Avg score');
+    assert.deepEqual(await names(), ['B', 'A', 'Solo', 'C']);
+    await sort('Wins');
+    assert.deepEqual(await names(), ['A', 'B', 'C', 'Solo']);
+    await sort('Wins');
+    assert.deepEqual(await names(), ['C', 'B', 'A', 'Solo']);
+    await sort('Win rate');
+    assert.deepEqual(await names(), ['B', 'A', 'C', 'Solo']);
+    await sort('K/D');
+    assert.deepEqual(await names(), ['C', 'A', 'B', 'Solo']);
+    await sort('K/D');
+    assert.deepEqual(await names(), ['B', 'A', 'C', 'Solo']);
+    await press(box.getByText('Teammates', { exact:true }));
+    assert.deepEqual(await names(), ['Ally B', 'Ally A', 'Ally C']);
+    const input = box.getByRole('textbox');
+    await input.fill('Ally B');
+    await sort('Wins');
+    assert.deepEqual(await names(), ['Ally B']);
+    await input.fill('');
+    assert.deepEqual(await names(), ['Ally A', 'Ally B', 'Ally C']);
+    assert.equal(await box.locator('[aria-sort=descending]').textContent(), 'Wins');
+  });
+
+  test('Statistics weights win rate by matches, keeps the breakdown steady and searches only teammates', async () => {
+    const page = getPage();
+    await page.setViewportSize({ width: 1920, height: 1057 });
+    await page.evaluate(() => {
+      const entries = Array.from({ length: 25 }, (_, i) => {
+        // A 24-win day followed by one loss. Monthly win rate must be 96%, not 50%.
+        const start = new Date(2026, 11, i ? 23 : 24, 10, i * 10).getTime();
+        return { key: 'abc' + i, start, end: start + 300000, result: i ? 'win' : 'loss', mode: 'CTF', map: 'Island',
+          players: [{ name: 'Me', team: 'TEAM_A', me: true, score: 100, kills: i ? 3 : 1, deaths: i ? 1 : 3 },
+            { name: i === 2 ? 'Night Owl' : 'Raven' + i, team: 'TEAM_A' }, { name: 'Night Rival', team: 'TEAM_B' }] };
+      });
+      ui.ipcRenderer.invoke = async key => key === 'tk:history-get' ? entries : [];
+      ui.openHistory();
+    });
+    const link = page.locator('.tkh-head .tkh-search input');
+    await link.fill('#/battle=abc1');
+    await press(page.locator('[data-tk-stats]'));
+    const box = page.locator('.breakdown');
+    const choose = name => press(box.getByText(name, { exact: true }));
+    const size = () => page.evaluate(() => ['.tkh-panel', '.breakdown'].map(sel => {
+      const { top, height, width } = document.querySelector(sel).getBoundingClientRect();
+      return [top, height, width];
+    }));
+    const initial = await size();
+    const points = page.locator('.trend button');
+    assert.equal(await points.count(), 2);
+    assert.match(await points.first().getAttribute('aria-label'), /Win rate 100%/);
+    assert.match(await points.last().getAttribute('aria-label'), /Win rate 0%/);
+    await page.locator('.interval').selectOption('month');
+    assert.match(await points.getAttribute('aria-label'), /Win rate 96% \(24 \/ 25\)/);
+    assert.deepEqual(await size(), initial);
+    await choose('Modes');
+    assert.equal(await box.locator('tbody tr').count(), 1);
+    assert.deepEqual(await size(), initial);
+    await choose('Teammates');
+    const search = box.getByRole('textbox', { name: 'Search teammates' });
+    await page.keyboard.press('Control+f');
+    assert.ok(await search.evaluate(el => el === document.activeElement));
+    await page.keyboard.type('nIGHt o');
+    assert.deepEqual(await box.locator('tbody th').allTextContents(), ['Night Owl']);
+    await search.fill('night rival');
+    assert.equal(await box.locator('tbody tr').count(), 0);
+    assert.ok(await box.getByText('No matching teammates').isVisible());
+    assert.deepEqual(await size(), initial);
+    await page.keyboard.press('Escape');
+    assert.equal(await box.locator('tbody tr').count(), 25);
+    await search.fill('raven12');
+    await choose('Maps');
+    await choose('Teammates');
+    assert.equal(await search.inputValue(), 'raven12');
+    await press(box.getByRole('button', { name: 'Clear teammate search' }));
+    assert.equal(await search.inputValue(), '');
+    assert.deepEqual(await size(), initial);
+    await press(page.locator('.tkh-views button').first());
+    assert.equal(await link.inputValue(), '#/battle=abc1');
   });
 
   test('Statistics links each personal record to the right replay and allows retry after an open error', async () => {
@@ -286,11 +438,20 @@ exports.register = (getPage, getDir) => {
     const graph = report.locator('.trend'), points = graph.locator('button');
     const chart = report.locator('.switches').first();
     const labels = () => points.evaluateAll(els => els.map(el => el.getAttribute('aria-label')));
+    assert.deepEqual(await chart.locator('button').allTextContents(), ['Win rate', 'K/D', 'Battle time', 'Crystals']);
+    assert.equal(await chart.locator('[aria-pressed=true]').textContent(), 'Win rate');
+    assert.match((await labels())[3], /No team matches/);
+    await report.locator('.interval').selectOption('month');
+    assert.match((await labels())[0], /Win rate 33% \(1 \/ 3\)/);
+    await report.locator('.interval').selectOption('day');
     await press(chart.getByText('Crystals', { exact: true }));
     assert.match((await labels())[1], /Not recorded/);
     assert.match((await labels())[2], /Crystals 0/);
     assert.equal(await graph.locator('button.missing').count(), 1);
     assert.equal((await graph.locator('path').getAttribute('d')).match(/M/g).length, 2);
+    // Neither the fill nor the line may bridge the missing second payout.
+    const fills = await graph.locator('polygon').evaluateAll(nodes => nodes.map(n => Array.from(n.points, p => p.x)));
+    assert.deepEqual(fills, [[5, 5, 7, 7]]);
     await press(chart.getByText('K/D', { exact: true }));
     await points.nth(1).focus();
     assert.match(await report.locator('.graphTip').textContent(), /No deaths \(0 \/ 0\)/);

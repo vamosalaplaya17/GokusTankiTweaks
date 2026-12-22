@@ -164,7 +164,9 @@ const hud = {
   radar(mode, key, def) {
     hud.mode = mode;
     if (RADAR_DEFAULTS[mode]) RADAR_DEFAULTS[mode][key] = def;
-    if (key === 'y' && hidLaid('radar')) return 100000; // far below the screen = hidden
+    // The replay anchor handles visibility each frame. Baking a hidden Y
+    // into the initial layout would keep it offscreen after switching it on.
+    if (key === 'y' && !hud.radarAt && hidLaid('radar')) return 100000;
     const v = settings.custom && mode === baseOf() ? cur().radar : null;
     if (!v) return def;
     const p = v.qx !== undefined ? v : radarPinned(mode, v); // with a pinned anchor the game keeps the values as saved
@@ -826,7 +828,29 @@ const hud = {
       if (last && last !== d && cur && cur.k3_1 === 2 && next && next.k3_1 === 2) restart(comp);
     } catch (e) { /* the game's sound as it was */ }
   },
-  battleScreen(on) {
+  battleClanOpening(own = false) {
+    if (own) waitForClanLoader();
+    if (!hud._blOn || hud._blClan) return;
+    const visit = hud._blClan = { opening: true, pending: false };
+    // Nothing may mount if the clan is unavailable. Release an unused snapshot.
+    setTimeout(() => {
+      if (hud._blClan !== visit || !visit.opening) return;
+      hud._blClan = null;
+      visit.host?.remove();
+    }, 10000);
+    battleClanCopy(visit);
+  },
+  battleScreen(on, clan = false) {
+    if (clan) {
+      // Fallback for entry points other than the player menu.
+      if (!hud._blClan && hud._blOn) hud.battleClanOpening();
+      if (hud._blClan) {
+        hud._blClan.opening = false;
+        hud._blClan.host?.setAttribute('data-tk-clan-open', '');
+      }
+    } else if (hud._blClan && !(hud._blClan.opening && gameScreen(lobbyStore()) === 'Lobby.Battles.List')) {
+      hud._blClan = null;
+    }
     if (hud._blOn === !!on) return;
     hud._blOn = !!on;
     // not during the game's render; the presets button goes with the list right away (back in the battle
@@ -836,6 +860,14 @@ const hud = {
       try { presetButton(); } catch (e) { hud.warn('battle presets', e); }
       try { mmSearchTick(); } catch (e) { hud.warn('Esc back to the battle', e); } // (the fullscreen Esc lock at once)
     }, 0);
+  },
+  // The native breadcrumb opens Home. Consume the click even while loading so
+  // a repeated press or a failed request cannot send the player there.
+  backFromBattleClan(store) {
+    const visit = hud._blClan;
+    if (!visit) return false;
+    if (!visit.pending) blReturnFromClan(visit, store);
+    return true;
   },
   /**
    * Pause menu "Battle list". When the list is loaded it opens right away. Otherwise

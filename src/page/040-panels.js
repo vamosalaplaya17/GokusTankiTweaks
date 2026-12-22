@@ -19,6 +19,7 @@ function battleExtrasPlace() {
     const cont = document.querySelector('.BattleComponentStyle-canvasContainer');
     const panel = cont && (cont.querySelector('[data-tk-panel]') || cont.querySelector(SET_BLOCK));
     layer = panel ? panel.closest('[data-tk-panelov="root"]') || panel.closest('.BattleComponentStyle-canvasContainer > div') : null;
+    if (!layer && hud._blClan) layer = cont?.querySelector(':scope > #tk-battlelistcopy');
     if (layer && layer.previousElementSibling?.id === 'tk-battlelistcopy') layer = layer.previousElementSibling;
   }
   // (and the pause menu, his wish: its dark layer hid the blink entirely (they hid themselves under anything of the

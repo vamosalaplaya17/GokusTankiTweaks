@@ -774,22 +774,28 @@ test('end screen keeps Save replay on the right while the screenshot expands to 
   assert.equal(keep.style.left, '1060px', 'screenshots off, replay label changed');
 });
 test('I on the battle list (330): Invite friends clicked only when the game didn\'t take the key', () => {
-  const play = ({ after = 'Lobby.Battles.List', screen = 'Lobby.Battles.List', key = {}, focus = null, usable = true, panel = null } = {}) => {
+  const play = ({ after = 'Lobby.Battles.List', screen = 'Lobby.Battles.List', key = {}, focus = null, usable = true, panel = null, back = false, replaced = false } = {}) => {
     let on = null, now = screen, clicks = 0, wait = null, copied = 0;
+    const screenWatch = { input: 1 };
+    let button = { click: () => { clicks++; } };
     const log = [];
     vm.runInNewContext(block('window.addEventListener(', "e.code !== 'KeyI'", '}, true);'), {
       window: { addEventListener: (_, f) => { on = f; } }, document: { activeElement: focus }, shortcutFocus: () => focus, keyWait: null, panel, editLayer: null,
-      inviteTarget: () => ({ el: { click: () => { clicks++; } } }), copyLinkUsable: () => usable, hud: { warn: (w, e) => { throw e; } },
+      screenWatch, inviteTarget: () => ({ el: button }), copyLinkUsable: () => usable, hud: { warn: (w, e) => { throw e; } },
       battleListCopy: () => { copied++; assert.equal(now, 'Lobby.Battles.List'); },
       lobbyStore: () => ({}), gameScreen: () => now, ipcRenderer: { send: (ch, t) => log.push(t) }, setTimeout: (f) => { wait = f; },
     });
     on({ code: 'KeyI', ...key });
     assert.equal(copied, wait ? 1 : 0, 'capture once before the key reaches the game, only for a usable invitation');
+    if (back) screenWatch.input++;
+    if (replaced) button = { ...button };
     now = after;
     if (wait) wait();
     return [clicks, log.length];
   };
   assert.deepStrictEqual(play(), [1, 1], 'the game missed it');
+  assert.deepStrictEqual(play({ back: true }), [0, 0], 'Back already closed Invitations before the retry');
+  assert.deepStrictEqual(play({ replaced: true }), [0, 0], 'old shortcut cannot click a replacement button');
   assert.deepStrictEqual(play({ after: 'Lobby.Other' }), [0, 0], 'the game took it');
   assert.deepStrictEqual(play({ screen: 'Lobby.Home', after: 'Lobby.Home' }), [0, 0], 'another screen');
   assert.deepStrictEqual(play({ key: { ctrlKey: true } }), [0, 0], 'Ctrl+I');
@@ -797,6 +803,112 @@ test('I on the battle list (330): Invite friends clicked only when the game didn
   assert.deepStrictEqual(play({ focus: { tagName: 'INPUT' } }), [0, 0], 'typing');
   assert.deepStrictEqual(play({ panel: {} }), [0, 0], 'F8 open');
   assert.deepStrictEqual(play({ usable: false }), [0, 0], 'the button greyed or covered');
+});
+
+test('lobby clan return respects a second Back and drops an abandoned clan request', () => {
+  const run = () => {
+    const calls = [], frames = [], hud = { _footRet: { kind: 'clan', at: Date.now() } };
+    const store = { screen: 'Lobby.Battles.List', cas: a => calls.push(a) };
+    const screenWatch = { input: 1 };
+    const { clanWatch } = preloadFns(['clanWatch'], {
+      hud, screenWatch, lobbyStore: () => store, gameScreen: s => s.screen,
+      window: { __tkNav: { list: () => 'list' } }, requestAnimationFrame: f => frames.push(f),
+    });
+    clanWatch();
+    return { calls, screenWatch, step(name) { store.screen = name; frames.shift()?.(); } };
+  };
+  const automatic = run();
+  automatic.step('Lobby.Clans.Info');
+  automatic.step('Lobby.Battles.List');
+  automatic.step('Lobby.Home');
+  assert.deepEqual(automatic.calls, ['list']);
+  const manual = run();
+  manual.step('Lobby.Clans.Members');
+  manual.step('Lobby.Battles.List');
+  manual.screenWatch.input++;
+  manual.step('Lobby.Home');
+  assert.deepEqual(manual.calls, []);
+  const abandoned = run();
+  abandoned.step('Lobby.Battles.List');
+  abandoned.step('Lobby.Home');
+  abandoned.step('Lobby.Clans.Info');
+  abandoned.step('Lobby.Home');
+  assert.deepEqual(abandoned.calls, []);
+});
+
+test('a late fallback clan button load cannot open a clan after leaving the list', () => {
+  const calls = [], timers = [], hud = {}, store = { screen:'Lobby.Battles.List' };
+  let ready = false;
+  const clan = { load() {}, loaded:() => ready, open:() => calls.push('clan') };
+  const { footFromList } = preloadFns(['footFromList', 'footRun', 'clanWatch'], {
+    hud, lobbyStore:() => store, gameScreen:s => s.screen, requestAnimationFrame() {},
+    setTimeout:fn => timers.push(fn), window:{ __tkNav:{}, __tkFooter:{ 3:clan },
+      __tkFooterF:{ loadData:'load', isLoaded:'loaded', onClick:'open' } },
+  });
+  footFromList(3);
+  store.screen = 'Lobby.Home';
+  ready = true;
+  timers.shift()();
+  assert.deepEqual(calls, []);
+  store.screen = 'Lobby.Battles.List';
+  footFromList(3);
+  assert.deepEqual(calls, ['clan']);
+});
+
+test('clan return waits for a dropped list and never asks the game to pop the battle', () => {
+  const run = (loaded = false) => {
+    const visit = {}, hud = { _blClan: visit }, calls = [], timers = [];
+    const store = { loaded, screen: 'Lobby.Clans.Info', playing: true, current: {}, cas(action) {
+      calls.push(action);
+      this.screen = 'Lobby.Battles.List';
+      this.current = {};
+      hud._blClan = null;
+      hud._blOn = true;
+    } };
+    const nav = { inBattle: s => s.playing, loaded: s => s.loaded, request: () => calls.push('request'),
+      list: history => history === false ? 'list' : 'push', back: () => 'resume battle' };
+    let now = 0;
+    const { blReturnFromClan } = preloadFns(['blReturnFromClan', 'blLoaded', 'backFromPanel'], {
+      hud, window: { __tkNav: nav }, gameScreen: s => s.screen, endScreenUp: () => false,
+      lobbyStore: () => store.replaced ? {} : store, screenNow: s => s.current,
+      Date: { now: () => now }, setTimeout: fn => timers.push(fn), ipcRenderer: { send() {} },
+      document: { getElementById: () => null, querySelector: () => null }, toast: () => calls.push('toast'),
+    });
+    blReturnFromClan(visit, store);
+    return { calls, hud, store, visit, tick: (ms = 100) => { now += ms; timers.shift()(); } };
+  };
+  const wait = run();
+  wait.tick();
+  assert.deepEqual(wait.calls, ['request']);
+  wait.store.loaded = true;
+  wait.tick();
+  assert.deepEqual(wait.calls, ['request', 'list']);
+  wait.store.loaded = false;
+  wait.tick(1000);
+  assert.deepEqual(wait.calls, ['request', 'list', 'request'], 'a second unload after mounting needs its own request');
+  for (const change of [r => r.store.playing = false, r => r.store.screen = 'Battle',
+    r => r.hud._blClan = {}, r => r.hud._accBusy = true, r => r.store.replaced = true]) {
+    const r = run();
+    change(r);
+    r.store.loaded = true;
+    r.tick();
+    assert.deepEqual(r.calls, ['request']);
+  }
+  const timeout = run();
+  timeout.tick(10000);
+  assert.deepEqual(timeout.calls, ['request', 'toast']);
+  assert.equal(timeout.visit.pending, false);
+  const late = run(true);
+  late.store.loaded = false;
+  late.tick(1000);
+  assert.deepEqual(late.calls, ['list', 'request']);
+  for (const change of [r => r.store.current = {}, r => r.hud._blClan = {}, r => r.store.replaced = true]) {
+    const r = run(true);
+    r.store.loaded = false;
+    change(r);
+    r.tick(1000);
+    assert.deepEqual(r.calls, ['list'], 'a previous visit must not reload another list');
+  }
 });
 
 test('Esc from Friends restores a missing battle card only on the same live list', () => {
@@ -842,7 +954,7 @@ test('Invite friends: only the invitation half of the battle preview captures th
     menuCopyOnHome: () => { lobby++; }, menuCopyTake: (...args) => copies.push(args) });
   vm.runInNewContext(block('document.addEventListener(', 'BattleInfoComponentStyle-invite > :last-child', '}, true);'),
     { document, hud, battleListCopy });
-  const target = { closest: () => true };
+  const target = { closest: selector => selector === '.BattleInfoComponentStyle-invite > :last-child:not(:first-child)' ? target : null };
   click({ target: { closest: () => false } });
   assert.equal(copies.length, 0);
   click({ target });

@@ -140,7 +140,7 @@ module.exports = async function panels(client) {
   await check('Invite friends over a selected lobby battle shows the list and keeps its buttons clear', async () => {
     await home(client);
     await page.evaluate(() => { const s = window.__tkTest.store(); s.cas(window.__tkNav.list()); window.__tkNav.request(s); });
-    await poll(() => screen(page)).toBe('Lobby.Battles.List');
+    await poll(() => screen(page), { message: 'battle list before opening Invitations' }).toBe('Lobby.Battles.List');
     await expect(page.locator('.ProBattlesComponentStyle-battlesContainer').first()).toBeVisible();
     await poll(() => page.evaluate(() => window.__tkNav.loaded(window.__tkTest.store()))).toBe(true);
     // Select a preview only. Never enter the battle or select a recipient.
@@ -163,7 +163,7 @@ module.exports = async function panels(client) {
         b.bottom < bottom && bottom <= innerHeight;
     })).toBe(true);
     await picker.locator('.InvitationWindowsComponentStyle-backButton').click();
-    await poll(() => screen(page)).toBe('Lobby.Battles.List');
+    await poll(() => screen(page), { message: 'return to the selected battle after Back in Invitations' }).toBe('Lobby.Battles.List');
     await expect(page.locator('#tk-menucopy')).toHaveCount(0);
     await home(client);
   });

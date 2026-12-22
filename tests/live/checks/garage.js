@@ -322,14 +322,23 @@ module.exports = async function garage(client) {
   await check('garage: number keys on the overview, a protection slot picked and dropped (nothing equipped)', async () => {
     await toGarage(client);
     const keys = () => page.evaluate(() => window.__tkTest.numKeys());
-    await poll(keys, { timeout: 10000 }).toEqual([1, 2, 3, 4, 5, 6]);
+    const overviewKeys = [1, 2, 3, 4, 5, 6, 7];
+    await poll(keys, { timeout: 10000 }).toEqual(overviewKeys);
+    await page.evaluate(() => document.activeElement?.blur());
+    await client.press('7');
+    const presets = page.locator('[data-tk-gp]');
+    await expect(presets).toBeVisible();
+    await client.press('Escape');
+    await expect(presets).toHaveCount(0);
+    await poll(() => screen(page)).toBe('Garage');
+    await poll(keys, { timeout: 10000 }).toEqual(overviewKeys);
     await page.evaluate(() => document.activeElement && document.activeElement.blur());
     // the paints (6), and back: to the overview, not the lobby
     await client.press('6');
     await poll(() => tabNow(page), { timeout: 10000 }).toBe(TABS.PAINT);
     await page.evaluate(() => window.__tkTest.store().cas(window.__tkNav.back()));
     await poll(() => screen(page), { timeout: 10000 }).toBe('Garage');
-    await poll(keys, { timeout: 10000 }).toEqual([1, 2, 3, 4, 5, 6]);
+    await poll(keys, { timeout: 10000 }).toEqual(overviewKeys);
     await page.evaluate(() => document.activeElement && document.activeElement.blur());
     await client.press('5');
     await poll(() => tabNow(page), { timeout: 10000 }).toBe(TABS.RESISTANCE_MODULE);
